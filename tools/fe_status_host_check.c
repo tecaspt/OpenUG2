@@ -1,0 +1,125 @@
+/* fe_status_host_check -- headless proof that fe_status.c binds and syncs every Status page against
+ * the retail packages, using the real FE asset loader (ug_assets_open) and career table (cd_load).
+ * For each page: fstat_open/fstat_input to reach the page, fstat_bind (loads the package + verifies
+ * the identity set), fstat_sync (writes the value nodes). Asserts the screen loaded, that the value
+ * nodes named in the host actually exist in the scene, and prints the strings written so the parity
+ * doc can be checked by eye. No drawing, no GL. Usage: fe_status_host_check DATAROOT. Exit 0 ok,
+ * 1 failure, 77 data missing (SKIP). */
+#include "fe_status.h"
+#include "fe_screen.h"     /* FES_IN_ACCEPT / FES_IN_BACK */
+#include "career.h"
+#include "career_data.h"
+#include "gui_view.h"
+#include "ugui/ugui_assets.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails, checks;
+#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+/* Counts scene nodes whose name hash is `h`. */
+static int count_named(const GvScreen *s, uint32_t h) {
+    int n = 0;
+    for (int i = 0; i < s->scene.n; i++) if (s->scene.nodes[i].obj->name_hash == h) n++;
+    return n;
+}
+
+/* The override string on the first node named `h`, or NULL. */
+static const char *override_of(const GvScreen *s, uint32_t h) {
+    for (int i = 0; i < s->scene.n; i++)
+        if (s->scene.nodes[i].obj->name_hash == h) return s->scene.nodes[i].text_override;
+    return NULL;
+}
+
+/* Builds a CareerState with plausible progress so the value nodes are non-trivial: a car with paint
+ * and performance installed (so the star rating is >1), several world/sponsor/url wins in stage 3,
+ * and covers synced. Reaches stage 3 so the Region/Career pages show a mid-career snapshot. */
+static void seed(CareerState *s, const CareerData *cd) {
+    cr_new_stage0(s, cd, 0);
+    s->stage = 3;
+    s->won = 20; s->entered = 40;
+    /* paint slots filled on the active car (drives the star count up) */
+    for (int i = 0; i < CR_PAINT_SLOTS; i++) s->paint[s->active][i] = 0x1u;
+    for (int c = 0; c < 3; c++) s->perf[s->active][c] = 0x7u;
+    cr_covers_sync(s, cd);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 2) { printf("usage: %s DATAROOT\n", argv[0]); return 2; }
+    static CareerData cd;
+    if (!cd_load(&cd, argv[1])) { printf("SKIP: career data unavailable (%s)\n", cd.error); return 77; }
+    static UgAssets as; char msg[256];
+    if (!ug_assets_open(&as, argv[1], NULL, msg, sizeof msg)) { printf("SKIP: assets (%s)\n", msg); return 77; }
+    static CareerState cs; seed(&cs, &cd);
+
+    static const FstatPage pages[] = { FSTAT_MASTER, FSTAT_CAREER, FSTAT_REGION, FSTAT_DVD };
+    static const char *names[] = { "MASTER", "CAREER", "REGION", "DVD" };
+    /* Value-node name hashes the host is expected to find and fill on each sub page. */
+    static const uint32_t career_vals[7] = { 0xa148528au,0xa148528bu,0xa148528cu,0xa148528du,0xa148528eu,0xa148528fu,0xa1485290u };
+    static const uint32_t region_vals[5] = { 0x317ad6f2u,0x317ad6f3u,0x317ad6f4u,0x317ad6f5u,0x317ad6f6u };
+    static const uint32_t dvd_title[4]   = { 0x2734fb0eu,0x2734fb0fu,0x2734fb11u,0x2734fb10u };
+
+    for (unsigned p = 0; p < 4; p++) {
+        FeStatus st;
+        fstat_open(&st, &cs, &cd, "NIKE");
+        /* Drive the state machine to the requested page the way the host would: from MASTER, Accept
+         * opens the highlighted tab; set the tab first. */
+        if (pages[p] != FSTAT_MASTER) {
+            st.tab = pages[p] - FSTAT_CAREER;    /* 0 Career, 1 Region, 2 DVD */
+            FstatEvent ev = fstat_input(&st, FES_IN_ACCEPT);
+            CHECK(ev == FSTAT_EV_NONE, "%s: opening the tab returned an event", names[p]);
+        }
+        CHECK(fstat_page(&st) == pages[p], "%s: page is %d after navigation", names[p], fstat_page(&st));
+
+        GvScreen scr;
+        int bound = fstat_bind(&st, &scr, &as);
+        CHECK(bound, "%s: bind failed (%s)", names[p], scr.status);
+        if (!bound) continue;
+        fstat_sync(&st, &scr);
+
+        if (pages[p] == FSTAT_CAREER) {
+            for (int k = 0; k < 7; k++) {
+                CHECK(count_named(&scr, career_vals[k]) == 1, "CAREER: value node %08x not found once", career_vals[k]);
+                const char *v = override_of(&scr, career_vals[k]);
+                CHECK(v && v[0], "CAREER: value node %08x left empty", career_vals[k]);
+                if (v) printf("  CAREER value %08x = \"%s\"\n", career_vals[k], v);
+            }
+        } else if (pages[p] == FSTAT_REGION) {
+            for (int k = 0; k < 5; k++) {
+                CHECK(count_named(&scr, region_vals[k]) == 1, "REGION: value node %08x not found once", region_vals[k]);
+                const char *v = override_of(&scr, region_vals[k]);
+                CHECK(v && v[0], "REGION: value node %08x left empty", region_vals[k]);
+                if (v) printf("  REGION value %08x = \"%s\"\n", region_vals[k], v);
+            }
+        } else if (pages[p] == FSTAT_DVD) {
+            for (int k = 0; k < 4; k++) {
+                CHECK(count_named(&scr, dvd_title[k]) == 1, "DVD: title node %08x not found once", dvd_title[k]);
+                const char *v = override_of(&scr, dvd_title[k]);
+                CHECK(v && v[0], "DVD: title node %08x left empty", dvd_title[k]);
+                if (v) printf("  DVD panel %d = \"%s\"\n", k, v);
+            }
+        } else {
+            /* Master: the chrome is authored; just prove the package bound and drew its handler. */
+            CHECK(scr.handler >= 0 || scr.scene.n > 0, "MASTER: no scene built");
+            printf("  MASTER scene nodes=%d\n", scr.scene.n);
+        }
+        printf("PAGE %s loaded nodes=%d\n", names[p], scr.scene.n);
+        gv_screen_free(&scr);
+    }
+
+    /* Navigation: sub page Back returns to MASTER; MASTER Back leaves. */
+    {
+        FeStatus st; fstat_open(&st, &cs, &cd, "NIKE");
+        st.tab = 2;
+        fstat_input(&st, FES_IN_ACCEPT);                 /* -> DVD */
+        CHECK(fstat_page(&st) == FSTAT_DVD, "nav: Accept did not open DVD");
+        FstatEvent ev = fstat_input(&st, FES_IN_BACK);   /* DVD -> MASTER */
+        CHECK(ev == FSTAT_EV_NONE && fstat_page(&st) == FSTAT_MASTER, "nav: Back did not return to MASTER");
+        ev = fstat_input(&st, FES_IN_BACK);              /* MASTER -> leave */
+        CHECK(ev == FSTAT_EV_BACK, "nav: Back on MASTER did not request leave");
+    }
+
+    ug_assets_close(&as);
+    printf("fe_status_host_check: %d checks, %d failures\n", checks, fails);
+    return fails ? 1 : 0;
+}
