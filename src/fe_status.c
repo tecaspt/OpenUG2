@@ -400,6 +400,17 @@ static void sync_dvd(FeStatus *s, GvScreen *scr, const UgAssets *a) {
     char tfmt[64], dfmt[64], title_txt[64], detail_txt[64], num[8];
     snprintf(tfmt, sizeof tfmt, "%s", gv_text(a, K_DVD_TITLE, "DVD Cover #%d  %$.1f Star Car"));
     snprintf(dfmt, sizeof dfmt, "%s", gv_text(a, K_DVD_DETAIL, "Achieve %$.1f star rating"));
+    /* [data] Each panel carries an "owned" tick group (0x260136a7..aa) drawing Minimap_Icon_Tick.tga,
+     * whose alias resolves to no texture in the shipped bundles. A shown image without a texture makes
+     * gv_screen_ready fail and the whole page draw nothing (the blank DVD screenshot), so the tick groups
+     * are hidden; the panel's caption already says earned ("DVD Cover #N") or "Not Available". */
+    static const uint32_t tick_group[4] = { 0x260136a7u, 0x260136a8u, 0x260136a9u, 0x260136aau };
+    int stray = find_node(scr, 0x42e73d71u);   /* template "Not Available" text at the page origin */
+    if (stray >= 0) scr->scene.nodes[stray].app_hidden = 1;
+    for (int i = 0; i < 4; i++) {
+        int at = find_node(scr, tick_group[i]);
+        if (at >= 0) scr->scene.nodes[at].app_hidden = 1;
+    }
     for (int i = 0; i < FSTAT_DVD_WINDOW; i++) {
         int cover = s->dvd_first + i;
         int stars = cr_cover_dvd_stars(cover);       /* star level this cover represents (1..10) */
@@ -417,10 +428,9 @@ static void sync_dvd(FeStatus *s, GvScreen *scr, const UgAssets *a) {
         }
         at = find_node(scr, detail[i]);
         if (at >= 0) {
-            /* An unearned panel keeps its "DVD Cover #" caption reading "Not Available" (above) but
-             * hides the "Achieve ..." detail, since the requirement line is only meaningful once the
-             * panel is actually shown as a cover the player can look forward to. */
-            if (won) set_value_copy(scr, at, detail_txt, s->fill, &used, FSTAT_FILL_SLOTS);
+            /* The "Achieve S star rating" line is the requirement, so it shows on panels still to be
+             * earned and is dropped once the cover is won. */
+            if (!won) set_value_copy(scr, at, detail_txt, s->fill, &used, FSTAT_FILL_SLOTS);
             else scr->scene.nodes[at].app_hidden = 1;
         }
     }

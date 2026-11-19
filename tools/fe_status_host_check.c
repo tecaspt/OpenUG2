@@ -116,6 +116,7 @@ int main(int argc, char **argv) {
             fstat_sync(&st, &scr);
         }
 
+        CHECK(gv_screen_ready(&scr), "%s: a shown image has no texture (the page would draw nothing)", names[p]);
         if (pages[p] == FSTAT_CAREER) {
             for (int k = 0; k < 7; k++) {
                 CHECK(count_named(&scr, career_vals[k]) == 1, "CAREER: value node %08x not found once", career_vals[k]);
