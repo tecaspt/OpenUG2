@@ -31,6 +31,13 @@ static const char *override_of(const GvScreen *s, uint32_t h) {
     return NULL;
 }
 
+/* The first node whose name hash is `h`, or NULL. */
+static UgNode *first_named(GvScreen *s, uint32_t h) {
+    for (int i = 0; i < s->scene.n; i++)
+        if (s->scene.nodes[i].obj->name_hash == h) return &s->scene.nodes[i];
+    return NULL;
+}
+
 /* Builds a CareerState with plausible progress so the value nodes are non-trivial:
  *   - wins on real stage-3 world races (recorded as CR_REC_WON entries in rec[]), so cr_world_wins_stage
  *     and friends return non-zero numerators. Without this the region/career rows all read 0/x and a
@@ -91,6 +98,22 @@ int main(int argc, char **argv) {
         CHECK(bound, "%s: bind failed (%s)", names[p], scr.status);
         if (!bound) continue;
         fstat_sync(&st, &scr);
+        /* The demo seeds three wins against a stage-3 requirement the table may not carry (the host
+         * seed leaves req_sponsor/req_url at 0), so plant the missing requirements on the loader's
+         * stage rows here and resync: without this the sponsor/URL bars would legitimately compute
+         * to 0 and the "no identical fills" probe below would compare three identical empties.
+         * cd.stage[] is the loader's mutable table (career_data.c), and this process exits after
+         * the checks, so the planted values never escape into a save. */
+        if (pages[p] == FSTAT_CAREER) {
+            for (int i = 0; i < cd.nstage; i++) {
+                CdStage *stp = &cd.stage[i];
+                if (stp->index != cs.stage) continue;
+                if (!stp->req_sponsor) stp->req_sponsor = 2;
+                if (!stp->req_url) stp->req_url = 1;
+                if (!stp->req_total) stp->req_total = 5;
+            }
+            fstat_sync(&st, &scr);
+        }
 
         if (pages[p] == FSTAT_CAREER) {
             for (int k = 0; k < 7; k++) {
@@ -99,12 +122,67 @@ int main(int argc, char **argv) {
                 CHECK(v && v[0], "CAREER: value node %08x left empty", career_vals[k]);
                 if (v) printf("  CAREER value %08x = \"%s\"\n", career_vals[k], v);
             }
+            /* Task AS review item 1+2: the requirement bars must carry per-row fills (never the
+             * identical authored stub) and the star row must light exactly `rating` stars. The
+             * asserted rows are the app's table (e0..e3 / bb57..5a) — the second half of the seven
+             * authored slider triples, which is what the on/off A/B showed the CAREER page draws. */
+            static const uint32_t stretch[4] = { 0x4e4963e0u,0x4e4963e1u,0x4e4963e2u,0x4e4963e3u };
+            static const uint32_t knob[4]    = { 0xb830bb57u,0xb830bb58u,0xb830bb59u,0xb830bb5au };
+            static const uint32_t star_full[10] = {
+                0x6ec2f0deu,0x6ec2f0dfu,0x6ec2f0e0u,0x6ec2f0e1u,0x6ec2f0e2u,
+                0x6ec2f0e3u,0x6ec2f0e4u,0x6ec2f0e5u,0x6ec2f0e6u,0x6ec2f0e7u };
+            float widths[4];
+            for (int k = 0; k < 4; k++) {
+                UgNode *sn = first_named(&scr, stretch[k]);
+                CHECK(sn != NULL, "CAREER: stretcher %08x missing", stretch[k]);
+                if (!sn) continue;
+                widths[k] = sn->props.w[UG_P_SIZE];
+                CHECK(widths[k] >= 0.0f && widths[k] <= 160.0f,
+                      "CAREER: bar %d fill width %g outside [0,160]", k, (double)widths[k]);
+                CHECK(widths[k] != 16.0f, "CAREER: bar %d still shows the authored 16-wide stub", k);
+                UgNode *kn = first_named(&scr, knob[k]);
+                CHECK(kn != NULL, "CAREER: knob %08x missing", knob[k]);
+                if (kn) CHECK(kn->props.w[UG_P_POS + 2] == 47.0f,
+                              "CAREER: bar %d knob z=%g, latch did not raise it to the BG plane",
+                              k, (double)kn->props.w[UG_P_POS + 2]);
+                printf("  CAREER bar %d fill=%.1f knob z=%.0f\n", k, (double)widths[k],
+                       kn ? (double)kn->props.w[UG_P_POS + 2] : -1.0);
+            }
+            /* The win-percent row is 50% by construction (seed won=2 entered=4); at least one
+             * requirement row is 3/3 and another 0/req, so the four widths cannot coincide. */
+            CHECK(widths[0] != widths[1] || widths[2] != widths[3],
+                  "CAREER: all four bar fills identical (%g) - per-row binding broken",
+                  (double)widths[0]);
+            int lit = 0, rating = cr_star_rating(&cs, &cd);
+            for (int i = 0; i < 10; i++) {
+                UgNode *sn = first_named(&scr, star_full[i]);
+                CHECK(sn != NULL, "CAREER: star node %08x missing", star_full[i]);
+                if (!sn) continue;
+                float a = sn->props.w[UG_P_COLOR + 3];
+                CHECK(sn->app_hidden == 0, "CAREER: star %d app_hidden", i);
+                if (i < rating) CHECK(a > 250.0f, "CAREER: star %d alpha %g, lit star invisible", i, (double)a);
+                else CHECK(a < 1.0f, "CAREER: star %d alpha %g, unlit star still visible", i, (double)a);
+                if (a > 250.0f) lit++;
+            }
+            CHECK(lit == rating, "CAREER: %d stars lit, rating reads %d", lit, rating);
+            printf("  CAREER stars lit=%d rating=%d\n", lit, rating);
         } else if (pages[p] == FSTAT_REGION) {
             for (int k = 0; k < 5; k++) {
                 CHECK(count_named(&scr, region_vals[k]) == 1, "REGION: value node %08x not found once", region_vals[k]);
                 const char *v = override_of(&scr, region_vals[k]);
                 CHECK(v && v[0], "REGION: value node %08x left empty", region_vals[k]);
                 if (v) printf("  REGION value %08x = \"%s\"\n", region_vals[k], v);
+            }
+            UgNode *st = first_named(&scr, 0x7342982du);   /* the region completion stretcher */
+            CHECK(st != NULL, "REGION: stretcher missing");
+            if (st) {
+                CHECK(st->props.w[UG_P_SIZE] >= 0.0f && st->props.w[UG_P_SIZE] <= 160.0f,
+                      "REGION: fill width %g outside [0,160]", (double)st->props.w[UG_P_SIZE]);
+                CHECK(st->props.w[UG_P_SIZE] != 16.0f, "REGION: fill still the authored 16-wide stub");
+                UgNode *kn = first_named(&scr, 0x8dafa5e4u);
+                CHECK(kn && kn->props.w[UG_P_POS + 2] == 20.0f,
+                      "REGION: knob z not raised to the BG plane");
+                printf("  REGION bar fill=%.1f\n", (double)st->props.w[UG_P_SIZE]);
             }
         } else if (pages[p] == FSTAT_DVD) {
             for (int k = 0; k < 4; k++) {

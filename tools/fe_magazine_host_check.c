@@ -84,6 +84,22 @@ int main(int argc, char **argv) {
         const char *cap = name_at >= 0 ? scr.scene.nodes[name_at].text_override : NULL;
         CHECK(cap && strstr(cap, "Magazine "), "SELECT: caption is \"%s\"", cap ? cap : "(null)");
         printf("SELECT caption = \"%s\" nwon=%d\n", cap ? cap : "(null)", s.nwon);
+        /* Task AS review item 3: the two authored "(Untextured Simple Image)" white plates must be
+         * hidden and the "Option title" placeholder must never reach the screen. */
+        int plate = find_node(&scr, 0xd29141b4u);
+        CHECK(plate >= 0 && scr.scene.nodes[plate].app_hidden == 1,
+              "SELECT: right white plate 0xd29141b4 not hidden (at=%d)", plate);
+        plate = find_node(&scr, 0xb04669e3u);
+        CHECK(plate >= 0 && scr.scene.nodes[plate].app_hidden == 1,
+              "SELECT: centre white plate 0xb04669e3 not hidden (at=%d)", plate);
+        int opt = find_node(&scr, 0x5e7b09c9u);
+        CHECK(opt >= 0, "SELECT: Option-title node missing");
+        if (opt >= 0) {
+            const char *t = scr.scene.nodes[opt].text_override;
+            CHECK(scr.scene.nodes[opt].app_hidden == 0 && t && strstr(t, "Magazine "),
+                  "SELECT: Option title shows \"%s\" (hidden=%d)", t ? t : "(null)", scr.scene.nodes[opt].app_hidden);
+            printf("SELECT option title = \"%s\"\n", t ? t : "(null)");
+        }
         gv_screen_free(&scr);
     } else { fails++; printf("SELECT: bind failed (%s)\n", scr.status); }
 
@@ -96,11 +112,23 @@ int main(int argc, char **argv) {
         CHECK(photo >= 0, "VIEW: photo node 0x000e093f missing");
         CHECK(find_node(&scr, 0xb8a7c6d0u) >= 0, "VIEW: BACK button missing");
         fmag_sync(&s, &scr);
-        if (photo >= 0) {
-            CHECK(scr.scene.nodes[photo].tex_override == 3, "VIEW: photo tex_override = %d, expected 3 (fake index)",
-                  scr.scene.nodes[photo].tex_override);
-            CHECK(scr.scene.nodes[photo].app_hidden == 0, "VIEW: photo node hidden");
+        /* Task AS review item 4: with no cover render every U2_magazine_texture node (the placeholder
+         * claw glyph, five of them) must be hidden; the centre slot only reappears when a real photo
+         * index exists (no such source today - the career build passes 0, see main.c). */
+        static const uint32_t cover[] = { 0xd1cc9c37u, 0xf894e63bu, 0xf894e61au, 0xf894e302u, 0x1641f9e1u };
+        for (unsigned k = 0; k < sizeof cover / sizeof cover[0]; k++) {
+            int at = find_node(&scr, cover[k]);
+            int want_hide = !(s.photo && at == photo);
+            CHECK(at >= 0 && scr.scene.nodes[at].app_hidden == want_hide,
+                  "VIEW: cover node %08x hidden=%d, expected %d (photo=%d)", cover[k],
+                  at >= 0 ? scr.scene.nodes[at].app_hidden : -1, want_hide, s.photo);
         }
+        if (photo >= 0 && s.photo) {
+            CHECK(scr.scene.nodes[photo].tex_override == s.photo, "VIEW: photo tex_override = %d, expected %d",
+                  scr.scene.nodes[photo].tex_override, s.photo);
+            CHECK(scr.scene.nodes[photo].app_hidden == 0, "VIEW: photo node hidden while a render exists");
+        }
+        printf("VIEW cover nodes hidden for photo=%d\n", s.photo);
         gv_screen_free(&scr);
     } else { fails++; printf("VIEW: bind failed (%s)\n", scr.status); }
 

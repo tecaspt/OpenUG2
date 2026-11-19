@@ -49,7 +49,9 @@ typedef struct FeStatus {
     const CareerState *cs;    /* borrowed; NULL on the master chrome page */
     const CareerData *cd;     /* borrowed; may be NULL (values then read as zero) */
     const char *profile_name; /* borrowed, for the master header; NULL -> retail default */
-    float chrome_scale;       /* view: header fit scale the scene carries (1 = authored size) */
+    unsigned bar_z_latched;     /* 1 bit per career slider: the knob of bar k was raised to the BG
+                                 * plane (z 47) once for the currently bound scene, so the moving green
+                                 * fill never covers it (fe_status.c set_bar); cleared on every bind. */
     char status[160];
 } FeStatus;
 

@@ -153,6 +153,22 @@ static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
     if (at >= 0) { scr->scene.nodes[at].text_override = txt; scr->scene.nodes[at].app_hidden = 0; }
     at = find_node(scr, 0x3554deb1u);          /* "mag body": no retail per-cover body -> hide it */
     if (at >= 0) { scr->scene.nodes[at].text_override = empty; scr->scene.nodes[at].app_hidden = 1; }
+    /* Task AS review: the retail template ships two "(Untextured Simple Image)" quads -- authored
+     * plain white rectangles, not textures -- that retail masks with content. Nothing in the
+     * discovered state fills them, so they show as solid white plates on screen: the right-hand
+     * plate under the carousel (0xd29141b4, child of the content group 0x8d7e0c53) and the
+     * centre cover-slot plate (0xb04669e3). Both are hidden rather than faked with content.
+     * The "Option title" placeholder text (0x5e7b09c9) is given the same caption as the name line
+     * (there is no other per-cover fact) so no template literal reaches the screen. */
+    at = find_node(scr, 0xd29141b4u);
+    if (at >= 0) scr->scene.nodes[at].app_hidden = 1;
+    at = find_node(scr, 0xb04669e3u);
+    if (at >= 0) scr->scene.nodes[at].app_hidden = 1;
+    at = find_node(scr, 0x5e7b09c9u);
+    if (at >= 0) {
+        if (filled) { scr->scene.nodes[at].text_override = capbuf; scr->scene.nodes[at].app_hidden = 0; }
+        else { scr->scene.nodes[at].text_override = empty; scr->scene.nodes[at].app_hidden = 1; }
+    }
 }
 
 /* Writes "Magazine N" for the selected cover into `out`; returns 0 (and leaves `out` alone) when the
@@ -167,7 +183,23 @@ static int select_caption(const FeMagazine *s, char *out, size_t cap) {
 static void sync_view(FeMagazine *s, GvScreen *scr) {
     /* The photo slot is the reader frame's full-height strip, addressed by GUID 0x000e093f (its
      * authored name_hash 0xd1cc9c37 is reused across FrontB, so name matching would be ambiguous). */
+    /* Task AS review item 4: the reviewer's "big white-outlined hand/claw glyph + plus sprite" is the
+     * content of the U2_magazine_texture alias itself (confirmed by pixel forensics: the glyph's screen
+     * box is the centre image's authored rect). The shipped bundles carry no magazine-cover artwork, so
+     * every node that draws that alias draws a placeholder. With no real cover to show they are all
+     * hidden - retail masks them behind the rendered cover page, and the discovered state has no such
+     * render (the photo slot plumbing is logged as future work). Each slot is addressed by its name
+     * hash -- unique inside this package (the census's 0xd1cc9c37 collision concerns other
+     * packages): centre image 0xd1cc9c37 (GUID 0x000e093f), top/bottom strips 0xf894e63b / 0xf894e61a,
+     * left/right covers 0x1641f9e1 / 0xf894e302. The BACK button and the caption line are kept. */
+    static const uint32_t cover[] = { 0xd1cc9c37u, 0xf894e63bu, 0xf894e61au, 0xf894e302u, 0x1641f9e1u };
+    for (unsigned k = 0; k < sizeof cover / sizeof cover[0]; k++) {
+        int at = find_node(scr, cover[k]);
+        if (at >= 0) scr->scene.nodes[at].app_hidden = 1;
+    }
     if (s->photo) {
+        /* A future car-render photo source would re-show the centre slot with its texture overridden;
+         * no such source exists in the discovered state (s->photo is 0 for the whole career build). */
         int at = find_guid(scr, 0x000e093fu);
         if (at >= 0) { scr->scene.nodes[at].tex_override = s->photo; scr->scene.nodes[at].app_hidden = 0; }
     }

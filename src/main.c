@@ -7649,7 +7649,9 @@ int main(int argc, char **argv) {
             } else if (career_status_stage >= 2 && roam && !fem_is_open(fem)) {
                 if (++career_status_stage_tick > 120) {
                     int covers = cr_mag_count(&g_career.st);
-                    if (covers > 0) fem_open_magazines(fem, &g_career.st, &g_career.cd, 3);
+                    /* photo 0: no car-render source exists, so the reader hides the placeholder cover
+                     * art (Task AS review item 4; the former 3 pointed at an unrelated library slot). */
+                    if (covers > 0) fem_open_magazines(fem, &g_career.st, &g_career.cd, 0);
                     else fem_open_status(fem, &g_career.st, &g_career.cd, "Career");
                     /* Task AS debug: prove the open call ran and what the menu did with it
                      * (fem_open refuses while the garage store is busy, fe_menu.c:473). */
