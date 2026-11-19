@@ -11010,11 +11010,30 @@ int main(int argc, char **argv) {
                     ai_body_ride(&opponent_profile,opponent_floor,&opponent_wheel,1);
                 mat_car(render_ais[k].pos,render_ais[k].head,(float[]){0,0,1},ride,model);
                 mat_mul(mmvp,model,mvp);ug2_copy(rp.p->uMVP,mvp,16);render_model(&rp,model);
-                rp.p->uUseTex=0;ug2_vec3(rp.p->uColor,.45f,.45f,.48f);
+                /* Same material choice as the main view, minus the effects: textured, painted body colour. */
+                const uint32_t *mkey=tv?tv->tex_keys:opponent_mapkey;
+                const RhiTexture *mtexs=tv?tv->textures:opponent_maptex;
+                const char *malpha=tv?tv->alpha:opponent_mapalpha;
+                const char *mmode=tv?tv->mode:opponent_mapmode;
+                int nmap=tv?tv->ntextures:opponent_nmap;
                 for(int i=0;i<count;i++){
-                    if(cs->meshes[i].car_mount!=N2_MOUNT_BODY || gpu[i].cat==N2_CAR_GLASS)continue;
+                    int c=gpu[i].cat;
+                    if(cs->meshes[i].car_mount!=N2_MOUNT_BODY || c==N2_CAR_GLASS)continue;
+                    RhiTexture tex={0};int hasalpha=0,texmode=N2_DRAW_OPAQUE;
+                    for(int j=0;j<nmap;j++)if(mkey[j]==gpu[i].texkey){tex=mtexs[j];hasalpha=malpha[j];texmode=mmode[j];break;}
+                    (void)hasalpha;
+                    uint32_t material=gpu[i].car_material;
+                    int dark=n2_car_dark_trim(material),metal=n2_car_metal_trim(material);
+                    rp.p->uVColor=cs->meshes[i].vcol?2.0f:0.0f;
+                    ug2_copy(rp.p->uColor,render_ais[k].col,3);
+                    if((dark||metal)&&(c==N2_CAR_BODY||c==N2_CAR_MISC||c==N2_CAR_LIGHT||c==N2_CAR_BRAKELIGHT))
+                        ug2_vec3(rp.p->uColor,dark?.030f:.38f,dark?.032f:.40f,dark?.035f:.42f);
+                    else if(!tex.id)ug2_vec3(rp.p->uColor,.055f,.055f,.058f);
+                    rp.p->uUseTex=tex.id?1.0f:0.0f;if(tex.id)rhi_cmd_bind_texture(0,tex);
+                    rp.p->uAlphaTest=tex.id&&n2_car_cutout(c,texmode,material)?1.0f:0.0f;
                     render_draw_gpumesh(&gpu[i]);mirror_draws++;
                 }
+                rp.p->uVColor=0;rp.p->uAlphaTest=0;
             }
             *rp.p=saved;rear_mirror_finish(&rear_mirror);
         } else mirror_draw=0;
