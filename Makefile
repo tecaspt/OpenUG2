@@ -1042,6 +1042,10 @@ fe-status-check: tools/fe_status_host_check.c $(STATUS_CHECK_SRC) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_status_host_check.c $(STATUS_CHECK_SRC) -o build/fe_status_host_check $(SDL_LIBS) $(SETTINGS_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/fe_status_host_check "$$OPENUG2_DATA"
+fe-magazine-check: tools/fe_magazine_host_check.c $(STATUS_CHECK_SRC) src/fe_magazine.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_magazine_host_check.c src/fe_magazine.c $(STATUS_CHECK_SRC) -o build/fe_magazine_host_check $(SDL_LIBS) $(SETTINGS_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/fe_magazine_host_check "$$OPENUG2_DATA"
 .PHONY: fe-perf-test
 fe-perf-test: tools/fe_perf_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build

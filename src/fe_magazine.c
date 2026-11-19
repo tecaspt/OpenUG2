@@ -3,8 +3,10 @@
  * the reader photo slot's texture is overridden with the car render, and the identity set comes from
  * fe_binding.h. Node identities are in docs/parity/CAREER-STATUS.md and the census
  * (tools/fng_response_dump.c): SELECT's "mag name"/"mag body" caption nodes (0x9e302291 / 0x3554deb1),
- * the five-slot browse strip (IMAGE children of the content group 0x000dd2ff), and VIEW's photo group
- * 0x000e093f (the U2_magazine_texture.tga cover strips around the runtime photo). */
+ * the three-slot browse strip (three GROUP containers named 0x371f1c93 under the content group
+ * 0x000dd2ff), and VIEW's photo image by GUID 0x000e093f (the U2_magazine_texture.tga frame around
+ * the runtime photo; its name_hash 0xd1cc9c37 is reused elsewhere in FrontB, so only the GUID is
+ * unique). */
 #include "fe_magazine.h"
 #include "career.h"
 #include "fe_binding.h"
@@ -97,18 +99,31 @@ int fmag_bind(FeMagazine *s, GvScreen *scr, const UgAssets *a) {
     return 1;
 }
 
-/* Scene index of the k-th IMAGE node whose name hash is `h` (name_hash alone cannot tell the five
- * browse slots apart, so they are addressed by parse order); -1 when fewer than k+1 exist. */
-static int nth_named(const GvScreen *scr, uint32_t h, int k) {
-    for (int i = 0, seen = 0; i < scr->scene.n; i++)
-        if (scr->scene.nodes[i].obj->name_hash == h && scr->scene.nodes[i].obj->type == UG_OBJ_IMAGE)
+/* Scene index of the k-th GROUP node whose name hash AND parent_guid both match. The retail browse
+ * strip authors three cover-slot GROUPs as children of the content group 0x000dd2ff (name hash
+ * 0x371f1c93); parent + GROUP narrows to those three, because the same name also labels standalone
+ * highlight and arrow images elsewhere in the package. -1 when fewer than k+1 such nodes exist. */
+static int nth_cover(const GvScreen *scr, uint32_t h, uint32_t parent, int k) {
+    /* The browse-strip slots are GROUP containers (each wraps an IMAGE child); the retail package
+     * reuses the same name_hash for decorative arrows elsewhere, so both the parent guid and the
+     * GROUP type narrow to the three slots under 0x000dd2ff. */
+    for (int i = 0, seen = 0; i < scr->scene.n; i++) {
+        const UgFngObject *o = scr->scene.nodes[i].obj;
+        if (o->name_hash == h && o->parent_guid == parent && o->type == UG_OBJ_GROUP)
             if (seen++ == k) return i;
+    }
     return -1;
 }
 
 /* Scene index of the first node (any kind) with name hash `h`; -1 when absent. */
 static int find_node(const GvScreen *scr, uint32_t h) {
     for (int i = 0; i < scr->scene.n; i++) if (scr->scene.nodes[i].obj->name_hash == h) return i;
+    return -1;
+}
+/* The retail MagazineView photo slot is addressed by GUID, not by a name hash (its authored
+ * name_hash 0xd1cc9c37 is shared with other decorative images across FrontB). */
+static int find_guid(const GvScreen *scr, uint32_t g) {
+    for (int i = 0; i < scr->scene.n; i++) if (scr->scene.nodes[i].obj->guid == g) return i;
     return -1;
 }
 
@@ -124,7 +139,7 @@ static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
     (void)a;
     /* Hide the browse-strip slots the player has not earned, so no authored placeholder cover shows. */
     for (int slot = 0; slot < FMAG_WINDOW; slot++) {
-        int at = nth_named(scr, 0x371f1c93u, slot);
+        int at = nth_cover(scr, 0x371f1c93u, 0x000dd2ffu, slot);
         if (at < 0) continue;
         int earned = s->first + slot < s->nwon;
         scr->scene.nodes[at].app_hidden = earned ? 0 : 1;
@@ -150,9 +165,10 @@ static int select_caption(const FeMagazine *s, char *out, size_t cap) {
 }
 
 static void sync_view(FeMagazine *s, GvScreen *scr) {
-    /* The photo slot is the reader frame's full-height strip (0x000e093f); point it at the car render. */
+    /* The photo slot is the reader frame's full-height strip, addressed by GUID 0x000e093f (its
+     * authored name_hash 0xd1cc9c37 is reused across FrontB, so name matching would be ambiguous). */
     if (s->photo) {
-        int at = find_node(scr, 0x000e093fu);
+        int at = find_guid(scr, 0x000e093fu);
         if (at >= 0) { scr->scene.nodes[at].tex_override = s->photo; scr->scene.nodes[at].app_hidden = 0; }
     }
 }

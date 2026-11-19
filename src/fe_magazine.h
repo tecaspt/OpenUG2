@@ -29,7 +29,8 @@ typedef enum { FMAG_SELECT = 0, FMAG_VIEW } FmagPage;
 
 typedef enum { FMAG_EV_NONE = 0, FMAG_EV_BACK } FmagEvent;
 
-#define FMAG_WINDOW 5      /* [data] UI_MagazineSelect.fng authors a five-cover browse strip */
+#define FMAG_WINDOW 3      /* [data] UI_MagazineSelect.fng authors three cover-slot images as children
+                            * of the content group 0x000dd2ff (name hash 0x371f1c93): the browse strip */
 
 typedef struct FeMagazine {
     FmagPage page;

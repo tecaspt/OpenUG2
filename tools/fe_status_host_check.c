@@ -31,13 +31,28 @@ static const char *override_of(const GvScreen *s, uint32_t h) {
     return NULL;
 }
 
-/* Builds a CareerState with plausible progress so the value nodes are non-trivial: a car with paint
- * and performance installed (so the star rating is >1), several world/sponsor/url wins in stage 3,
- * and covers synced. Reaches stage 3 so the Region/Career pages show a mid-career snapshot. */
+/* Builds a CareerState with plausible progress so the value nodes are non-trivial:
+ *   - wins on real stage-3 world races (recorded as CR_REC_WON entries in rec[]), so cr_world_wins_stage
+ *     and friends return non-zero numerators. Without this the region/career rows all read 0/x and a
+ *     swapped numerator/denominator or wrong index->array-slot mapping would still pass.
+ *   - paint/perf filled on the active car (drives cr_star_rating up).
+ *   - covers synced via cr_covers_sync().
+ * The state is at stage 3 with stage-3 wins planted, so both the Region page (which walks the region
+ * index) and the Career page (which reads the current stage's requirements) show meaningful numbers. */
 static void seed(CareerState *s, const CareerData *cd) {
     cr_new_stage0(s, cd, 0);
     s->stage = 3;
-    s->won = 20; s->entered = 40;
+    int n = 0;
+    for (int i = 0; i < cd->nrace && n < 3; i++) {
+        const CdRace *r = &cd->race[i];
+        if (r->stage != 3 || r->category != CD_CAT_WORLD) continue;
+        s->rec[s->nrec].hash = r->name_hash;
+        s->rec[s->nrec].best_place = 1;
+        s->rec[s->nrec].flags = CR_REC_WON;
+        s->nrec++;
+        n++;
+    }
+    s->won = n; s->entered = n * 2;      /* 50% win percent */
     /* paint slots filled on the active car (drives the star count up) */
     for (int i = 0; i < CR_PAINT_SLOTS; i++) s->paint[s->active][i] = 0x1u;
     for (int c = 0; c < 3; c++) s->perf[s->active][c] = 0x7u;
@@ -117,6 +132,45 @@ int main(int argc, char **argv) {
         CHECK(ev == FSTAT_EV_NONE && fstat_page(&st) == FSTAT_MASTER, "nav: Back did not return to MASTER");
         ev = fstat_input(&st, FES_IN_BACK);              /* MASTER -> leave */
         CHECK(ev == FSTAT_EV_BACK, "nav: Back on MASTER did not request leave");
+    }
+
+    /* Region navigation stays inside 1..nregion (the retail cd->stage[].index upper bound). If nregion
+     * came out too high, RIGHT would wander into empty stage rows; if too low, RIGHT would refuse to
+     * reach the last region. */
+    {
+        FeStatus st; fstat_open(&st, &cs, &cd, "NIKE");
+        st.tab = 1;                                       /* Region tab */
+        fstat_input(&st, FES_IN_ACCEPT);                  /* -> REGION page */
+        CHECK(fstat_page(&st) == FSTAT_REGION, "region nav: Accept did not open REGION");
+        CHECK(st.nregion >= 1 && st.nregion <= CD_MAX_STAGES,
+              "region nav: nregion=%d outside [1,%d]", st.nregion, CD_MAX_STAGES);
+        for (int k = 0; k < 3 * st.nregion; k++) {        /* wrap RIGHT a few full cycles */
+            fstat_input(&st, FES_IN_RIGHT);
+            CHECK(st.region >= 1 && st.region <= st.nregion,
+                  "region nav: RIGHT put region=%d outside [1,%d]", st.region, st.nregion);
+        }
+        for (int k = 0; k < 3 * st.nregion; k++) {
+            fstat_input(&st, FES_IN_LEFT);
+            CHECK(st.region >= 1 && st.region <= st.nregion,
+                  "region nav: LEFT put region=%d outside [1,%d]", st.region, st.nregion);
+        }
+    }
+
+    /* String-table resolution: the K_* labels must come from the retail English.bin, not from the
+     * in-code fallback literals (a wrong hash would print as the fallback and look fine). gv_text
+     * returns the sentinel when a hash is missing from the table, so any K_* resolving to the
+     * sentinel proves the strtab is not loaded, not just that the hash is wrong. */
+    CHECK(as.have_strings, "string table not loaded (assets opened without language data)");
+    static const uint32_t keys[] = {
+        0x09d1ce77u, 0x4940a0e3u, 0xb1029122u, 0xd7123a0au,
+        0x838feef5u, 0x04b28917u, 0x35ccc129u, 0x030353cdu,
+        0x42e57a0du, 0xf0559d07u, 0x9ad5095fu
+    };
+    for (unsigned k = 0; k < sizeof keys / sizeof keys[0]; k++) {
+        const char *got = gv_text(&as, keys[k], "<SENTINEL>");
+        CHECK(got && strcmp(got, "<SENTINEL>") != 0,
+              "string 0x%08x missing from English.bin (gv_text returned the sentinel)", keys[k]);
+        if (got && strcmp(got, "<SENTINEL>") != 0) printf("  K_%08x = \"%s\"\n", keys[k], got);
     }
 
     ug_assets_close(&as);

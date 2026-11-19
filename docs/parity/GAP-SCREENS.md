@@ -46,11 +46,11 @@ does load is `FrontB.lzc`, not `FRONTA.BUN`.
 
 ## What OpenUG2 already references
 
-33 of the 206 distinct packages (16%). Per class:
+41 of the 206 distinct packages (20%). Per class:
 
 | class | distinct | referenced | gap |
 |---|--:|--:|--:|
-| frontend-screen | 75 | 19 | 56 |
+| frontend-screen | 75 | 27 | 48 |
 | dialog | 21 | 3 | 18 |
 | ingame-menu | 15 | 6 | 9 |
 | ingame-hud | 9 | 5 | 4 |
@@ -227,19 +227,19 @@ it is a separate car-select shell, outside post-race ownership.
 | `UI_EngageMessageDialog.fng` | dialog | 83 | 19 | 5 | L | GLOBAL/InGameCommon.lzc |
 | `UI_EngageRaceDialog.fng` | dialog | 95 | 13 | 6 | L | GLOBAL/InGameCommon.lzc |
 | `UI_EngageShopDialog.fng` | dialog | 72 | 6 | 3 | L | GLOBAL/InGameCommon.lzc |
-| `UI_MagazineBack.fng` | frontend-screen | 5 | 3 | 1 | S | FRONTEND/FrontB.lzc |
-| `UI_MagazineReward.fng` | frontend-screen | 16 | 6 | 1 | M | FRONTEND/FrontB.lzc |
-| `UI_MagazineSelect.fng` | frontend-screen | 94 | 11 | 2 | L | FRONTEND/FrontB.lzc |
-| `UI_MagazineView.fng` | frontend-screen | 9 | 2 | 1 | S | FRONTEND/FrontB.lzc |
+| `UI_MagazineBack.fng` (done: bound) | frontend-screen | 5 | 3 | 1 | S | FRONTEND/FrontB.lzc |
+| `UI_MagazineReward.fng` (done: bound) | frontend-screen | 16 | 6 | 1 | M | FRONTEND/FrontB.lzc |
+| `UI_MagazineSelect.fng` (done: bound) | frontend-screen | 94 | 11 | 2 | L | FRONTEND/FrontB.lzc |
+| `UI_MagazineView.fng` (done: bound) | frontend-screen | 9 | 2 | 1 | S | FRONTEND/FrontB.lzc |
 | `UI_Menu_Asset_Reputation.fng` | frontend-screen | 28 | 3 | 1 | M | FRONTEND/FrontB.lzc |
 | `UI_RewardsSponsor.fng` | frontend-screen | 138 | 27 | 8 | L | FRONTEND/FrontB.lzc |
 | `UI_SMS_Mailbox.fng` | frontend-screen | 142 | 19 | 4 | L | GLOBAL/InGameCommon.lzc |
 | `UI_SponsorPopup.fng` | dialog | 58 | 6 | 3 | L | GLOBAL/InGameRace.bun |
 | `UI_Sponsorship_new.fng` | frontend-screen | 161 | 27 | 9 | L | GLOBAL/InGameRace.bun |
-| `UI_Status_Career.fng` | frontend-screen | 146 | 15 | 1 | L | GLOBAL/GlobalB.lzc |
-| `UI_Status_DVD.fng` | frontend-screen | 81 | 9 | 3 | L | GLOBAL/GlobalB.lzc |
-| `UI_Status_Master.fng` | frontend-screen | 50 | 5 | 2 | L | GLOBAL/GlobalB.lzc |
-| `UI_Status_Region.fng` | frontend-screen | 44 | 10 | 5 | L | GLOBAL/GlobalB.lzc |
+| `UI_Status_Career.fng` (done: bound) | frontend-screen | 146 | 15 | 1 | L | GLOBAL/GlobalB.lzc |
+| `UI_Status_DVD.fng` (done: bound) | frontend-screen | 81 | 9 | 3 | L | GLOBAL/GlobalB.lzc |
+| `UI_Status_Master.fng` (done: bound) | frontend-screen | 50 | 5 | 2 | L | GLOBAL/GlobalB.lzc |
+| `UI_Status_Region.fng` (done: bound) | frontend-screen | 44 | 10 | 5 | L | GLOBAL/GlobalB.lzc |
 | `WorldMapMain.fng` | frontend-screen | 105 | 3 | 2 | L | FRONTEND/FrontB.lzc |
 
 #### M7 - 4 packages
