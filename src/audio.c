@@ -30,6 +30,13 @@ SfxGame *volatile g_sfx_game = NULL;   /* M8: retail effects; NULL = synthesized
 volatile int g_sfx_gear = 0;
 volatile float g_sfx_master = 1.0f;
 SfxFe *volatile g_sfx_fe = NULL;       /* AQ: menu sounds; NULL = silent menus */
+/* While a menu is open (front end, pause, SMS) the device keeps running but only the menu sounds
+ * play; pausing the device here would also silence them. */
+static volatile int g_audio_menu_only = 0;
+void audio_menu_only(SDL_AudioDeviceID adev, int on) {
+    if (!adev) return;
+    SDL_LockAudioDevice(adev); g_audio_menu_only = on != 0; SDL_UnlockAudioDevice(adev);
+}
 
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt) {
     static float cooldown=0, separated=.12f;
@@ -437,6 +444,11 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     static float hit = 0.0f, lp = 0.0f, hit_lp=0, scrape=0, scrape_lp=0;
     int16_t *out = (int16_t *)stream;
     int n = len / 2;                 /* mono S16 */
+    if (g_audio_menu_only) {
+        memset(stream, 0, (size_t)len);
+        if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);
+        return;
+    }
     static float hp = 0.0f; static double sq = 0.0;
     EngineSynthState *e = &g_engine;
     float target = e->target_rpm, load = e->load, master = e->master_volume;

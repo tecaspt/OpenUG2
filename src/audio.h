@@ -117,6 +117,8 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname);
 
 /* Open + start the synth device. Returns 0 if unavailable (engine runs silent). */
 SDL_AudioDeviceID audio_init(void);
+/* Menu-only mode: game audio silent, menu sounds still play (device stays running). */
+void audio_menu_only(SDL_AudioDeviceID adev, int on);
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 
 #endif
