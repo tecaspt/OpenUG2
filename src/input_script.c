@@ -13,6 +13,14 @@ static void set_err(char *err, size_t n, const char *fmt, const char *tok) {
 static const char *const TC_NAMES[] = { "steer_l", "steer_r", "gas", "brake", "nos", "handbrake", "camera",
                                         "pause", "shift_up", "shift_down", "enter_race" };
 
+/* Action names of hold/rel/tap: the CB_ACT_* values of controls_bind.h (pinned by input_script_test) and the menu actions. */
+static const struct { const char *name; int act; } ACT_NAMES[] = {
+    { "throttle", 1 }, { "brake", 2 }, { "steer_left", 3 }, { "steer_right", 4 }, { "handbrake", 5 }, { "nitrous", 6 },
+    { "nos", 6 }, { "shift_up", 7 }, { "shift_down", 8 }, { "look_back", 9 }, { "camera", 10 }, { "hud", 11 },
+    { "pause", 12 }, { "reset_car", 14 }, { "enter_race", 15 }, { "world_map", 16 }, { "read_sms", 17 },
+    { "career_stats", 18 }, { "start", IS_ACT_START }, { "accept", IS_ACT_ACCEPT }, { "back", IS_ACT_BACK },
+};
+
 static int parse_long(const char *s, long *v, const char **end) {
     char *e;
     long r;
@@ -106,6 +114,25 @@ static int parse_token(InputScript *s, char *tok, char *err, size_t en) {
             if (b < 0) { set_err(err, en, "unknown touch button '%s'", val); return 0; }
             it->kind = p[1] == 'd' ? IS_TDOWN : IS_TUP;
             it->a = b;
+        } else if (strcmp(p, "hold") == 0 || strcmp(p, "rel") == 0 || strcmp(p, "tap") == 0) {
+            const char *colon = strchr(val, ':');
+            char src[16];
+            unsigned i;
+            int si = -1, act = -1;
+            if (!colon || colon == val || (size_t)(colon - val) >= sizeof src || !colon[1]) {
+                set_err(err, en, "bad hold/rel/tap '%s' (expected SRC:ACT)", val); return 0;
+            }
+            memcpy(src, val, (size_t)(colon - val));
+            src[colon - val] = 0;
+            if (strcmp(src, "kb") == 0) si = 0;
+            else if (strncmp(src, "pad", 3) == 0 && src[3] >= '0' && src[3] <= '4' && !src[4]) si = 1 + (src[3] - '0');
+            if (si < 0) { set_err(err, en, "unknown input source '%s' (kb or pad0..pad4)", src); return 0; }
+            for (i = 0; i < sizeof ACT_NAMES / sizeof *ACT_NAMES; i++)
+                if (strcmp(colon + 1, ACT_NAMES[i].name) == 0) act = ACT_NAMES[i].act;
+            if (act < 0) { set_err(err, en, "unknown action '%s'", colon + 1); return 0; }
+            it->kind = p[0] == 'h' ? IS_SHOLD : p[0] == 'r' ? IS_SREL : IS_STAP;
+            it->a = si;
+            it->b = act;
         } else if (strcmp(p, "shot") == 0) {
             if (strlen(val) >= IS_PATH_MAX) { set_err(err, en, "shot path too long: '%s'", val); return 0; }
             it->kind = IS_SHOT;
@@ -204,6 +231,12 @@ static int emit(const IsItem *it, int release, SDL_Event *out, int *cnt, int max
         e.button.x = px(it->x, w);
         e.button.y = px(it->y, h);
         break;
+    case IS_STAP:
+        e.type = SDL_USEREVENT;
+        e.user.code = release ? 3 : 2;
+        e.user.data1 = (void *)(intptr_t)it->a;
+        e.user.data2 = (void *)(intptr_t)it->b;
+        break;
     default:
         return 1;
     }
@@ -217,7 +250,7 @@ int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, in
     /* releases of taps started on the previous frame */
     for (i = 0; i < s->n; i++) {
         const IsItem *it = &s->item[i];
-        if (it->frame + 1 == frame && (it->kind == IS_KEY || it->kind == IS_PAD || it->kind == IS_CLICK))
+        if (it->frame + 1 == frame && (it->kind == IS_KEY || it->kind == IS_PAD || it->kind == IS_CLICK || it->kind == IS_STAP))
             if (!emit(it, 1, out, &cnt, max, win_w, win_h)) return cnt;
     }
     for (i = 0; i < s->n; i++) {
@@ -225,7 +258,7 @@ int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, in
         SDL_Event e;
         if (it->frame != frame) continue;
         switch (it->kind) {
-        case IS_KEY: case IS_PAD: case IS_CLICK:
+        case IS_KEY: case IS_PAD: case IS_CLICK: case IS_STAP:
             if (!emit(it, 0, out, &cnt, max, win_w, win_h)) return cnt;
             break;
         case IS_FDOWN: case IS_FUP:
@@ -237,6 +270,15 @@ int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, in
             e.tfinger.x = it->x;
             e.tfinger.y = it->y;
             e.tfinger.pressure = it->kind == IS_FDOWN ? 1.0f : 0.0f;
+            out[cnt++] = e;
+            break;
+        case IS_SHOLD: case IS_SREL:
+            if (cnt >= max) return cnt;
+            memset(&e, 0, sizeof e);
+            e.type = SDL_USEREVENT;
+            e.user.code = it->kind == IS_SHOLD ? 2 : 3;
+            e.user.data1 = (void *)(intptr_t)it->a;
+            e.user.data2 = (void *)(intptr_t)it->b;
             out[cnt++] = e;
             break;
         case IS_TDOWN: case IS_TUP:

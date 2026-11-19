@@ -1021,7 +1021,7 @@ route-minimap-check: tools/route_minimap_check.c src/hud_asset.c src/hud_texture
 .PHONY: route-minimap-check
 
 # Retail front end / game flow / touch / scripted input (M1 Phase 3).
-.PHONY: fe-screen-test game-flow-test input-script-test touch-controls-test game-catalog-check
+.PHONY: split-view-test fe-screen-test game-flow-test input-script-test touch-controls-test game-catalog-check
 fe-screen-test: tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_carousel.c src/ugui/ugui_util.c $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_carousel.c src/ugui/ugui_util.c -o build/fe_screen_test -lm
@@ -1076,6 +1076,10 @@ game-flow-test: tools/game_flow_test.c src/game_flow.c src/pause_entries.c $(HDR
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/game_flow_test.c src/game_flow.c src/pause_entries.c -o build/game_flow_test
 	./build/game_flow_test
+split-view-test: tools/split_view_test.c src/split_view.c src/split_view.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/split_view_test.c src/split_view.c -o build/split_view_test -lm
+	./build/split_view_test
 input-script-test: tools/input_script_test.c src/input_script.c src/input_script.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/input_script_test.c src/input_script.c -o build/input_script_test $(SDL_LIBS)

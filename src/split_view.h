@@ -1,0 +1,49 @@
+/* split_view.h -- pure helpers for the two-player split screen: the view layout, the streaming centre for the
+ * single resident disc, and the per-view performance budget. No SDL, no GL, no world types. */
+#ifndef OPENUG2_SPLIT_VIEW_H
+#define OPENUG2_SPLIT_VIEW_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct SvRect { int x, y, w, h; } SvRect;
+
+/* Lays out `views` (1 or 2; other values are clamped) views in a w x h target. One view fills it. Two views are
+ * stacked, player 1 on top: both are w x (h / 2), the top at y 0 and the bottom flush with the bottom edge, so an odd h
+ * leaves a one pixel divider row between them. Returns the number of views written, 0 for a non-positive size. */
+int sv_layout(int views, int w, int h, SvRect out[2]);
+
+typedef struct SvStream {
+    float center[2];        /* where the resident disc should be centred, snapped to the cell grid */
+    int uncovered_mask;     /* bit i set: player i lies outside the coverage radius of `center` */
+    float separation;       /* distance between the players */
+} SvStream;
+
+/* Streaming centre for two players p1, p2 (x,y in world units). coverage is the radius the resident disc covers
+ * (resident - cell - safety), cell the snap grid. While both players are inside coverage of the snapped midpoint,
+ * that is the centre. Otherwise the centre moves toward the leader (0 = player 1, 1 = player 2, decided by the caller
+ * from race progress): the leader plus up to coverage - cell along the line to the trailer, snapped; the trailer is then
+ * reported in uncovered_mask when still out of reach. Returns 1 when both are covered, else 0. Never fails on
+ * non-finite input: it returns 0 with the mask set to both players and the centre at p1. */
+int sv_stream_center(const float p1[2], const float p2[2], int leader, float coverage, float cell, SvStream *out);
+
+enum { SV_PLATFORM_DESKTOP = 0, SV_PLATFORM_PI = 1, SV_PLATFORM_IOS = 2 };
+
+/* Per-view cost cuts applied only while two views are drawn. */
+typedef struct SvBudget {
+    int mirror;             /* rear-view mirror drawn */
+    int road_reflections;
+    int headlight_shadows;
+    int vista;              /* far vista pass */
+    float view_distance;    /* cap in metres */
+    int traffic_max;        /* traffic cars alive */
+    float render_scale;     /* per-view render scale */
+} SvBudget;
+
+SvBudget sv_budget_default(int platform);
+
+#ifdef __cplusplus
+}
+#endif
+#endif
