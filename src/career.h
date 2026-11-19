@@ -7,8 +7,11 @@
 #include "career_data.h"
 #include "garage.h"
 
-#define CR_SCHEMA       5u            /* 5: + TLV 8 ordered SMS receipts and read state */
+#define CR_SCHEMA       6u            /* 5: + TLV 8 ordered SMS receipts and read state; 6: + TLV 9 cover state */
 #define CR_PAINT_SLOTS  9             /* 0 body, 1 rims, 2 calipers, 3 muffler, 4..8 reserved; value = part key, 0 = stock */
+#define CR_STARS_MAX    10            /* [data] "Every car is rated on a ten-star visual system" (LOADING_GAMEPLAY_VISUAL_RATING) */
+#define CR_MAG_COVERS   20            /* [data] award table 0x34A16: 20 magazine + 10 DVD covers, docs/parity/CAREER-STATUS.md */
+#define CR_DVD_COVERS   10
 #define CR_MAGIC        0x5243554Fu   /* 'OUCR' little-endian */
 #define CR_FILE_NAME    "openug2_career.bin"
 #define CR_HIDE_WON     1             /* [inferred] won races disappear from the map */
@@ -34,6 +37,11 @@ typedef struct CareerState {
     /* schema 4 (TLV 7): per owned car, installed performance components (bit i = CareerData.perf_comp[i]) and paint */
     uint32_t perf[CR_MAX_OWNED][3];
     uint32_t paint[CR_MAX_OWNED][CR_PAINT_SLOTS];
+    /* schema 6 (TLV 9): covers earned. mag_mask bit n = the n-th magazine cover in career order (stage, then
+     * Nth world win); dvd_mask bit n = the DVD cover of star level n+1. Both are derived from progress and
+     * recomputed on load, so they are a snapshot for the screens, not the authority (see cr_covers_sync).
+     * stars = cr_star_rating() of the active car at save time, 0 = never computed. */
+    uint32_t mag_mask, dvd_mask, stars;
 } CareerState;
 
 typedef struct CrResult { uint32_t race_hash; int place, ncars, failed, aborted; double seconds; } CrResult;
@@ -122,6 +130,49 @@ int32_t cr_paint_price(const CareerData *cd, int paint);   /* 0x34A1C level `b` 
 int  cr_paint_buy(CareerState *s, const CareerData *cd, int shop, int paint, int32_t *charged);
 uint32_t cr_paint_installed(const CareerState *s, int slot);   /* part key or 0 (stock) on the active car */
 
+/* ---- career status: covers, star rating, per-stage progress (docs/parity/CAREER-STATUS.md) ---- */
+/* [data] The 30 award records of chunk 0x34A16 are 20 magazine covers (condition: the Nth world-event win of
+ * stage S) and 10 DVD covers (condition: a car of star level N = 1..10). The tables below are those rows,
+ * hardcoded rather than parsed: the C reader (career_data.c) does not read 0x34A16, the record layout is
+ * documented and asserted by tools/career_status_probe.py, and career.c must stay data-file-free to be unit
+ * testable. Index 0..19 = magazine in career order (stage, then Nth win), 20..29 = DVD by star level. */
+typedef struct CrCover { uint8_t stage, n; } CrCover;                 /* magazine: Nth world win in stage S */
+const CrCover *cr_cover_magazine(int i);                              /* i in 0..CR_MAG_COVERS-1, else NULL */
+int  cr_cover_dvd_stars(int i);                                       /* i in 0..CR_DVD_COVERS-1 -> 1..10, else 0 */
+int  cr_mag_index(int stage, int nth_win);                            /* mask index or -1 (no such cover) */
+/* [inferred] The retail strings publish the mechanic ("The hotter the parts, the higher your rating gets",
+ * every car on a ten-star visual system) but no formula and no star table exists in the data. Ours counts
+ * installed visual upgrades - each open paint slot (body/rims/calipers/muffler/hose/vinyl, a non-stock part
+ * counts 1) and each performance level reached in a category - and maps the count onto 1..10 through a
+ * threshold table chosen so the ten DVD covers stay reachable across the stages that offer them. */
+int  cr_star_rating(const CareerState *s, const CareerData *cd);
+/* Recomputes both masks from progress: magazine cover i when s->won >= its Nth win (career-wide world wins,
+ * the only counter the save keeps), DVD cover n when cr_star_rating() >= its star level. s->stars is refreshed
+ * too. Returns the number of covers earned. Called by cr_apply/cr_objective_done and on load, so the masks are
+ * never allowed to disagree with the win counts they are derived from. */
+int  cr_covers_sync(CareerState *s, const CareerData *cd);
+int  cr_mag_won(const CareerState *s, int i);                         /* 0/1, i out of range -> 0 */
+int  cr_dvd_won(const CareerState *s, int i);
+int  cr_mag_count(const CareerState *s);
+int  cr_dvd_count(const CareerState *s);
+/* [data] DVD covers needed for stage S = CdStage.req_dvd (0x34A18 +0x2F): 0,0,1,2,3,4. [inferred] The stage's
+ * own DVD pool is the star levels whose award rows name that stage ({2:[1],3:[2,3],4:[4,5,6],5:[7,8,9,10]}),
+ * so the requirement is met when the car's rating reaches the req_dvd-th level of that pool. */
+int  cr_dvd_cap_stage(const CareerData *cd, int stage);               /* highest star level stage S offers, 0 = none */
+int  cr_dvd_covers_met(const CareerState *s, const CareerData *cd, int stage);
+/* Progress lines for UI_Status_Region / UI_Status_Career. Wins in a category for a stage (-1 = all counted
+ * categories, CD_CAT_* otherwise); the world counter counts CD_CAT_WORLD only, which is what the magazine
+ * condition and the retail "World Event Wins:" row both mean. */
+int  cr_wins_in(const CareerState *s, const CareerData *cd, int stage, int cat);
+int  cr_world_wins_stage(const CareerState *s, const CareerData *cd, int stage);
+/* Lifetime World Event wins across every stage - the counter the magazine covers are keyed on. */
+int  cr_world_wins_total(const CareerState *s, const CareerData *cd);
+/* Region completion percent for stage S (0..100+): wins in the stage over req_total, the same ratio the stage
+ * requirement uses; 100 when req_total is 0. [inferred] retail's own sample is "120.00%", i.e. uncapped. */
+int  cr_region_percent(const CareerState *s, const CareerData *cd, int stage);
+/* Win percent for the "Win Percent:" row: lifetime wins over lifetime entries, 0..100 (0 when nothing entered). */
+int  cr_win_percent(const CareerState *s);
+
 /* Ordered, unique receipts keyed by name hash, stable across table reorderings.
  * Receive returns 1 only for a new receipt. Read returns 1 only for a held message. */
 int cr_sms_receive(CareerState *, uint32_t hash, int read);
@@ -151,11 +202,17 @@ int  cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, i
 /* Save: st_container (settings.h) with block A = {u32 CR_MAGIC, u32 schema} and block B = TLV list
  * {u16 tag, u16 0, u32 len, data}: 1 CORE, 2 RACES, 3 CAR, 4 POSE, 5 OWNED {u8 n<=5, u8 active, u8 region, u8 0,
  * n x char[32]} (schema 2); unknown tags kept in extra[] and rewritten. Schema 1 (or a missing TLV 5) migrates to
- * owned = {car} (none when car is empty), active 0, region CR_REGION_UNKNOWN. Schema > CR_SCHEMA -> INCOMPATIBLE. */
+ * owned = {car} (none when car is empty), active 0, region CR_REGION_UNKNOWN. Schema > CR_SCHEMA -> INCOMPATIBLE.
+ * TLV 8 = ordered SMS receipts (schema 5); TLV 9 = cover snapshot {u32 mag_mask, u32 dvd_mask, u32 stars, u32 0}
+ * (schema 6). A save older than 6 has no TLV 9 and gets its masks from cr_covers_sync() after loading (callers
+ * that have the CareerData); that is the old-save migration for covers. */
 size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap);   /* 0 if cap too small */
 int  cr_parse(CareerState *s, const uint8_t *buf, size_t len);         /* ST_OK / ST_E_CORRUPT / ST_E_INCOMPATIBLE */
 /* Files live at <root>/<profile>/CR_FILE_NAME. Save writes a temp file then renames it (atomic replace). */
 int  cr_save_file(const char *root, const char *profile, const CareerState *s);   /* ST_OK or ST_E_* */
 int  cr_load_file(const char *root, const char *profile, CareerState *s);         /* ST_E_NOTFOUND = no career yet */
+/* Load with the cover migration: same as cr_load_file, then cr_covers_sync() so a save written before schema 6
+ * (which has no TLV 9) arrives carrying the covers its records already earned. cd NULL -> plain load. */
+int  cr_load_sync(const char *root, const char *profile, CareerState *s, const CareerData *cd);
 int  cr_copy_file(const char *root, const char *from, const char *to);            /* for profile rename; NOTFOUND ok */
 #endif

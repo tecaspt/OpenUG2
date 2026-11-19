@@ -13,13 +13,18 @@ static int checks, fails;
 
 static CareerData cd;
 enum { H_A = 0x100, H_B, H_C, H_D, H_E, H_F, H_G, H_H, H_I };
-static void mk(int i, const char *name, uint32_t hash, int mode, int cat, int stage, uint32_t arg, uint32_t purse, uint32_t rep)
+/* Fills a race slot in the caller's table; mk() is the shared global build fixture. */
+static void mk_in(CareerData *d, int i, const char *name, uint32_t hash, int mode, int cat, int stage, uint32_t arg, uint32_t purse, uint32_t rep)
 {
-    CdRace *r = &cd.race[i];
+    CdRace *r = &d->race[i];
     memset(r, 0, sizeof *r);
     strcpy(r->name, name); r->name_hash = hash; r->locator_hash = hash + 0x1000;
     r->unlock_mode = (uint8_t)mode; r->category = (uint8_t)cat; r->stage = (uint8_t)stage;
     r->unlock_arg = arg; r->purse = purse; r->rep_base = rep;
+}
+static void mk(int i, const char *name, uint32_t hash, int mode, int cat, int stage, uint32_t arg, uint32_t purse, uint32_t rep)
+{
+    mk_in(&cd, i, name, hash, mode, cat, stage, arg, purse, rep);
 }
 static void mkzone(int i, uint32_t hash, float x0, float y0, float x1, float y1)
 {
@@ -307,6 +312,7 @@ static int state_eq(const CareerState *a, const CareerState *b)
         strcmp(a->car, b->car) || memcmp(a->pose, b->pose, sizeof a->pose) || a->nextra != b->nextra ||
         memcmp(a->extra, b->extra, a->nextra)) return 0;
     if (a->nowned != b->nowned || a->active != b->active || a->region != b->region || memcmp(a->config,b->config,sizeof a->config)) return 0;
+    if (a->mag_mask != b->mag_mask || a->dvd_mask != b->dvd_mask || a->stars != b->stars) return 0;
     for (i = 0; i < a->nowned; i++) if (strcmp(a->owned[i], b->owned[i])) return 0;
     for (i = 0; i < a->nrec; i++)
         if (a->rec[i].hash != b->rec[i].hash || a->rec[i].best_place != b->rec[i].best_place ||
@@ -489,6 +495,289 @@ static void test_sms(void)
     CHECK(cr_sms_deliver(&s,&cd,-1,0,1)==1 && s.sms[0].hash==800 && !cr_sms_unread(&s));
 }
 
+/* ---- career status: covers, star rating, req_dvd gate, progress (docs/parity/CAREER-STATUS.md) ---- */
+
+/* Synthetic tables shaped like the retail ones: world races laid out CV_PER_STAGE per stage across stages
+ * 1..5, and the real req_dvd sequence (0x34A18 +0x2F) of 0,0,1,2,3,4 over stages 0..5. A race can only be won
+ * once, so the per-stage count caps how many career world wins a stage can contribute - it has to exceed the
+ * 27 the last stage-4 cover wants and the 34 the last stage-5 row wants, minus what earlier stages give. */
+#define CV_PER_STAGE 12
+/* The i-th world race, addressed by the hash career_data.c would give its name: race lookups go through
+ * cd_hash(name), so a made-up hash would leave cr_apply() and the win counters unable to find it. */
+static uint32_t cv_hash(int i)
+{
+    char name[32];
+    snprintf(name, sizeof name, "S%d_W%02d", 1 + i / CV_PER_STAGE, i % CV_PER_STAGE);
+    return cd_hash(name);   /* the same hash career_data.c gives the race it is named after */
+}
+static void build_cover_data(CareerData *d)
+{
+    int i;
+    char name[32];
+    memset(d, 0, sizeof *d);
+    for (i = 0; i < 5 * CV_PER_STAGE; i++) {
+        snprintf(name, sizeof name, "S%d_W%02d", 1 + i / CV_PER_STAGE, i % CV_PER_STAGE);
+        mk_in(d, i, name, cv_hash(i), CD_UNLOCK_STAGE, CD_CAT_WORLD, 1 + i / CV_PER_STAGE, 0, 100, 5);
+    }
+    d->nrace = 5 * CV_PER_STAGE;
+    d->stage[0].index = 0; d->stage[0].req_total = 1; d->stage[0].req_dvd = 0;
+    d->stage[1].index = 1; d->stage[1].req_total = 2; d->stage[1].req_dvd = 0;
+    d->stage[2].index = 2; d->stage[2].req_total = 2; d->stage[2].req_dvd = 1;
+    d->stage[3].index = 3; d->stage[3].req_total = 2; d->stage[3].req_dvd = 2;
+    d->stage[4].index = 4; d->stage[4].req_total = 2; d->stage[4].req_dvd = 3;
+    d->stage[5].index = 5; d->stage[5].req_total = 2; d->stage[5].req_dvd = 4;
+    d->nstage = 6;
+}
+/* Wins are planted as records; races are laid out CV_PER_STAGE per stage (race i is stage i/CV_PER_STAGE + 1),
+ * so a stage's races are a contiguous slice and a stage can never show more wins than it has races - exactly
+ * as in the retail tables. plant_stage(s, st, n) wins the first n races of stage st and keeps whatever records
+ * are already planted, so a career can sweep stage 1 and then race in stage 2 the way the real tables allow. */
+static int plant_stage(CareerState *s, int stage, int n)
+{
+    int i, from = (stage - 1) * CV_PER_STAGE;
+    for (i = 0; i < n; i++) {
+        s->rec[from + i].hash = cv_hash(from + i);
+        s->rec[from + i].best_place = 1;
+        s->rec[from + i].flags = CR_REC_WON;
+    }
+    if (from + n > s->nrec) s->nrec = from + n;
+    return s->nrec;
+}
+static void test_covers(void)
+{
+    static CareerData d;
+    static CareerState s, t;
+    static uint8_t buf[16384];
+    size_t n;
+    int i;
+    build_cover_data(&d);
+
+    /* the hardcoded magazine table matches the award rows (tools/career_status_probe.py prints the same) */
+    CHECK(CR_MAG_COVERS == 20 && CR_DVD_COVERS == 10);
+    CHECK(cr_cover_magazine(0)->stage == 2 && cr_cover_magazine(0)->n == 4);
+    CHECK(cr_cover_magazine(1)->stage == 2 && cr_cover_magazine(1)->n == 8);
+    CHECK(cr_cover_magazine(2)->stage == 3 && cr_cover_magazine(2)->n == 2);
+    CHECK(cr_cover_magazine(5)->stage == 3 && cr_cover_magazine(5)->n == 18);
+    CHECK(cr_cover_magazine(11)->stage == 4 && cr_cover_magazine(11)->n == 27);
+    CHECK(cr_cover_magazine(19)->stage == 5 && cr_cover_magazine(19)->n == 34);
+    CHECK(cr_cover_magazine(-1) == NULL && cr_cover_magazine(CR_MAG_COVERS) == NULL);
+    /* rows are in career order: stage rising, then the win condition rising */
+    for (i = 1; i < CR_MAG_COVERS; i++) {
+        const CrCover *a = cr_cover_magazine(i - 1), *b = cr_cover_magazine(i);
+        CHECK(a->stage < b->stage || (a->stage == b->stage && a->n < b->n));
+    }
+    CHECK(cr_mag_index(2, 4) == 0 && cr_mag_index(3, 18) == 5 && cr_mag_index(5, 34) == 19);
+    CHECK(cr_mag_index(2, 5) == -1 && cr_mag_index(1, 4) == -1 && cr_mag_index(0, 0) == -1);
+    /* the ten DVD rows are star levels 1..10, one each */
+    CHECK(cr_cover_dvd_stars(0) == 1 && cr_cover_dvd_stars(4) == 5 && cr_cover_dvd_stars(9) == 10);
+    CHECK(cr_cover_dvd_stars(-1) == 0 && cr_cover_dvd_stars(10) == 0);
+
+    /* star rating: no car / stock car / paint slots / maxed performance */
+    memset(&s, 0, sizeof s);
+    CHECK(cr_star_rating(&s, &d) == 1);            /* nothing owned */
+    s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX");
+    CHECK(cr_star_rating(&s, &d) == 1);            /* stock */
+    s.active = 4;
+    CHECK(cr_star_rating(&s, &d) == 1);            /* inconsistent active index falls back to 1 */
+    s.active = 0;
+    /* one point per installed paint slot; thresholds 0,2,4,6,8,11,... */
+    s.paint[0][1] = 7;                       CHECK(cr_star_rating(&s, &d) == 1);   /* 1 point < the 2-star 2 */
+    s.paint[0][2] = 7;                       CHECK(cr_star_rating(&s, &d) == 2);   /* 2 */
+    s.paint[0][3] = 7; s.paint[0][4] = 7;    CHECK(cr_star_rating(&s, &d) == 3);   /* 4 */
+    s.paint[0][5] = 7;                       CHECK(cr_star_rating(&s, &d) == 3);   /* 5 */
+    s.paint[0][0] = 7;                       CHECK(cr_star_rating(&s, &d) == 4);   /* 6; body paint counts */
+    CHECK(cr_star_rating(&s, NULL) == 4);          /* cd NULL: paints alone still rate the car */
+    {
+        /* A component table that maxes every category. Scoped so the later cover assertions run against
+         * the stock tables again. */
+        static CareerData maxed;
+        build_cover_data(&maxed);
+        for (i = 0; i < CD_PERF_COMPS; i++) {
+            maxed.perf_comp[i].valid = 1; maxed.perf_comp[i].cat = (uint8_t)(i % CD_PERF_CATS);
+            maxed.perf_comp[i].axis[0] = 1.0f;
+        }
+        maxed.nperf_comp = CD_PERF_COMPS;
+        for (i = 0; i < CD_PERF_COMPS; i++) s.perf[0][i >> 5] |= 1u << (i & 31);
+        CHECK(cr_perf_owned(&s, 0) && cr_perf_owned(&s, CD_PERF_COMPS - 1));
+        CHECK(cr_star_rating(&s, &maxed) == CR_STARS_MAX);   /* 6 paints + 10 maxed cats -> 10 */
+        memset(s.perf, 0, sizeof s.perf);
+        CHECK(cr_star_rating(&s, &maxed) == 4);              /* performance drops out with the parts */
+    }
+    memset(s.paint, 0, sizeof s.paint);
+
+    /* magazine covers follow the world-win count and the stage the career reached */
+    memset(&s, 0, sizeof s);
+    s.started = 1; s.stage = 2; s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX");
+    CHECK(cr_world_wins_total(&s, &d) == 0);
+    CHECK(cr_covers_sync(&s, &d) == 1 && s.mag_mask == 0 && s.dvd_mask == 1 && s.stars == 1);   /* the 1-star DVD only */
+    CHECK(cr_dvd_count(&s) == 1 && cr_mag_count(&s) == 0);
+    plant_stage(&s, 1, 4);                              /* 4 world wins, all inside stage 1 */
+    CHECK(cr_world_wins_total(&s, &d) == 4 && cr_world_wins_stage(&s, &d, 1) == 4);
+    CHECK(cr_covers_sync(&s, &d) == 2 && cr_mag_won(&s, 0) && !cr_mag_won(&s, 1));
+    plant_stage(&s, 1, CV_PER_STAGE);                   /* stage 1 swept: 12 career world wins */
+    cr_covers_sync(&s, &d);
+    CHECK(cr_mag_count(&s) == 2);                       /* both stage-2 covers */
+    plant_stage(&s, 2, 6);                              /* 18 career wins */
+    CHECK(cr_world_wins_total(&s, &d) == 18 && cr_world_wins_stage(&s, &d, 2) == 6);
+    cr_covers_sync(&s, &d);
+    CHECK(cr_mag_count(&s) == 2);                       /* stage-3 covers stay locked below stage 3 */
+    s.stage = 3;
+    cr_covers_sync(&s, &d);
+    CHECK(cr_mag_count(&s) == 6 && cr_mag_won(&s, 5) && !cr_mag_won(&s, 6));   /* 18 wins: (3,18) yes, (4,3) needs stage 4 */
+    CHECK(cr_covers_sync(&s, &d) == 7 && cr_dvd_count(&s) == 1);   /* 6 magazines + the 1-star DVD */
+    plant_stage(&s, 3, 12);                             /* 30 career wins */
+    s.stage = 4;
+    cr_covers_sync(&s, &d);
+    CHECK(cr_world_wins_total(&s, &d) == 30 && cr_mag_count(&s) == 12);   /* through (4,27); (4,32) wants 32+ */
+    plant_stage(&s, 4, 2);                              /* 32 */
+    cr_covers_sync(&s, &d);
+    CHECK(cr_world_wins_total(&s, &d) == 32 && cr_mag_count(&s) == 12);   /* (4,27) reached */
+    plant_stage(&s, 4, 4);                              /* 34 career wins */
+    s.stage = 5;
+    cr_covers_sync(&s, &d);
+    CHECK(cr_world_wins_total(&s, &d) == 34 && cr_mag_count(&s) == CR_MAG_COVERS);
+    CHECK(s.mag_mask == (1u << CR_MAG_COVERS) - 1u);    /* the last row is exactly the 34th career win */
+
+    /* the pool cap is the cumulative req_dvd, matching the award rows' star levels */
+    CHECK(cr_dvd_cap_stage(&d, 0) == 0 && cr_dvd_cap_stage(&d, 1) == 0);
+    CHECK(cr_dvd_cap_stage(&d, 2) == 1 && cr_dvd_cap_stage(&d, 3) == 3);
+    CHECK(cr_dvd_cap_stage(&d, 4) == 6 && cr_dvd_cap_stage(&d, 5) == 10);
+    CHECK(cr_dvd_cap_stage(&d, 9) == 0);
+    /* req_dvd == 0 never gates; a stage with req_dvd > 0 does */
+    CHECK(cr_dvd_covers_met(&s, &d, 0) == 1 && cr_dvd_covers_met(&s, &d, 1) == 1);
+    memset(s.paint, 0, sizeof s.paint);                          /* a stock car is 1 star */
+    CHECK(cr_star_rating(&s, &d) == 1);
+    CHECK(cr_dvd_covers_met(&s, &d, 2) == 1 && cr_dvd_covers_met(&s, &d, 3) == 0);   /* cap 1 vs cap 3 */
+    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3;
+    s.paint[0][4] = 3;                                           /* 5 points -> 3 stars */
+    CHECK(cr_star_rating(&s, &d) == 3);
+    CHECK(cr_dvd_covers_met(&s, &d, 3) == 1 && cr_dvd_covers_met(&s, &d, 4) == 0);   /* cap 3 vs cap 6 */
+    CHECK(cr_dvd_covers_met(&s, &d, 5) == 0);                    /* stage 5 wants all 10 */
+    CHECK(cr_dvd_covers_met(NULL, &d, 2) == 1 && cr_dvd_covers_met(&s, NULL, 2) == 1);
+
+    /* the stage gate itself: the same wins pass or fail purely on the car's star level */
+    memset(&s, 0, sizeof s);
+    s.started = 1; s.stage = 3; s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX"); strcpy(s.car, "240SX");
+    plant_stage(&s, 3, 2);                                       /* req_total 2 met, req_url 0 */
+    CHECK(cr_stage_complete(&s, &d) == 0);                       /* stage 3 wants 3 stars, car has 1 */
+    s.stage = 2;
+    plant_stage(&s, 2, 2);
+    CHECK(cr_stage_complete(&s, &d) == 1);                       /* stage 2 wants 1 star: met by a stock car */
+    s.stage = 3;
+    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
+    CHECK(cr_star_rating(&s, &d) == 3);                          /* 5 points clears the 3-star threshold of 4 */
+    CHECK(cr_stage_complete(&s, &d) == 1);
+    /* and through cr_apply: the star level, not just the win count, releases the stage */
+    {
+        CrResult r; CrOutcome o;
+        memset(&s, 0, sizeof s);
+        s.started = 1; s.stage = 2; s.nowned = 1; s.active = 0;
+        strcpy(s.owned[0], "240SX"); strcpy(s.car, "240SX");
+        memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE); r.place = 1;   /* a stage-2 race */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 2);
+        memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE + 1); r.place = 1;
+        /* req_total 2 met, and stage 2's req_dvd of 1 is covered by a 1-star car: the stage releases. */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);
+        memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* stage 3: wins met, 3 stars not */
+        memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE + 1); r.place = 1;
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* req_total met, still 1 star */
+        s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
+        CHECK(cr_star_rating(&s, &d) == 3);                                  /* now the car carries stage 3 */
+        memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;   /* re-run a won race: an attempt */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 4);    /* the gate released it */
+        CHECK(cr_mag_count(&s) >= 2 && cr_dvd_count(&s) == 3);               /* stage-2 covers banked, 3-star DVDs too */
+    }
+
+    /* progress rows */
+    memset(&s, 0, sizeof s);
+    s.stage = 3; s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX");
+    plant_stage(&s, 1, 8);                                       /* stage 1 swept: 8 wins against req_total 2 */
+    CHECK(cr_region_percent(&s, &d, 1) == 400);                  /* 8 of req_total 2; retail's own sample reads 120.00% */
+    CHECK(cr_region_percent(&s, &d, 3) == 0);
+    CHECK(cr_region_percent(&s, &d, 0) == 100);                  /* the intro has no region row */
+    CHECK(cr_region_percent(&s, &d, 9) == 100);
+    CHECK(cr_region_percent(&s, NULL, 1) == 100);
+    CHECK(cr_wins_in(&s, &d, 1, CD_CAT_WORLD) == 8 && cr_wins_in(&s, &d, 1, CD_CAT_URL) == 0);
+    CHECK(cr_wins_in(&s, NULL, 1, CD_CAT_WORLD) == 0);
+    s.entered = 20; s.won = 5;
+    CHECK(cr_win_percent(&s) == 25 && cr_win_percent(NULL) == 0);
+    s.entered = 0; s.won = 0;
+    CHECK(cr_win_percent(&s) == 0);
+
+    /* TLV 9 round-trip, and the old-save migration through the file layer */
+    s.stage = 5; plant_stage(&s, 1, 8); plant_stage(&s, 2, 4);
+    s.entered = 20; s.won = 12; s.bank = 5000;
+    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
+    cr_covers_sync(&s, &d);
+    CHECK(s.mag_mask != 0 && s.dvd_mask != 0 && s.stars == 3);
+    n = cr_serialize(&s, buf, sizeof buf);
+    CHECK(n != 0);
+    memset(&t, 0xAA, sizeof t);
+    CHECK(cr_parse(&t, buf, n) == ST_OK);
+    CHECK(t.mag_mask == s.mag_mask && t.dvd_mask == s.dvd_mask && t.stars == s.stars);
+    CHECK(state_eq(&s, &t));
+    /* A save from before schema 6 stores no TLV 9. Rewriting the container with that block dropped and the
+     * schema stamped back to 5 must still load, and cr_load_sync() must hand back the covers the records
+     * already earned - that is the old-save migration. */
+    {
+        char root[96], path[192];
+        static const char *base = "build/career_test_cv_XXXXXX";
+        char tpl[80];
+        CHECK(mkdtemp(strcpy(tpl, base)) != NULL);
+        snprintf(root, sizeof root, "%s", tpl);
+        CHECK(mkdir(strcat(strcpy(path, root), "/SAVE"), 0700) == 0);
+        CHECK(cr_save_file(root, "SAVE", &s) == ST_OK);
+        /* rewrite the file as a schema-5 save: TLV 9 removed */
+        {
+            uint8_t raw[16384];
+            size_t got;
+            StContainerView v;
+            static uint8_t block[16384], hdr[8];
+            size_t pos = 0, nb = 0;
+            FILE *f;
+            int found = 0;
+            snprintf(path, sizeof path, "%s/SAVE/%s", root, CR_FILE_NAME);
+            f = fopen(path, "rb");
+            CHECK(f != NULL);
+            got = f ? fread(raw, 1, sizeof raw, f) : 0;
+            if (f) fclose(f);
+            CHECK(st_container_parse(raw, got, &v) == ST_OK);
+            memcpy(hdr, v.a, 8);
+            while (pos < v.size_b) {
+                unsigned tag = (unsigned)v.b[pos] | ((unsigned)v.b[pos + 1] << 8);
+                uint32_t l = (uint32_t)v.b[pos + 4] | ((uint32_t)v.b[pos + 5] << 8) |
+                             ((uint32_t)v.b[pos + 6] << 16) | ((uint32_t)v.b[pos + 7] << 24);
+                if (tag == 9) { found = 1; pos += 8 + l; continue; }   /* drop the cover block */
+                memcpy(block + nb, v.b + pos, 8u + l); nb += 8u + l;
+                pos += 8 + l;
+            }
+            CHECK(found == 1);                       /* schema 6 always writes TLV 9 */
+            CHECK(nb + 8 <= sizeof raw);
+            hdr[4] = 5; hdr[5] = hdr[6] = hdr[7] = 0;   /* stamp schema 5 */
+            n = st_container_build(raw, sizeof raw, hdr, 8, block, (uint32_t)nb);
+            CHECK(n != 0);
+            f = fopen(path, "wb");
+            CHECK(f && fwrite(raw, 1, n, f) == n);
+            if (f) fclose(f);
+        }
+        memset(&t, 0, sizeof t);
+        CHECK(cr_load_file(root, "SAVE", &t) == ST_OK);
+        CHECK(t.mag_mask == 0 && t.dvd_mask == 0 && t.stars == 0);   /* nothing stored to read back */
+        memset(&t, 0, sizeof t);
+        CHECK(cr_load_sync(root, "SAVE", &t, &d) == ST_OK);
+        CHECK(t.mag_mask == s.mag_mask && t.dvd_mask == s.dvd_mask && t.stars == s.stars);
+        /* the plain load plus an explicit sync reaches the same state as the schema-6 save */
+        memset(&t, 0, sizeof t);
+        CHECK(cr_load_file(root, "SAVE", &t) == ST_OK && cr_covers_sync(&t, &d) > 0);
+        CHECK(state_eq(&s, &t));
+        CHECK(cr_load_sync(root, "SAVE", &t, NULL) == ST_OK);   /* no tables: the stored snapshot stands */
+        remove(path);
+        snprintf(path, sizeof path, "%s/SAVE", root); rmdir(path);
+        rmdir(root);
+    }
+}
+
 int main(void)
 {
     static CareerState s, s2, s3;
@@ -660,6 +949,7 @@ int main(void)
         rmdir(root);
     }
 
+    test_covers();
     test_lot();
     test_save2();
     test_save3();
