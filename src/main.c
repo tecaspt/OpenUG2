@@ -1861,6 +1861,13 @@ static int career_has_save(const FeMenu *fem) {
     return fp && root && cr_load_file(root, fp->name, &probe) == ST_OK && probe.started;
 }
 
+/* Task AT: the profile manager's retail three-button Delete answer. fep_delete refuses the active
+ * profile (ST_E_ARG, shown as the manager's caption) and keeps it loaded; a deleted profile's
+ * career file lives in its own folder, so it goes with the folder. */
+static int fem_profile_delete_hook(FeMenu *menu, const char *name) {
+    return fep_delete(fem_profile_handle(menu), name);
+}
+
 /* Build a complete resident map off to the side. The active resident remains
  * untouched until every CPU, collision, texture and batch step succeeds. */
 static int prepare_map_switch(const char *troot, const char *track,
@@ -7153,6 +7160,7 @@ int main(int argc, char **argv) {
         allow_quit = 0;
 #endif
         fem = fem_create(dataroot, &g_catalog, allow_quit);
+        if (fem) fem_set_profile_delete(fem, fem_profile_delete_hook);   /* Task AT: the retail three-button delete */
         if (fem && adev) {   /* task AQ: menu sounds; NULL-safe, the FE stays silent without them */
             SfxFe *sfe = sfx_fe_create(dataroot, 44100);
             if (sfe) {

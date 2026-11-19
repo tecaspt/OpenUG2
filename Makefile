@@ -1318,6 +1318,12 @@ fe-sponsor-test: tools/fe_sponsor_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sponsor_test.c $(SCREENS_TEST_SRC) -o build/fe_sponsor_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	./build/fe_sponsor_test
 
+.PHONY: fe-sponsor-dialog-test
+fe-sponsor-dialog-test: tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) -o build/fe_sponsor_dialog_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_sponsor_dialog_test
+
 .PHONY: sponsor-check
 sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build
