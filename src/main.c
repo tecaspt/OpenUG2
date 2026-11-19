@@ -2808,6 +2808,10 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
+    int career_status_open = 0;  /* --career-status-open: on the first career-roam frame, open the
+                                    Status family (or Magazine browser if a cover is already earned).
+                                    Task AS screenshot aid; no state mutation - both screens read the
+                                    loaded profile's CareerState/CareerData read-only. */
     long long career_bank = -1;  /* --career-bank N: test only, sets the career bank after load/new */
     float career_raw_pose[4] = {0};
     int career_dev = 0;                  /* --career-dev PLACE: developer automation of the career loop (M6 S6):
@@ -2851,6 +2855,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
+        else if (!strcmp(argv[i], "--career-status-open")) career_status_open = 1;  /* Task AS: open status/magazines after career load */
         else if (!strcmp(argv[i], "--career-bank") && i+1 < argc) career_bank = atoll(argv[++i]);   /* tests: bank after a career load/new */
         else if (!strcmp(argv[i], "--debug-sink") && i+1 < argc) debug_sink = atol(argv[++i]);
         else if (!strcmp(argv[i], "--circuit") && i+1 < argc) { circuit = argv[++i]; explicit_circuit = 1; }
@@ -7200,6 +7205,21 @@ int main(int argc, char **argv) {
                     if(adev)SDL_PauseAudioDevice(adev,1);
                     continue;
                 }
+                /* Task AS: on the first career-roam frame with --career-status-open, open the
+                 * Status family (or the Magazine browser if the loaded save has already earned a
+                 * cover). This lets the screenshot script reach either screen from a cold start
+                 * without simulating the pause-menu route. */
+                if (career_status_open) {
+                    int covers = cr_mag_count(&g_career.st);
+                    if (covers > 0) fem_open_magazines(fem, &g_career.st, &g_career.cd, 3);
+                    else fem_open_status(fem, &g_career.st, &g_career.cd, "Career");
+                    career_status_open = 0;
+                    pause_frame = 1;
+                    pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
+                    SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
+                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    continue;
+                }
             }
             if (pause_allowed && (pause_key || pause_start) && !pause_menu_is_open(pause_menu)) {
                 if (pause_key && e.key.repeat) continue;
@@ -7593,6 +7613,17 @@ int main(int argc, char **argv) {
             FemRequest frq = fem_update(fem, (float)fmin(frame_seconds, .1));
             if(sms_open && fem_screen(fem)==FEM_SCR_SMS && frq.kind==FEM_REQ_CAREER_ROAM) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
+                SDL_ShowCursor(pause_cursor);
+                SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
+                if(adev)SDL_PauseAudioDevice(adev,0);
+                sim_reset=1;
+            }
+            /* Task AS: leaving the career-status / magazine screen returns to roam the same way
+             * leaving the SMS mailbox does. --career-status-open only opens one of the two on the
+             * first career-roam frame, so the guard is fem_screen()-based rather than a flag. */
+            if ((fem_screen(fem)==FEM_SCR_CAREER_STATUS || fem_screen(fem)==FEM_SCR_MAGAZINE) &&
+                frq.kind==FEM_REQ_CAREER_ROAM) {
+                fem_close(fem); frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
                 if(adev)SDL_PauseAudioDevice(adev,0);

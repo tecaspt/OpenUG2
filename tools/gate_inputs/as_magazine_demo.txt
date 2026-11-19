@@ -1,0 +1,20 @@
+# Task AS: scripted magazine browser. Same career save (a cover is already earned), but this
+# run opens Magazine SELECT on the first career-roam frame, browses to the earned cover,
+# Accepts to VIEW (which shows the runtime photo via the retail U2_magazine_texture.tga frame),
+# then backs out to roam and quits.
+#
+# The player's save has one or more magazine covers. The SELECT page shows the three-slot
+# browse strip with unearned slots hidden; Accept on the selected cover opens VIEW, whose
+# centre is the runtime photo. VIEW's Back returns to SELECT; SELECT's Back requests roam.
+10:key=Left
+20:key=Return
+40:key=Return
+60:key=Return
+300:shot=as-magazine-select.png
+320:key=Return
+440:shot=as-magazine-view.png
+460:key=Escape
+560:shot=as-magazine-select-2.png
+580:key=Escape
+680:shot=as-magazine-back-to-roam.png
+700:quit

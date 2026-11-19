@@ -1,0 +1,31 @@
+# Task AS: scripted career run demonstrating the status family and the earned-cover magazine
+# browser. Cold-start a career save that has earned covers, drive to a shop to trigger career
+# roam, open the Status family (MASTER -> CAREER -> REGION -> DVD), then open the Magazine
+# browser (SELECT -> VIEW). Screenshots are written under reports/parity/status/.
+#
+# The player's save under memcard/<profile>/career.dat was seeded via a prior run; the seed
+# plants 4 real stage-2 world-event wins (which is what unlocks the first magazine cover,
+# via the retail award table at GLOBALB chunk 0x34A16). --career-place-raw drops the player
+# at the shop without needing to drive; --career-status-open opens Magazine (because the save
+# already has a cover) or Status (if not) on the first career-roam frame.
+#
+# Keys per retail front-end nav: Left/Right browse the strip; Return/Accept drills in; Escape/Back
+# goes one page out; Q quits the app. `shot=NAME` writes NAME.png into the working directory; the
+# runner copies them into reports/parity/status/ afterwards.
+10:key=Left
+20:key=Return
+40:key=Return
+60:key=Return
+300:shot=as-status-master.png
+320:key=Return
+420:shot=as-status-career.png
+440:key=Right
+540:shot=as-status-region.png
+560:key=Right
+660:shot=as-status-dvd.png
+680:key=Left
+700:key=Left
+720:key=Left
+740:key=Escape
+840:shot=as-status-back-to-roam.png
+900:quit
