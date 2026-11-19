@@ -62,6 +62,7 @@ SFX_FE_TEST_SRC := src/sfx_fe.c src/sfx_play.c src/sfx_bank.c
 SRC += src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c
 HDRS += src/postrace_stats.h
 SRC += src/fe_sms.c
+SRC += src/fe_status.c src/fe_magazine.c   # Task AS: career Status family + magazine covers
 SRC += src/fe_lot.c src/fe_perf.c src/fe_paint.c
 SRC += src/career_data.c src/career.c src/career_host.c   # M6 career
 SRC += src/race_rules.c   # M7 race rules (task F)
@@ -1010,6 +1011,7 @@ fe-screen-test: tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_
 # M1 task B screens (docs/parity/M1-SCREENS-INTEGRATION.md)
 SCREENS_TEST_SRC = src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/race_rules.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
 SCREENS_TEST_SRC += src/fe_worldmap.c src/career_data.c src/pause_menu.c
+SCREENS_TEST_SRC += src/fe_status.c src/fe_magazine.c src/career.c   # Task AS: fe_menu now depends on both (career.c for cr_mag_won / cr_stage_wins)
 fe-track-test: tools/fe_track_test.c src/fe_track.c src/fe_car.c $(HDRS)
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/fe_track_test.c src/fe_track.c src/fe_car.c src/race_rules.c -lm -Wl,--gc-sections -o build/fe_track_test

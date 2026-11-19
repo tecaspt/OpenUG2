@@ -1,0 +1,169 @@
+/* fe_magazine.c -- see fe_magazine.h. Binding follows fe_sms.c/fe_status.c: a node is addressed by its
+ * name hash, unearned browse-strip slots are hidden rather than shown with the authored placeholder,
+ * the reader photo slot's texture is overridden with the car render, and the identity set comes from
+ * fe_binding.h. Node identities are in docs/parity/CAREER-STATUS.md and the census
+ * (tools/fng_response_dump.c): SELECT's "mag name"/"mag body" caption nodes (0x9e302291 / 0x3554deb1),
+ * the five-slot browse strip (IMAGE children of the content group 0x000dd2ff), and VIEW's photo group
+ * 0x000e093f (the U2_magazine_texture.tga cover strips around the runtime photo). */
+#include "fe_magazine.h"
+#include "career.h"
+#include "fe_binding.h"
+#include "fe_screen.h"
+#include "gui_view.h"
+
+#include <stdio.h>
+#include <string.h>
+
+/* ---- pure state machine ---- */
+
+/* Rebuilds s->won[] (career order) and s->nwon from the borrowed state's mag_mask. */
+static void rebuild(FeMagazine *s) {
+    s->nwon = 0;
+    if (!s->cs) return;
+    for (int i = 0; i < CR_MAG_COVERS; i++)
+        if (cr_mag_won(s->cs, i)) s->won[s->nwon++] = i;
+}
+
+void fmag_open(FeMagazine *s, const CareerState *cs, const CareerData *cd, int photo) {
+    if (!s) return;
+    memset(s, 0, sizeof *s);
+    s->cs = cs; s->cd = cd; s->photo = photo;
+    s->page = FMAG_SELECT;
+    rebuild(s);
+}
+
+FmagPage fmag_page(const FeMagazine *s) { return s ? s->page : FMAG_SELECT; }
+
+int fmag_shown(const FeMagazine *s) {
+    if (!s || s->page != FMAG_VIEW || s->nwon == 0) return -1;
+    int at = s->first + s->sel; if (at < 0) at = 0; if (at >= s->nwon) at = s->nwon - 1;
+    return s->won[at];
+}
+
+FmagEvent fmag_input(FeMagazine *s, int in) {
+    if (!s) return FMAG_EV_NONE;
+    switch (in) {
+    case FES_IN_LEFT: case FES_IN_RIGHT: {
+        int d = in == FES_IN_LEFT ? -1 : 1;
+        if (s->page == FMAG_SELECT && s->nwon) {
+            int total = s->nwon, win = total < FMAG_WINDOW ? total : FMAG_WINDOW;
+            int pos = s->first + s->sel;                 /* absolute index of the selection */
+            pos = (pos + d + total) % total;             /* wrap the whole list */
+            s->first = pos < s->first ? 0 : (pos >= s->first + win ? pos - win + 1 : s->first);
+            if (pos < s->first) s->first = pos;          /* keep the selection visible */
+            s->sel = pos - s->first;
+        }
+        return FMAG_EV_NONE;
+    }
+    case FES_IN_ACCEPT:
+        if (s->page == FMAG_SELECT) {
+            if (s->nwon == 0) return FMAG_EV_NONE;       /* nothing earned: nothing to open */
+            s->page = FMAG_VIEW;                         /* open the selected cover */
+        } else {
+            s->page = FMAG_SELECT;                       /* reader -> back to the list */
+        }
+        return FMAG_EV_NONE;
+    case FES_IN_BACK:
+        if (s->page == FMAG_VIEW) { s->page = FMAG_SELECT; return FMAG_EV_NONE; }
+        return FMAG_EV_BACK;                             /* select -> leave the family */
+    default: return FMAG_EV_NONE;
+    }
+}
+
+/* ---- package binding ---- */
+
+static int mag_set(const char *package) {
+    for (unsigned k = 0; k < sizeof fe_binding_sets / sizeof fe_binding_sets[0]; k++)
+        if (!strcmp(fe_binding_sets[k].package, package)) return (int)k;
+    return -1;
+}
+
+static const char *mag_package(FmagPage page) {
+    return page == FMAG_VIEW ? "UI_MagazineView.fng" : "UI_MagazineSelect.fng";
+}
+
+int fmag_bind(FeMagazine *s, GvScreen *scr, const UgAssets *a) {
+    if (!s || !scr) return 0;
+    const char *pkg = mag_package(s->page);
+    if (!gv_screen_load(scr, a, pkg)) return 0;
+    int set = mag_set(pkg);
+    if (set < 0) { snprintf(scr->status, sizeof scr->status, "%.31s identity set missing", pkg); return 0; }
+    for (int i = 0; i < fe_binding_sets[set].count; i++)
+        if (fe_identity_find(scr->pk, &fe_binding_sets[set].identity[i]) < 0) {
+            snprintf(scr->status, sizeof scr->status, "%.31s identity mismatch (GUID %05x)",
+                     pkg, (unsigned)fe_binding_sets[set].identity[i].guid);
+            return 0;
+        }
+    return 1;
+}
+
+/* Scene index of the k-th IMAGE node whose name hash is `h` (name_hash alone cannot tell the five
+ * browse slots apart, so they are addressed by parse order); -1 when fewer than k+1 exist. */
+static int nth_named(const GvScreen *scr, uint32_t h, int k) {
+    for (int i = 0, seen = 0; i < scr->scene.n; i++)
+        if (scr->scene.nodes[i].obj->name_hash == h && scr->scene.nodes[i].obj->type == UG_OBJ_IMAGE)
+            if (seen++ == k) return i;
+    return -1;
+}
+
+/* Scene index of the first node (any kind) with name hash `h`; -1 when absent. */
+static int find_node(const GvScreen *scr, uint32_t h) {
+    for (int i = 0; i < scr->scene.n; i++) if (scr->scene.nodes[i].obj->name_hash == h) return i;
+    return -1;
+}
+
+/* [inferred] The select caption labels the browsed cover "Magazine N" (N = its position in the earned
+ * list). Retail authored this line with no label hash and a "mag name" placeholder, so there is no
+ * retail string for an individual cover; the count of career world wins behind each cover is the only
+ * per-cover fact the award table carries, and it is not a name. Kept ASCII, copied into a caller
+ * buffer so the pointer the scene keeps stays valid after this function returns. */
+static int select_caption(const FeMagazine *s, char *out, size_t cap);
+
+static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
+                        char *capbuf, size_t capcap) {
+    (void)a;
+    /* Hide the browse-strip slots the player has not earned, so no authored placeholder cover shows. */
+    for (int slot = 0; slot < FMAG_WINDOW; slot++) {
+        int at = nth_named(scr, 0x371f1c93u, slot);
+        if (at < 0) continue;
+        int earned = s->first + slot < s->nwon;
+        scr->scene.nodes[at].app_hidden = earned ? 0 : 1;
+    }
+    /* Fill the caption for the selected cover. capbuf belongs to the caller (fstat_sync-style: the
+     * scene keeps text_override by pointer until the next bind, so the storage must outlive sync). */
+    static const char empty[] = "";
+    int filled = select_caption(s, capbuf, capcap);
+    const char *txt = filled ? capbuf : empty;
+    int at = find_node(scr, 0x9e302291u);
+    if (at >= 0) { scr->scene.nodes[at].text_override = txt; scr->scene.nodes[at].app_hidden = 0; }
+    at = find_node(scr, 0x3554deb1u);          /* "mag body": no retail per-cover body -> hide it */
+    if (at >= 0) { scr->scene.nodes[at].text_override = empty; scr->scene.nodes[at].app_hidden = 1; }
+}
+
+/* Writes "Magazine N" for the selected cover into `out`; returns 0 (and leaves `out` alone) when the
+ * earned list is empty. */
+static int select_caption(const FeMagazine *s, char *out, size_t cap) {
+    if (!s || s->nwon == 0) return 0;
+    int pos = s->first + s->sel; if (pos < 0) pos = 0; if (pos >= s->nwon) pos = s->nwon - 1;
+    snprintf(out, cap, "Magazine %d", pos + 1);
+    return 1;
+}
+
+static void sync_view(FeMagazine *s, GvScreen *scr) {
+    /* The photo slot is the reader frame's full-height strip (0x000e093f); point it at the car render. */
+    if (s->photo) {
+        int at = find_node(scr, 0x000e093fu);
+        if (at >= 0) { scr->scene.nodes[at].tex_override = s->photo; scr->scene.nodes[at].app_hidden = 0; }
+    }
+}
+
+void fmag_sync(FeMagazine *s, GvScreen *scr) {
+    if (!s || !scr || !scr->loaded) return;
+    const UgAssets *a = scr->assets;
+    switch (s->page) {
+    case FMAG_VIEW: sync_view(s, scr); break;
+    case FMAG_SELECT:
+    default: sync_select(s, scr, a, s->caption, sizeof s->caption); break;
+    }
+    ug_scene_relayout(&scr->scene);
+}

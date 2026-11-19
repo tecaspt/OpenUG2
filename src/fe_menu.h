@@ -17,6 +17,8 @@
 #include "fe_perf.h"
 #include "fe_paint.h"
 #include "fe_worldmap.h"
+#include "fe_status.h"
+#include "fe_magazine.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -32,7 +34,7 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int paint_index; int perf_cat, perf_lvl, perf_comp; } FemRequest;
-typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS } FemScreen;
+typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE } FemScreen;
 typedef struct FeMenu FeMenu;
 
 /* `cat` is borrowed (must outlive the menu); NULL is allowed (race modes then report an error and stay).
@@ -101,6 +103,15 @@ void fem_open_career_shop(FeMenu *,int type,uint32_t slots,
  * heading radians. Accept requests a destination; Back requests CAREER_ROAM. */
 void fem_open_world_map(FeMenu *, const FeMapIcon *icons, int n,
                         float player_x, float player_y, float heading);
+/* Task AS: career Status family (UI_Status_Master/Career/Region/DVD). `cs`/`cd`/`profile_name` are
+ * borrowed and must outlive the screen. Back from the master requests FEM_REQ_CAREER_ROAM. The host
+ * calls this wherever retail opens it: the career pause/career-hub route documented in decision 8 of
+ * TASK-AS-LOG.md. */
+void fem_open_status(FeMenu *, const CareerState *cs, const CareerData *cd, const char *profile_name);
+/* Task AS: career magazine cover screens (UI_MagazineSelect/View). `photo` is the library index + 1 of
+ * the render texture substituted for the retail runtime cover photo (decision 4: no cover artwork
+ * ships in the data). Back from select requests FEM_REQ_CAREER_ROAM. */
+void fem_open_magazines(FeMenu *, const CareerState *cs, const CareerData *cd, int photo);
 /* Read-only current model, for inspection; NULL outside World Map. */
 const FeWorldMap *fem_world_map_state(const FeMenu *);
 /* Directory holding the profile folders (career saves live inside them); NULL before storage opens. */

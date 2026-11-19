@@ -75,6 +75,11 @@ struct FeMenu {
     FeLot lot;                   /* M6 Car Lot state (fe_lot.h) */
     FePaint paint;
     FePerf perf;                 /* career Performance Shop state (fe_perf.h) */
+    FeStatus status_scr;         /* Task AS: career Status family state (fe_status.h) */
+    FeMagazine magazine;         /* Task AS: career magazine covers state (fe_magazine.h) */
+    const CareerData *stat_cd;   /* borrowed: same lifetime as the m->status_scr/magazine owner */
+    const CareerState *stat_cs;
+    char stat_name[64];
     int pending_input, pressed;
     int loading_event;
     OptionsMenu options;
@@ -98,6 +103,8 @@ static const char *screen_name(FemScreen s) {
     switch (s) {
     case FEM_SCR_SMS: return "SMS";
     case FEM_SCR_WORLD_MAP: return "WORLD_MAP";
+    case FEM_SCR_CAREER_STATUS: return "CAREER_STATUS";
+    case FEM_SCR_MAGAZINE: return "MAGAZINE";
     case FEM_SCR_MAIN: return "MAIN";
     case FEM_SCR_QR_MODE: return "QR_MODE";
     case FEM_SCR_QR_TRACK: return "QR_TRACK";
@@ -118,6 +125,8 @@ static const char *package_of(FemScreen s) {
     switch (s) {
     case FEM_SCR_SMS:return "UI_SMS_Mailbox.fng";
     case FEM_SCR_WORLD_MAP:return "UI_CareerWorldMap.fng";
+    case FEM_SCR_CAREER_STATUS:return "UI_Status_Master.fng";
+    case FEM_SCR_MAGAZINE:return "UI_MagazineSelect.fng";
     case FEM_SCR_GARAGE:return "UI_ChooseCustomizeCategory.fng";
     case FEM_SCR_CAREER_LOT: return "UI_CareerCarLot.fng";
     case FEM_SCR_CAREER_PAINT: return "UI_ChoosePaintCategory.fng";
@@ -195,6 +204,22 @@ static void build_screen(FeMenu *m) {
         if(!m->sms_assets_open || !m->sms_gl) {snprintf(m->status,sizeof m->status,"SMS assets unavailable");return;}
         m->visual=fe_sms_showing(&m->sms)?gv_screen_load(&m->scr,&m->sms_assets,"UI_EngageMessageDialog.fng"):
                   fe_sms_bind(&m->sms,&m->scr,&m->sms_assets);
+        if(!m->visual)snprintf(m->status,sizeof m->status,"%s",m->scr.status);
+        return;
+    }
+    /* Task AS: the status family and the magazine screens live in GLOBAL/GlobalB.lzc and
+     * FRONTEND/FrontB.lzc respectively. ugui_assets.c:205-206 loads both bundles into m->assets for
+     * every FE (ingame=0), so the same set that already carries the SMS/lot/paint/perf/world-map
+     * packages also carries these. Their page enum is what fstat_bind/fmag_bind reads each call: the
+     * host's build_screen is only re-entered when the page actually changes, at which point the
+     * package_of/screen_name switch above already shows the master/select for the menu's lock check. */
+    if(m->screen==FEM_SCR_CAREER_STATUS) {
+        m->visual=fstat_bind(&m->status_scr,&m->scr,&m->assets);
+        if(!m->visual)snprintf(m->status,sizeof m->status,"%s",m->scr.status);
+        return;
+    }
+    if(m->screen==FEM_SCR_MAGAZINE) {
+        m->visual=fmag_bind(&m->magazine,&m->scr,&m->assets);
         if(!m->visual)snprintf(m->status,sizeof m->status,"%s",m->scr.status);
         return;
     }
@@ -296,7 +321,7 @@ static void ensure_logic(FeMenu *m) {
 static int is_logic_screen(const FeMenu *m) { return m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || (m->screen==FEM_SCR_PROFILE && !m->editing); }
 static void menu_input(FeMenu *m,int in) {
     if(is_logic_screen(m))fes_input(&m->fes,in);
-    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS)m->pending_input=in;
+    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE)m->pending_input=in;
     else if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR)m->pending_input=in;
 }
 
@@ -329,6 +354,9 @@ static void views_update(FeMenu *m, float ms) {
             ug_scene_relayout(&m->scr.scene);
         }
     }
+    /* Task AS: the status/magazine state machines write their value/photo nodes each frame. */
+    if(m->screen==FEM_SCR_CAREER_STATUS) fstat_sync(&m->status_scr,&m->scr);
+    else if(m->screen==FEM_SCR_MAGAZINE) fmag_sync(&m->magazine,&m->scr);
     if(m->screen==FEM_SCR_WORLD_MAP && !fwm_sync(&m->world_map,&m->scr)) {
         m->visual=0;
         snprintf(m->status,sizeof m->status,"%s",m->world_map.status);
@@ -810,6 +838,22 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         else if(event==2)fem_open(m,FEM_SCR_MAIN);
         else if(event==1||feg_advance(m->garage,seconds))build_screen(m);
     }
+    /* Task AS: Status family and magazine covers. Both are page-enum flows whose state machine emits
+     * one "leave the family" event (FSTAT_EV_BACK from Status master / FMAG_EV_BACK from Magazine
+     * select); the host answers with FEM_REQ_CAREER_ROAM like the other career sub-screens. A page
+     * change (tab open on Status, cover open on Magazine) is the cue to reload the package. */
+    if(m->screen==FEM_SCR_CAREER_STATUS && in && !m->locked) {
+        FstatPage before=fstat_page(&m->status_scr);
+        FstatEvent ev=(m->visual||in==FES_IN_BACK)?fstat_input(&m->status_scr,in):FSTAT_EV_NONE;
+        if(ev==FSTAT_EV_BACK){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
+        else if(fstat_page(&m->status_scr)!=before)build_screen(m);
+    }
+    if(m->screen==FEM_SCR_MAGAZINE && in && !m->locked) {
+        FmagPage before=fmag_page(&m->magazine);
+        FmagEvent ev=(m->visual||in==FES_IN_BACK)?fmag_input(&m->magazine,in):FMAG_EV_NONE;
+        if(ev==FMAG_EV_BACK){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
+        else if(fmag_page(&m->magazine)!=before)build_screen(m);
+    }
 
     if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR && in) {
         if(in==FES_IN_BACK) {
@@ -1052,4 +1096,26 @@ void fem_open_sms(FeMenu *m,const CareerData *cd,const CareerState *st,int (*rea
     m->sms_cd=cd;m->sms_read=read;m->sms_user=user;
     fem_open(m,FEM_SCR_SMS);
     printf("career: sms mailbox opened received %d unread %d\n",n,fe_sms_unread(&m->sms));
+}
+
+/* Task AS: open the career Status family (UI_Status_Master/Career/Region/DVD). All three pointers
+ * are borrowed by the state machine, so the caller must keep them valid until the family closes.
+ * Reachable from the host wherever retail opens it (TASK-AS-LOG.md decision 8): the host route is
+ * the pause/career-hub path, because the retail free-roam crib key ENGAGE_TIP_CAREER_PROG_BODY
+ * (the free-roam tip that opens the family in retail) needs the roaming host we do not yet have. */
+void fem_open_status(FeMenu *m,const CareerState *cs,const CareerData *cd,const char *profile_name) {
+    if(!m||!cs||!cd)return;
+    m->stat_cs=cs;m->stat_cd=cd;
+    snprintf(m->stat_name,sizeof m->stat_name,"%s",profile_name?profile_name:"");
+    fstat_open(&m->status_scr,cs,cd,m->stat_name[0]?m->stat_name:NULL);
+    fem_open(m,FEM_SCR_CAREER_STATUS);
+}
+/* Task AS: open the career magazine covers (UI_MagazineSelect/View). `photo` is the library index + 1
+ * of the render texture substituted for the retail runtime cover photo (no cover art ships in the
+ * data - TASK-AS-LOG.md decision 4, docs/parity/CAREER-STATUS.md). */
+void fem_open_magazines(FeMenu *m,const CareerState *cs,const CareerData *cd,int photo) {
+    if(!m||!cs||!cd)return;
+    m->stat_cs=cs;m->stat_cd=cd;
+    fmag_open(&m->magazine,cs,cd,photo);
+    fem_open(m,FEM_SCR_MAGAZINE);
 }
