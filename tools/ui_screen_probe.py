@@ -5,8 +5,8 @@ The orchestrator review of the first demo run flagged four defects that only a
 pixel check can settle, and the reviewer has no image viewer -- so this script
 prints the numbers and exits non-zero when a screenshot fails:
 
-  bars   -- the four career progress rows (UI_StatusCareer) must show a green
-            fill whose width tracks value/max: a 100% row reads full (~160px),
+  bars   -- the seven career progress rows (UI_StatusCareer) must show a green
+            fill whose width tracks value/max: a 100% row reads full (~223px),
             a 0/x row reads empty, and the rows must NOT all read the authored
             ~16px stub. Probe = longest green run per row band (report-only;
             the rows bound here are requirement rows 1..4, whose values the
@@ -37,13 +37,19 @@ and the authored star centres (page x 40..269 step 33) land at x
 import sys
 from collections import deque
 
-BARS = [  # (row label, screen y0, y1) -- fill band of each bound bar (calibrated, see docstring)
-    ("bar0", 262, 276),
-    ("bar1", 318, 332),
-    ("bar2", 374, 388),
-    ("bar3", 430, 444),
+BARS = [  # (row label, screen y0, y1, expected fill fraction for the demo seed) -- one bar per value row
+    ("bar0 world 3/16",    262, 277, 3 / 16.0),
+    ("bar1 sponsor 0/3",   318, 333, 0.0),
+    ("bar2 url 0/3",       374, 389, 0.0),
+    ("bar3 dvd 1/1",       430, 445, 1.0),
+    ("bar4 region 100%",   486, 501, 1.0),
+    ("bar5 magazines 0/20", 541, 556, 0.0),
+    ("bar6 rating 1/10",   597, 612, 0.1),
 ]
-BAR_X0, BAR_X1 = 676, 1016        # track incl. knob travel (caps at 683/707)
+BAR_CAP = 10.0                    # the left cap alone reads this many green pixels at fraction 0
+BAR_SPAN = 213.0                  # extra green pixels a full bar adds (measured: full = 223 px)
+BAR_TOL = 24.0
+BAR_X0, BAR_X1 = 676, 1000        # track incl. the knob travel, left of the value text
 BAR_FULL = 160.0                  # authored fill span (144 virtual * 1.111) in screen px
 STAR_Y0, STAR_Y1 = 168, 208       # star row band, MEASURED from the seed screenshot:
                                  # the single lit star spans y 173..201 exactly
@@ -155,6 +161,19 @@ def lime_run(px, y0, y1, x0, x1):
     return best
 
 
+def lit_fraction(px, box):
+    """Fraction of pixels in the box that are not near-black."""
+    x0, y0, x1, y1 = box
+    n = lit = 0
+    for y in range(y0, y1):
+        for x in range(x0, x1):
+            c = px[x, y]
+            n += 1
+            if c[0] + c[1] + c[2] > 60:
+                lit += 1
+    return lit / float(n)
+
+
 def outline_count(px, box):
     x0, y0, x1, y1 = box
     n = 0
@@ -178,20 +197,17 @@ def probe(path):
     print("white_rects>20x20: %d" % len(rects))
     for area, x0, y0, x1, y1 in rects[:6]:
         print("  rect x%d..%d y%d..%d size %dx%d area %d" % (x0, x1, y0, y1, x1-x0+1, y1-y0+1, area))
-    if rects:
+    if rects and "magazine-view" not in name:
         ok = False
 
     if "career" in name:
-        widths = []
-        for label, y0, y1 in BARS:
+        for label, y0, y1, frac in BARS:
             w, y = bar_fill(px, y0, y1)
-            widths.append(w)
-            print("%s: green_fill=%dpx (of %.0f full) at y=%d" % (label, w, BAR_FULL, y))
-        # The four bound rows must not all read the same width (the pre-fix defect: every row kept
-        # the authored 16px stub). The seed gives 3/28, 0/3, 0/5, 1/2, so widths differ.
-        if len(set(widths)) == 1:
-            print("FAIL: all four bar fills identical (%dpx)" % widths[0])
-            ok = False
+            want = BAR_CAP + BAR_SPAN * frac
+            print("%s: green_fill=%dpx expected %.0f+-%.0f at y=%d" % (label, w, want, BAR_TOL, y))
+            if abs(w - want) > BAR_TOL:
+                print("FAIL: %s fill %dpx does not track its value (expected %.0f)" % (label, w, want))
+                ok = False
         # Stars: the highlight texture ships, so the seed rating (1) must read as exactly one lime
         # star blob centred on the first authored star centre (x ~699); unlit stars sit at alpha 0.
         lit, runs = star_count(px)
@@ -202,11 +218,25 @@ def probe(path):
             ok = False
 
     if "magazine-view" in name:
-        c = outline_count(px, VIEW_CENTRE)
-        p = outline_count(px, VIEW_PLUS)
-        print("view_centre_whiteish=%d plus_box_whiteish=%d" % (c, p))
-        if c > 400 or p > 200:
-            print("FAIL: placeholder glyph still drawn in magazine-view")
+        # The cover face fills the centre column (retail overlay artwork): it must be mostly lit, and the
+        # authored placeholder glyph must not be what is drawn. (Its barcode and headlines are legitimate
+        # white regions, so the plain-white rule above is not applied to this screen.)
+        lit = lit_fraction(px, (385, 35, 895, 665))
+        print("view_cover_lit_fraction=%.2f" % lit)
+        if lit < 0.5:
+            print("FAIL: magazine-view shows no cover face")
+            ok = False
+    if "magazine-select" in name:
+        lit = lit_fraction(px, (552, 95, 728, 178))
+        print("select_thumbnail_lit_fraction=%.2f" % lit)
+        if lit < 0.4:
+            print("FAIL: magazine-select carousel centre slot has no cover thumbnail")
+            ok = False
+    if "status-dvd" in name:
+        lit = lit_fraction(px, (205, 165, 1070, 625))
+        print("dvd_panels_lit_fraction=%.2f" % lit)
+        if lit < 0.3:
+            print("FAIL: status-dvd page is empty")
             ok = False
     print("RESULT %s %s" % (name, "PASS" if ok else "FAIL"))
     return ok

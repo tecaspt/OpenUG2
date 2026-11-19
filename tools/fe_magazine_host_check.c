@@ -14,6 +14,7 @@
 #include "gui_view.h"
 #include "ugui/ugui_assets.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails, checks;
@@ -60,6 +61,18 @@ static int count_covers(const GvScreen *scr) {
     return n;
 }
 
+/* Number of cover-face texels differing from the texture's top-left backdrop texel (the artwork). */
+static int art_pixels(UgAssets *a, int tex) {
+    if (tex < 1 || tex > a->tex.n) return -1;
+    const uint8_t *px = ug_texlib_pixels(&a->tex, tex - 1);
+    if (!px) return -1;
+    const UgTexture *t = &a->tex.t[tex - 1];
+    int n = 0;
+    for (int i = 0; i < t->w * t->h; i++)
+        if (abs(px[i * 4] - px[0]) + abs(px[i * 4 + 1] - px[1]) + abs(px[i * 4 + 2] - px[2]) > 40) n++;
+    return n;
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { printf("usage: %s DATAROOT\n", argv[0]); return 2; }
     static CareerData cd;
@@ -89,9 +102,13 @@ int main(int argc, char **argv) {
         int plate = find_node(&scr, 0xd29141b4u);
         CHECK(plate >= 0 && scr.scene.nodes[plate].app_hidden == 1,
               "SELECT: right white plate 0xd29141b4 not hidden (at=%d)", plate);
+        /* the centre plate is the selected cover's thumbnail: shown, bound to the cover-face texture */
         plate = find_node(&scr, 0xb04669e3u);
-        CHECK(plate >= 0 && scr.scene.nodes[plate].app_hidden == 1,
-              "SELECT: centre white plate 0xb04669e3 not hidden (at=%d)", plate);
+        CHECK(plate >= 0 && scr.scene.nodes[plate].app_hidden == 0 && scr.scene.nodes[plate].tex_override > 0,
+              "SELECT: centre plate 0xb04669e3 shows no cover thumbnail (at=%d)", plate);
+        if (plate >= 0 && scr.scene.nodes[plate].tex_override > 0)
+            CHECK(art_pixels(&as, scr.scene.nodes[plate].tex_override) > 2000,
+                  "SELECT: thumbnail texture carries no artwork");
         int opt = find_node(&scr, 0x5e7b09c9u);
         CHECK(opt >= 0, "SELECT: Option-title node missing");
         if (opt >= 0) {
@@ -112,24 +129,24 @@ int main(int argc, char **argv) {
         CHECK(photo >= 0, "VIEW: photo node 0x000e093f missing");
         CHECK(find_node(&scr, 0xb8a7c6d0u) >= 0, "VIEW: BACK button missing");
         fmag_sync(&s, &scr);
-        /* Task AS review item 4: with no cover render every U2_magazine_texture node (the placeholder
-         * claw glyph, five of them) must be hidden; the centre slot only reappears when a real photo
-         * index exists (no such source today - the career build passes 0, see main.c). */
-        static const uint32_t cover[] = { 0xd1cc9c37u, 0xf894e63bu, 0xf894e61au, 0xf894e302u, 0x1641f9e1u };
-        for (unsigned k = 0; k < sizeof cover / sizeof cover[0]; k++) {
-            int at = find_node(&scr, cover[k]);
-            int want_hide = !(s.photo && at == photo);
-            CHECK(at >= 0 && scr.scene.nodes[at].app_hidden == want_hide,
-                  "VIEW: cover node %08x hidden=%d, expected %d (photo=%d)", cover[k],
-                  at >= 0 ? scr.scene.nodes[at].app_hidden : -1, want_hide, s.photo);
+        CHECK(scr.scene.nodes[find_node(&scr, 0x1c7fcf8bu)].app_hidden == 1, "VIEW: empty retail BACK frame still shown");
+        /* The four frame strips stay hidden (their alias is a placeholder glyph); the centre image shows
+         * the earned cover's face (retail overlay artwork on a flat backdrop). */
+        static const uint32_t strip[] = { 0xf894e63bu, 0xf894e61au, 0xf894e302u, 0x1641f9e1u };
+        for (unsigned k = 0; k < sizeof strip / sizeof strip[0]; k++) {
+            int at = find_node(&scr, strip[k]);
+            CHECK(at >= 0 && scr.scene.nodes[at].app_hidden == 1, "VIEW: strip %08x not hidden", strip[k]);
         }
-        if (photo >= 0 && s.photo) {
-            CHECK(scr.scene.nodes[photo].tex_override == s.photo, "VIEW: photo tex_override = %d, expected %d",
-                  scr.scene.nodes[photo].tex_override, s.photo);
-            CHECK(scr.scene.nodes[photo].app_hidden == 0, "VIEW: photo node hidden while a render exists");
+        CHECK(photo >= 0 && scr.scene.nodes[photo].app_hidden == 0, "VIEW: centre cover hidden");
+        if (photo >= 0) {
+            int tex = scr.scene.nodes[photo].tex_override;
+            CHECK(tex > 0 && tex <= as.tex.n && as.tex.t[tex - 1].key == 0x4d414700u + (uint32_t)s.won[0],
+                  "VIEW: centre cover is not the cover face of cover %d (tex=%d)", s.won[0], tex);
+            int art = art_pixels(&as, tex);
+            CHECK(art > 5000, "VIEW: cover face carries only %d artwork texels", art);
+            printf("VIEW cover %d texture %d artwork texels=%d\n", s.won[0], tex, art);
         }
-        printf("VIEW cover nodes hidden for photo=%d\n", s.photo);
-        gv_screen_free(&scr);
+                gv_screen_free(&scr);
     } else { fails++; printf("VIEW: bind failed (%s)\n", scr.status); }
 
     /* VIEW -> SELECT via Back, then SELECT Back -> FMAG_EV_BACK (leave). */
@@ -137,6 +154,27 @@ int main(int argc, char **argv) {
     CHECK(ev == FMAG_EV_NONE && fmag_page(&s) == FMAG_SELECT, "Back from VIEW did not return to SELECT");
     ev = fmag_input(&s, FES_IN_BACK);
     CHECK(ev == FMAG_EV_BACK, "Back on SELECT did not request leave (ev=%d)", ev);
+
+    /* Every one of the 20 covers must resolve to retail artwork (a wrong key would leave a blank face). */
+    {
+        static CareerState all; memcpy(&all, &cs, sizeof all);
+        all.mag_mask = (1u << CR_MAG_COVERS) - 1;
+        FeMagazine v; fmag_open(&v, &all, &cd, 0);
+        v.page = FMAG_VIEW;
+        GvScreen vs;
+        if (fmag_bind(&v, &vs, &as)) {
+            int g = find_guid(&vs, 0x000e093fu);
+            for (int c = 0; c < CR_MAG_COVERS && g >= 0; c++) {
+                v.first = c; v.sel = 0;
+                fmag_sync(&v, &vs);
+                int tex = vs.scene.nodes[g].tex_override;
+                int art = art_pixels(&as, tex);
+                CHECK(tex > 0 && as.tex.t[tex - 1].key == 0x4d414700u + (uint32_t)c && art > 5000,
+                      "cover %d: tex=%d artwork texels=%d", c, tex, art);
+            }
+            gv_screen_free(&vs);
+        } else { fails++; printf("ALL: VIEW bind failed (%s)\n", vs.status); }
+    }
 
     ug_assets_close(&as);
     printf("fe_magazine_host_check: %d checks, %d failures\n", checks, fails);

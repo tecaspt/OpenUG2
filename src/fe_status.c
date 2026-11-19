@@ -392,10 +392,10 @@ static void sync_region(FeStatus *s, GvScreen *scr, const UgAssets *a) {
  * (0xb62767f2/3/4/5). Panels are filled by star level (cover 0 = star 1, ...). */
 static void sync_dvd(FeStatus *s, GvScreen *scr, const UgAssets *a) {
     /* Panel slot i (0..3) shows DVD cover s->dvd_first + i. Title/detail node hashes step with the
-     * slot; the census shows slot 0 uses 0x2734fb0e/0xb62767f2, slot 1 ...0f/...f3, slot 3 ...11/...f5,
-     * slot 2 ...10/...f4 (slot 2's group order differs from the numeric order, so list them by slot). */
-    static const uint32_t title[4]  = { 0x2734fb0eu, 0x2734fb0fu, 0x2734fb11u, 0x2734fb10u };
-    static const uint32_t detail[4] = { 0xb62767f2u, 0xb62767f3u, 0xb62767f5u, 0xb62767f4u };
+     * slot; the census shows slot 0 uses 0x2734fb0e/0xb62767f2, slot 1 ...0f/...f3, slot 2 ...10/...f4,
+     * slot 3 ...11/...f5 (screen order top to bottom: the panels sit at y -124/-47/33/113). */
+    static const uint32_t title[4]  = { 0x2734fb0eu, 0x2734fb0fu, 0x2734fb10u, 0x2734fb11u };
+    static const uint32_t detail[4] = { 0xb62767f2u, 0xb62767f3u, 0xb62767f4u, 0xb62767f5u };
     int used = 0;
     char tfmt[64], dfmt[64], title_txt[64], detail_txt[64], num[8];
     snprintf(tfmt, sizeof tfmt, "%s", gv_text(a, K_DVD_TITLE, "DVD Cover #%d  %$.1f Star Car"));

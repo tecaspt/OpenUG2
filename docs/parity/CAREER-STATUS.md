@@ -200,15 +200,24 @@ from here; the Status master opens from the career route the frontend already ha
 screens open from it. `[inferred]` Routing choice; the retail key binding itself is not recoverable
 from data.
 
-### The magazine "photo" [data + inferred]
+### The magazine cover face [data + inferred]
 
-`[data]` There is no retail cover artwork in the data set: `UI_MagazineView.fng` draws five
-`U2_magazine_texture.tga` strips (frame, spine, top and bottom bands) around an empty centre, and the
-award table's photo reference is the sentinel `0x001a076f` = "None", not an asset - retail photographs
-the car at cover time and stores nothing. `[inferred]` So OpenUG2 draws **the current car render**
-inside the retail frame instead of inventing artwork. This is the same render the garage already
-produces, so no new asset path is needed; the trade-off is that a saved cover shows today's car rather
-than the car that won it, which the data cannot improve on (it stores no car identity per cover - see 7).
+`[data]` Cover artwork ships in `FRONTEND/MAGAZINES_STREAMING_LOW.bin` (28 textures) and
+`MAGAZINES_STREAMING_HIGH.bin` (124): texture packs (chunk `0xB3300000`, slot variant, 512x512 DXT,
+keys only - no names, so no key can be derived from a publication name). They hold the cover *layers*:
+flat backdrops, cut-out model photos, and one text overlay per cover (masthead, headlines, barcode,
+frame) in the top-left 336x432 texels with alpha around it; every publication has two overlay variants
+at consecutive keys. `UI_MagazineView.fng` draws the `U2_magazine_texture.tga` alias in five images (a
+placeholder glyph in the shipped bundle; retail swaps the streamed texture in). Earlier revisions of
+this document claimed no art existed; that was wrong.
+
+`[inferred]` The overlay keys were identified by decoding the overlays and reading the masthead, one
+per career cover (`mag_art[]` in `src/fe_magazine.c`, first variant of each pair). Which backdrop and
+model photo retail composes behind an overlay is not recorded anywhere found (the award table's photo
+word is the "None" language key), so the face is the real overlay over a flat backdrop chosen for
+legibility. The reader centre image and the select carousel's centre slot (top 2:1 band) show it; the
+car render stays as the fallback when a cover has no art. Open: backdrop and model composition, and the
+second overlay variant (likely a regional or inner page).
 
 ## 6. What is *not* in the data (searched, absent) [data]
 
@@ -220,8 +229,8 @@ than the car that won it, which the data cannot improve on (it stores no car ide
   publishing a formula. `[inferred]` Our `cr_star_rating()` derives the level from the parts/paint
   counts we already persist (TLV tag 7) and is calibrated so the ten DVD thresholds are reachable
   across stages 2..5.
-- **No cover art, no per-cover car identity, no per-cover photo.** The award table stores no car or
-  photo asset; see above.
+- **No per-cover car identity, no backdrop/model pairing.** The award table stores no car or photo
+  asset; the cover layers live in the MAGAZINES_STREAMING packs (see above).
 - **`+0x24` sub-kind** and the **`+0x2C` second key** are unresolved; see 7.
 
 ## 7. Known unknowns [data gaps]
