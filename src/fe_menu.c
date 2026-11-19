@@ -1374,3 +1374,4 @@ void fem_sponsor_signed(FeMenu *m,long long bank) {
     if(!m || m->screen!=FEM_SCR_SPONSOR)return;
     m->sponsor.page=2;m->sponsor.bank=bank;m->locked=0;build_screen(m);views_update(m,0);
 }
+int fem_sponsor_page(const FeMenu *m) { return m ? m->sponsor.page : 0; }

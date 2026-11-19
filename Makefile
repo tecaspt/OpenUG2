@@ -1324,6 +1324,14 @@ fe-sponsor-dialog-test: tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) $(HDR
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) -o build/fe_sponsor_dialog_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	./build/fe_sponsor_dialog_test
 
+# Task AT screenshot tool (manual evidence, not a gate): retail-art renders of the sponsor
+# choice/reward pages and the profile-delete dialog into $(AT_SHOT_DIR) (must pre-exist).
+.PHONY: fe-at-shots
+fe-at-shots: tools/fe_at_shots.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_at_shots.c $(SCREENS_TEST_SRC) -o build/fe_at_shots $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/fe_at_shots "$(OPENUG2_DATA)" "$(AT_SHOT_DIR)"
+
 .PHONY: sponsor-check
 sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build

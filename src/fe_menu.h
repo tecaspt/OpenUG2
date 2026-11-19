@@ -107,6 +107,7 @@ void fem_open_lot(FeMenu *, const FeLotCar *cars, int n, int must_buy, long long
 /* Retail sponsor popup -> choice -> saved signing reward. */
 void fem_open_sponsor(FeMenu *, const CareerData *, const CareerState *);
 void fem_sponsor_signed(FeMenu *, long long bank);
+int fem_sponsor_page(const FeMenu *);              /* 0 popup, 1 choice, 2 reward (NULL-safe) */
 
 /* Career Performance Shop (fe_perf.h): category -> package -> optional single part, two-step purchase. Accept on a
  * purchase question returns FEM_REQ_PERF_BUY; Back from the categories returns FEM_REQ_CAREER_ROAM. The menu is locked
