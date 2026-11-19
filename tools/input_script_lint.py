@@ -17,7 +17,7 @@ GRAMMAR
     with the C wording, so a linter message and a start-up log line read the same. Commands are
     separated by ',' or whitespace; '#' starts a comment tail that ends on a newline character and
     on nothing else; a command is "FRAME:what", FRAME a run of ASCII digits; the verbs are key=,
-    pad=, click=, fdown=, fup=, tdown=, tup=, shot= and the bare quit (words are strcmp'ed, so
+    pad=, click=, fdown=, fup=, tdown=, tup=, hold=, rel=, tap=, shot= and the bare quit (words are strcmp'ed, so
     they are lower case). handoffs/TASK-P-LOG.md tabulates each rejection rule against its line in
     src/input_script.c.
 
@@ -104,9 +104,16 @@ SDL_PAD_BUTTON_NAMES = frozenset((
     "paddle3", "paddle4", "touchpad",
 ))
 
+# hold=/rel=/tap= take SRC:ACT, SRC kb or pad0..pad4 and ACT one of HOLD_ACTIONS (src/input_script.h).
 # TC_NAMES, src/input_script.c:13-14, in TcButton order (src/touch_controls.h:22-23).
 TOUCH_CONTROLS = ("steer_l", "steer_r", "gas", "brake", "nos", "handbrake", "camera", "pause",
                   "shift_up", "shift_down", "enter_race")
+
+# ACT_NAMES, src/input_script.c: the CB_ACT_* values (src/controls_bind.h) and the menu actions.
+HOLD_ACTIONS = ("throttle", "brake", "steer_left", "steer_right", "handbrake", "nitrous", "nos", "shift_up",
+                "shift_down", "look_back", "camera", "hud", "pause", "reset_car", "enter_race", "world_map",
+                "read_sms", "career_stats", "start", "accept", "back")
+HOLD_SRC_MAX = 16        # char src[16] in parse_token(): a longer source text is "bad hold/rel/tap"
 
 # --------------------------------------------------------------------------- constants
 
@@ -143,15 +150,16 @@ class Warning(object):
 class Event(object):
     """One parsed command, carrying what the linter needs."""
 
-    __slots__ = ("frame", "kind", "value", "what", "line", "a")
+    __slots__ = ("frame", "kind", "value", "what", "line", "a", "b")
 
-    def __init__(self, frame, kind, value, what, line=1, a=0):
+    def __init__(self, frame, kind, value, what, line=1, a=0, b=0):
         self.frame = frame    # long, as parsed
         self.kind = kind      # key pad click fdown fup tdown tup shot quit
         self.value = value    # text after the '=', "" for quit
         self.what = what      # "what" of FRAME:what as written, which is what --timeline prints
         self.line = line      # 1-based line the token started on
-        self.a = a            # tdown/tup: the resolved TcButton index
+        self.a = a            # tdown/tup: the resolved TcButton index; hold/rel/tap: source index (0 kb, 1 + k padk)
+        self.b = b            # hold/rel/tap: the action name's number
 
     def __repr__(self):
         return "Event(%d, %s, %r)" % (self.frame, self.kind, self.value)
@@ -381,6 +389,21 @@ def _parse_token(token, count):
             raise ParseError("unknown touch button '%s'" % value)
         return Event(frame, command, value, body, a=button)
 
+    if command in ("hold", "rel", "tap"):
+        colon = value.find(":")
+        if colon <= 0 or colon >= HOLD_SRC_MAX or colon == len(value) - 1:
+            raise ParseError("bad hold/rel/tap '%s' (expected SRC:ACT)" % value)
+        src, action = value[:colon], value[colon + 1:]
+        if src == "kb":
+            source = 0
+        elif len(src) == 4 and src.startswith("pad") and src[3] in "01234":
+            source = 1 + int(src[3])
+        else:
+            raise ParseError("unknown input source '%s' (kb or pad0..pad4)" % src)
+        if action not in HOLD_ACTIONS:
+            raise ParseError("unknown action '%s'" % action)
+        return Event(frame, command, value, body, a=source, b=HOLD_ACTIONS.index(action))
+
     if command == "shot":
         if len(value.encode("utf-8", "surrogateescape")) >= PATH_MAX:
             raise ParseError("shot path too long: '%s'" % value)
@@ -431,6 +454,22 @@ def lint(events):
     for waiting in pressed.values():
         for event in waiting:
             found.append(Warning(event.line, "tdown=%s at frame %d is never released: no tup=%s "
+                                             "comes after it" % (event.value, event.frame, event.value)))
+
+    held = {}
+    for event in events:
+        key = (event.a, HOLD_ACTIONS[event.b] if event.kind in ("hold", "rel") else None)
+        if event.kind == "hold":
+            held.setdefault(key, []).append(event)
+        elif event.kind == "rel":
+            if held.get(key):
+                held[key].pop(0)
+            else:
+                found.append(Warning(event.line, "rel=%s at frame %d releases nothing: no hold=%s "
+                                                 "comes before it" % (event.value, event.frame, event.value)))
+    for waiting in held.values():
+        for event in waiting:
+            found.append(Warning(event.line, "hold=%s at frame %d is never released: no rel=%s "
                                              "comes after it" % (event.value, event.frame, event.value)))
 
     for event in events:

@@ -3,6 +3,7 @@
  * persistence across cx_shutdown/cx_init. Headless (joystick subsystem only). If this SDL has no virtual
  * joystick support the test skips. User directories are redirected to build/controls_sdl_tmp.
  * Exit code is nonzero if any check fails. */
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -40,12 +41,85 @@ static int find_virtual(const CxInput *c) {
     return -1;
 }
 
+/* Input sources (two-player routing): fake pads, scripted holds and the source of an event. Needs no real device. */
+static int test_sources(void) {
+    int f0 = g_fail, c0 = g_checks;
+    CxInput *c = (CxInput *)calloc(1, sizeof *c);
+    cb_bindings_defaults(&c->b);
+    CHECK(cx_fake_pads(c, 2) == 2 && c->b.pad[0].present && c->b.pad[1].present && !c->b.pad[2].present, "two fake pads");
+    CHECK(c->fake_id[0] == CX_FAKE_ID_BASE + 1 && c->fake_id[1] == CX_FAKE_ID_BASE + 2 && !c->joy[0], "fake ids, no SDL device");
+    CHECK(cx_fake_pads(c, 2) == 0, "asking again creates nothing");
+    CHECK(CX_SRC_PAD(0) == 4u && CX_SRC_PAD(4) == 64u && (CX_SRC_KEYBOARD & CX_SRC_TOUCH) == 0 && (CX_SRC_PAD(0) & CX_SRC_PAD(1)) == 0, "source bits are disjoint");
+
+    /* holds: keyboard = index 0, pad i = 1 + i */
+    CHECK(!cx_action_down(c, NULL, CB_ACT_THROTTLE), "nothing held");
+    cx_synth_set(c, 1, CB_ACT_THROTTLE, 1);
+    CHECK(cx_action_down(c, NULL, CB_ACT_THROTTLE) && cx_action_down_src(c, NULL, CB_ACT_THROTTLE, CX_SRC_ALL), "pad0 hold seen by the legacy query");
+    CHECK(cx_action_down_src(c, NULL, CB_ACT_THROTTLE, CX_SRC_PAD(0)), "pad0 hold seen by pad0");
+    CHECK(!cx_action_down_src(c, NULL, CB_ACT_THROTTLE, CX_SRC_PAD(1) | CX_SRC_KEYBOARD | CX_SRC_TOUCH), "pad0 hold hidden from other sources");
+    CHECK(cx_throttle_src(c, NULL, CX_SRC_PAD(0)) == 1.0f && cx_throttle_src(c, NULL, CX_SRC_PAD(1)) == 0.0f, "throttle per source");
+    cx_synth_set(c, 2, CB_ACT_BRAKE, 1);
+    CHECK(cx_throttle_src(c, NULL, CX_SRC_PAD(1)) == -1.0f && cx_throttle(c, NULL) == 1.0f, "pad1 brakes while pad0 throttles; throttle wins on ALL");
+    cx_synth_set(c, 1, CB_ACT_STEER_LEFT, 1);
+    cx_synth_set(c, 2, CB_ACT_STEER_RIGHT, 1);
+    CHECK(cx_steer_src(c, NULL, CX_SRC_PAD(0)) == 1.0f && cx_steer_src(c, NULL, CX_SRC_PAD(1)) == -1.0f && cx_steer(c, NULL) == 0.0f, "steer per source, cancelling on ALL");
+    cx_synth_set(c, 1, CB_ACT_THROTTLE, 0);
+    CHECK(!cx_action_down_src(c, NULL, CB_ACT_THROTTLE, CX_SRC_PAD(0)), "release");
+    cx_synth_set(c, 0, CB_ACT_NITROUS, 1);
+    CHECK(cx_action_down_src(c, NULL, CB_ACT_NITROUS, CX_SRC_KEYBOARD) && !cx_action_down_src(c, NULL, CB_ACT_NITROUS, CX_SRC_PAD(0) | CX_SRC_PAD(1)), "keyboard hold");
+    cx_synth_set(c, 9, 1, 1); cx_synth_set(c, -1, 1, 1); cx_synth_set(c, 0, 32, 1); cx_synth_set(c, 0, -1, 1);   /* ignored */
+    CHECK(c->synth_held[0] == (1u << CB_ACT_NITROUS), "out-of-range arguments ignored");
+
+    /* keys and touch */
+    Uint8 keys[SDL_NUM_SCANCODES];
+    memset(keys, 0, sizeof keys);
+    int kk[2];
+    CHECK(cb_kb_keys(&c->b.kb, CB_ACT_HANDBRAKE, kk) >= 1, "handbrake has a default key");
+    keys[kk[0]] = 1;
+    CHECK(cx_action_down_src(c, keys, CB_ACT_HANDBRAKE, CX_SRC_KEYBOARD) && !cx_action_down_src(c, keys, CB_ACT_HANDBRAKE, CX_SRC_PAD(0) | CX_SRC_TOUCH) &&
+          cx_action_down(c, keys, CB_ACT_HANDBRAKE), "keyboard state belongs to the keyboard source only");
+    c->virt_held = 1u << CB_ACT_CAMERA;
+    CHECK(cx_action_down_src(c, NULL, CB_ACT_CAMERA, CX_SRC_TOUCH) && !cx_action_down_src(c, NULL, CB_ACT_CAMERA, CX_SRC_KEYBOARD | CX_SRC_PAD(0)) &&
+          cx_action_down(c, NULL, CB_ACT_CAMERA), "touch overlay belongs to the touch source only");
+
+    /* event sources */
+    SDL_Event e;
+    memset(&e, 0, sizeof e); e.type = SDL_KEYDOWN;
+    CHECK(cx_event_source(c, &e) == CX_SRC_KEYBOARD, "key event");
+    memset(&e, 0, sizeof e); e.type = SDL_FINGERDOWN;
+    CHECK(cx_event_source(c, &e) == CX_SRC_TOUCH, "finger event");
+    memset(&e, 0, sizeof e); e.type = SDL_MOUSEBUTTONDOWN; e.button.which = SDL_TOUCH_MOUSEID;
+    CHECK(cx_event_source(c, &e) == CX_SRC_TOUCH, "touch-mouse event");
+    e.button.which = 0;
+    CHECK(cx_event_source(c, &e) == CX_SRC_KEYBOARD, "mouse event");
+    memset(&e, 0, sizeof e); e.type = SDL_CONTROLLERBUTTONDOWN; e.cbutton.which = c->fake_id[1];
+    CHECK(cx_event_source(c, &e) == CX_SRC_PAD(1), "fake controller button -> pad1");
+    e.type = SDL_CONTROLLERBUTTONUP; e.cbutton.which = c->fake_id[0];
+    CHECK(cx_event_source(c, &e) == CX_SRC_PAD(0), "fake controller button up -> pad0");
+    e.cbutton.which = 12345;
+    CHECK(cx_event_source(c, &e) == 0, "unknown device -> no source");
+    memset(&e, 0, sizeof e); e.type = SDL_USEREVENT; e.user.code = 1;
+    CHECK(cx_event_source(c, &e) == CX_SRC_TOUCH, "touch-button event");
+    e.user.code = CX_EV_SYNTH_DOWN; e.user.data1 = (void *)(intptr_t)0;
+    CHECK(cx_event_source(c, &e) == CX_SRC_KEYBOARD, "synthetic kb event");
+    e.user.code = CX_EV_SYNTH_UP; e.user.data1 = (void *)(intptr_t)3;
+    CHECK(cx_event_source(c, &e) == CX_SRC_PAD(2), "synthetic pad2 event");
+    e.user.data1 = (void *)(intptr_t)6;
+    CHECK(cx_event_source(c, &e) == 0, "synthetic event, source out of range");
+    memset(&e, 0, sizeof e); e.type = SDL_QUIT;
+    CHECK(cx_event_source(c, &e) == 0, "quit has no source");
+    free(c);
+    printf("controls_sdl_test: sources %d checks, %d failed\n", g_checks - c0, g_fail - f0);
+    return g_fail - f0;
+}
+
 int main(void) {
     setenv("HOME", "build/controls_sdl_tmp", 1);
     setenv("XDG_CONFIG_HOME", "/tmp/claude-1000/controls_sdl_cfg_unused", 0);
     unsetenv("XDG_CONFIG_HOME");
     unsetenv("XDG_DATA_HOME");
     if (SDL_Init(SDL_INIT_JOYSTICK) != 0) { printf("controls_sdl_test: SKIP (%s)\n", SDL_GetError()); return 0; }
+    if (test_sources()) return 1;
     int vi = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 12, 1);
     if (vi < 0) { printf("controls_sdl_test: SKIP (no virtual joystick: %s)\n", SDL_GetError()); SDL_Quit(); return 0; }
     if (system("rm -rf build/controls_sdl_tmp")) return 1;
