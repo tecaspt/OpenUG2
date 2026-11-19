@@ -82,10 +82,21 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
            none of the front-end packs], and the node is authored untextured (res
            '(Untextured Simple Image)', tex 0) [data]: retail binds the brand icon at run time. The
            DECAL_ICON_* textures are in that same set [data], so this resolves through `a`; the box
-           hides only if the key is genuinely absent, never as white placeholder art. */
+           hides only if the key is genuinely absent, never as white placeholder art.
+           The authored initial colour is white opaque (SA block 255,255,255,255 [data]); the Init
+           script's tracks set the evaluated alpha to 0, so the node composes wcolor.a = 0 [data]
+           and ug_scene_draw skips every zero-alpha node (its first draw guard): the bound icon
+           stays invisible. With the icon bound, give the quad an opaque white base through
+           ug_scene_app_write - the authored colour track re-scales its fades from it (gui_view.c
+           set_color does the same for carousel slots). The icon's own alpha is the texture's
+           (DECAL_ICON_* is a sticker: white art on a transparent field). */
         int tex = gv_texture(a, ug_hash_upper(key));
         s->scene.nodes[logo].tex_override = tex;
         s->scene.nodes[logo].app_hidden = !tex;
+        if (tex) {
+            static const float white_opaque[4] = {255, 255, 255, 255};
+            ug_scene_app_write(&s->scene, logo, UG_P_COLOR, 4, white_opaque);
+        }
     }
     snprintf(p->signing, sizeof p->signing, "$%u", sp->signing);
     snprintf(p->bonus, sizeof p->bonus, "$%u", sp->url_bonus);

@@ -1332,6 +1332,15 @@ fe-at-shots: tools/fe_at_shots.c $(SCREENS_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_at_shots.c $(SCREENS_TEST_SRC) -o build/fe_at_shots $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	SDL_VIDEODRIVER=offscreen ./build/fe_at_shots "$(OPENUG2_DATA)" "$(AT_SHOT_DIR)"
 
+# Task AT2 diagnostic probe (manual evidence, not a gate): brand-icon bind state per frame.
+# It includes src/fe_menu.c directly (private struct access), so that TU is not linked twice.
+PROBE_SRC = $(filter-out src/fe_menu.c,$(SCREENS_TEST_SRC))
+.PHONY: at-logo-probe
+at-logo-probe: tools/at_logo_probe.c $(PROBE_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/at_logo_probe.c $(PROBE_SRC) -o build/at_logo_probe $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/at_logo_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)" "$(or $(AT_PROBE_MODE),0)"
+
 .PHONY: sponsor-check
 sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build
