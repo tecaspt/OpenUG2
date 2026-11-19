@@ -12,6 +12,7 @@
 #include "gui_view.h"
 #include "ugui/ugui_assets.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int fails, checks;
@@ -122,37 +123,38 @@ int main(int argc, char **argv) {
                 CHECK(v && v[0], "CAREER: value node %08x left empty", career_vals[k]);
                 if (v) printf("  CAREER value %08x = \"%s\"\n", career_vals[k], v);
             }
-            /* Task AS review item 1+2: the requirement bars must carry per-row fills (never the
-             * identical authored stub) and the star row must light exactly `rating` stars. The
-             * asserted rows are the app's table (e0..e3 / bb57..5a) — the second half of the seven
-             * authored slider triples, which is what the on/off A/B showed the CAREER page draws. */
-            static const uint32_t stretch[4] = { 0x4e4963e0u,0x4e4963e1u,0x4e4963e2u,0x4e4963e3u };
-            static const uint32_t knob[4]    = { 0xb830bb57u,0xb830bb58u,0xb830bb59u,0xb830bb5au };
+            /* Every one of the seven row bars must be exactly 140 * (value/max) wide, read back from
+             * the same text the row prints ("a/b", "N%" or "N" over 10), and its knob must ride the
+             * fill edge, raised to the BG plane. */
             static const uint32_t star_full[10] = {
                 0x6ec2f0deu,0x6ec2f0dfu,0x6ec2f0e0u,0x6ec2f0e1u,0x6ec2f0e2u,
                 0x6ec2f0e3u,0x6ec2f0e4u,0x6ec2f0e5u,0x6ec2f0e6u,0x6ec2f0e7u };
-            float widths[4];
-            for (int k = 0; k < 4; k++) {
-                UgNode *sn = first_named(&scr, stretch[k]);
-                CHECK(sn != NULL, "CAREER: stretcher %08x missing", stretch[k]);
+            float widths[7];
+            for (int k = 0; k < 7; k++) {
+                UgNode *sn = first_named(&scr, 0x4e4963ddu + (uint32_t)k);
+                CHECK(sn != NULL, "CAREER: stretcher row %d missing", k);
                 if (!sn) continue;
                 widths[k] = sn->props.w[UG_P_SIZE];
-                CHECK(widths[k] >= 0.0f && widths[k] <= 160.0f,
-                      "CAREER: bar %d fill width %g outside [0,160]", k, (double)widths[k]);
-                CHECK(widths[k] != 16.0f, "CAREER: bar %d still shows the authored 16-wide stub", k);
-                UgNode *kn = first_named(&scr, knob[k]);
-                CHECK(kn != NULL, "CAREER: knob %08x missing", knob[k]);
-                if (kn) CHECK(kn->props.w[UG_P_POS + 2] == 47.0f,
-                              "CAREER: bar %d knob z=%g, latch did not raise it to the BG plane",
-                              k, (double)kn->props.w[UG_P_POS + 2]);
-                printf("  CAREER bar %d fill=%.1f knob z=%.0f\n", k, (double)widths[k],
-                       kn ? (double)kn->props.w[UG_P_POS + 2] : -1.0);
+                const char *v = override_of(&scr, career_vals[k]);
+                int a2 = 0, b2 = 0; float f = 0;
+                if (v && sscanf(v, "%d/%d", &a2, &b2) == 2) f = b2 > 0 ? (float)a2 / (float)b2 : 0;
+                else if (v && strchr(v, '%')) f = (float)atoi(v) / 100.0f;
+                else if (v) f = (float)atoi(v) / 10.0f;
+                if (f > 1) f = 1;
+                CHECK(widths[k] > f * 140.0f - 0.01f && widths[k] < f * 140.0f + 0.01f,
+                      "CAREER: row %d (\"%s\") fill %g, expected %g", k, v ? v : "", (double)widths[k], (double)(f * 140.0f));
+                UgNode *kn = first_named(&scr, 0xb830bb54u + (uint32_t)k);
+                CHECK(kn != NULL, "CAREER: knob row %d missing", k);
+                if (kn) {
+                    CHECK(kn->props.w[UG_P_POS + 2] == 47.0f, "CAREER: row %d knob z=%g not raised", k,
+                          (double)kn->props.w[UG_P_POS + 2]);
+                    float edge = sn->props.w[UG_P_POS] + widths[k] / 2.0f;
+                    CHECK(kn->props.w[UG_P_POS] > edge - 0.5f && kn->props.w[UG_P_POS] < edge + 1.5f,
+                          "CAREER: row %d knob x %g off the fill edge %g", k, (double)kn->props.w[UG_P_POS], (double)edge);
+                }
+                printf("  CAREER bar %d \"%s\" fill=%.1f\n", k, v ? v : "", (double)widths[k]);
             }
-            /* The win-percent row is 50% by construction (seed won=2 entered=4); at least one
-             * requirement row is 3/3 and another 0/req, so the four widths cannot coincide. */
-            CHECK(widths[0] != widths[1] || widths[2] != widths[3],
-                  "CAREER: all four bar fills identical (%g) - per-row binding broken",
-                  (double)widths[0]);
+            CHECK(widths[0] != widths[3] || widths[1] != widths[3], "CAREER: row fills identical - per-row binding broken");
             int lit = 0, rating = cr_star_rating(&cs, &cd);
             for (int i = 0; i < 10; i++) {
                 UgNode *sn = first_named(&scr, star_full[i]);
@@ -176,8 +178,8 @@ int main(int argc, char **argv) {
             UgNode *st = first_named(&scr, 0x7342982du);   /* the region completion stretcher */
             CHECK(st != NULL, "REGION: stretcher missing");
             if (st) {
-                CHECK(st->props.w[UG_P_SIZE] >= 0.0f && st->props.w[UG_P_SIZE] <= 160.0f,
-                      "REGION: fill width %g outside [0,160]", (double)st->props.w[UG_P_SIZE]);
+                CHECK(st->props.w[UG_P_SIZE] >= 0.0f && st->props.w[UG_P_SIZE] <= 140.0f,
+                      "REGION: fill width %g outside [0,140]", (double)st->props.w[UG_P_SIZE]);
                 CHECK(st->props.w[UG_P_SIZE] != 16.0f, "REGION: fill still the authored 16-wide stub");
                 UgNode *kn = first_named(&scr, 0x8dafa5e4u);
                 CHECK(kn && kn->props.w[UG_P_POS + 2] == 20.0f,

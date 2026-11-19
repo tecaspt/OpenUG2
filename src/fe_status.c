@@ -180,8 +180,8 @@ static const uint32_t career_label[7] = {
  * (U2_temp_slider_fill_corner, image size (15,15) = quads 29.5..44.5 and 174.5..189.5), a knob
  * (U2_SliderBar_Tab, image size (16,16), authored x 58 = 50..66) and a White16x16 stretcher authored
  * as a stub at centre x 49 image size (16, 5.75) = 41..57: the fill is a left-anchored quad starting
- * at the track's left end (x 41) and 16 units wide per full fraction. So the fill rule is
- * fill_right = 41 + 160*f (f = value/max clamped to [0,1]): the stretcher spans 41..fill_right and
+ * at the track's left end (x 41) and 140 units wide per full fraction. So the fill rule is
+ * fill_right = 41 + 140*f (f = value/max clamped to [0,1]): the stretcher spans 41..fill_right and
  * the knob centre rides the fill edge at fill_right + 1 (authored knob 50..66 over authored fill
  * 41..57: its left edge is 9 past the fill edge, so centring it on the fill's own right cap puts it
  * at fill_right + 1). f=1 ends at 201 - past the BG's 176.46 - which is why the caps exist: green
@@ -190,8 +190,16 @@ static const uint32_t career_label[7] = {
  * FRONT of their stretcher (25/16 vs 22/13) at x 58 where the authored fill ends at 57; once the fill
  * grows past 66 it would cover the knob, so a moved knob is raised to the BG plane (z 47) - in front
  * of the fill, behind the value text (z 1) - once per bound scene (FeStatus.bar_z_latched). */
-static const uint32_t bar_stretch[4] = { 0x4e4963e0u, 0x4e4963e1u, 0x4e4963e2u, 0x4e4963e3u };
-static const uint32_t bar_knob[4]    = { 0xb830bb57u, 0xb830bb58u, 0xb830bb59u, 0xb830bb5au };
+static const uint32_t bar_stretch[7] = { 0x4e4963ddu, 0x4e4963deu, 0x4e4963dfu, 0x4e4963e0u,
+                                         0x4e4963e1u, 0x4e4963e2u, 0x4e4963e3u };
+static const uint32_t bar_knob[7]    = { 0xb830bb54u, 0xb830bb55u, 0xb830bb56u, 0xb830bb57u,
+                                         0xb830bb58u, 0xb830bb59u, 0xb830bb5au };
+/* authored stretcher centre y of each row's slider (the knob and BG sit 4 units below it) */
+static const float bar_y[7] = { -59.0f, -22.0f, 15.0f, 52.0f, 89.0f, 126.0f, 164.0f };
+/* Fill extent. The track runs from the left cap (x 41) to the right cap centre (x 182), so a full bar
+ * is 141 units and the knob rides the fill edge. */
+#define BAR_X0   41.0f
+#define BAR_SPAN 140.0f
 
 /* [data] The visual-rating widget: 10 full-star nodes (U2_Reputation_star_highlight.tga, authored tint
  * 202,244,138, image size (30,30) = a 15-unit half-extent) at x 40/65/91/116/142/168/193/219/244/269
@@ -233,7 +241,7 @@ static void set_bar(FeStatus *s, GvScreen *scr, uint32_t stretch_h, uint32_t kno
     }
     at = find_node(scr, knob_h);
     if (at >= 0) {
-        ug_scene_app_set_world_pos(&scr->scene, at, right + 1.0f, y);
+        ug_scene_app_set_world_pos(&scr->scene, at, right + 1.0f, y + 4.0f);
         if (!(s->bar_z_latched >> latch_bit & 1)) {
             float z = 47;                                 /* U2_temp_sliderBG's authored plane */
             ug_scene_app_write(&scr->scene, at, UG_P_POS + 2, 1, &z);
@@ -242,23 +250,14 @@ static void set_bar(FeStatus *s, GvScreen *scr, uint32_t stretch_h, uint32_t kno
     }
 }
 
-/* Career rows: the four requirement bars. The mapping was SETTLED by an on/off A/B (task log):
- * the package authors SEVEN slider triples (stretcher 0x4e4963dd..e3 at row y -59/-22/15/52/89/126/164,
- * knobs 0xb830bb54..5a); writing the FIRST four (dd..df + e0) instead of e0..e3 visibly collapsed
- * the rendered bands, so the CAREER page really draws the LAST four triples, e0..e3 with knobs
- * bb57..5a. The page's own calibration is x = 640 + 1.464*wx, y = 525 + 0.785*wy (a ~0.73 group
- * scale): authored row y 52/89/126/164 land on the measured fill bands 268/324/380/436.
- * The authored stretcher sits 4 units below its BG centre (52/89/126/164 against 56/93/130/168), so
- * writes keep the authored stretcher y, 52 + 37k - which also fixes the old writes sitting 4 units
- * high on rows 1..3.
- * The bottom "Visual Rating" strip (BG 0xb5f1ffe1, lime fill 0x086db7d2 at x 45 + caps 0x81a27c94
- * x 33 / 0x81a28a7d x 276) is a SEPARATE widget the app does not bind: its width would track the
- * rating's fractional part, which the integer cr_star_rating always reports as 0 - so the authored
- * 16px stub sits at the strip's left end, matching the rating text "1" (not ".5"). Deliberate:
- * binding it needs a fractional rating the FE model does not carry. */
-static void career_bar(FeStatus *s, GvScreen *scr, int k, float f, float y) {
-    (void)y;   /* the row is k; the authored stretcher y follows from k (see the note above) */
-    set_bar(s, scr, bar_stretch[k], bar_knob[k], k, f, 41.0f, 160.0f, (float)(52 + 37 * k));
+/* Career rows: the package authors SEVEN slider triples (stretcher 0x4e4963dd..e3, knobs 0xb830bb54..5a)
+ * at authored y -59/-22/15/52/89/126/164, one per value row top to bottom (screen-verified: leaving a
+ * triple untouched leaves the authored 16-wide stub on its row). Every row is driven the same way:
+ * requirement rows by win/req, win percent by pct/100, magazines by earned/20, rating by stars/10.
+ * The separate "Visual Rating" strip in the header (BG 0xb5f1ffe1) is not bound: it keeps its
+ * authored stub. */
+static void career_bar(FeStatus *s, GvScreen *scr, int k, float f) {
+    set_bar(s, scr, bar_stretch[k], bar_knob[k], k, f, BAR_X0, BAR_SPAN, bar_y[k]);
 }
 
 /* [data] The region page's single completion bar (UI_Status_Region.fng): BG 0xbdcd0d7c centre (110,
@@ -269,7 +268,7 @@ static void career_bar(FeStatus *s, GvScreen *scr, int k, float f, float y) {
 static void region_bar(FeStatus *s, GvScreen *scr, float f) {
     if (f < 0) f = 0;
     if (f > 1) f = 1;
-    float right = 42.0f + 160.0f * f;
+    float right = 42.0f + 140.0f * f;
     int at = find_node(scr, 0x7342982du);
     if (at >= 0) {
         ug_scene_app_set_size(&scr->scene, at, right - 42.0f, 5.75f);
@@ -310,7 +309,7 @@ static void sync_career(FeStatus *s, GvScreen *scr, const UgAssets *a) {
     const CareerState *cs = s->cs; const CareerData *cd = s->cd;
     int stage = cs ? cs->stage : 0;
     int used = 0;
-    float bar_f[4] = { 0, 0, 0, 0 };                      /* the four requirement bars, computed below */
+    float bar_f[7] = { 0, 0, 0, 0, 0, 0, 0 };             /* one fill fraction per row, computed below */
     int stars = 0;
     /* The seven career rows (top -> bottom): the current stage's four requirement counts, the
      * lifetime win percent, the magazine covers earned, and the car's visual star rating. Labels are
@@ -340,6 +339,9 @@ static void sync_career(FeStatus *s, GvScreen *scr, const UgAssets *a) {
         snprintf(s->value[5], sizeof s->value[5], "%d/%d", cr_mag_count(cs), CR_MAG_COVERS);
         stars = cr_star_rating(cs, cd);
         snprintf(s->value[6], sizeof s->value[6], "%d", stars);
+        bar_f[4] = (float)cr_win_percent(cs) / 100.0f;
+        bar_f[5] = (float)cr_mag_count(cs) / (float)CR_MAG_COVERS;
+        bar_f[6] = (float)stars / 10.0f;
     } else {
         for (int k = 0; k < 7; k++) snprintf(s->value[k], sizeof s->value[k], "0");
     }
@@ -348,8 +350,8 @@ static void sync_career(FeStatus *s, GvScreen *scr, const UgAssets *a) {
         if (at >= 0) set_value_copy(scr, at, lab[k], s->fill, &used, FSTAT_FILL_SLOTS);
         int vt = find_node(scr, career_value[k]); if (vt >= 0) set_value(scr, vt, s->value[k]);
     }
-    /* The four requirement bars and the star row bind to the same numbers the text just printed. */
-    for (int k = 0; k < 4; k++) career_bar(s, scr, k, bar_f[k], (float)(56 + 37 * k));
+    /* The seven row bars and the star row bind to the same numbers the text just printed. */
+    for (int k = 0; k < 7; k++) career_bar(s, scr, k, bar_f[k]);
     set_stars(scr, stars);
 }
 

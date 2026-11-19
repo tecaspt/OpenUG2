@@ -1304,3 +1304,7 @@ postrace-lap-test: tools/postrace_lap_test.c src/postrace_stats.h $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/postrace_lap_test.c src/world.c -Wl,--gc-sections -o build/postrace_lap_test -lm
 	./build/postrace_lap_test
+
+fe-status-host-check: fe-status-check
+fe-magazine-host-check: fe-magazine-check
+.PHONY: fe-status-host-check fe-magazine-host-check
