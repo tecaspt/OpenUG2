@@ -7180,7 +7180,7 @@ int main(int argc, char **argv) {
         if (!fem) fe_enabled = 0;
         else {
             SDL_ShowCursor(SDL_ENABLE);
-            if (adev) SDL_PauseAudioDevice(adev, 1);
+            if (adev) audio_menu_only(adev, 1);
         }
     }
     gf_init(&gflow, fe_enabled);
@@ -7473,7 +7473,7 @@ int main(int argc, char **argv) {
                     sms_open=1;pause_frame=1;
                     pause_cursor=SDL_ShowCursor(SDL_QUERY);SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);mlook=0;
-                    if(adev)SDL_PauseAudioDevice(adev,1);
+                    if(adev)audio_menu_only(adev, 1);
                     continue;
                 }
             }
@@ -7497,7 +7497,7 @@ int main(int argc, char **argv) {
                     pause_cursor = SDL_ShowCursor(SDL_QUERY);
                     SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("pause: opened at (%.3f %.3f %.3f), speed %.3f\n",
                            carpos[0], carpos[1], carpos[2], speed);
                 } else fprintf(stderr, "pause: unable to create menu\n");
@@ -7852,7 +7852,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "pause: action %d is not supported by this host; resuming\n", (int)pause_action);
             SDL_ShowCursor(pause_cursor);
             SDL_SetRelativeMouseMode(g_dbg.freecam && race_state != 3 ? SDL_TRUE : SDL_FALSE);
-            if (adev) SDL_PauseAudioDevice(adev, 0);
+            if (adev) audio_menu_only(adev, 0);
             sim_reset = 1;
             printf("pause: resumed at (%.3f %.3f %.3f), speed %.3f\n",
                    carpos[0], carpos[1], carpos[2], speed);
@@ -7871,7 +7871,7 @@ int main(int argc, char **argv) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if(adev)SDL_PauseAudioDevice(adev,0);
+                if(adev)audio_menu_only(adev, 0);
                 sim_reset=1;
             }
             if (wm_from_pause && fem_screen(fem)==FEM_SCR_WORLD_MAP &&
@@ -7891,7 +7891,7 @@ int main(int argc, char **argv) {
                 wm_from_pause=0; fem_close(fem);
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3 ? SDL_TRUE : SDL_FALSE);
-                if (adev) SDL_PauseAudioDevice(adev,0);
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset=1;
                 frq.kind=FEM_REQ_NONE; /* never run lot/crib resume side effects */
             }
@@ -8108,7 +8108,7 @@ int main(int argc, char **argv) {
                         if (idx >= 0) pending_car = idx;
                     }
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
-                    if (adev) SDL_PauseAudioDevice(adev, 0);
+                    if (adev) audio_menu_only(adev, 0);
                     sim_reset = 1;
                     printf("career: back to free roam\n");
                 }
@@ -8117,7 +8117,7 @@ int main(int argc, char **argv) {
             if (lot_pending && g_career.active && gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
                 lot_pending = 0; lot_dev_frames = 0;
                 career_open_lot(fem, lot_must_buy);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
             }
             /* Offer the current stage's unsigned contracts on entering free roam. */
             static int sponsor_offer_stage=-1;
@@ -8127,7 +8127,7 @@ int main(int argc, char **argv) {
                 sponsor_offer_stage=g_career.st.stage;
                 fem_open_sponsor(fem,&g_career.cd,&g_career.st);
                 printf("career: sponsor offer stage %d bank %lld\n",g_career.st.stage,(long long)g_career.st.bank);
-                if(adev)SDL_PauseAudioDevice(adev,1);
+                if(adev)audio_menu_only(adev, 1);
             }
             /* --career-dev: buy the first listed car on a must-buy lot with the player's keys (Return twice: choose, confirm). */
             if (career_dev > 0 && lot_must_buy && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT) {
@@ -8198,7 +8198,7 @@ int main(int argc, char **argv) {
                 career_enter = 0;   /* never engage unasked, also while a question is up */
                 if (!ask_live && pause_menu_confirm(PAUSE_MENU_READY, GD_ENGAGE_RACE)) {
                     ask_live = 1; ask_x = ce_x; ask_y = ce_y; ask_kmh = ce_kmh;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to race (%.1f %.1f)\n", ce_x, ce_y);
                 }
             }
@@ -8218,16 +8218,16 @@ int main(int argc, char **argv) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     crib_garage = 1;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: crib %s, Garage\n", g_career.cd.shop[sh].name);
                 } else if (career_dev && !career_ask) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     lot_must_buy = g_career.st.nowned == 0;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 } else if (!shop_ask_live && !ask_live && pause_menu_confirm(PAUSE_MENU_READY, career_shop_question(g_career.cd.shop[sh].type))) {
                     shop_ask_live = 1; shop_ask_shop = sh;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to enter %s\n", g_career.cd.shop[sh].name);
                 }
             }
@@ -8241,7 +8241,7 @@ int main(int argc, char **argv) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     lot_must_buy = g_career.st.nowned == 0;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             if (career_enter) {
@@ -8374,7 +8374,7 @@ int main(int argc, char **argv) {
             case GF_CMD_STOP_RACE: g_dbg.race_stop_request = 1; url_live = knockout_live = 0; break;
             case GF_CMD_CLOSE_MENU:
                 if (fem) fem_close(fem);
-                if (adev) SDL_PauseAudioDevice(adev, 0);
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset = 1;
                 break;
             case GF_CMD_OPEN_MAIN:
@@ -8387,7 +8387,7 @@ int main(int argc, char **argv) {
                 /* Leaving a race or free run: the car must not keep rolling into the next session. */
                 vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading); sim_reset = 1;
                 if (fem) fem_open(fem, FEM_SCR_MAIN);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_OPEN_RESULTS:
                 if (g_career.active && g_career.race >= 0 &&
@@ -8493,14 +8493,14 @@ int main(int argc, char **argv) {
                     printf("results: event %d place %d failed %d %.2fs\n", info.event_id, info.finish_place, info.failed, info.seconds);
                     if (pr_status(post)[0]) fprintf(stderr, "results: %s\n", pr_status(post));
                 } else if (fem) fem_open(fem, FEM_SCR_MAIN);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_ERROR:
                 url_live = knockout_live = 0;
                 fprintf(stderr, "fe: launch failed: %s\n", gcmd.message);
                 if (world.city.race.active) g_dbg.race_stop_request = 1;
                 if (fem) fem_show_error(fem, gcmd.message);   /* back to Track Select with the reason */
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_NONE: default: break;
             }
