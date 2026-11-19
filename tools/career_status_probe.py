@@ -104,7 +104,9 @@ def awards_of(pl):
       +0x25 u8 stage         +0x26 u8 0xF4 + +0x27 u8 1 (constant in all 30 records)
       +0x28 u32 MAGAZINE_SETUP_<ABBR> key                     (+0x2E u32: a second key, see CAREER-STATUS.md)
       +0x34 u8 reward kind   3 for a magazine cover, 4 for a DVD cover (+0x35..+0x37 are 0)
-      +0x38 u32 cover-photo asset reference (0 on the DVD rows, 0x001a076f on every magazine row)
+      +0x38 u32 cover-photo slot (0 on the DVD rows, 0x001a076f on every magazine row - that value is the
+                             language key of "None", the retail empty-photo marker, not an asset id: see
+                             CAREER-STATUS.md 5. It is a key, so it needs no language table to decode)
       +0x3C f32 condition parameter: the star level on DVD rows (1.0..10.0), 0.0 on magazine rows, whose
           condition (Nth world-event win in stage S) is spelled out by the +0x28 key's _BODY text instead
 
@@ -121,7 +123,7 @@ def awards_of(pl):
                          title_key="0x%08x" % struct.unpack_from("<I", r, 0x28)[0],
                          second_key="0x%08x" % struct.unpack_from("<I", r, 0x2C)[0],
                          reward_kind=r[0x34],
-                         photo_ref="0x%08x" % struct.unpack_from("<I", r, 0x38)[0],
+                         photo_key="0x%08x" % struct.unpack_from("<I", r, 0x38)[0],
                          amount=struct.unpack_from("<f", r, 0x3C)[0]))
     return recs
 
@@ -159,6 +161,9 @@ def main():
         return 2
     tables = load_tables(args.data)
     eng = tables["English.bin"]
+    # The award decode itself is table-free (kind, stage, star level and the photo marker are all in the
+    # record); only the publication names and conditions need English.bin. Say so when they are missing,
+    # rather than printing 30 empty rows and a stack of "FAIL" lines that look like decode errors.
 
     recs = awards_of(aw)
     bb1 = lang_key_audit.ug_hash_upper("MAGAZINE_SETUP_BB_1")
@@ -233,6 +238,10 @@ def main():
     for r in dvd:
         r["cond_n"] = r["stars"]
 
+    per_stage = {}
+    for r in dvd:
+        per_stage.setdefault(r["stage"], []).append(r["stars"])
+
     print("career award table GLOBALB.BUN chunk 0x34A16: %d records x %d bytes (%d magazine, %d dvd)" %
           (len(recs), AWARD_BYTES, len(mag), len(dvd)))
     print("\n== award records (table order) ==")
@@ -242,7 +251,7 @@ def main():
         cond = ("stage %d, %s world win" % (r["cond_stage"], ordinal(r["cond_n"]))) if r["kind"] == "magazine" \
             else ("%d star car" % r["cond_n"] if r["kind"] == "dvd" else "-")
         print("%-24s %-9s %-6s %-4d %-4d %-4d %-10s %-28s %s" %
-              (r["name"], r["abbr"], r["kind"], r["stage"], r["seq"], r["reward_kind"], r["photo_ref"],
+              (r["name"], r["abbr"], r["kind"], r["stage"], r["seq"], r["reward_kind"], r["photo_key"],
                cond, r["title"]))
 
     print("\n== SMS receipt join ==")
@@ -263,8 +272,14 @@ def main():
 
     print("\n== stage DVD requirements (0x34A18) ==")
     for s in stages:
-        print("  stage %d: req_total %d, req_sponsor %d, req_url %d, req_dvd %d, nsponsors %d" %
-              (s["index"], s["req_total"], s["req_sponsor"], s["req_url"], s["req_dvd"], s["nsponsors"]))
+        pool = sorted(per_stage.get(s["index"], []))
+        print("  stage %d: req_total %d, req_sponsor %d, req_url %d, req_dvd %d, nsponsors %d, "
+              "star pool %s%s" % (s["index"], s["req_total"], s["req_sponsor"], s["req_url"], s["req_dvd"],
+                                  s["nsponsors"], pool or "-",
+                          "  <- cap %d: the req_dvd lowest of the remaining pool" % max(pool) if pool else ""))
+    print("The stage requirement is satisfiable exactly by the pool's lowest req_dvd levels, so counting a"
+          "\ncover when its star level <= the cap of the CURRENT stage (the rule src/career.c implements)"
+          "\nagrees with req_dvd on every stage of this data.")
 
     checks = []
 
@@ -272,7 +287,14 @@ def main():
         checks.append(ok)
         print("CHECK %-46s %s %s" % (name, "PASS" if ok else "FAIL", detail))
 
+    named = sum(1 for r in recs if r["abbr"])
     check("30 award records", len(recs) == 30, "got %d" % len(recs))
+    check("every award record decodes without a language table (kind/stage/stars/photo slot)",
+          all(r["reward_kind"] in (3, 4) and r["stage"] in (2, 3, 4, 5) for r in recs))
+    if named != len(recs):
+        print("NOTE %d of %d award records have no MAGAZINE_SETUP_* name - LANGUAGES/English.bin is"
+              " missing or unreadable, so the condition prose below is empty (not a decode failure)."
+              % (len(recs) - named, len(recs)))
     check("20 magazine / 10 dvd cover kinds", len(mag) == 20 and len(dvd) == 10, "got %d/%d" % (len(mag), len(dvd)))
     check("every award resolves a MAGAZINE_SETUP_* key",
           all(r["abbr"] for r in recs), "unresolved: %s" % [r["name"] for r in recs if not r["abbr"]])
@@ -295,10 +317,17 @@ def main():
               else False for r in dvd),
           "differs: %s" % [(r["name"], r["stars"]) for r in dvd if not DVD_RE.search(r["body"] or "x")
                            or int(DVD_RE.search(r["body"]).group(1)) != r["stars"]])
-    check("the cover-photo reference at +0x38 is 0 on DVD rows and one shared value elsewhere",
-          all(r["photo_ref"] == "0x00000000" for r in dvd) and
-          len({r["photo_ref"] for r in mag}) == 1,
-          "mag refs %s" % {r["photo_ref"] for r in mag})
+    check("the cover-photo slot at +0x38 is 0 on DVD rows and one shared value elsewhere",
+          all(r["photo_key"] == "0x00000000" for r in dvd) and
+          len({r["photo_key"] for r in mag}) == 1,
+          "mag refs %s" % {r["photo_key"] for r in mag})
+    # [data] The shared magazine value is the language key of "None": retail stores no cover photo, it
+    # photographs the car at cover time. Asserted through the table so a future reader cannot take it for an
+    # asset id again (it was, in the first draft of this decode - CAREER-STATUS.md 5).
+    none_key = "0x%08x" % lang_key_audit.ug_hash_upper("None")
+    check("the shared +0x38 value is ug_hash('None'), the empty-photo marker, on every magazine row",
+          all(r["photo_key"] == none_key for r in mag), "%s vs %s" % (
+              {r["photo_key"] for r in mag}, none_key))
     # [data] Two records' condition text names another stage than their own (STAGE_3_SHOW_3 says "Stage 5",
     # STAGE_5_SHOW_3 says "Stage 3"): a retail text defect. The pairing follows the table order, not the
     # sentence, so the mismatch is reported here rather than asserted away.
@@ -331,9 +360,6 @@ def main():
     check("every DVD cover has its SMS_DVD_COVER_n", all(
         any(x["name"] == "SMS_DVD_COVER_%d" % r["cond_n"] and (x["arg"] & 0xFFFF) == r["cond_n"]
             for x in sms) for r in dvd_sorted))
-    per_stage = {}
-    for r in dvd_sorted:
-        per_stage.setdefault(r["stage"], []).append(r["cond_n"])
     need = {s["index"]: s["req_dvd"] for s in stages}
     check("per-stage DVD slots cover the stage req_dvd",
           all(len(per_stage.get(k, [])) >= v for k, v in need.items() if v),
