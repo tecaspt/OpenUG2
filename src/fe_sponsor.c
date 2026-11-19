@@ -61,6 +61,16 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
             strstr(t, "WWWW") || strstr(t, "99999") || !strcmp(t, "PLAYER NAME") || strstr(t, "Descriptions"))) n->app_hidden = 1;
     }
     if (p->page == 0) return 1;
+    /* The reward package parks five untextured 118x59 white quads as the brand-icon animation set
+       (0x4b4e388c..88, composed centres x -372..-442 / y 295..153). The choice package holds the
+       same five far above the visible field and slides them in on confirm; the reward page has no
+       such animation host, so a wide window exposes them as grey stair blocks bottom-left. Retail
+       never shows them there [data]; hide the set on page 2 only. */
+    if (p->page == 2)
+        for (uint32_t h = 0x4b4e3888u; h <= 0x4b4e388cu; h++) {
+            int at = ug_scene_find_name(&s->scene, h);
+            if (at >= 0) s->scene.nodes[at].app_hidden = 1;
+        }
     char key[80]; snprintf(key, sizeof key, "SPONSOR_%s", sp->name);
     snprintf(p->name, sizeof p->name, "%s%s", gv_text(a, ug_hash_upper(key), sp->name),
              p->eligible[p->sel] || p->page == 2 ? "" : " (LOCKED)");
@@ -68,8 +78,14 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
     snprintf(key, sizeof key, "DECAL_ICON_%s", sp->name);
     int logo = ug_scene_find_name(&s->scene, 0xb04669e3u);
     if (logo >= 0) {
-        s->scene.nodes[logo].tex_override = gv_texture(a, ug_hash_upper(key));
-        s->scene.nodes[logo].app_hidden = !s->scene.nodes[logo].tex_override;
+        /* The choice page lives only in the in-game asset set [data - UI_Sponsorship_new.fng is in
+           none of the front-end packs], and the node is authored untextured (res
+           '(Untextured Simple Image)', tex 0) [data]: retail binds the brand icon at run time. The
+           DECAL_ICON_* textures are in that same set [data], so this resolves through `a`; the box
+           hides only if the key is genuinely absent, never as white placeholder art. */
+        int tex = gv_texture(a, ug_hash_upper(key));
+        s->scene.nodes[logo].tex_override = tex;
+        s->scene.nodes[logo].app_hidden = !tex;
     }
     snprintf(p->signing, sizeof p->signing, "$%u", sp->signing);
     snprintf(p->bonus, sizeof p->bonus, "$%u", sp->url_bonus);
