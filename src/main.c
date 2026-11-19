@@ -12664,8 +12664,8 @@ int main(int argc, char **argv) {
                 float dx=x-carpos[0],dy=y-carpos[1];
                 if(dx*dx+dy*dy>120.0f*120.0f)continue;
                 float ground=marker>=0?g_career.cd.marker[marker].z:world_ground_z(&scene,x,y,carpos[2]);
-                float pos[3]={x,y,ground+3.5f};
-                hud_engage_world(hud,&rp,&quad,cpipe.glass,MVP,pos,look,icon);
+                float pos[3]={x,y,ground+3.0f};
+                hud_engage_world(hud,&rp,&quad,cpipe.glass,MVP,pos,look,icon,sqrtf(dx*dx+dy*dy));
             }
         }
         int gps_draw=gps_marker && passmode==0 && gps_marker_visible(gps_marker_on,
