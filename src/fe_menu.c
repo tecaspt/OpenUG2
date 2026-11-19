@@ -663,13 +663,29 @@ static int prof_del_open(FeMenu *m) {
      * a typed name on the keyboard-page path, where a delete is not possible. */
     const char *name = m->profile->value.name;
     if (!name[0]) return 0;
-    /* [data] The retail message (0x2c8ec31d) keeps a literal %s; the spec carries the formatted
-     * text with the profile name substituted (the override path does not format). */
-    snprintf(m->delete_message, sizeof m->delete_message,
-             "Are you sure you want to delete^the profile named %s?", name);
+    /* [fix AT2] dialog_bind binds the message node through gv_text(key, message), which prefers
+     * the loaded language table over spec.message - so the retail string (key 0x2c8ec31d, whose
+     * English text carries a literal "%s") shadowed the substituted fallback and the question
+     * showed "...profile named %s?" (Task AT2). The table entry itself carries the literal, so it
+     * is never shown raw: the substitution happens here on the string the view will actually draw
+     * - take the table text when present and replace the first "%s" with the name, which keeps
+     * every other language's wording - and the spec binds with message_key 0, because a caller
+     * cannot pre-substitute what gv_text resolves ahead of the fallback. */
+    const char *base = gv_text(&m->assets, 0x2c8ec31du,
+                               "Are you sure you want to delete^the profile named %s?");
+    const char *mark = strstr(base, "%s");
+    if (mark) {
+        size_t pre = (size_t)(mark - base);
+        if (pre > sizeof m->delete_message - 1) pre = sizeof m->delete_message - 1;
+        memcpy(m->delete_message, base, pre);
+        snprintf(m->delete_message + pre, sizeof m->delete_message - pre, "%s?", name);
+    } else {
+        snprintf(m->delete_message, sizeof m->delete_message, "%s", base);
+    }
     GdSpec spec;
     gd_spec(&spec, GD_DELETE_PROFILE, NULL);
     spec.message = m->delete_message;
+    spec.message_key = 0;   /* the message is already substituted; the table entry carries a literal %s */
     gd_open(&m->prof_del, &spec);
     m->prof_del_click = 0;             /* the list press that opened the question is over; a new click may answer the sheet */
     m->prof_del_answer = GD_RES_NONE;  /* a fresh question */
