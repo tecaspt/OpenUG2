@@ -2808,10 +2808,13 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
-    int career_status_open = 0;  /* --career-status-open: on the first career-roam frame, open the
-                                    Status family (or Magazine browser if a cover is already earned).
-                                    Task AS screenshot aid; no state mutation - both screens read the
-                                    loaded profile's CareerState/CareerData read-only. */
+    int career_status_open = 0;      /* --career-status-open: screenshot aid for the Status
+                                        family / Magazine browser. Forces the front end on, drives
+                                        Main -> Career -> Continue with pushed keys (the save must
+                                        already exist), then opens the screen on the first
+                                        career-roam frame. Read-only on CareerState/CareerData. */
+    int career_status_stage = 0;     /* 0 = nav Main, 1 = on CAREER, 2 = awaiting roam */
+    int career_status_stage_tick = 0;
     long long career_bank = -1;  /* --career-bank N: test only, sets the career bank after load/new */
     float career_raw_pose[4] = {0};
     int career_dev = 0;                  /* --career-dev PLACE: developer automation of the career loop (M6 S6):
@@ -3256,8 +3259,11 @@ int main(int argc, char **argv) {
         else dataroot = argv[i];
     }
     if (chase_d > 0.0f) { g_dbg.chase_distance = chase_d; g_dbg.chase_height = chase_h; }
-    /* Bare launch = retail front end; every test, capture and explicit-start path stays direct. */
-    int fe_enabled = !no_menu && (force_menu || (!direct_launch_requested(argc, argv) &&
+    /* Bare launch = retail front end; every test, capture and explicit-start path stays direct.
+     * Task AS: --career-status-open implies --menu: the auto-navigation script drives the
+     * front end (Main -> Career -> Continue), so the front end must exist. */
+    int fe_enabled = !no_menu && (force_menu || career_status_open ||
+        (!direct_launch_requested(argc, argv) &&
         !(shot || sshot || raudit || daudit || want_event_id || track_explicit ||
         car_explicit || explicit_circuit || resident_route_audit || resident_drive_audit || ai_drive_audit || poseshot ||
         follow_roam_ai || pause_shot || instance_audit)));
@@ -6901,9 +6907,25 @@ int main(int argc, char **argv) {
             career_save_shown = career_has_save(fem);
             fem_set_career(fem, career_ok, career_save_shown);
             fem_open(fem, FEM_SCR_MAIN);
+            /* Task AS (--career-status-open, auto mode): keep the Main screen open (the retail
+             * boot screen). The per-frame career-status step drives Main -> Career -> Continue
+             * with pushed keys exactly like a player, so the host's ordinary FEM_REQ_CAREER
+             * handler performs ch_begin and the launch; the step then opens the Status family
+             * (or the Magazine browser when the loaded save already earned a cover) on the
+             * first career-roam frame. No direct ch_begin here: the front end needs a few
+             * frames to bind its package before it can take input, and only the launch state
+             * machine may start a race (gf_step is not even wired before gf_init below). */
             if (!fem_visual_available(fem)) {
-                fprintf(stderr, "front end unavailable (%s); starting free roam\n", fem_status(fem));
-                fem_destroy(fem); fem = NULL;
+                /* Task AS: --career-status-open needs the menu alive; with no authored front end
+                 * (no GL/FE resources on this host) it has nothing to drive, so keep the menu
+                 * object alive rather than destroying it. Without the flag nothing changes. */
+                if (career_status_open) {
+                    fprintf(stderr, "career-status: front end has no authored presentation (%s); "
+                                    "keeping the logic menu for the demo run\n", fem_status(fem));
+                } else {
+                    fprintf(stderr, "front end unavailable (%s); starting free roam\n", fem_status(fem));
+                    fem_destroy(fem); fem = NULL;
+                }
             }
         } else fprintf(stderr, "front end unavailable; starting free roam\n");
         if (!fem) fe_enabled = 0;
@@ -7203,21 +7225,6 @@ int main(int argc, char **argv) {
                     pause_cursor=SDL_ShowCursor(SDL_QUERY);SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);mlook=0;
                     if(adev)SDL_PauseAudioDevice(adev,1);
-                    continue;
-                }
-                /* Task AS: on the first career-roam frame with --career-status-open, open the
-                 * Status family (or the Magazine browser if the loaded save has already earned a
-                 * cover). This lets the screenshot script reach either screen from a cold start
-                 * without simulating the pause-menu route. */
-                if (career_status_open) {
-                    int covers = cr_mag_count(&g_career.st);
-                    if (covers > 0) fem_open_magazines(fem, &g_career.st, &g_career.cd, 3);
-                    else fem_open_status(fem, &g_career.st, &g_career.cd, "Career");
-                    career_status_open = 0;
-                    pause_frame = 1;
-                    pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
-                    SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
                     continue;
                 }
             }
@@ -7602,6 +7609,61 @@ int main(int argc, char **argv) {
                    carpos[0], carpos[1], carpos[2], speed);
         }
         if (pause_frame) frame_scale = 0;
+
+        /* Task AS: with --career-status-open, wait for the first genuine career-roam frame and
+         * open the Status family there (or the Magazine browser when the loaded save already
+         * earned a cover). Per-frame and fem-gated only: in menu mode the earlier stages still
+         * run while the Main / Career screens are up, and in auto mode the save was resumed at
+         * boot so this is what fires. The per-tick waits give the launch loading screen and the
+         * page-transition animation time to settle before the screenshot script drives input. */
+        if (career_status_open && fem) {
+            FemScreen sc = fem_screen(fem);
+            int roam = g_career.active && g_career.race < 0 && gflow.state == GF_RUNNING &&
+                       gflow.launch.free_run && !world.city.race.active;
+            /* Push a keyboard key as an SDL event so the same input path a player uses fires
+             * (fem_event routes SDL_KEYDOWN through cx_key_is -> menu_input -> fes_input).
+             * Same idiom --career-dev uses to buy a lot car. */
+            #define AS_PUSH_KEY(SC, SYM) do { \
+                SDL_Event ke_; memset(&ke_, 0, sizeof ke_); \
+                ke_.type = SDL_KEYDOWN; ke_.key.state = SDL_PRESSED; \
+                ke_.key.keysym.sym = (SYM); \
+                ke_.key.keysym.scancode = (SC); \
+                SDL_PushEvent(&ke_); \
+                ke_.type = SDL_KEYUP; ke_.key.state = SDL_RELEASED; SDL_PushEvent(&ke_); \
+            } while (0)
+            if (career_status_stage == 0 && sc == FEM_SCR_MAIN) {
+                if (++career_status_stage_tick > 90) {
+                    /* Main defaults to Quick Race; the logic carousel steps with LEFT/RIGHT
+                     * (fe_menu.c maps UP/DOWN only on authored screens), so one step wraps to
+                     * Career (the first entry). Then Accept. */
+                    AS_PUSH_KEY(SDL_SCANCODE_LEFT, SDLK_LEFT); AS_PUSH_KEY(SDL_SCANCODE_RETURN, SDLK_RETURN);
+                    career_status_stage = 1; career_status_stage_tick = 0;
+                }
+            } else if (career_status_stage == 0) {
+                career_status_stage_tick = 0;   /* still settling on another screen; wait */
+            } else if (career_status_stage == 1 && sc == FEM_SCR_CAREER) {
+                if (++career_status_stage_tick > 60) {
+                    AS_PUSH_KEY(SDL_SCANCODE_RETURN, SDLK_RETURN);   /* Continue is focused when a save exists */
+                    career_status_stage = 2; career_status_stage_tick = 0;
+                }
+            } else if (career_status_stage >= 2 && roam && !fem_is_open(fem)) {
+                if (++career_status_stage_tick > 120) {
+                    int covers = cr_mag_count(&g_career.st);
+                    if (covers > 0) fem_open_magazines(fem, &g_career.st, &g_career.cd, 3);
+                    else fem_open_status(fem, &g_career.st, &g_career.cd, "Career");
+                    /* Task AS debug: prove the open call ran and what the menu did with it
+                     * (fem_open refuses while the garage store is busy, fe_menu.c:473). */
+                    printf("career-status: opened covers=%d screen=%d status=%s\n",
+                           covers, (int)fem_screen(fem), fem_status(fem));
+                    career_status_open = 0; career_status_stage = 0;
+                    pause_frame = 1;
+                    pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
+                    SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
+                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                }
+            }
+            #undef AS_PUSH_KEY
+        }
 
         if (fem) {
             /* Front end -> game flow -> engine commands (PLAN-M1 point 17). */
@@ -13841,9 +13903,10 @@ int main(int argc, char **argv) {
                     hud_active && wm_destination_valid,carpos[0],carpos[1]);
                 const char *scr_names[] = {"NONE","MAIN","QR_MODE","QR_TRACK","QR_OPTIONS","QR_CAR","LOADING",
                                            "OPTIONS","PROFILE","CAREER","GARAGE","CAREER_LOT","WORLD_MAP",
-                                           [FEM_SCR_SMS]="SMS"};
+                                           [FEM_SCR_SMS]="SMS",
+                                           [FEM_SCR_CAREER_STATUS]="STATUS", [FEM_SCR_MAGAZINE]="MAGAZINE"};
                 int scr = fem && fem_is_open(fem) ? (int)fem_screen(fem) : 0;
-                if (scr < 0 || scr > FEM_SCR_SMS || !scr_names[scr]) scr = 0;
+                if (scr < 0 || scr > FEM_SCR_MAGAZINE || !scr_names[scr]) scr = 0;
                 printf("SCRIPT f=%ld screen=%s rs=%d ract=%d ev=%d trk=%s car=%s spd=%.1f held=0x%x\n", sf,
                        pause_menu_is_open(pause_menu) ? "PAUSE" : scr_names[scr], race_state, world.city.race.active,
                        world.city.race.active && world.city.race.ev >= 0 ? world.city.ev[world.city.race.ev].id : 0,

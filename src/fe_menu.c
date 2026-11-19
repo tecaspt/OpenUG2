@@ -841,18 +841,24 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     /* Task AS: Status family and magazine covers. Both are page-enum flows whose state machine emits
      * one "leave the family" event (FSTAT_EV_BACK from Status master / FMAG_EV_BACK from Magazine
      * select); the host answers with FEM_REQ_CAREER_ROAM like the other career sub-screens. A page
-     * change (tab open on Status, cover open on Magazine) is the cue to reload the package. */
+     * change (tab open on Status, cover open on Magazine) is the cue to reload the package.
+     * These two screens are entirely state-machine-driven -- every input (tabs, cover open/close,
+     * leave) has a plain-logic meaning, not an authored-art gesture -- so they take input whenever
+     * the screen is up; the m->visual test in the neighbouring screens gates art-only behaviour. */
     if(m->screen==FEM_SCR_CAREER_STATUS && in && !m->locked) {
         FstatPage before=fstat_page(&m->status_scr);
-        FstatEvent ev=(m->visual||in==FES_IN_BACK)?fstat_input(&m->status_scr,in):FSTAT_EV_NONE;
+        FstatEvent ev=fstat_input(&m->status_scr,in);
         if(ev==FSTAT_EV_BACK){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
-        else if(fstat_page(&m->status_scr)!=before)build_screen(m);
+        /* A page switch reloads the package (its filename encodes the page). The MASTER tab
+         * highlight is a visual state inside that package, so it needs an explicit rebuild; the
+         * sub-pages keep their highlight-free chrome and sync writes values each frame. */
+        else if(fstat_page(&m->status_scr)!=before || in==FES_IN_LEFT || in==FES_IN_RIGHT)build_screen(m);
     }
     if(m->screen==FEM_SCR_MAGAZINE && in && !m->locked) {
         FmagPage before=fmag_page(&m->magazine);
-        FmagEvent ev=(m->visual||in==FES_IN_BACK)?fmag_input(&m->magazine,in):FMAG_EV_NONE;
+        FmagEvent ev=fmag_input(&m->magazine,in);
         if(ev==FMAG_EV_BACK){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
-        else if(fmag_page(&m->magazine)!=before)build_screen(m);
+        else if(fmag_page(&m->magazine)!=before || in==FES_IN_LEFT || in==FES_IN_RIGHT)build_screen(m);
     }
 
     if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR && in) {

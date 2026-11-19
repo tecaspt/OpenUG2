@@ -11,10 +11,11 @@
 #include "settings.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc != 5) { printf("usage: %s DATAROOT PROFILE_ROOT PROFILE CAR\n", argv[0]); return 2; }
+    if (argc != 5 && argc != 6) { printf("usage: %s DATAROOT PROFILE_ROOT PROFILE CAR [WINS]\n", argv[0]); return 2; }
     static CareerData cd;
     if (!cd_load(&cd, argv[1])) { fprintf(stderr, "career data: %s\n", cd.error); return 1; }
     static CareerState s;
@@ -25,12 +26,16 @@ int main(int argc, char **argv) {
     snprintf(s.owned[0], sizeof s.owned[0], "%s", argv[4]);
     snprintf(s.car, sizeof s.car, "%s", argv[4]);
     s.stage = 2; s.intro_done = 1;
-    /* Win the first four stage-2 world races. The award table (chunk 0x34A16 row 0) grants the
-     * first magazine cover on the 4th; the second cover needs 8, so this seed yields exactly one
-     * cover. Winning by walking cd->race[] is what the retail race-recorder does: the record is
-     * keyed by the race's name hash, so count_wins/find_race resolve it on the next query. */
+    /* Win the first N stage-2 world races (WINS argument, default 4). The award table (chunk
+     * 0x34A16 row 0) grants the first magazine cover on the 4th and the second on the 8th, so the
+     * default yields exactly one cover; WINS=3 yields none, which makes --career-status-open open
+     * the Status family instead of the Magazine browser. Winning by walking cd->race[] is what the
+     * retail race-recorder does: the record is keyed by the race's name hash, so count_wins/
+     * find_race resolve it on the next query. */
+    int want = 4;
+    if (argc == 6) { want = atoi(argv[5]); if (want < 0 || want > 4) want = 4; }
     int n = 0;
-    for (int i = 0; i < cd.nrace && n < 4; i++) {
+    for (int i = 0; i < cd.nrace && n < want; i++) {
         const CdRace *r = &cd.race[i];
         if (r->stage != 2 || r->category != CD_CAT_WORLD) continue;
         s.rec[s.nrec].hash = r->name_hash;
