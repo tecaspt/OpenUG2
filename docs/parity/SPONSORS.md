@@ -152,3 +152,20 @@ band falls into the pillarbox. Retail never shows them on the reward page;
 plus the choice page's slide-in roles of the same hashes]. Post-fix 1280x720
 renders of the signed page contain no light-grey block anywhere (pixel scan in
 `reports/parity/at-fixes/analyze.py`).
+
+## Reward-page text slots (task AT2)
+
+The reward package reuses the choice package's node ids [data - `fe_binding.h`
+pairs hashes in sets (2,9) and (2,1)]. Authored roles: `0xf13cef3f` carries
+the sample "Required race descriptions\n" at composed point (16,85), inside
+the "3. REQUIRED RACES" box (y 9..173); `0x4b7ead10` is the label "Sponsor
+Race Purse:" at (16,60) and `0x195d8d22` the "- -" money value at (241,61),
+both inside row-1 group `0x4335c029` (box y 46..78, 52x32 money cell
+`0x089440de`) [data]. An earlier build bound the race-description string to
+`0x4b7ead10` on page 2, which drew it across the row-1 box lower edge and the
+money cell (measured ink x 666..818, rows 246..270 at 1280x720). `fsp_sync`
+now binds the description to its authored slot on both pages and leaves the
+purse label/value slots blank: the 16-byte contract table carries no purse
+amount (race purses pay through the ordinary race reward) [data], so the row
+has no honest number to show. `tools/at_row_probe.c` (`make at-row-probe`)
+dumps the signed page's node census and render for this check.

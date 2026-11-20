@@ -1391,3 +1391,8 @@ void fem_sponsor_signed(FeMenu *m,long long bank) {
     m->sponsor.page=2;m->sponsor.bank=bank;m->locked=0;build_screen(m);views_update(m,0);
 }
 int fem_sponsor_page(const FeMenu *m) { return m ? m->sponsor.page : 0; }
+const char *fem_sponsor_bound_text(const FeMenu *m, uint32_t hash) {
+    if (!m || m->screen != FEM_SCR_SPONSOR || !m->scr.loaded) return NULL;
+    int at = ug_scene_find_name(&m->scr.scene, hash);
+    return at < 0 ? NULL : m->scr.scene.nodes[at].text_override;
+}

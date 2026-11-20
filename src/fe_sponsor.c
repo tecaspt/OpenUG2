@@ -115,8 +115,22 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
     snprintf(key, sizeof key, "SPONSOR_INFO_%s", sp->name);
     snprintf(p->races, sizeof p->races, "%s", gv_text(a, ug_hash_upper(key), ""));
     for (char *c = p->races; *c; c++) if (*c == '^') *c = '\n';
-    set_text(s, 0xf13cef3fu, p->page == 1 ? p->races : "");
-    set_text(s, 0x195d8d22u, ""); set_text(s, 0x4b7ead10u, p->page == 2 ? p->races : "");
+    /* Node roles read from the authored sample texts [data - fng_dump of both packages]:
+       0xf13cef3f is the "Required race descriptions\n" slot (reward package: authored point
+       (16,85), inside the "3. REQUIRED RACES" box that spans y 9..173); 0x4b7ead10 carries the
+       label "Sponsor Race Purse:" and 0x195d8d22 the "- -" value inside the row-1 money cell
+       (both at y 60..62, inside the row box 0x4335c029 with its 52x32 money image 0x089440de).
+       The reward package reuses the same node ids [data - fe_binding.h], so the old page-2
+       binding drew the description string into the purse label slot: its ink (measured x
+       666..818, rows 246..270 in the 1280x720 probe) overlapped the row-1 box lower edge at
+       row 267 and ran through the money cell. The description slot takes the string on both
+       pages [data - fe_binding.h pairs 0xf13cef3f with the choice page (set 2,9) and the reward
+       page (set 2,1) alike]; the reward page's slot anchors at y 85, 25 units above the old
+       position, inside the section-3 box instead of the row. The money slot stays blank
+       [data - the 16-byte contract table (name, url bonus, three race kinds, hash, signing,
+       reputation) carries no purse amount; race purses pay through the ordinary race reward]. */
+    set_text(s, 0xf13cef3fu, p->races);
+    set_text(s, 0x195d8d22u, ""); set_text(s, 0x4b7ead10u, "");
     ug_scene_relayout(&s->scene);
     return 1;
 }

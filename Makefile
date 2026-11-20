@@ -1341,6 +1341,14 @@ at-logo-probe: tools/at_logo_probe.c $(PROBE_SRC) $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/at_logo_probe.c $(PROBE_SRC) -o build/at_logo_probe $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	SDL_VIDEODRIVER=offscreen ./build/at_logo_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)" "$(or $(AT_PROBE_MODE),0)"
 
+# Task AT2 item-3 probe (manual evidence, not a gate): reward-page "3 Circuit Races"
+# row geometry through the real page-2 path. Includes src/fe_menu.c like at-logo-probe.
+.PHONY: at-row-probe
+at-row-probe: tools/at_row_probe.c $(PROBE_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/at_row_probe.c $(PROBE_SRC) -o build/at_row_probe $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/at_row_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)"
+
 .PHONY: sponsor-check
 sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build

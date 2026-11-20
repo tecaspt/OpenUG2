@@ -102,10 +102,13 @@ static void window_rect(UgScene *sc, int i, float out[4]) {
         if (x<minx)minx=x; if (x>maxx)maxx=x;
         if (y<miny)miny=y; if (y>maxy)maxy=y;
     }
+    /* The virtual field maps into the viewport with +y DOWN (ugui_gl.c: proj[5] = -2/UG_SCREEN_H,
+       viewport bottom = win_h - v.y0 - v.h), so a larger virtual y is a SMALLER window y:
+       out = (wx, wy_top, wx+w, wy_bottom) in window pixels. */
     out[0] = v.x0 + (minx + 320.0f) * v.scale;
-    out[1] = v.y0 + (miny + 240.0f) * v.scale;
+    out[1] = v.y0 + (240.0f - maxy) * v.scale;
     out[2] = v.x0 + (maxx + 320.0f) * v.scale;
-    out[3] = v.y0 + (maxy + 240.0f) * v.scale;
+    out[3] = v.y0 + (240.0f - miny) * v.scale;
 }
 
 static void frame_step(FeMenu *m, int n) {
