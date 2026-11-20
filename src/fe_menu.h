@@ -33,7 +33,9 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
                FEM_REQ_CAREER_ROAM,   /* M6: leave a career sub-screen back to free roam */
                FEM_REQ_SET_DESTINATION, /* Task S: destination carries world XY and explicit identity */
                FEM_REQ_PAINT_BUY, FEM_REQ_PERF_BUY, FEM_REQ_SPONSOR_SIGN,       /* performance shop: buy perf_cat / perf_lvl / perf_comp (-1 = the package) */
-               FEM_REQ_VINYL_BUY      /* graphics shop vinyl layer: the fe_vinyl request in `vinyl` */
+               FEM_REQ_VINYL_BUY,     /* graphics shop vinyl layer: the fe_vinyl request in `vinyl` */
+               FEM_REQ_PROFILE_DELETE /* profile manager: the retail three-button question answered Delete;
+                                       * name carries the profile; the host calls fem_profile_delete_result */
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
@@ -79,6 +81,23 @@ unsigned fem_take_apply(FeMenu *);
 const StGraphics *fem_graphics(const FeMenu *);
 const StProfile *fem_current_profile(const FeMenu *);
 int fem_options_page(const FeMenu *);
+/* Profile-manager delete: the retail three-button question (GenericDialog_ThreeButton:
+ * Delete / No / Cancel) answers through the same in-menu dialog path the options screen uses, so
+ * the keyboard (arrows/Return/Escape), controller (D-pad/A/B) and a row tap all work.
+ * fem_update returns FEM_REQ_PROFILE_DELETE when Delete completes; No and Cancel close the dialog
+ * and return to the profile manager. `fem_profile_delete_result` keeps the menu locked until the
+ * host has run the deletion (rc 0 = deleted; non-zero reopens the manager with `msg` shown).
+ * Without a `del` hook the manager falls back to the historic second-press confirm. */
+int fem_set_profile_delete(FeMenu *, int (*del)(FeMenu *, const char *name));
+FeProfile *fem_profile_handle(FeMenu *);      /* the menu's profile handle for host hooks (NULL-safe) */
+int fem_profile_delete_pending(const FeMenu *);   /* waiting on the host (no-hook path) */
+int fem_profile_delete_question(const FeMenu *);
+/* The last answer the profile-delete question gave (GD_RES_NONE until one has;
+ * cleared when the next question opens). Lets a caller tell Delete from No/Cancel
+ * even though the request channel only carries the delete itself. */
+GdResult fem_profile_delete_answer(const FeMenu *);  /* the retail question is on screen */
+void fem_profile_delete_result(FeMenu *, int rc, const char *msg);
+
 /* M6: enables Main > Career (career data loaded) and says whether the current profile has a save.
  * Choosing Career returns FEM_REQ_CAREER with event_id 1 = new career, 0 = continue, car = current car. */
 void fem_set_career(FeMenu *, int available, int has_save);
@@ -90,6 +109,9 @@ void fem_open_lot(FeMenu *, const FeLotCar *cars, int n, int must_buy, long long
 /* Retail sponsor popup -> choice -> saved signing reward. */
 void fem_open_sponsor(FeMenu *, const CareerData *, const CareerState *);
 void fem_sponsor_signed(FeMenu *, long long bank);
+int fem_sponsor_page(const FeMenu *);              /* 0 popup, 1 choice, 2 reward (NULL-safe) */
+/* Bound text_override of a sponsor-screen scene node by name hash; NULL off-screen/unknown. Test hook. */
+const char *fem_sponsor_bound_text(const FeMenu *, uint32_t hash);
 
 /* Career Performance Shop (fe_perf.h): category -> package -> optional single part, two-step purchase. Accept on a
  * purchase question returns FEM_REQ_PERF_BUY; Back from the categories returns FEM_REQ_CAREER_ROAM. The menu is locked

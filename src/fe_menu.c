@@ -2,6 +2,7 @@
  * GvCarousel, pointer events) and pause_screen.c (exit timing: the choice fires after the exit). */
 #include "fe_menu.h"
 
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,12 @@ struct FeMenu {
     FeProfile *profile;
     unsigned apply_flags;
     int editing,profile_action,key_focus,key_nodes[96],nkeys,caps_lock,delete_confirm;
+    GuiDialog prof_del; GvDialog prof_del_v;   /* retail three-button delete question (Task AT) */
+    int (*prof_del_run)(FeMenu *,const char *); /* host hook: 0 = deleted; the menu locks until fem_profile_delete_result */
+    int prof_del_wait;
+    GdResult prof_del_answer;    /* last answer the delete question gave (GD_RES_NONE until one is) */
+    int prof_del_click;   /* the sheet answered this left-click on its press; its release completes the gesture */
+    char delete_message[256];
     char edit_name[ST_NAME_MAX+1],profile_title[192];
     char status[256];
     char res_status[256];        /* why the resources are unavailable (set at creation) */
@@ -151,6 +158,7 @@ static const char *package_of(FemScreen s) {
 
 static void drop_view(FeMenu *m) {
     gv_dialog_close(&m->opt_dialog);
+    gv_dialog_close(&m->prof_del_v);
     if (m->scr.loaded) gv_screen_free(&m->scr);
     m->visual = 0;
     m->back_pressed = 0;
@@ -190,7 +198,9 @@ static void build_screen(FeMenu *m) {
     drop_view(m);
     m->status[0] = 0;
     m->icon_warned = 0;
-    m->locked = 0;
+    /* A dialog question survives a rebuild: the page behind it is re-shown with
+     * the sheet, and the dialog keeps owning input (Task AT). */
+    if (!m->prof_del.open) m->locked = 0;
     if((m->screen==FEM_SCR_OPTIONS || m->screen==FEM_SCR_PROFILE) && !m->profile){set_status(m,"%s","profile storage unavailable");return;}
     const char *pkg = package_of(m->screen);
     if (!pkg) {set_status(m,"%s: unknown screen",screen_name(m->screen));return;}
@@ -326,15 +336,19 @@ static void build_screen(FeMenu *m) {
 
 /* Logic-only carousel when the package cannot be bound: state and input still work. */
 static void ensure_logic(FeMenu *m) {
-    if (m->has_carousel || (m->screen != FEM_SCR_MAIN && m->screen != FEM_SCR_QR_MODE && m->screen != FEM_SCR_CAREER)) return;
+    if (m->has_carousel || (m->screen != FEM_SCR_MAIN && m->screen != FEM_SCR_QR_MODE &&
+                            m->screen != FEM_SCR_CAREER &&
+                            !(m->screen == FEM_SCR_PROFILE && !m->editing)))
+        return;   /* the profile manager keeps its four rows logic-only too (Task AT) */
     FeEntry e[GC_MAX];
     int n = m->screen == FEM_SCR_MAIN ? fe_main_entries(e, m->main_enabled) :
-            m->screen == FEM_SCR_CAREER ? fe_career_entries(e, m->career_save, m->career_confirm) : fe_mode_entries(e);
+            m->screen == FEM_SCR_CAREER ? fe_career_entries(e, m->career_save, m->career_confirm) :
+            m->screen == FEM_SCR_PROFILE ? (profile_entries(m, e, &n), n) : fe_mode_entries(e);
     fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->mode_focus,
              GC_RAIL_PAUSE);
 }
 
-static int is_logic_screen(const FeMenu *m) { return m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || (m->screen==FEM_SCR_PROFILE && !m->editing); }
+static int is_logic_screen(const FeMenu *m) { return m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || (m->screen==FEM_SCR_PROFILE && !m->editing && !m->prof_del.open); }
 static void menu_input(FeMenu *m,int in) {
     if(is_logic_screen(m))fes_input(&m->fes,in);
     else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE)m->pending_input=in;
@@ -399,6 +413,11 @@ static void views_update(FeMenu *m, float ms) {
             if(!m->opt_dialog.open)gv_dialog_open(&m->opt_dialog,&m->assets,&m->options.dialog);
             gv_dialog_sync(&m->opt_dialog,&m->options.dialog,ms);
         } else gv_dialog_close(&m->opt_dialog);
+    }
+    if(m->prof_del.open) {                                   /* the retail three-button question over the manager */
+        if(!m->prof_del_v.open && gv_dialog_open(&m->prof_del_v,&m->assets,&m->prof_del))
+            m->prof_del_v.open = 1;
+        if(m->prof_del_v.open)gv_dialog_sync(&m->prof_del_v,&m->prof_del,ms);
     }
     if(m->screen==FEM_SCR_PROFILE && m->profile) {
         const char *name=m->editing?m->edit_name:m->profile->value.name;
@@ -666,8 +685,87 @@ static void edit_append(FeMenu *m,const char *text) {
 static void edit_backspace(FeMenu *m) {
     size_t n=strlen(m->edit_name);if(n){do{n--;}while(n && ((unsigned char)m->edit_name[n]&0xc0)==0x80);m->edit_name[n]=0;}m->delete_confirm=0;
 }
+static int prof_del_open(FeMenu *m) {
+    if (!m->prof_del_run) return 0;
+    /* [data] The retail question names the active profile; edit_name only carries
+     * a typed name on the keyboard-page path, where a delete is not possible. */
+    const char *name = m->profile->value.name;
+    if (!name[0]) return 0;
+    /* [fix AT2] dialog_bind binds the message node through gv_text(key, message), which prefers
+     * the loaded language table over spec.message - so the retail string (key 0x2c8ec31d, whose
+     * English text carries a literal "%s") shadowed the substituted fallback and the question
+     * showed "...profile named %s?" (Task AT2). The table entry itself carries the literal, so it
+     * is never shown raw: the substitution happens here on the string the view will actually draw
+     * - take the table text when present and replace the first "%s" with the name, which keeps
+     * every other language's wording - and the spec binds with message_key 0, because a caller
+     * cannot pre-substitute what gv_text resolves ahead of the fallback. */
+    const char *base = gv_text(&m->assets, 0x2c8ec31du,
+                               "Are you sure you want to delete^the profile named %s?");
+    const char *mark = strstr(base, "%s");
+    if (mark) {
+        size_t pre = (size_t)(mark - base);
+        if (pre > sizeof m->delete_message - 1) pre = sizeof m->delete_message - 1;
+        memcpy(m->delete_message, base, pre);
+        snprintf(m->delete_message + pre, sizeof m->delete_message - pre, "%s?", name);
+    } else {
+        snprintf(m->delete_message, sizeof m->delete_message, "%s", base);
+    }
+    GdSpec spec;
+    gd_spec(&spec, GD_DELETE_PROFILE, NULL);
+    spec.message = m->delete_message;
+    spec.message_key = 0;   /* the message is already substituted; the table entry carries a literal %s */
+    gd_open(&m->prof_del, &spec);
+    m->prof_del_click = 0;             /* the list press that opened the question is over; a new click may answer the sheet */
+    m->prof_del_answer = GD_RES_NONE;  /* a fresh question */
+    m->locked = 1;                       /* the dialog owns input until the question is answered */
+    return 1;
+}
+static FemRequest prof_del_poll(FeMenu *m) {
+    FemRequest req;
+    memset(&req, 0, sizeof req);
+    /* [data] gd_update delivers an answer by setting `delivered` on the very
+     * frame it clears `open`/`closing`, so gd_poll must run only on that frame:
+     * while the sheet is up it drains nothing, and after it the answer is gone. */
+    if (m->prof_del.open || m->prof_del.closing) return req;
+    GdResult r = gd_poll(&m->prof_del);
+    if (r == GD_RES_NONE) return req;
+    m->prof_del_answer = r;      /* the last answer, for fem_profile_delete_answer */
+    /* The exit has completed and the answer is in hand: drop the view and hand
+     * input back to the list (a No/Cancel answer lands right back on it). */
+    gv_dialog_close(&m->prof_del_v);
+    m->locked = 0;
+    m->pressed = 0; m->back_pressed = 0;   /* the answering click's release must find a clean list */
+    char name[ST_NAME_MAX + 1];
+    snprintf(name, sizeof name, "%.*s", ST_NAME_MAX, m->profile->value.name);
+
+    /* [data] Retail Delete row semantics. The authored sheet (GenericDialog_ThreeButton.fng,
+     * reports/parity/dlghelp/dump_3button.txt) binds Delete to the sheet's first button, No to the
+     * second, Cancel to the third; ACCEPT maps focus 0/1/2 to FIRST/SECOND/THIRD, and Escape/Back
+     * answers CANCEL (tools/dialog_retail_test.c: a click on the third button answers THIRD = the
+     * Cancel row; Down then Return answers FIRST = the Delete row). Only FIRST deletes; No, Cancel
+     * and CANCEL all return to the profile manager untouched. */
+    if (r == GD_RES_FIRST && m->prof_del_run) {   /* the host hook performs the delete synchronously */
+        snprintf(req.car, sizeof req.car, "%s", name);
+        req.kind = FEM_REQ_PROFILE_DELETE;
+        int rc = m->prof_del_run(m, name);
+
+        fem_profile_delete_result(m, rc, rc == ST_OK ? NULL : "delete failed");
+        return req;
+    }
+    if (r != GD_RES_FIRST) return req;       /* No / Cancel (row or Back): back to the profile manager */
+    /* Without a host hook the request goes out and the menu waits for
+     * fem_profile_delete_result, which reopens the manager; the modal state
+     * (m->locked, m->prof_del_wait) stays until then. */
+    req.kind = FEM_REQ_PROFILE_DELETE;
+    snprintf(req.car, sizeof req.car, "%s", name);
+    m->prof_del_wait = 1;
+    m->locked = 1;
+    return req;
+}
 static void edit_commit(FeMenu *m) {
     if(!m->profile)return;
+    if(m->profile_action==3 && m->prof_del_run)
+        { m->editing=0;SDL_StopTextInput();if(prof_del_open(m))return; }   /* the retail question when the host can delete */
     if(m->profile_action==3 && !m->delete_confirm){m->delete_confirm=1;return;}
     int rc=m->profile_action==0?fep_new(m->profile,m->edit_name):m->profile_action==1?fep_rename(m->profile,m->edit_name):m->profile_action==2?fep_load(m->profile,m->edit_name):fep_delete(m->profile,m->edit_name);
     if(rc==ST_OK){m->apply_flags|=FEM_APPLY_PROFILE;m->editing=0;SDL_StopTextInput();fem_open(m,FEM_SCR_PROFILE);}
@@ -728,9 +826,79 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
     else if(input==OM_IN_ACCEPT)edit_commit(m);
     else if(m->nkeys){int delta=input==OM_IN_LEFT?-1:input==OM_IN_RIGHT?1:input==OM_IN_UP?-10:10;m->key_focus=(m->key_focus+delta+m->nkeys)%m->nkeys;}
 }
+/* Dialog input of the profile-delete question: the same routing the options dialog uses
+ * (options_menu.c dialog_input_of); Up/Down walk the three rows, Left/Right do nothing. */
+static GdInput prof_del_input_of(int om_in) {
+    switch (om_in) {
+    case OM_IN_UP: return GD_IN_UP;
+    case OM_IN_DOWN: return GD_IN_DOWN;
+    case OM_IN_ACCEPT: return GD_IN_ACCEPT;
+    case OM_IN_BACK: return GD_IN_BACK;
+    default: return GD_IN_NONE;
+    }
+}
 void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
-    if (!fem_is_open(m) || m->locked || m->screen==FEM_SCR_LOADING) return;
-    if((m->screen==FEM_SCR_OPTIONS || m->screen==FEM_SCR_PROFILE) && !m->visual) {
+    if (!fem_is_open(m) || m->screen==FEM_SCR_LOADING) return;
+    if (m->prof_del.open || m->prof_del.closing || m->prof_del_v.open ||   /* the question is modal, exit animation included */
+        m->prof_del_wait) {                          /* and while a no-hook delete waits on the host */
+        /* mouse: 1 = a left press, 2 = a left release. */
+        int mouse = e->button.button == SDL_BUTTON_LEFT
+                  ? (e->type == SDL_MOUSEBUTTONDOWN ? 1 : e->type == SDL_MOUSEBUTTONUP ? 2 : 0) : 0;
+        /* Retail dialogs answer presses, keys and pad - never releases. A release
+         * must therefore never reach the list below either: the carousel resolves
+         * a release against the press that opened this question (the Delete row)
+         * and would fire a fresh Accept, re-arming the sheet. So the click that
+         * answers the sheet is latched (prof_del_click, armed by the press or by a
+         * fresh question opening): its release - whenever it lands, even after the
+         * sheet settled - completes the gesture here and nothing else. */
+        {
+        }
+        if (mouse) {
+            /* The press of a click over the sheet answers it (mapped below) and arms the
+             * latch; every mouse event after that - the release, or a stray press,
+             * wherever it lands (the sheet may already have settled by then) - is the
+             * same gesture's tail and must stay out of the list below, whose carousel
+             * resolves a release against the press that opened this question. */
+            int tail = m->prof_del_click;
+            if (mouse == 1 && m->prof_del.open && !m->prof_del.closing) m->prof_del_click = 1;
+            else if (mouse == 2 && !m->prof_del.open && !m->prof_del.closing && !m->prof_del_wait)
+                m->prof_del_click = 0;                 /* the sheet is gone: this release ends the gesture */
+            if (tail || mouse == 2) {                  /* never the dialog's; the list must not see it either */
+                m->pressed = 0; m->back_pressed = 0;   /* drain the answering click's list bookkeeping */
+                return;
+            }
+        }
+        int in = 0;
+        if (e->type == SDL_KEYDOWN && !e->key.repeat) {
+            switch (e->key.keysym.sym) {
+            case SDLK_UP: in = OM_IN_UP; break;
+            case SDLK_DOWN: in = OM_IN_DOWN; break;
+            case SDLK_RETURN: case SDLK_KP_ENTER: in = OM_IN_ACCEPT; break;
+            case SDLK_ESCAPE: in = OM_IN_BACK; break;
+            default: break;
+            }
+        } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+            switch (e->cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_DPAD_UP: in = OM_IN_UP; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_DOWN: in = OM_IN_DOWN; break;
+            case SDL_CONTROLLER_BUTTON_A: case SDL_CONTROLLER_BUTTON_START: in = OM_IN_ACCEPT; break;
+            case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_BACK: in = OM_IN_BACK; break;
+            default: break;
+            }
+        } else if (win && e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) {
+            int w,h;float x,y;
+            SDL_GetWindowSize(win,&w,&h);
+            if(w>0 && h>0) {
+                pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);
+                if (x>=0 && x<640 && y>=0 && y<480 && gd_pointer_click(&m->prof_del,x-320,y-240)) in = 0;
+                else in = OM_IN_BACK;             /* a tap outside the sheet cancels, like retail Back */
+            }
+        } else if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_RIGHT) in = OM_IN_BACK;
+        if (in) gd_input(&m->prof_del, prof_del_input_of(in));
+        return;
+    }
+    if (m->locked) return;
+    if(m->screen==FEM_SCR_OPTIONS && !m->visual) {   /* options without art: Back only - the hub state machine needs its package */
         int back=(e->type==SDL_KEYDOWN && e->key.keysym.sym==SDLK_ESCAPE) ||
             (e->type==SDL_CONTROLLERBUTTONDOWN && e->cbutton.button==SDL_CONTROLLER_BUTTON_B);
         if(win && e->type==SDL_MOUSEBUTTONUP && e->button.button==SDL_BUTTON_LEFT) {
@@ -739,6 +907,9 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
         }
         if(back){om_close(&m->options);fem_open(m,FEM_SCR_MAIN);}return;
     }
+    /* A profile manager without art stays input-live: the logic carousel (rows, the
+     * historic Delete confirm) works package-free, and a three-button question is a
+     * GuiDialog state machine that renders nothing until a sheet binds (Task AT). */
     if (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
         e->window.event == SDL_WINDOWEVENT_HIDDEN)) { m->back_pressed = m->pressed = 0; m->map_pressed=-1; return; }
     if(m->screen==FEM_SCR_OPTIONS || (m->screen==FEM_SCR_PROFILE && m->editing)){advanced_event(m,e,win);return;}
@@ -819,6 +990,24 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     float ms = seconds > 0 ? seconds * 1000.0f : 0.0f;
     m->ui_ms += ms;
     m->ui.time_ms = m->ui_ms;
+    /* The profile-delete modal runs its own loop: the retail question (all input
+     * through gd_*) and its exit animation, then the answer is polled out here.
+     * m->locked keeps every other consumer away while the question is up or a
+     * no-hook delete waits on the host. */
+    if (m->prof_del.open || m->prof_del.closing || m->prof_del_v.open || m->prof_del_wait) {
+        gd_update(&m->prof_del,seconds);
+        /* The answer frame is the one gd_update ends the exit on (delivered set,
+         * open/closing cleared): prof_del_poll consumes it there, so the caller
+         * sees the request in the same update and a later frame can never drain
+         * `delivered` first. A settled state with the view still up (an exit that
+         * never armed) hands the list its input back. */
+        if (!m->prof_del.open && !m->prof_del.closing) {
+            FemRequest dr=prof_del_poll(m);
+            if(dr.kind!=FEM_REQ_NONE)req=dr;
+        }
+        views_update(m,ms);
+        return req;
+    }
     if(m->screen==FEM_SCR_OPTIONS) {
         om_update(&m->options,seconds);
         if(om_take_apply_request(&m->options))m->apply_flags|=FEM_APPLY_GRAPHICS;
@@ -961,12 +1150,43 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                     snprintf(req.car, sizeof req.car, "%s", m->cur_car); m->locked = 1;
                 }
             } else if(m->screen==FEM_SCR_PROFILE) {
-                m->profile_action=id;m->editing=1;m->delete_confirm=0;
-                snprintf(m->edit_name,sizeof m->edit_name,"%.*s",ST_NAME_MAX,id==1 && m->profile?m->profile->value.name:"");
-                build_screen(m);
+                /* [data] Retail routes every manager row (Delete included) through the
+                 * virtual-keyboard page - UI_ProfileManager carries no DONE key. The Delete
+                 * row with a host hook is the one exception this port makes: the retail
+                 * three-button question is itself the confirmation, so it opens straight off
+                 * the list, carrying the name from the profile list (Task AT). */
+                if(m->prof_del.open || m->prof_del.closing) { }   /* a question owns input, exit included; re-arming here would gd_open over the pending answer */
+                else if(id==3 && m->prof_del_run) {
+                    m->profile_action=3;
+                    m->delete_confirm=0;
+                    m->edit_name[0]=0;
+                    if(m->profile) {
+                        /* Prefer the profile the user is actually in; the historic
+                         * path deletes m->profile->value.name, so keep parity. */
+                        if(m->profile->value.name[0] &&
+                           st_profile_status(m->profile->root,m->profile->value.name)==ST_OK)
+                            snprintf(m->edit_name,sizeof m->edit_name,"%.*s",ST_NAME_MAX,m->profile->value.name);
+                        else if(m->profile->count>0) {
+                            int at=m->profile->current;
+                            if(at<0||at>=m->profile->count)at=0;
+                            snprintf(m->edit_name,sizeof m->edit_name,"%.*s",ST_NAME_MAX,m->profile->names[at]);
+                        }
+                    }
+                    if(!prof_del_open(m)) { m->profile_action=-1; fem_open(m,FEM_SCR_PROFILE); }   /* nothing named: stay on the list */
+                }
+                else {
+                    m->profile_action=id;m->editing=1;m->delete_confirm=0;
+                    snprintf(m->edit_name,sizeof m->edit_name,"%.*s",ST_NAME_MAX,id==1 && m->profile?m->profile->value.name:"");
+                    build_screen(m);
+                    if(!m->visual) {                           /* no keyboard page: fail closed on the list */
+                        m->editing=0;m->profile_action=-1;
+                        fem_open(m,FEM_SCR_PROFILE);
+                    } else {
 #ifndef N2_IOS
-                SDL_StartTextInput();
+                        SDL_StartTextInput();
 #endif
+                    }
+                }
             } else {
                 m->mode_focus = id;
                 if(fe_mode_race_kind(id)<0){req=mode_request(m,id);m->locked=1;}
@@ -1004,6 +1224,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         m->visual = 0;
         snprintf(m->status, sizeof m->status, "%s", m->scr.status);
         fprintf(stderr, "fem: %s\n", m->status);
+
         ug_cv_clear(cv);
         cv->visual_status = UG_VIS_UNAVAILABLE;
     }
@@ -1021,6 +1242,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         ug_cv_clear(cv);       /* fail closed, retaining only the reachable Back adaptation below */
     }
     if(m->screen==FEM_SCR_OPTIONS && m->opt_dialog.open)gv_screen_draw(&m->opt_dialog.scr,&m->ui,cv);
+    if(m->prof_del_v.open)gv_screen_draw(&m->prof_del_v.scr,&m->ui,cv);
     if(m->screen!=FEM_SCR_LOADING)gv_touch_back(cv,draw_assets);
     ug_text_set_face(ug_assets_main_face(draw_assets));
     if (ug_cv_visual_status(cv) == UG_VIS_OK) ug_gl_render_overlay((m->screen==FEM_SCR_SMS || (m->screen==FEM_SCR_SPONSOR && m->sponsor.page!=2))?m->sms_gl:m->gl, cv, w, h);
@@ -1045,6 +1267,33 @@ unsigned fem_take_apply(FeMenu *m){if(!m)return 0;unsigned bits=m->apply_flags;m
 const StGraphics *fem_graphics(const FeMenu *m){return m?&m->graphics:NULL;}
 const StProfile *fem_current_profile(const FeMenu *m){return m && m->profile && m->profile->valid?&m->profile->value:NULL;}
 int fem_options_page(const FeMenu *m){return m && m->screen==FEM_SCR_OPTIONS?m->options.screen:OM_SCREEN_CLOSED;}
+
+/* Task AT: the retail three-button delete question needs a host that can actually delete; the
+ * historic second-press confirm stays as the fallback when none is registered. */
+int fem_set_profile_delete(FeMenu *m, int (*del)(FeMenu *, const char *name)) {
+    if (!m) return 0;
+    m->prof_del_run = del;
+    return 1;
+}
+FeProfile *fem_profile_handle(FeMenu *m) { return m ? m->profile : NULL; }
+int fem_profile_delete_pending(const FeMenu *m) { return m && m->prof_del_wait; }
+GdResult fem_profile_delete_answer(const FeMenu *m) { return m ? m->prof_del_answer : GD_RES_NONE; }
+int fem_profile_delete_question(const FeMenu *m) {
+    return m && (m->prof_del.open || m->prof_del.closing);
+}
+void fem_profile_delete_result(FeMenu *m, int rc, const char *msg) {
+    if (!m || !m->prof_del_wait) return;
+    m->prof_del_wait = 0;
+    m->apply_flags |= FEM_APPLY_PROFILE;               /* the host's keys/paths may have changed */
+    if (m->profile) {
+        m->profile->status[0] = 0;
+        if (rc != ST_OK && msg && msg[0])
+            snprintf(m->profile->status, sizeof m->profile->status, "%.120s", msg);
+    }
+    m->editing = 0;
+    m->locked = 0;
+    fem_open(m, FEM_SCR_PROFILE);                      /* rc 0: the list without it; else with the caption */
+}
 
 void fem_set_graphics(FeMenu *m,const StGraphics *graphics){if(m && graphics && m->screen!=FEM_SCR_OPTIONS)m->graphics=*graphics;}
 
@@ -1211,4 +1460,10 @@ void fem_open_sponsor(FeMenu *m,const CareerData *cd,const CareerState *s) {
 void fem_sponsor_signed(FeMenu *m,long long bank) {
     if(!m || m->screen!=FEM_SCR_SPONSOR)return;
     m->sponsor.page=2;m->sponsor.bank=bank;m->locked=0;build_screen(m);views_update(m,0);
+}
+int fem_sponsor_page(const FeMenu *m) { return m ? m->sponsor.page : 0; }
+const char *fem_sponsor_bound_text(const FeMenu *m, uint32_t hash) {
+    if (!m || m->screen != FEM_SCR_SPONSOR || !m->scr.loaded) return NULL;
+    int at = ug_scene_find_name(&m->scr.scene, hash);
+    return at < 0 ? NULL : m->scr.scene.nodes[at].text_override;
 }

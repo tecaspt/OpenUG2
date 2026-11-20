@@ -54,6 +54,17 @@ int main(int argc,char **argv) {
     CK(req.kind==FEM_REQ_SPONSOR_SIGN && req.sponsor_index==0);
     CK(cr_sponsor_choose(&state,&cd,req.sponsor_index));
     fem_sponsor_signed(menu,state.bank);draw(menu,argv[2],"render-signed");
+    /* Reward-page slots: the race description sits in its authored node and the
+       "Sponsor Race Purse:" label/value stay bound blank (the contract table
+       carries no purse amount). Node roles: docs/parity/SPONSORS.md. */
+    {
+        static const unsigned bound[]={0xf25b6bbau,0x7d8e1791u}; /* signing, URL value */
+        for(unsigned k=0;k<2;k++){const char*t=fem_sponsor_bound_text(menu,bound[k]);CK(t&&t[0]=='$'&&t[1]>='0'&&t[1]<='9');}
+        const char*r=fem_sponsor_bound_text(menu,0xf13cef3fu);
+        CK(r&&strstr(r,"Circuit"));                          /* description in its slot */
+        const char*p=fem_sponsor_bound_text(menu,0x4b7ead10u);CK(!p||!p[0]);  /* purse label blanked */
+        const char*m=fem_sponsor_bound_text(menu,0x195d8d22u);CK(!m||!m[0]);  /* purse value blanked */
+    }
     CK(state.bank==2525);CK(tap(menu,win,480,360).kind==FEM_REQ_CAREER_ROAM);
     fem_destroy(menu);
     PostRace *post=pr_create(argv[1]);CK(post);

@@ -125,3 +125,47 @@ The full empty-profile run uses `--career-dev 1` with
 all five stage-1 race result loops run before signing. Verify its log with
 `tools/log_specs/sponsors_story.spec`; verify the subsequent cold restart with
 `tools/log_specs/sponsors_cold.spec` using `tools/log_assert.py`.
+
+## Brand icon and the reward-page quads (task AT)
+
+The choice page (`UI_Sponsorship_new.fng`) exists only in the in-game asset
+set (197 packages; absent from all 154 front-end packages) [data], and its
+brand-icon slot (name hash `0xb04669e3`, 118x59 at composed (-146,-92)) is
+authored as `(Untextured Simple Image)` with no texture [data]: retail binds
+the icon at run time. All twenty `DECAL_ICON_<SPONSOR>` textures carry pixels
+in that same in-game set [data - texture-library scan; e.g. STREETGLOW index
+606, 128x64], so `fsp_sync` resolves the icon through the set that loaded the
+page and shows the box only when a key is genuinely missing; an untextured
+quad would otherwise draw as flat placeholder white.
+
+The same package parks five untextured 118x59 quads (`0x4b4e3888..0x4b4e388c`)
+far above the visible field as the brand-icon slide-in set [data]. The reward
+package (`UI_RewardsSponsor.fng`, front-end set) carries the identical five
+nodes composed inside the frame at centres x -372..-442 / y 295..153 with no
+animation host [data]; `ug_scene_draw` renders an authored untextured image as
+a flat quad [data - ugui_scene.c], so at 16:9 (where the 640x480 logical field
+spans the full width) they crop into view bottom-left as grey stair blocks -
+measured rgb(184,184,184) rectangles at (0,604)-(65,634), (0,652)-(80,684) and
+(0,708)-(103,720) in the pre-fix 1280x720 render, invisible at 4:3 where that
+band falls into the pillarbox. Retail never shows them on the reward page;
+`fsp_sync` hides the set on page 2 only [inferred from the composed position
+plus the choice page's slide-in roles of the same hashes]. Post-fix 1280x720
+renders of the signed page contain no light-grey block anywhere (pixel scan in
+`reports/parity/at-fixes/analyze.py`).
+
+## Reward-page text slots (task AT2)
+
+The reward package reuses the choice package's node ids [data - `fe_binding.h`
+pairs hashes in sets (2,9) and (2,1)]. Authored roles: `0xf13cef3f` carries
+the sample "Required race descriptions\n" at composed point (16,85), inside
+the "3. REQUIRED RACES" box (y 9..173); `0x4b7ead10` is the label "Sponsor
+Race Purse:" at (16,60) and `0x195d8d22` the "- -" money value at (241,61),
+both inside row-1 group `0x4335c029` (box y 46..78, 52x32 money cell
+`0x089440de`) [data]. An earlier build bound the race-description string to
+`0x4b7ead10` on page 2, which drew it across the row-1 box lower edge and the
+money cell (measured ink x 666..818, rows 246..270 at 1280x720). `fsp_sync`
+now binds the description to its authored slot on both pages and leaves the
+purse label/value slots blank: the 16-byte contract table carries no purse
+amount (race purses pay through the ordinary race reward) [data], so the row
+has no honest number to show. `tools/at_row_probe.c` (`make at-row-probe`)
+dumps the signed page's node census and render for this check.

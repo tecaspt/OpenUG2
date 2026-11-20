@@ -61,6 +61,16 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
             strstr(t, "WWWW") || strstr(t, "99999") || !strcmp(t, "PLAYER NAME") || strstr(t, "Descriptions"))) n->app_hidden = 1;
     }
     if (p->page == 0) return 1;
+    /* The reward package parks five untextured 118x59 white quads as the brand-icon animation set
+       (0x4b4e388c..88, composed centres x -372..-442 / y 295..153). The choice package holds the
+       same five far above the visible field and slides them in on confirm; the reward page has no
+       such animation host, so a wide window exposes them as grey stair blocks bottom-left. Retail
+       never shows them there [data]; hide the set on page 2 only. */
+    if (p->page == 2)
+        for (uint32_t h = 0x4b4e3888u; h <= 0x4b4e388cu; h++) {
+            int at = ug_scene_find_name(&s->scene, h);
+            if (at >= 0) s->scene.nodes[at].app_hidden = 1;
+        }
     char key[80]; snprintf(key, sizeof key, "SPONSOR_%s", sp->name);
     snprintf(p->name, sizeof p->name, "%s%s", gv_text(a, ug_hash_upper(key), sp->name),
              p->eligible[p->sel] || p->page == 2 ? "" : " (LOCKED)");
@@ -68,8 +78,25 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
     snprintf(key, sizeof key, "DECAL_ICON_%s", sp->name);
     int logo = ug_scene_find_name(&s->scene, 0xb04669e3u);
     if (logo >= 0) {
-        s->scene.nodes[logo].tex_override = gv_texture(a, ug_hash_upper(key));
-        s->scene.nodes[logo].app_hidden = !s->scene.nodes[logo].tex_override;
+        /* The choice page lives only in the in-game asset set [data - UI_Sponsorship_new.fng is in
+           none of the front-end packs], and the node is authored untextured (res
+           '(Untextured Simple Image)', tex 0) [data]: retail binds the brand icon at run time. The
+           DECAL_ICON_* textures are in that same set [data], so this resolves through `a`; the box
+           hides only if the key is genuinely absent, never as white placeholder art.
+           The authored initial colour is white opaque (SA block 255,255,255,255 [data]); the Init
+           script's tracks set the evaluated alpha to 0, so the node composes wcolor.a = 0 [data]
+           and ug_scene_draw skips every zero-alpha node (its first draw guard): the bound icon
+           stays invisible. With the icon bound, give the quad an opaque white base through
+           ug_scene_app_write - the authored colour track re-scales its fades from it (gui_view.c
+           set_color does the same for carousel slots). The icon's own alpha is the texture's
+           (DECAL_ICON_* is a sticker: white art on a transparent field). */
+        int tex = gv_texture(a, ug_hash_upper(key));
+        s->scene.nodes[logo].tex_override = tex;
+        s->scene.nodes[logo].app_hidden = !tex;
+        if (tex) {
+            static const float white_opaque[4] = {255, 255, 255, 255};
+            ug_scene_app_write(&s->scene, logo, UG_P_COLOR, 4, white_opaque);
+        }
     }
     snprintf(p->signing, sizeof p->signing, "$%u", sp->signing);
     snprintf(p->bonus, sizeof p->bonus, "$%u", sp->url_bonus);
@@ -88,8 +115,22 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
     snprintf(key, sizeof key, "SPONSOR_INFO_%s", sp->name);
     snprintf(p->races, sizeof p->races, "%s", gv_text(a, ug_hash_upper(key), ""));
     for (char *c = p->races; *c; c++) if (*c == '^') *c = '\n';
-    set_text(s, 0xf13cef3fu, p->page == 1 ? p->races : "");
-    set_text(s, 0x195d8d22u, ""); set_text(s, 0x4b7ead10u, p->page == 2 ? p->races : "");
+    /* Node roles read from the authored sample texts [data - fng_dump of both packages]:
+       0xf13cef3f is the "Required race descriptions\n" slot (reward package: authored point
+       (16,85), inside the "3. REQUIRED RACES" box that spans y 9..173); 0x4b7ead10 carries the
+       label "Sponsor Race Purse:" and 0x195d8d22 the "- -" value inside the row-1 money cell
+       (both at y 60..62, inside the row box 0x4335c029 with its 52x32 money image 0x089440de).
+       The reward package reuses the same node ids [data - fe_binding.h], so the old page-2
+       binding drew the description string into the purse label slot: its ink (measured x
+       666..818, rows 246..270 in the 1280x720 probe) overlapped the row-1 box lower edge at
+       row 267 and ran through the money cell. The description slot takes the string on both
+       pages [data - fe_binding.h pairs 0xf13cef3f with the choice page (set 2,9) and the reward
+       page (set 2,1) alike]; the reward page's slot anchors at y 85, 25 units above the old
+       position, inside the section-3 box instead of the row. The money slot stays blank
+       [data - the 16-byte contract table (name, url bonus, three race kinds, hash, signing,
+       reputation) carries no purse amount; race purses pay through the ordinary race reward]. */
+    set_text(s, 0xf13cef3fu, p->races);
+    set_text(s, 0x195d8d22u, ""); set_text(s, 0x4b7ead10u, "");
     ug_scene_relayout(&s->scene);
     return 1;
 }

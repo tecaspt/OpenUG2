@@ -304,12 +304,6 @@ void gd_open(GuiDialog *d, const GdSpec *spec) {
     else d->focus = spec->initial_focus ? 1 : 0;
 }
 
-static void choose(GuiDialog *d, GdResult r) {
-    d->closing = 1;
-    d->exit_left_ms = GD_EXIT_MS;
-    d->pending = r;
-}
-
 static int spec_frame_buttons(const GdSpec *spec) {
     return spec->frame ? spec->frame->buttons : 2;
 }
@@ -318,6 +312,12 @@ static int spec_frame_help(const GdSpec *spec) {
 }
 static int dialog_buttons(const GuiDialog *d) { return spec_frame_buttons(&d->spec); }
 static int dialog_help(const GuiDialog *d) { return spec_frame_help(&d->spec); }
+static void choose(GuiDialog *d, GdResult r) {
+    d->closing = 1;
+    d->exit_left_ms = GD_EXIT_MS;
+    d->pending = r;
+}
+
 static GdResult result_of_button(int button) {
     switch (button) {
     case 0: return GD_RES_FIRST;
@@ -335,7 +335,8 @@ void gd_input(GuiDialog *d, GdInput in) {
         else if (in == GD_IN_BACK) choose(d, GD_RES_CANCEL);
         return;
     }
-    if (buttons == 3) {                                      /* rows are stacked: Up/Down step, no wrap */
+    if (buttons == 3) {   /* rows stack bottom-to-top L1/L2/L3 (reverse vertical order) [data];
+                            * focus counts up toward L3 (the top row), Down toward L1 [data]. */
         switch (in) {
         case GD_IN_UP: if (d->focus < buttons - 1) d->focus++; break;   /* toward L3 (top) */
         case GD_IN_DOWN: if (d->focus > 0) d->focus--; break;           /* toward L1 (bottom) */
@@ -374,8 +375,16 @@ void gd_spec_button_extent(const GdSpec *spec, int button, float e[4]) {
         e[3] = btn_y + 10.0f;
         return;
     }
-    if (buttons == 3) {                                      /* authored 512 x 42 row strips [data] */
-        float cy = button == 0 ? btn_y : button == 1 ? 120.0f : 76.0f;   /* L1 bottom, L3 top */
+    if (buttons == 3) {   /* authored 512 x 42 row strips [data]. The composed sheet stacks its
+                           * boxes at y=76/120/164 and the row labels read Cancel/No/Delete
+                           * top-to-bottom (reports/parity/dlghelp/dump_3button.txt), so the
+                           * button order runs bottom-to-top: button1 (L1, Delete) is the bottom
+                           * row (y=164), button2 (L2, No) the middle (y=120), button3 (L3,
+                           * Cancel) the top (y=76) [data]. Keyboard agrees: focus opens on the
+                           * middle row and one Down step reaches Delete
+                           * (tools/dialog_retail_test.c). */
+        float cy = button == 0 ? 164.0f : button == 1 ? 120.0f : 76.0f;   /* button1/2/3, bottom-to-top */
+        (void)btn_y;
         e[0] = -256.0f;
         e[2] = 256.0f;
         e[1] = cy - 21.0f;

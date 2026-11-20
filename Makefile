@@ -1345,6 +1345,37 @@ fe-sponsor-test: tools/fe_sponsor_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sponsor_test.c $(SCREENS_TEST_SRC) -o build/fe_sponsor_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	./build/fe_sponsor_test
 
+.PHONY: fe-sponsor-dialog-test
+fe-sponsor-dialog-test: tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sponsor_dialog_test.c $(SCREENS_TEST_SRC) -o build/fe_sponsor_dialog_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_sponsor_dialog_test
+
+# Task AT screenshot tool (manual evidence, not a gate): retail-art renders of the sponsor
+# choice/reward pages and the profile-delete dialog into $(AT_SHOT_DIR) (must pre-exist).
+.PHONY: fe-at-shots
+fe-at-shots: tools/fe_at_shots.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_at_shots.c $(SCREENS_TEST_SRC) -o build/fe_at_shots $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/fe_at_shots "$(OPENUG2_DATA)" "$(AT_SHOT_DIR)"
+
+# Task AT2 diagnostic probe (manual evidence, not a gate): brand-icon bind state per frame.
+# It includes src/fe_menu.c directly (private struct access), so that TU is not linked twice.
+PROBE_SRC = $(filter-out src/fe_menu.c,$(SCREENS_TEST_SRC))
+.PHONY: at-logo-probe
+at-logo-probe: tools/at_logo_probe.c $(PROBE_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/at_logo_probe.c $(PROBE_SRC) -o build/at_logo_probe $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/at_logo_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)" "$(or $(AT_PROBE_MODE),0)"
+
+# Task AT2 item-3 probe (manual evidence, not a gate): reward-page "3 Circuit Races"
+# row geometry through the real page-2 path. Includes src/fe_menu.c like at-logo-probe.
+.PHONY: at-row-probe
+at-row-probe: tools/at_row_probe.c $(PROBE_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/at_row_probe.c $(PROBE_SRC) -o build/at_row_probe $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen ./build/at_row_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)"
+
 .PHONY: sponsor-check
 sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build
