@@ -169,8 +169,9 @@ void main(){
   }
   if(u.uEmissiveTex>0.5){
     vec4 t=texture(uTex,vUV);
-    /* uVColor 3: batched flares carry their own colour and strength per vertex */
-    vec4 tint=u.uVColor>2.5?vColor:vec4(1.0);
+    /* uVColor 3: batched flares carry their own colour and strength per vertex;
+       4: authored glow/neon sheets, vertex colour and alpha doubled like the world's MODULATE2X */
+    vec4 tint=u.uVColor>3.5?clamp(vColor*2.0,0.0,1.0):(u.uVColor>2.5?vColor:vec4(1.0));
     float a=t.a*u.uAlpha*tint.a; if(a<0.02) discard;
     oColor=vec4(mix(u.uFogColor,t.rgb*u.uColor*tint.rgb,fog),a); return;
   }

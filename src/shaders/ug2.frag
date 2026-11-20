@@ -145,8 +145,9 @@ void main(){
   }
   if(uEmissiveTex>0.5){
     vec4 t=texture2D(uTex,vUV);
-    /* uVColor 3: batched flares carry their own colour and strength per vertex */
-    vec4 tint=uVColor>2.5?vColor:vec4(1.0);
+    /* uVColor 3: batched flares carry their own colour and strength per vertex;
+       4: authored glow/neon sheets, vertex colour and alpha doubled like the world's MODULATE2X */
+    vec4 tint=uVColor>3.5?clamp(vColor*2.0,0.0,1.0):(uVColor>2.5?vColor:vec4(1.0));
     float a=t.a*uAlpha*tint.a; if(a<0.02) discard;
     gl_FragColor=vec4(mix(uFogColor,t.rgb*uColor*tint.rgb,fog),a); return;
   }

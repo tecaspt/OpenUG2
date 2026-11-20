@@ -181,7 +181,7 @@ void hud_set_map_cache(Hud *h, int on);
 void hud_free(Hud **h);
 void hud_draw_loading(Hud *h,unsigned elapsed,int width,int height);
 void hud_engage_world(Hud *h,const RProg *rp,GpuMesh *quad,RhiPipeline pipe,
-                      const float vp[16],const float pos[3],const float look[3],int icon);
+                      const float vp[16],const float pos[3],const float look[3],int icon,float distance);
 #ifdef HUD_TEST_HOOKS
 /* Test only: a HUD with one white image node shown as the career widget backing; needs a GL context, no game data. */
 Hud *hud_test_white_widget(void);

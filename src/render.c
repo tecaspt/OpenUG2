@@ -31,18 +31,20 @@ int render_world_glows(const RProg *r,const N2Batch *batches,int count,
     RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
     rhi_cmd_bind_pipeline(pipelines_of(r)->world.add);   /* additive, depth tested, no write */
     int draws=0;
+    float saved_vcolor=r->p->uVColor;
     for(int i=0;i<count;i++) {
         const N2Batch *b=&batches[i];
         if(b->unresolved)continue; /* no texture-backed flare mask available */
         r->p->uUnlit = b->tex.id?0:1;
         r->p->uUseTex = b->tex.id?1:0;
         r->p->uEmissiveTex = b->tex.id?1:0;
+        r->p->uVColor = 4.0f;   /* authored vertex colour and alpha tint the sheet; ignoring them drew every neon white and every lamp cone a hard-edged slab */
         ug2_vec3(r->p->uColor, 1, b->tex.id?1:.85f, b->tex.id?1:.5f);
         rhi_cmd_bind_texture(0,b->tex);
         render_draw_batch(b);draws++;
     }
     ug2_copy(r->p->uFogColor, fog, 3);
-    r->p->uEmissiveTex = 0;r->p->uUnlit = 0;
+    r->p->uEmissiveTex = 0;r->p->uUnlit = 0;r->p->uVColor = saved_vcolor;
     rhi_cmd_restore_state(&saved);
     return draws;
 }

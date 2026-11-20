@@ -156,19 +156,21 @@ static Texture engage_texture(Hud *h,int id){
  return h->engage_icons[id];
 }
 void hud_engage_world(Hud *h,const RProg *rp,GpuMesh *quad,RhiPipeline pipe,
-                      const float vp[16],const float pos[3],const float look[3],int id){
+                      const float vp[16],const float pos[3],const float look[3],int id,float distance){
  if(!h || !rp || !rp->p || !quad || !pipe.id)return;
  Texture t=engage_texture(h,id);if(!t.id.id)return;
  float len=hypotf(look[0],look[1]);if(len<1e-5f)return;
  float rx=look[1]/len,ry=-look[0]/len;
- /* Camera-facing world-space sign; placement and scale are provisional. */
- float width=8.0f,height=4.0f;
+ /* Camera-facing sign, kept square (icon aspect) and at a roughly constant angular size:
+  * 2 m close up, growing with distance so it stays readable across the 120 m draw range. */
+ float height=distance*.06f;if(height<2.0f)height=2.0f;if(height>7.0f)height=7.0f;
+ float width=t.h>0?height*(float)t.w/(float)t.h:height;
  float m[16]={rx*width,ry*width,0,0, 0,0,height,0, 0,0,1,0,
-              pos[0]-rx*width*.5f,pos[1]-ry*width*.5f,pos[2],1};
+              pos[0]-rx*width*.5f,pos[1]-ry*width*.5f,pos[2]-height*.5f,1};
  float mv[16];mat_mul(vp,m,mv);UG2Params saved=*rp->p;RhiStateSnapshot state;rhi_cmd_save_state(&state);
  ug2_copy(rp->p->uMVP,mv,16);rp->p->uUnlit=1;rp->p->uUseTex=1;rp->p->uTextureAlpha=1;
  rp->p->uAlpha=1;rp->p->uSoft=0;rp->p->uTex=0;rp->p->uVColor=0;
- rp->p->uAlphaTest=0;rp->p->uFogDensity=0;rp->p->uDecal=0;rp->p->uEmissiveTex=1;ug2_vec3(rp->p->uColor,1,1,1);
+ rp->p->uAlphaTest=0;rp->p->uFogDensity=0;rp->p->uDecal=0;rp->p->uEmissiveTex=1;ug2_vec3(rp->p->uColor,1.0f,.72f,.18f);   /* white-on-alpha art, tinted to the HUD's orange */
  rhi_cmd_bind_pipeline(pipe);rhi_cmd_bind_texture(0,t.id);render_draw_gpumesh(quad);
  *rp->p=saved;rhi_cmd_restore_state(&state);
 }
