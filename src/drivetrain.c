@@ -442,6 +442,17 @@ static void clutch_post(Drivetrain *d) {                /* S1-4.4 */
         break;
     case DRV_CLUTCH_ENGAGING:
         d->throttle_mult = 0.7f;
+        /* TASK-AV 4: a stationary car with no input still moved 3.55 m in 20 s. The clutch mode
+         * never settles for it: crawl (S1-4.4) is armed for t < 0.3 so an idle-speed car can drive
+         * off, and a parked car satisfies it, so S1-4.4 keeps re-arming Engaging; each Engaging
+         * substep deposits clutch_k * c * (omega_e - omega_w) = 0.077 N.m on the wheels and each
+         * crawl substep then cuts c back, so the ramp reached 0.015625 (one binary32 substep) and
+         * restarted - 3233 of these in 20 s, 420.9 N.m in total, settling at a 1.2 N rear-tyre
+         * force balance. The 0.3 arm and the 0.7 multiplier are retail (S1-4.3/S1-4.4) and the
+         * launch and the shifts run through them, so they stay untouched: the condition is
+         * standstill rather than crawl, omega_w > 0 ends it the moment the car rolls. */
+        if (crawl && d->omega_w <= 1e-6f &&
+            (double)d->omega_e <= (double)c->idle_rpm * DRV_KW + 1e-4f) d->engage = 0.0f;
         if (d->engage >= 1.0f) {
             d->engage = 1.0f;
             if (fabs((double)d->omega_e - (double)d->omega_w) <= 50.0 || d->gear == DRV_GEAR_N) d->mode = DRV_CLUTCH_LOCKED;
