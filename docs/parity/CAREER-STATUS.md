@@ -246,4 +246,4 @@ second overlay variant (likely a regional or inner page).
 4. The status screens show more statistics than the award table can feed (cars unlocked, parts
    unlocked, hidden shops, bank, spent-on-car). Those come from career state `career.c` already
    tracks; the ones that need new state are the two cover counts and the per-stage cover lists, which
-   is what TLV tag 9 adds (see `TASK-AS-LOG.md`).
+   is what TLV tag 11 adds (see `TASK-AS-LOG.md`).

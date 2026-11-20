@@ -1748,25 +1748,42 @@ static const CdPaint *career_car_paint(const char *car, int slot) {
     return NULL;
 }
 /* Career performance parts of the active owned car -> drivetrain upgrade (docs/parity/PERF-PAINT.md). Stock (0) for
- * any other car or outside a career. Categories: 3 engine (axis 0), 1 transmission (axis 2: the 6-speed axis reaches
- * 1.0 alone), 8 tires (axis 0). Suspension 5/0 is carried for the log only: the record's 0x6A0-0x6CC block is a
- * per-axle retune, not a stock->max pair, and nothing in Stage1-5 consumes it. Brakes, weight, nitrous, ECU and
- * turbo: no data-backed target (ruled-out census in the same document). */
+ * any other car or outside a career. Fractions from cr_perf_fraction: 0 weight, 1 transmission (axis 2: the 6-speed
+ * axis reaches 1.0 alone), 2 nitrous, 3 engine, 4 turbo, 5 suspension (c0 springs, c1 sway, c2 camber/steering),
+ * 6 brakes, 7 ECU, 8 tires. Levels use the retail rounding (int)(u*3+0.5). Speed governor off with parts 45, 46, 51. */
+static int g_career_turbo_kit;   /* the active car's drivetrain was built with a bought turbo kit */
 static int career_drv_upgrade(const char *car, DrvUpgrade *up) {
     memset(up,0,sizeof *up);
     if(!g_career.active||!car||!g_career.st.nowned||g_career.st.active>=g_career.st.nowned||
        strcmp(g_career.st.owned[g_career.st.active],car))return 0;
     float u[CD_PERF_CATS][4];
     cr_perf_fraction(&g_career.st,&g_career.cd,u);
-    up->engine=u[3][0];up->engine_level=cr_perf_level_of(u[3][0]);
-    up->gear_level=cr_perf_level_of(u[1][2]);up->tires=u[8][0];up->suspension=u[5][0];
-    return up->engine>0||up->gear_level>0||up->tires>0;
+    up->engine=u[3][0];up->ecu=u[7][0];up->ecu_level=drv_upgrade_level(u[7][0]);
+    up->gear_level=drv_upgrade_level(u[1][2]);up->tires=u[8][0];
+    up->suspension=u[5][0];up->sway=u[5][1];up->steer=u[5][2];
+    up->weight=u[0][0];up->turbo=u[4][0];up->brakes=u[6][0];up->nitrous=u[2][0];
+    up->governor_off=cr_perf_owned(&g_career.st,45)||cr_perf_owned(&g_career.st,46)||cr_perf_owned(&g_career.st,51);
+    return up->engine>0||up->gear_level>0||up->tires>0||up->suspension>0||up->sway>0||up->steer>0||up->weight>0||
+           up->turbo>0||up->brakes>0||up->ecu>0||up->nitrous>0||up->governor_off;
 }
-static int career_stage1_read(const unsigned char *data,long len,const char *car,DrvCar *out) {
+static void career_upgrade_log(const char *car,const DrvUpgrade *up) {
+    printf("career: upgrades %s engine %.2f ecu %.2f L%d gearbox L%d tires %.2f suspension %.2f sway %.2f steer %.2f "
+           "weight %.2f turbo %.2f brakes %.2f nitrous %.2f governor %s\n",car,up->engine,up->ecu,up->ecu_level,
+           up->gear_level,up->tires,up->suspension,up->sway,up->steer,up->weight,up->turbo,up->brakes,up->nitrous,
+           up->governor_off?"off":"stock");
+}
+/* One set of readers for the active car: stock readers outside a career or with nothing installed. */
+static int career_stage_set(const unsigned char *data,long len,const char *car,DrvCar *d,ResCar *r,BrkCar *b,LatCar *l,CtCar *c,BodyCar *y) {
     DrvUpgrade up;
-    if(!career_drv_upgrade(car,&up))return stage1_car_read(data,len,car,out);
-    printf("career: upgrades %s engine %.2f L%d gearbox L%d tires %.2f suspension %.2f\n",car,up.engine,up.engine_level,up.gear_level,up.tires,up.suspension);
-    return stage1_car_read_upgraded(data,len,car,&up,out);
+    int upgraded=career_drv_upgrade(car,&up);
+    g_career_turbo_kit=upgraded&&up.turbo>0.0f&&drv_upgrade_level(up.turbo)>0;
+    if(!upgraded)
+        return stage1_car_read(data,len,car,d)&&stage2_car_read(data,len,car,r)&&stage3_car_read(data,len,car,b)&&
+               stage4_car_read(data,len,car,l)&&stage5_car_read(data,len,car,c)&&stage5_body_car_read(data,len,car,y);
+    career_upgrade_log(car,&up);
+    return stage1_car_read_upgraded(data,len,car,&up,d)&&stage2_car_read_upgraded(data,len,car,&up,r)&&
+           stage3_car_read_upgraded(data,len,car,&up,b)&&stage4_car_read_upgraded(data,len,car,&up,l)&&
+           stage5_car_read_upgraded(data,len,car,&up,c)&&stage5_body_car_read_upgraded(data,len,car,&up,y);
 }
 /* Performance shop: the career's packages / components for the active car into the FE snapshot (fe_perf.h). */
 static void career_perf_shop(FePerfShop *o) {
@@ -1808,6 +1825,10 @@ static void career_open_shop(FeMenu *fem) {
     int type=g_career.cd.shop[sh].type;
     if(type==CD_SHOP_CAR_LOT){career_open_lot(fem,g_career.st.nowned==0);return;}
     if(type==CD_SHOP_PAINT) {
+        /* The retail graphics shop sells paint and vinyls in one visit, and the vinyl flow is
+         * the deeper screen of the pair (UI_ChooseVinylLayer.fng carries the layer list, the
+         * design carousel and the colour page), so the shop opens on the paint categories and
+         * the VINYL group row of that list walks into the layers. */
         static FePaintShop paint;career_paint_shop(&paint);fem_open_paint(fem,&paint);
         printf("career: opened shop %s type %d\n",g_career.cd.shop[sh].name,type);return;
     }
@@ -2313,10 +2334,34 @@ static unsigned char *g_vinyl_data;
 static long g_vinyl_len;
 static uint32_t g_vinyl_keys[4096];
 static char g_vinyl_names[4096][32];
+static uint32_t g_vinyl_hash[4096];   /* cr_vinyl_hash of the token, so the career layer lookup is O(1) */
+
+/* What the career wants painted on the active car: the design token and its colours.
+ * Empty token = stock. Declared before clear_car_vinyl(), which resets them along with the
+ * rest of the car's vinyl state; the decal texture is only rebuilt when they change. */
+static char g_vinyl_want_token[24];
+static uint32_t g_vinyl_want_colour[CR_VINYL_COLORS];
+/* The car g_vinyl_data belongs to. The enumeration is per car, so the career hook can ask
+ * for the active car's catalogue every frame and only pay for it on a car switch. */
+static char g_vinyl_car[32];
+/* The category tab the shopper last stopped on, kept between visits to the graphics shop the
+ * way retail leaves it. Not saved: browsing position is not something a save file records. */
+static int g_vinyl_cat;
+/* Slots the shop walked on its last snapshot, so the log can report how many it rejected.
+ * Only ever written by career_vinyl_shop(), which fills the snapshot the screen shows.
+ * Bounded above by FEV_MAX, because that loop stops walking once the list is full: over GOLF's
+ * 1783 named slots it stops at 1429 examined / 390 offered, so neither figure describes the
+ * catalogue. `make vinyl-shopcensus` runs the same filter to completion and is the census to
+ * compare a count against; this answers "what did the shopper see", not "what is on disk". */
+static int g_vinyl_examined;
 
 static void clear_car_vinyl(void) {
     rhi_texture_destroy(g_car_vinyl_tex);g_car_vinyl_tex=(RhiTexture){0};
     free(g_vinyl_data);g_vinyl_data=NULL;g_vinyl_len=0;
+    g_vinyl_want_token[0]=0;
+    memset(g_vinyl_want_colour,0,sizeof g_vinyl_want_colour);
+    memset(g_vinyl_car,0,sizeof g_vinyl_car);
+    memset(g_vinyl_hash,0,sizeof g_vinyl_hash);
     g_dbg.vinyl_names=g_vinyl_names;g_dbg.vinyl_count=0;g_dbg.vinyl_current=0;
     g_dbg.vinyl_request=-1;g_dbg.vinyl_catalog_request=0;g_dbg.vinyl_catalog_ready=0;
     g_dbg.vinyl_status[0]=0;
@@ -2324,21 +2369,33 @@ static void clear_car_vinyl(void) {
 
 /* Enumerate once per car on demand, using the same names as --vinyl list. */
 static void load_vinyl_catalog(const char *root,const char *car) {
-    if(g_dbg.vinyl_catalog_ready)return;
+    if(g_dbg.vinyl_catalog_ready && !strcmp(g_vinyl_car,car))return;
     char path[1024];snprintf(path,sizeof path,"%s/CARS/%s/VINYLS.BIN",root,car);
+    free(g_vinyl_data);g_vinyl_data=NULL;g_vinyl_len=0;
     g_vinyl_data=n2_read_file(path,&g_vinyl_len);
+    snprintf(g_vinyl_car,sizeof g_vinyl_car,"%s",car);
     int raw=g_vinyl_data?n2_car_tex_keys(g_vinyl_data,g_vinyl_len,g_vinyl_keys,4096):0;
     g_dbg.vinyl_names=g_vinyl_names;g_dbg.vinyl_count=0;
     for(int i=0;i<raw;i++) {
         int out=g_dbg.vinyl_count;
         if(n2_car_tex_name_by_key(g_vinyl_data,g_vinyl_len,g_vinyl_keys[i],
                                   g_vinyl_names[out],sizeof g_vinyl_names[out])) {
-            g_vinyl_keys[out]=g_vinyl_keys[i];g_dbg.vinyl_count++;
+            g_vinyl_keys[out]=g_vinyl_keys[i];
+            g_vinyl_hash[out]=cr_vinyl_hash(g_vinyl_names[out]);
+            g_dbg.vinyl_count++;
         }
     }
     g_dbg.vinyl_catalog_ready=1;g_dbg.vinyl_catalog_request=0;
     if(!g_dbg.vinyl_count)snprintf(g_dbg.vinyl_status,sizeof g_dbg.vinyl_status,
                                   "No vinyl designs are available for this car.");
+}
+
+/* Catalogue index (1-based, as g_dbg.vinyl_current counts) of a design token, 0 = none. */
+static int car_vinyl_index(const char *token) {
+    if(!token||!token[0])return 0;
+    uint32_t h=cr_vinyl_hash(token);
+    for(int i=0;i<g_dbg.vinyl_count;i++)if(g_vinyl_hash[i]==h)return i+1;
+    return 0;
 }
 
 /* Upload before replacing the current decal so failed choices keep it intact. */
@@ -2362,6 +2419,229 @@ static int select_car_vinyl(int choice) {
     rhi_texture_destroy(g_car_vinyl_tex);g_car_vinyl_tex=next;
     g_dbg.vinyl_current=choice;g_dbg.vinyl_status[0]=0;
     return 1;
+}
+
+/* ---- career vinyl layers over the body paint (docs/parity/VINYLS.md) ----
+ *
+ * A design is a stack of 8-bit index layers inside CARS/<CAR>/VINYLS.BIN: the token slot
+ * is the whole design, and NAME_A/B/C (measured: NAMEA/B/C) are its colour regions, which
+ * always lie inside the shape. The palette a design indexes is all-zero in retail data —
+ * the shop supplies the colour — so the layers are composited on the CPU into the single
+ * decal texture the shader already mixes over uColor. Pixels covered by no layer take the
+ * design's own indices, so an uncoloured vinyl still reads as cut vinyl. */
+
+/* The colour a design channel wears, as 0..255 rgb. 0 = no colour bought for it. */
+static int vinyl_colour_rgb(uint32_t key, unsigned char rgb[3]) {
+    if (!key) return 0;
+    for (int i = 0; i < g_career.cd.npaint; i++)
+        if (g_career.cd.paint[i].key == key) {
+            rgb[0] = g_career.cd.paint[i].rgb[0];
+            rgb[1] = g_career.cd.paint[i].rgb[1];
+            rgb[2] = g_career.cd.paint[i].rgb[2];
+            return 1;
+        }
+    return 0;
+}
+
+static void vinyl_paint_pixel(unsigned char *d, int ix, int tinted, const unsigned char rgb[3]) {
+    if (tinted) { d[0] = rgb[0]; d[1] = rgb[1]; d[2] = rgb[2]; }
+    else { unsigned char v = (unsigned char)(20 + (ix & 15) * 8); d[0] = d[1] = d[2] = v; }
+}
+
+/* Composite one design into one RGBA decal texture. The colour regions are painted first
+   and the base design second, skipping pixels a region already covered, so the result never
+   depends on the order the slots happen to appear in VINYLS.BIN. One slot walk per pass
+   keeps the decoding to the layers themselves. */
+static RhiTexture build_car_vinyl(const char *token, const uint32_t colour[CR_VINYL_COLORS]) {
+    if (!g_vinyl_data || !token || !token[0]) return (RhiTexture){0};
+    int self = car_vinyl_index(token);
+    if (!self) return (RhiTexture){0};
+    N2SlotHdr base;
+    if (!n2_car_slot_header(g_vinyl_data, g_vinyl_len, g_vinyl_keys[self - 1], &base) ||
+        base.kind != N2_SLOT_PAL) return (RhiTexture){0};
+    int colors = cr_vinyl_design_colors(token);
+    if (colors < 1) colors = 1;
+    uint32_t sub_key[CR_VINYL_COLORS] = {0};
+    char sub[32];
+    for (int ch = 0; ch < colors && ch < CR_VINYL_COLORS; ch++) {
+        snprintf(sub, sizeof sub, "%s%c", token, 'A' + ch);
+        int i = car_vinyl_index(sub);
+        if (i) sub_key[ch] = g_vinyl_keys[i - 1];
+    }
+    /* The design's NAME_MASK plane is deliberately NOT composited here. Measured on GOLF it
+     * is not one thing: GOLF_AEM_SCORPION_MASK is a second low-index shape (15 levels, 12901
+     * of its pixels inside the design) while GOLF_TEARS_804_MASK is a 256-level soft ramp and
+     * GOLF_AEM_AUDIOBAHN_MASK covers only 3606 of that design's 10812 pixels. Scaling alpha by
+     * it would nearly erase the two latter designs (their covered pixels are almost all <255),
+     * so retail must pick per design in a way the data here does not settle. The plane is
+     * documented as an open item in docs/parity/VINYLS.md rather than guessed at. */
+    long npix = (long)base.w * base.h;
+    N2Tex out; memset(&out, 0, sizeof out);
+    out.w = base.w; out.h = base.h;
+    out.rgb = (unsigned char *)malloc((size_t)npix * 3);
+    out.alpha = (unsigned char *)malloc((size_t)npix);
+    if (!out.rgb || !out.alpha) { free(out.rgb); free(out.alpha); return (RhiTexture){0}; }
+    memset(out.alpha, 0, (size_t)npix);
+    uint32_t keys[4096];
+    int n = n2_car_tex_keys(g_vinyl_data, g_vinyl_len, keys, 4096);
+    for (int pass = 0; pass < 2; pass++)
+        for (int i = 0; i < n; i++) {
+            int ch = -1;
+            for (int k = 0; k < CR_VINYL_COLORS; k++) if (sub_key[k] == keys[i]) ch = k;
+            if (pass == 0 ? (ch < 0) : keys[i] != base.key) continue;
+            N2SlotHdr h;
+            if (!n2_car_slot_header(g_vinyl_data, g_vinyl_len, keys[i], &h) ||
+                h.kind != N2_SLOT_PAL || h.w != base.w || h.h != base.h) continue;
+            unsigned char *raw = n2_car_slot_indices(g_vinyl_data, g_vinyl_len, &h);
+            if (!raw) continue;
+            unsigned char rgb[3] = {0,0,0};
+            uint32_t want = ch >= 0 ? colour[ch] : (colors == 1 ? colour[0] : 0);
+            int tinted = vinyl_colour_rgb(want, rgb);
+            for (long p = 0; p < npix; p++) {
+                if (raw[p] == h.bg) continue;                    /* cut away: the body paint shows */
+                if (pass == 1 && out.alpha[p]) continue;         /* a colour region wins over the design */
+                vinyl_paint_pixel(out.rgb + p * 3, raw[p], tinted, rgb);
+                out.alpha[p] = 255;
+            }
+            free(raw);
+        }
+    int any = 0;
+    for (long p = 0; p < npix && !any; p++) any = out.alpha[p] != 0;
+    if (!any) { free(out.rgb); free(out.alpha); return (RhiTexture){0}; }
+    RhiTexture tex = upload_tex_keyed(base.key, "VINYLS", &out);
+    free(out.rgb); free(out.alpha);
+    if (!tex.id) return (RhiTexture){0};
+    render_texture_clamp(tex);
+    return tex;
+}
+
+/* The graphics shop's vinyl layers, as one copied snapshot (docs/parity/VINYLS.md). The
+   design list is the ACTIVE CAR's own VINYLS.BIN - designs have no global id table - so the
+   catalogue has to be loaded first, which the frame hook below does on car switches. */
+static void career_vinyl_shop(FeVinylShop *o,int layer) {
+    const CareerState *st=&g_career.st;const CareerData *cd=&g_career.cd;
+    int examined=0;
+    memset(o,0,sizeof *o);
+    o->bank=st->bank;o->layer=layer>=0&&layer<CR_VINYL_LAYERS?layer:0;
+    for(int i=0;i<g_dbg.vinyl_count && o->ndesign<FEV_MAX;i++) {
+        const char *tok=g_vinyl_names[i];
+        examined++;
+        int cat=cr_vinyl_category(tok,g_vinyl_car),colors=cr_vinyl_design_colors(tok);
+        if(cat<0||colors<0)continue;                    /* not a design the shop sells */
+        /* The catalogue is the raw VINYLS.BIN slot list, which also holds each design's
+         * compositing parts -- the `NAMEA`/`NAMEB`/`NAMEC` colour regions and the `NAME_MASK`
+         * soft-alpha plane. Those are not sellable; only the base design is (retail shows one
+         * row per design). A part is recognised by the base it names: GOLF_TEAR_002A strips to
+         * GOLF_TEAR_002 and _MASK to GOLF_TEAR_002, both of which exist in the same file, while
+         * a base design like GOLF_AEM_DONZ has no base-named slot of its own to collide with. */
+        size_t tn=strlen(tok);
+        char base[24];
+        int part=0;
+        if(tn>=5 && !strcmp(tok+tn-5,"_MASK")) {
+            size_t bl=tn-5; if(bl<sizeof base)bl=sizeof base-1;
+            memcpy(base,tok,bl);base[bl]=0; part=car_vinyl_index(base)!=0;
+        } else if(tn>1 && tok[tn-1]>='A' && tok[tn-1]<='C') {
+            size_t bl=tn-1; if(bl<sizeof base)bl=sizeof base-1;
+            memcpy(base,tok,bl);base[bl]=0; part=car_vinyl_index(base)!=0;
+        }
+        if(part)continue;
+        /* The colour page can only offer channels the design actually ships. A design has a
+         * region per suffix slot present, and the family decides: of GOLF's 390 sellable bases,
+         * 73 have A/B/C slots and the rest carry none. cr_vinyl_design_colors gives the family
+         * default; here it is narrowed to what the car's own catalogue proves. Counts are
+         * re-measurable with `make vinyl-shopcensus` plus this loop's colors field. */
+        if(colors>1) {
+            int present=1;   /* channel 0 is the base design itself */
+            char sub[24];
+            size_t bl=tn; if(bl+2>sizeof sub)bl=sizeof sub-2;
+            memcpy(sub,tok,bl);
+            for(int ch=1;ch<colors;ch++) {
+                sub[bl]='A'+ch; sub[bl+1]=0;
+                if(car_vinyl_index(sub))present=ch+1;
+            }
+            colors=present;
+        }
+        FeVinylDesign *d=&o->design[o->ndesign++];
+        /* The catalogue reader already caps a name at 24 characters, so a bounded copy of the
+         * field is both the exact fit and something the compiler can prove truncated-free. */
+        size_t tl=strnlen(tok,sizeof d->token-1);
+        memcpy(d->token,tok,tl);d->token[tl]=0;
+        d->category=cat;d->colors=colors;
+        d->open=cr_vinyl_open(st,cd,tok,g_vinyl_car)!=0;
+        d->price=cr_vinyl_price(st,cd,tok,g_vinyl_car);
+        if(d->price<0)d->price=0;
+        const CrVinyl *cur=cr_vinyl_layer(st,o->layer);
+        d->owned=cur && cur->design==g_vinyl_hash[i];
+    }
+    for(int i=0;i<cd->npaint && o->ncolor<CD_MAX_PAINT;i++) {
+        if(cd->paint[i].group!=CD_PAINT_VINYL)continue;
+        FeVinylColor *c=&o->color[o->ncolor++];
+        c->paint=cd->paint[i];c->index=i;
+        c->price=cr_paint_price(cd,i);c->open=cr_paint_open(st,cd,i);
+    }
+    g_vinyl_examined=examined;
+    const CrVinyl *cur=cr_vinyl_layer(st,o->layer);
+    if(cur && cur->design)
+        for(int i=0;i<g_dbg.vinyl_count;i++)
+            if(g_vinyl_hash[i]==cur->design) {
+                size_t cl=strnlen(g_vinyl_names[i],sizeof o->current-1);
+                memcpy(o->current,g_vinyl_names[i],cl);o->current[cl]=0;
+                for(int c=0;c<CR_VINYL_COLORS;c++)o->current_colour[c]=cur->colour[c];
+                break;
+            }
+}
+/* Layer 0 of the career's active car, or the graphics shop's live browsing choice for it
+ * (retail previews a vinyl on the car before anything is bought). Returns 1 when the
+ * wanted design or colours changed, -1 outside a career (the debug pane owns the slot). */
+static int career_car_vinyl_want(const char *root, const char *car, FeMenu *fem) {
+    char tok[24] = "";
+    uint32_t col[CR_VINYL_COLORS] = {0, 0, 0};
+    const char *pv = fem ? fem_vinyl_preview(fem) : NULL;
+    if (!g_career.active && !pv) return -1;
+    if (root && car) load_vinyl_catalog(root, car);   /* returns at once unless the car changed */
+    if (g_vinyl_data) {
+        const CareerState *st = &g_career.st;
+        if (st->nowned && st->active < st->nowned && !strcmp(st->owned[st->active], car)) {
+            const CrVinyl *v = cr_vinyl_layer(st, 0);
+            if (v && v->design)
+                for (int i = 0; i < g_dbg.vinyl_count; i++)
+                    if (g_vinyl_hash[i] == v->design) {
+                        snprintf(tok, sizeof tok, "%s", g_vinyl_names[i]);
+                        for (int c = 0; c < CR_VINYL_COLORS; c++) col[c] = v->colour[c];
+                        break;
+                    }
+        }
+    }
+    if (pv && fem_vinyl_preview_layer(fem) == 0 && car_vinyl_index(pv)) {
+        snprintf(tok, sizeof tok, "%s", pv);
+        fem_vinyl_preview_colours(fem, col);
+    }
+    if (!strcmp(tok, g_vinyl_want_token) &&
+        !memcmp(col, g_vinyl_want_colour, sizeof col)) return 0;
+    snprintf(g_vinyl_want_token, sizeof g_vinyl_want_token, "%s", tok);
+    for (int c = 0; c < CR_VINYL_COLORS; c++) g_vinyl_want_colour[c] = col[c];
+    return 1;
+}
+
+/* Composite the wanted design and swap it in (uploading first, so a failed build keeps
+ * whatever the car already wore). g_dbg.vinyl_current is the catalogue index the debug
+ * pane shows, and 0 means the car wears no decal. */
+static void apply_car_vinyl(void) {
+    RhiTexture next = (RhiTexture){0};
+    if (g_vinyl_want_token[0] && !g_dbg.vinyl_disabled)
+        next = build_car_vinyl(g_vinyl_want_token, g_vinyl_want_colour);
+    if (g_vinyl_want_token[0] && !g_dbg.vinyl_disabled && !next.id) {
+        snprintf(g_dbg.vinyl_status, sizeof g_dbg.vinyl_status,
+                 "Could not load this vinyl. The current design was kept.");
+        return;
+    }
+    rhi_texture_destroy(g_car_vinyl_tex);
+    g_car_vinyl_tex = next;
+    g_dbg.vinyl_current = next.id ? car_vinyl_index(g_vinyl_want_token) : 0;
+    g_dbg.vinyl_status[0] = 0;
+    /* Restart the count with this decal, so a reading is always "since this design was set"
+       rather than a sum over every design the session has shown. */
+    g_dbg.vinyl_binds = g_dbg.vinyl_paints = 0;
 }
 
 static Stage1Drive g_stage1;
@@ -2543,7 +2823,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -2879,6 +3159,7 @@ int main(int argc, char **argv) {
             else {fprintf(stderr,"--vehicle-quality expects low, medium or high\n");return 2;}
         }
         else if (!strcmp(argv[i], "--no-paint-shine")) g_dbg.paint_shine=0;
+        else if (!strcmp(argv[i], "--no-vinyl")) g_dbg.vinyl_disabled=1;
         else if (!strcmp(argv[i], "--world-cull-off")) world_cull_off=1;
         else if (!strcmp(argv[i], "--road-reflections")) {g_dbg.road_reflections=1;road_reflections_explicit=1;}
         else if (!strcmp(argv[i], "--no-road-reflections")) {g_dbg.road_reflections=0;road_reflections_explicit=1;}
@@ -5334,12 +5615,7 @@ int main(int argc, char **argv) {
             int physics_from_global=n2_global_physics_attr(globdata,globlen,carname,&pa);
             if(g_stage1_requested) {
                 DrvCar stock;ResCar resistance;BrkCar brakes;LatCar lateral;CtCar contacts;BodyCar body;
-                if(!stage1_car_read(globdata,globlen,carname,&stock) ||
-                   !stage2_car_read(globdata,globlen,carname,&resistance) ||
-                   !stage3_car_read(globdata,globlen,carname,&brakes) ||
-                   !stage4_car_read(globdata,globlen,carname,&lateral) ||
-                   !stage5_car_read(globdata,globlen,carname,&contacts) ||
-                   !stage5_body_car_read(globdata,globlen,carname,&body) || stage1_drive_init(&g_stage1,&stock,&resistance,0) ||
+                if(!career_stage_set(globdata,globlen,carname,&stock,&resistance,&brakes,&lateral,&contacts,&body) || stage1_drive_init(&g_stage1,&stock,&resistance,0) ||
                    stage3_drive_brakes(&g_stage1,&brakes,0,0) ||
                    stage4_drive_lateral(&g_stage1,&lateral,1/lat_inertia(stock.mass,lateral.dimensions),0) ||
                    stage5_drive_contacts(&g_stage1,&contacts,stage5_world_query,&g_stage5_world) ||
@@ -6931,7 +7207,7 @@ int main(int argc, char **argv) {
         if (!fem) fe_enabled = 0;
         else {
             SDL_ShowCursor(SDL_ENABLE);
-            if (adev) SDL_PauseAudioDevice(adev, 1);
+            if (adev) audio_menu_only(adev, 1);
         }
     }
     gf_init(&gflow, fe_enabled);
@@ -7224,7 +7500,7 @@ int main(int argc, char **argv) {
                     sms_open=1;pause_frame=1;
                     pause_cursor=SDL_ShowCursor(SDL_QUERY);SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);mlook=0;
-                    if(adev)SDL_PauseAudioDevice(adev,1);
+                    if(adev)audio_menu_only(adev, 1);
                     continue;
                 }
             }
@@ -7248,7 +7524,7 @@ int main(int argc, char **argv) {
                     pause_cursor = SDL_ShowCursor(SDL_QUERY);
                     SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("pause: opened at (%.3f %.3f %.3f), speed %.3f\n",
                            carpos[0], carpos[1], carpos[2], speed);
                 } else fprintf(stderr, "pause: unable to create menu\n");
@@ -7603,7 +7879,7 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "pause: action %d is not supported by this host; resuming\n", (int)pause_action);
             SDL_ShowCursor(pause_cursor);
             SDL_SetRelativeMouseMode(g_dbg.freecam && race_state != 3 ? SDL_TRUE : SDL_FALSE);
-            if (adev) SDL_PauseAudioDevice(adev, 0);
+            if (adev) audio_menu_only(adev, 0);
             sim_reset = 1;
             printf("pause: resumed at (%.3f %.3f %.3f), speed %.3f\n",
                    carpos[0], carpos[1], carpos[2], speed);
@@ -7679,7 +7955,7 @@ int main(int argc, char **argv) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if(adev)SDL_PauseAudioDevice(adev,0);
+                if(adev)audio_menu_only(adev, 0);
                 sim_reset=1;
             }
             /* Task AS: leaving the career-status / magazine screen returns to roam the same way
@@ -7710,7 +7986,7 @@ int main(int argc, char **argv) {
                 wm_from_pause=0; fem_close(fem);
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3 ? SDL_TRUE : SDL_FALSE);
-                if (adev) SDL_PauseAudioDevice(adev,0);
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset=1;
                 frq.kind=FEM_REQ_NONE; /* never run lot/crib resume side effects */
             }
@@ -7826,6 +8102,21 @@ int main(int argc, char **argv) {
                 } else career_open_lot(fem, lot_must_buy);   /* refused: the menu unlocks on re-open */
             }
             /* Paint purchase uses the same save/rollback transaction as performance parts. */
+            else if (frq.kind == FEM_REQ_PAINT_BUY && fem_paint_wants_vinyl(fem)) {
+                /* The graphics shop's vinyl row is not a colour: it walks into the layer
+                 * screen, whose snapshot is the active car's own design catalogue. The layer
+                 * is the one the paint screen was standing on, so re-entering the list and
+                 * stepping in again lands on the same row the shopper chose. */
+                static FeVinylShop vinyl;
+                career_vinyl_shop(&vinyl, 0);
+                fem_open_vinyl_at(fem, &vinyl, g_vinyl_cat);
+                /* designs is what the screen offered, hidden what it rejected on the way there.
+                   Both are of the slice FEV_MAX allowed, so they answer a question about the shop
+                   and not about the data - the whole-catalogue figures are `make vinyl-shopcensus`. */
+                printf("career: vinyl layers opened designs %d colours %d hidden %d bank %lld\n",
+                       vinyl.ndesign, vinyl.ncolor, g_vinyl_examined - vinyl.ndesign, (long long)vinyl.bank);
+                fflush(stdout);
+            }
             else if (frq.kind == FEM_REQ_PAINT_BUY) {
                 CareerState before=g_career.st;
                 int32_t charged=0;
@@ -7840,6 +8131,37 @@ int main(int argc, char **argv) {
                 static FePaintShop shop;career_paint_shop(&shop);
                 fem_paint_refresh(fem,&shop,rc==CR_PERF_E_FUNDS?FPT_MSG_NO_FUNDS:rc==CR_PERF_E_LOCKED?FPT_MSG_LOCKED:
                     rc==CR_PERF_E_OWNED?FPT_MSG_OWNED:rc==CR_PERF_OK?FPT_MSG_NONE:FPT_MSG_SAVE);
+            }
+            /* Save the sponsor contract and signing credit before showing its reward. */
+            else if (frq.kind == FEM_REQ_SPONSOR_SIGN) {
+                if (ch_sponsor_choose(&g_career,frq.sponsor_index)) fem_sponsor_signed(fem,g_career.st.bank);
+                else fem_open_sponsor(fem,&g_career.cd,&g_career.st);
+            }
+            /* Vinyl layers use the same save/rollback transaction; a removal is free. */
+            else if (frq.kind == FEM_REQ_VINYL_BUY) {
+                CareerState before = g_career.st;
+                int32_t charged = 0;
+                const char *design = frq.vinyl.remove ? "" : frq.vinyl.token;
+                int rc = g_career.active && g_career.race < 0 ?
+                    cr_vinyl_buy(&g_career.st, &g_career.cd, g_career.at_shop, frq.vinyl.layer,
+                                 g_vinyl_car[0] ? g_vinyl_car : carname,
+                                 design, frq.vinyl.colour, &charged) : CR_PERF_E_ARG;
+                if (rc == CR_PERF_OK && cr_save_file(g_career.root, g_career.profile, &g_career.st) != ST_OK) {
+                    g_career.st = before; rc = 1;
+                }
+                if (rc == CR_PERF_OK)
+                    printf("career: vinyl %s layer %d %s $%d bank %lld\n",
+                           design[0] ? "bought" : "removed", frq.vinyl.layer,
+                           design[0] ? design : "-", (int)charged, (long long)g_career.st.bank);
+                else printf("career: vinyl refused layer %d %s (%s)\n", frq.vinyl.layer,
+                            design[0] ? design : "-", career_perf_error(rc));
+                fflush(stdout);
+                static FeVinylShop vinyl;
+                career_vinyl_shop(&vinyl, frq.vinyl.layer);
+                fem_vinyl_refresh(fem, &vinyl, rc == CR_PERF_E_FUNDS ? FVT_MSG_NO_FUNDS :
+                    rc == CR_PERF_E_LOCKED ? FVT_MSG_LOCKED :
+                    rc == CR_PERF_E_OWNED ? FVT_MSG_OWNED :
+                    rc == CR_PERF_OK ? (design[0] ? FVT_MSG_NONE : FVT_MSG_REMOVED) : FVT_MSG_SAVE);
             }
             /* Performance upgrades require a same-car reload to refresh the drivetrain. */
             else if (frq.kind == FEM_REQ_PERF_BUY) {
@@ -7860,6 +8182,10 @@ int main(int argc, char **argv) {
                                              rc == CR_PERF_E_OWNED ? FEP_MSG_OWNED : FEP_MSG_NONE);
             }
             else if (frq.kind == FEM_REQ_CAREER_ROAM) {
+                /* The vinyl shop's category carousel is remembered in g_vinyl_cat, which is
+                 * where the next visit reads it from; the save file stores what a car wears,
+                 * not where the shopper was browsing. */
+                g_vinyl_cat = fem_vinyl_cat(fem);
                 GfLaunch gl;
                 if (crib_garage && ch_crib_done(&g_career, &gl)) {   /* leaving the Garage at the crib */
                     crib_garage = 0;
@@ -7877,7 +8203,7 @@ int main(int argc, char **argv) {
                         if (idx >= 0) pending_car = idx;
                     }
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
-                    if (adev) SDL_PauseAudioDevice(adev, 0);
+                    if (adev) audio_menu_only(adev, 0);
                     sim_reset = 1;
                     printf("career: back to free roam\n");
                 }
@@ -7886,7 +8212,17 @@ int main(int argc, char **argv) {
             if (lot_pending && g_career.active && gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
                 lot_pending = 0; lot_dev_frames = 0;
                 career_open_lot(fem, lot_must_buy);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
+            }
+            /* Offer the current stage's unsigned contracts on entering free roam. */
+            static int sponsor_offer_stage=-1;
+            if (!g_career.active) sponsor_offer_stage=-1;
+            if (g_career.active && g_career.race<0 && gflow.state==GF_RUNNING && gflow.launch.free_run &&
+                !fem_is_open(fem) && cr_sponsor_pending(&g_career.st,&g_career.cd) && sponsor_offer_stage!=g_career.st.stage) {
+                sponsor_offer_stage=g_career.st.stage;
+                fem_open_sponsor(fem,&g_career.cd,&g_career.st);
+                printf("career: sponsor offer stage %d bank %lld\n",g_career.st.stage,(long long)g_career.st.bank);
+                if(adev)audio_menu_only(adev, 1);
             }
             /* --career-dev: buy the first listed car on a must-buy lot with the player's keys (Return twice: choose, confirm). */
             if (career_dev > 0 && lot_must_buy && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT) {
@@ -7957,7 +8293,7 @@ int main(int argc, char **argv) {
                 career_enter = 0;   /* never engage unasked, also while a question is up */
                 if (!ask_live && pause_menu_confirm(PAUSE_MENU_READY, GD_ENGAGE_RACE)) {
                     ask_live = 1; ask_x = ce_x; ask_y = ce_y; ask_kmh = ce_kmh;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to race (%.1f %.1f)\n", ce_x, ce_y);
                 }
             }
@@ -7977,16 +8313,16 @@ int main(int argc, char **argv) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     crib_garage = 1;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: crib %s, Garage\n", g_career.cd.shop[sh].name);
                 } else if (career_dev && !career_ask) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     lot_must_buy = g_career.st.nowned == 0;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 } else if (!shop_ask_live && !ask_live && pause_menu_confirm(PAUSE_MENU_READY, career_shop_question(g_career.cd.shop[sh].type))) {
                     shop_ask_live = 1; shop_ask_shop = sh;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to enter %s\n", g_career.cd.shop[sh].name);
                 }
             }
@@ -8000,7 +8336,7 @@ int main(int argc, char **argv) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     lot_must_buy = g_career.st.nowned == 0;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             if (career_enter) {
@@ -8133,7 +8469,7 @@ int main(int argc, char **argv) {
             case GF_CMD_STOP_RACE: g_dbg.race_stop_request = 1; url_live = knockout_live = 0; break;
             case GF_CMD_CLOSE_MENU:
                 if (fem) fem_close(fem);
-                if (adev) SDL_PauseAudioDevice(adev, 0);
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset = 1;
                 break;
             case GF_CMD_OPEN_MAIN:
@@ -8146,7 +8482,7 @@ int main(int argc, char **argv) {
                 /* Leaving a race or free run: the car must not keep rolling into the next session. */
                 vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading); sim_reset = 1;
                 if (fem) fem_open(fem, FEM_SCR_MAIN);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_OPEN_RESULTS:
                 if (g_career.active && g_career.race >= 0 &&
@@ -8245,20 +8581,21 @@ int main(int argc, char **argv) {
                     }
                     if (fem) fem_close(fem);
                     pr_open(post, &info);
+                    pr_sponsor_reward(post,g_career.active && g_career.resolved?g_career.outcome.sponsor_bonus:0);
                     printf("results stats: samples %llu elapsed %.6f top %.6f average %.6f laps %llu best %.6f available %d/%d/%d\n",
                         (unsigned long long)race_stats.samples,race_stats.elapsed,info.top_speed_kmh,info.average_speed_kmh,
                         (unsigned long long)race_stats.laps,info.best_lap,info.have_top_speed,info.have_average_speed,info.have_best_lap);
                     printf("results: event %d place %d failed %d %.2fs\n", info.event_id, info.finish_place, info.failed, info.seconds);
                     if (pr_status(post)[0]) fprintf(stderr, "results: %s\n", pr_status(post));
                 } else if (fem) fem_open(fem, FEM_SCR_MAIN);
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_ERROR:
                 url_live = knockout_live = 0;
                 fprintf(stderr, "fe: launch failed: %s\n", gcmd.message);
                 if (world.city.race.active) g_dbg.race_stop_request = 1;
                 if (fem) fem_show_error(fem, gcmd.message);   /* back to Track Select with the reason */
-                if (adev) SDL_PauseAudioDevice(adev, 1);
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_NONE: default: break;
             }
@@ -8310,12 +8647,7 @@ int main(int argc, char **argv) {
                     }
                     DrvCar next_stage1;ResCar next_resistance;BrkCar next_brakes;LatCar next_lateral;CtCar next_contacts;BodyCar next_body;
                     if (!saved_ready ||
-                        (g_stage1_requested && (!career_stage1_read(candidate.globaldata,candidate.globallen,next_car,&next_stage1) ||
-                         !stage2_car_read(candidate.globaldata,candidate.globallen,next_car,&next_resistance) ||
-                         !stage3_car_read(candidate.globaldata,candidate.globallen,next_car,&next_brakes) ||
-                         !stage4_car_read(candidate.globaldata,candidate.globallen,next_car,&next_lateral) ||
-                         !stage5_car_read(candidate.globaldata,candidate.globallen,next_car,&next_contacts) ||
-                         !stage5_body_car_read(candidate.globaldata,candidate.globallen,next_car,&next_body)))) {
+                        (g_stage1_requested && !career_stage_set(candidate.globaldata,candidate.globallen,next_car,&next_stage1,&next_resistance,&next_brakes,&next_lateral,&next_contacts,&next_body))) {
                         car_switch_release(&candidate);
                         garage_reload_pending=0; garage_load_failed=1;
                         gf_init(&gflow,gflow.enabled);
@@ -8556,8 +8888,14 @@ int main(int argc, char **argv) {
         if(g_dbg.vinyl_catalog_request)load_vinyl_catalog(dataroot,carname);
         if(g_dbg.vinyl_request>=0) {
             int choice=g_dbg.vinyl_request;g_dbg.vinyl_request=-1;
-            select_car_vinyl(choice);
+            /* The switch has to cover the debug pane too, or --no-vinyl would only half
+               disable the decal and the A/B capture would compare two painted cars. */
+            select_car_vinyl(g_dbg.vinyl_disabled?0:choice);
         }
+        /* Career vinyl layers: the design the active car owns, or the graphics shop's live
+           browsing choice. Polled every frame so buying, browsing and Back all land here;
+           the debug pane (--vinyl, and its K cycle) keeps the decal while it holds one. */
+        else if(!g_dbg.vinyl_current && career_car_vinyl_want(dataroot,carname,fem)>0)apply_car_vinyl();
         GarageRequest garage_request={0};
         int garage_apply=fem?fem_garage_take(fem,&garage_request):0;
         if(garage_apply || g_dbg.body_kit_request>=0 || g_dbg.mod_request_slot>=0) {
@@ -9413,6 +9751,15 @@ int main(int argc, char **argv) {
            trigger used by the visual pass below. */
         nitro_active = !stage1_active && race_nos_allowed && race_state == 1 &&
                            cx_action_down(&g_cx, ks, CB_ACT_NITROUS) && throttle > 0.1f && speed > 0.02f;
+        if (stage1_active) {
+            /* Stage 1 nitrous: only a car with a bought kit has a bottle (seconds), filled when the race starts;
+               the burn level (1 in practice) scales torque and grip inside the drivetrain. */
+            static int nos_prev_race_state = -1;
+            if (race_state == 1 && nos_prev_race_state != 1) stage1_nos_fill(&g_stage1);
+            nos_prev_race_state = race_state;
+            nitro_active = stage1_nos_update(&g_stage1, race_nos_allowed && race_state == 1 &&
+                               cx_action_down(&g_cx, ks, CB_ACT_NITROUS), sim_steps / PHYS_TICKRATE) > 0;
+        }
         float nitro_target = nitro_active ? 1.0f : 0.0f;
         nitro_fx += (nitro_target - nitro_fx) * 0.18f;
         /* Surface-aware handling (M114): query the selected centre contact layer,
@@ -9496,7 +9843,7 @@ int main(int argc, char **argv) {
             /* A short top-speed headroom gives the visual trigger a real
                response while preserving the existing tune after the step. */
             float saved_top = g_phys_tune.top_kmh;
-            if (nitro_active) g_phys_tune.top_kmh = saved_top * 1.18f;
+            if (nitro_active && !stage1_active) g_phys_tune.top_kmh = saved_top * 1.18f;
             if(stage1_active) {
                 /* OM-2a independent host policy, refreshed on every advancing
                  * tick. Reset/car changes initialize before the adapter resolves
@@ -11715,6 +12062,11 @@ int main(int argc, char **argv) {
                        no soft-top marker (M111), so they take the same paint and
                        their own texture like every other body mesh. */
                     ug2_vec3(rp.p->uColor, pnt[0], pnt[1], pnt[2]);
+                    /* The decal bind below is a fallback for panels with no texture of their
+                       own, so counting both figures turns "the screenshot looks the same" into
+                       a checkable fact about this car's material table. g_dbg exists in every
+                       build, so this costs two increments and needs no ifdef. */
+                    g_dbg.vinyl_paints++;
                     if (tex.id && (!hasalpha || material==N2_MAT_DECAL)) {
                         rp.p->uUseTex = 1.0f;
                         rhi_cmd_bind_texture(0, tex);
@@ -11728,6 +12080,7 @@ int main(int argc, char **argv) {
                                everywhere the design is cut away. */
                             rp.p->uUseTex = 1.0f; rp.p->uDecal = 1.0f;
                             rhi_cmd_bind_texture(0, g_car_vinyl_tex);
+                            g_dbg.vinyl_binds++;
                         } else rp.p->uUseTex = 0.0f;
                     }
                 } else if (tex.id) {
@@ -12802,11 +13155,18 @@ int main(int argc, char **argv) {
                    all. The dial is removed, not greyed out. */
             hs.have_nos = !stage1_active && race_nos_allowed;
             hs.have_turbo = 0;
+            hs.have_nitro_tank = 0;
+            if (stage1_active) {   /* bought nitrous kit: real bottle; turbo kit: any secondary torque */
+                hs.have_nos = (unsigned char)(g_stage1.nos_capacity > 0.0f && race_nos_allowed);
+                hs.have_nitro_tank = g_stage1.nos_capacity > 0.0f;
+                hs.nitro_tank = fminf(1.0f, stage1_nos_fraction(&g_stage1));
+                hs.have_turbo = g_career_turbo_kit;
+            }
             if (hud_fitted_set) {     /* developer override, display only */
                 hs.have_nos = (unsigned char)(hud_fitted_nos && race_nos_allowed);
                 hs.have_turbo = (unsigned char)hud_fitted_turbo;
             }
-            hs.have_nitro_tank = 0;   /* no capacity/depletion system exists */
+            if (!stage1_active) hs.have_nitro_tank = 0;   /* no capacity/depletion system on the legacy path */
             hs.have_boost = 0;        /* no turbo pressure anywhere in src/ */
             hs.have_money = 0;        /* no career economy exists */
 
@@ -13909,10 +14269,16 @@ int main(int argc, char **argv) {
                                            [FEM_SCR_CAREER_STATUS]="STATUS", [FEM_SCR_MAGAZINE]="MAGAZINE"};
                 int scr = fem && fem_is_open(fem) ? (int)fem_screen(fem) : 0;
                 if (scr < 0 || scr > FEM_SCR_MAGAZINE || !scr_names[scr]) scr = 0;
-                printf("SCRIPT f=%ld screen=%s rs=%d ract=%d ev=%d trk=%s car=%s spd=%.1f held=0x%x\n", sf,
+                /* vinyl=binds/paints: cumulative body+misc meshes that took the shared career
+                   decal over the meshes that were painted at all. The bind is a fallback for
+                   panels with no texture of their own, so these two numbers say whether a
+                   decal can physically appear on this car -- pixel diffs cannot. */
+                printf("SCRIPT f=%ld screen=%s rs=%d ract=%d ev=%d trk=%s car=%s spd=%.1f held=0x%x"
+                       " vinyl=%llu/%llu\n", sf,
                        pause_menu_is_open(pause_menu) ? "PAUSE" : scr_names[scr], race_state, world.city.race.active,
                        world.city.race.active && world.city.race.ev >= 0 ? world.city.ev[world.city.race.ev].id : 0,
-                       trackname, carname, PHYS_KMH(speed), (unsigned)tc_held(&g_touch));
+                       trackname, carname, PHYS_KMH(speed), (unsigned)tc_held(&g_touch),
+                       g_dbg.vinyl_binds, g_dbg.vinyl_paints);
             }
         }
         pf_mark(PF_POST_DRAW); pf_gpu(pf_frame,-1);

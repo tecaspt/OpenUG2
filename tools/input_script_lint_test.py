@@ -37,6 +37,28 @@ def warn(text):
     return [w.message for w in L.lint(L.parse_script(text))]
 
 
+class TestHoldRelTap(unittest.TestCase):
+    """hold=/rel=/tap= SRC:ACT, the scripted action holds for two-player runs."""
+
+    def test_parse_and_resolve(self):
+        events = L.parse_script("1:hold=kb:throttle 2:rel=pad4:nos 3:tap=pad0:accept 4:tap=pad1:start")
+        self.assertEqual([(e.kind, e.a, e.b) for e in events],
+                         [("hold", 0, 0), ("rel", 5, 6), ("tap", 1, 19), ("tap", 2, 18)])
+
+    def test_unreleased_hold_and_stray_release(self):
+        self.assertEqual(warn("1:hold=kb:throttle,9:quit"),
+                         ["hold=kb:throttle at frame 1 is never released: no rel=kb:throttle comes after it"])
+        self.assertEqual(warn("1:rel=pad1:brake,9:quit"),
+                         ["rel=pad1:brake at frame 1 releases nothing: no hold=pad1:brake comes before it"])
+
+    def test_pairs_are_per_source_and_action(self):
+        self.assertEqual(warn("1:hold=pad0:throttle 2:hold=pad1:throttle 3:rel=pad0:throttle 4:rel=pad1:throttle 9:quit"), [])
+        self.assertEqual(len(warn("1:hold=pad0:throttle 3:rel=pad1:throttle 9:quit")), 2)
+
+    def test_tap_needs_no_release(self):
+        self.assertEqual(warn("1:tap=pad0:start,9:quit"), [])
+
+
 class TestEventKinds(unittest.TestCase):
     """Every command the parser supports parses, with the frame and value it should keep."""
 
@@ -102,6 +124,14 @@ class TestParserRejections(unittest.TestCase):
         ("1:tdown=nobutton", "unknown touch button 'nobutton'"),
         ("1:tdown=GAS", "unknown touch button 'GAS'"),                         # strcmp, not strcasecmp
         ("1:tdown=64", "unknown touch button '64'"),
+        ("1:hold=kb", "bad hold/rel/tap 'kb' (expected SRC:ACT)"),
+        ("1:hold=:throttle", "bad hold/rel/tap ':throttle' (expected SRC:ACT)"),
+        ("1:tap=kb:", "bad hold/rel/tap 'kb:' (expected SRC:ACT)"),
+        ("1:hold=pad5:throttle", "unknown input source 'pad5' (kb or pad0..pad4)"),
+        ("1:hold=pad01:throttle", "unknown input source 'pad01' (kb or pad0..pad4)"),
+        ("1:rel=KB:throttle", "unknown input source 'KB' (kb or pad0..pad4)"),
+        ("1:hold=kb:Throttle", "unknown action 'Throttle'"),
+        ("1:tap=pad0:fly", "unknown action 'fly'"),
         ("1:frobnicate=3", "unknown command 'frobnicate'"),
         ("1:quit=1", "unknown command 'quit'"),
         # "quit" is strcmp'ed BEFORE the '=' is required (:58-62), so only an exact "quit" escapes
@@ -588,6 +618,7 @@ class TestAgainstCHarness(unittest.TestCase):
         "10:key=Return,12:pad=a,20:click=0.5:0.25,30:fdown=2:0.1:0.9,31:fup=2,"
         "40:tdown=gas,41:tup=2,50:shot=/tmp/a.png,60:quit": 9,
         "5:key=A 5:key=B\n5:pad=start": 3,
+        "5:hold=pad1:throttle,9:rel=pad1:throttle,10:tap=kb:start,12:hold=pad4:nos,13:tap=pad0:accept": 5,
         "3:key=Left_Shift": 1,
     }
 
@@ -614,8 +645,8 @@ class TestAgainstCHarness(unittest.TestCase):
     def test_the_harness_cases_are_still_here_to_read(self):
         # A silent regex miss would leave the two tests below looping over nothing and reporting
         # success, so the counts the harness source holds today are pinned here.
-        self.assertEqual(len(self.literals(self.REJECTS)), 15, "expected 15 rejection cases")
-        self.assertEqual(len(self.literals(self.ACCEPTS)), 3, "expected 3 accepted specs")
+        self.assertEqual(len(self.literals(self.REJECTS)), 26, "expected 26 rejection cases")
+        self.assertEqual(len(self.literals(self.ACCEPTS)), 4, "expected 4 accepted specs")
 
     def test_every_spec_the_harness_rejects_is_a_parse_error_here(self):
         for spec in self.literals(self.REJECTS):

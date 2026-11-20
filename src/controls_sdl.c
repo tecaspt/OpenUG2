@@ -1,6 +1,7 @@
 /* controls_sdl.c -- see controls_sdl.h. */
 #include "controls_sdl.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -220,21 +221,87 @@ static int pad_control_down(const CxInput *c, int i, int control) {
     return (h & mask[d]) != 0;
 }
 
-static int pad_action_down(const CxInput *c, int action) {
+static int pad_action_down(const CxInput *c, int action, uint32_t mask) {
     for (int i = 0; i < CB_MAX_PADS; i++) {
-        if (!c->b.pad[i].present) continue;
+        if (!c->b.pad[i].present || !(mask & CX_SRC_PAD(i))) continue;
+        if (action >= 0 && action < 32 && ((c->synth_held[1 + i] >> action) & 1u)) return 1;
         for (int k = 0; k < 32; k++)
             if (c->b.pad[i].dev.binding[k] == action && pad_control_down(c, i, k)) return 1;
     }
     return 0;
 }
 
+int cx_action_down_src(const CxInput *c, const Uint8 *keys, int action, uint32_t mask) {
+    if ((mask & CX_SRC_TOUCH) && action >= 0 && action < 32 && ((c->virt_held >> action) & 1u)) return 1;
+    if (mask & CX_SRC_KEYBOARD) {
+        if (action >= 0 && action < 32 && ((c->synth_held[0] >> action) & 1u)) return 1;
+        int k[2];
+        int n = cb_kb_keys(&c->b.kb, action, k);
+        for (int i = 0; i < n; i++) if (keys && keys[k[i]]) return 1;
+    }
+    return pad_action_down(c, action, mask);
+}
+
 int cx_action_down(const CxInput *c, const Uint8 *keys, int action) {
-    if (action >= 0 && action < 32 && ((c->virt_held >> action) & 1u)) return 1;
-    int k[2];
-    int n = cb_kb_keys(&c->b.kb, action, k);
-    for (int i = 0; i < n; i++) if (keys && keys[k[i]]) return 1;
-    return pad_action_down(c, action);
+    return cx_action_down_src(c, keys, action, CX_SRC_ALL);
+}
+
+void cx_synth_set(CxInput *c, int src_index, int action, int down) {
+    if (!c || src_index < 0 || src_index > CB_MAX_PADS || action < 0 || action >= 32) return;
+    if (down) c->synth_held[src_index] |= 1u << action;
+    else c->synth_held[src_index] &= ~(1u << action);
+}
+
+int cx_fake_pads(CxInput *c, int n) {
+    int present = 0, made = 0;
+    if (!c) return 0;
+    if (n > CB_MAX_PADS) n = CB_MAX_PADS;
+    for (int i = 0; i < CB_MAX_PADS; i++) present += c->b.pad[i].present != 0;
+    for (int i = 0; i < CB_MAX_PADS && present < n; i++) {
+        if (c->b.pad[i].present) continue;
+        CbPad *p = &c->b.pad[i];
+        memset(p, 0, sizeof *p);
+        cb_pad_defaults(&p->dev, &p->info);
+        p->present = 1;
+        c->fake_id[i] = (SDL_JoystickID)(CX_FAKE_ID_BASE + i + 1);
+        present++; made++;
+    }
+    return made;
+}
+
+static uint32_t pad_source_of_instance(const CxInput *c, SDL_JoystickID id) {
+    for (int i = 0; i < CB_MAX_PADS; i++) {
+        if (c->joy[i] && SDL_JoystickInstanceID(c->joy[i]) == id) return CX_SRC_PAD(i);
+        if (c->fake_id[i] && c->fake_id[i] == id) return CX_SRC_PAD(i);
+    }
+    return 0;
+}
+
+uint32_t cx_event_source(const CxInput *c, const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_KEYDOWN: case SDL_KEYUP: case SDL_TEXTINPUT:
+        return CX_SRC_KEYBOARD;
+    case SDL_MOUSEMOTION: return e->motion.which == SDL_TOUCH_MOUSEID ? CX_SRC_TOUCH : CX_SRC_KEYBOARD;
+    case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: return e->button.which == SDL_TOUCH_MOUSEID ? CX_SRC_TOUCH : CX_SRC_KEYBOARD;
+    case SDL_MOUSEWHEEL: return e->wheel.which == SDL_TOUCH_MOUSEID ? CX_SRC_TOUCH : CX_SRC_KEYBOARD;
+    case SDL_FINGERDOWN: case SDL_FINGERUP: case SDL_FINGERMOTION:
+        return CX_SRC_TOUCH;
+    case SDL_JOYBUTTONDOWN: case SDL_JOYBUTTONUP: return pad_source_of_instance(c, e->jbutton.which);
+    case SDL_JOYAXISMOTION: return pad_source_of_instance(c, e->jaxis.which);
+    case SDL_JOYHATMOTION: return pad_source_of_instance(c, e->jhat.which);
+    case SDL_CONTROLLERBUTTONDOWN: case SDL_CONTROLLERBUTTONUP: return pad_source_of_instance(c, e->cbutton.which);
+    case SDL_CONTROLLERAXISMOTION: return pad_source_of_instance(c, e->caxis.which);
+    case SDL_USEREVENT:
+        if (e->user.code == 0 || e->user.code == 1) return CX_SRC_TOUCH;           /* touch-button events (input_script.h) */
+        if (e->user.code == CX_EV_SYNTH_DOWN || e->user.code == CX_EV_SYNTH_UP) {
+            intptr_t s = (intptr_t)e->user.data1;
+            if (s == 0) return CX_SRC_KEYBOARD;
+            if (s >= 1 && s <= CB_MAX_PADS) return CX_SRC_PAD((int)s - 1);
+        }
+        return 0;
+    default:
+        return 0;
+    }
 }
 
 #ifdef N2_IOS
@@ -346,11 +413,11 @@ static float dead(float v) {
 /* Pad axes. Steering: positive steering-axis output times its direction is right. Combined pedals: output
  * times the combined direction is brake when positive, throttle when negative (the capture stores the
  * direction that way, CONTROLS_SPEC 6.5). A separate pedal axis counts only past its rest side. */
-static float pad_throttle(const CxInput *c) {
+static float pad_throttle(const CxInput *c, uint32_t mask) {
     float best = 0.0f;
     for (int i = 0; i < CB_MAX_PADS; i++) {
         const StInputDevice *d = &c->b.pad[i].dev;
-        if (!c->b.pad[i].present) continue;
+        if (!c->b.pad[i].present || !(mask & CX_SRC_PAD(i))) continue;
         float t = 0.0f;
         if (d->combined_mode && d->assigned[CB_ROLE_COMBINED]) t = -dead(axis_unit(c, i, d->axis[CB_ROLE_COMBINED]) * (float)d->dir[CB_ROLE_COMBINED]);
         else {
@@ -362,20 +429,24 @@ static float pad_throttle(const CxInput *c) {
     return best;
 }
 
-float cx_throttle(const CxInput *c, const Uint8 *keys) {
-    if (cx_action_down(c, keys, CB_ACT_THROTTLE)) return 1.0f;      /* throttle wins over brake */
-    if (cx_action_down(c, keys, CB_ACT_BRAKE)) return -1.0f;
-    return pad_throttle(c);
+float cx_throttle_src(const CxInput *c, const Uint8 *keys, uint32_t mask) {
+    if (cx_action_down_src(c, keys, CB_ACT_THROTTLE, mask)) return 1.0f;      /* throttle wins over brake */
+    if (cx_action_down_src(c, keys, CB_ACT_BRAKE, mask)) return -1.0f;
+    return pad_throttle(c, mask);
 }
 
-float cx_steer(const CxInput *c, const Uint8 *keys) {
-    float s = (cx_action_down(c, keys, CB_ACT_STEER_LEFT) ? 1.0f : 0.0f) - (cx_action_down(c, keys, CB_ACT_STEER_RIGHT) ? 1.0f : 0.0f);
+float cx_throttle(const CxInput *c, const Uint8 *keys) { return cx_throttle_src(c, keys, CX_SRC_ALL); }
+
+float cx_steer_src(const CxInput *c, const Uint8 *keys, uint32_t mask) {
+    float s = (cx_action_down_src(c, keys, CB_ACT_STEER_LEFT, mask) ? 1.0f : 0.0f) - (cx_action_down_src(c, keys, CB_ACT_STEER_RIGHT, mask) ? 1.0f : 0.0f);
     if (s != 0.0f) return s;
     for (int i = 0; i < CB_MAX_PADS; i++) {
         const StInputDevice *d = &c->b.pad[i].dev;
-        if (!c->b.pad[i].present || !d->assigned[CB_ROLE_STEER]) continue;
+        if (!c->b.pad[i].present || !(mask & CX_SRC_PAD(i)) || !d->assigned[CB_ROLE_STEER]) continue;
         float r = dead(axis_unit(c, i, d->axis[CB_ROLE_STEER]) * (float)d->dir[CB_ROLE_STEER]);
         if (r != 0.0f) return -r;                                    /* right is negative in the driving code */
     }
     return 0.0f;
 }
+
+float cx_steer(const CxInput *c, const Uint8 *keys) { return cx_steer_src(c, keys, CX_SRC_ALL); }

@@ -7,7 +7,7 @@
 #include "career_data.h"
 #include "garage.h"
 
-#define CR_SCHEMA       6u            /* 5: + TLV 8 ordered SMS receipts and read state; 6: + TLV 9 cover state */
+#define CR_SCHEMA       7u            /* 6: + TLV 9 per-stage sponsor contracts; 7: + TLV 11 cover state */
 #define CR_PAINT_SLOTS  9             /* 0 body, 1 rims, 2 calipers, 3 muffler, 4..8 reserved; value = part key, 0 = stock */
 #define CR_STARS_MAX    10            /* [data] "Every car is rated on a ten-star visual system" (LOADING_GAMEPLAY_VISUAL_RATING) */
 #define CR_MAG_COVERS   20            /* [data] award table 0x34A16: 20 magazine + 10 DVD covers, docs/parity/CAREER-STATUS.md */
@@ -17,7 +17,15 @@
 #define CR_HIDE_WON     1             /* [inferred] won races disappear from the map */
 #define CR_MAX_OWNED    5
 #define CR_REGION_UNKNOWN 0xFFu       /* car-unlock column not chosen yet (schema 1 saves) */
+#define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
+#define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
+
+/* One graphics-shop vinyl layer of an owned car (docs/parity/VINYLS.md). */
+typedef struct CrVinyl {
+    uint32_t design;                  /* ug_hash(upper design token, e.g. "FLAME_128"), 0 = empty */
+    uint32_t colour[CR_VINYL_COLORS]; /* VINYL-group paint part keys, 0 = stock (uncoloured) */
+} CrVinyl;
 
 typedef struct CrRaceRec { uint32_t hash; uint8_t best_place, flags; uint16_t attempts; } CrRaceRec;
 typedef struct CareerState {
@@ -28,6 +36,7 @@ typedef struct CareerState {
     char     car[32];
     float    pose[4];                    /* x, y, z, heading of the last free-roam position */
     uint8_t  extra[4096]; uint32_t nextra;   /* unknown TLVs from a newer writer, written back verbatim */
+    uint32_t sponsor[CD_MAX_STAGES]; /* TLV 9; zero = unsigned, signing credit and selection saved together */
     /* schema 2 */
     uint8_t  nowned, active, region;     /* owned cars, index of the driven one, unlock column 0 = A, 1 = B */
     GarageConfig config[CR_MAX_OWNED]; /* schema 3: career-only installed configurations */
@@ -37,11 +46,14 @@ typedef struct CareerState {
     /* schema 4 (TLV 7): per owned car, installed performance components (bit i = CareerData.perf_comp[i]) and paint */
     uint32_t perf[CR_MAX_OWNED][3];
     uint32_t paint[CR_MAX_OWNED][CR_PAINT_SLOTS];
-    /* schema 6 (TLV 9): covers earned. mag_mask bit n = the n-th magazine cover in career order (stage, then
+    /* schema 7 (TLV 11): covers earned. mag_mask bit n = the n-th magazine cover in career order (stage, then
      * Nth world win); dvd_mask bit n = the DVD cover of star level n+1. Both are derived from progress and
      * recomputed on load, so they are a snapshot for the screens, not the authority (see cr_covers_sync).
      * stars = cr_star_rating() of the active car at save time, 0 = never computed. */
     uint32_t mag_mask, dvd_mask, stars;
+    /* Task AP (TLV 10): per owned car, the four graphics-shop vinyl layers. design = ug_hash of the upper-cased
+     * design token (0 = empty layer); colour[] = part keys into cd->paint[] of the VINYL group (0 = stock). */
+    CrVinyl vinyl[CR_MAX_OWNED][CR_VINYL_LAYERS];
 } CareerState;
 
 typedef struct CrResult { uint32_t race_hash; int place, ncars, failed, aborted; double seconds; } CrResult;
@@ -51,7 +63,7 @@ typedef CrReward (*CrRewardFn)(void *user, const CdRace *race, const CrResult *r
 /* [inferred] place 1, not failed, not aborted, first win -> {purse, rep_base}; otherwise {0, 0}. */
 CrReward cr_reward_placeholder(void *user, const CdRace *race, const CrResult *res, int first_win);
 
-typedef struct CrOutcome { CrReward reward; int first_win, stage_before, stage_after; } CrOutcome;
+typedef struct CrOutcome { CrReward reward; int32_t sponsor_bonus; int first_win, stage_before, stage_after; } CrOutcome;
 
 /* started=1, stage=1, intro_done=1 (Stage 0 skipped); owned = {car}, region unknown. */
 void cr_new(CareerState *s, const CareerData *cd, const char *car);
@@ -63,7 +75,7 @@ void cr_new_stage0(CareerState *s, const CareerData *cd, int region);
 int  cr_region_pick(const CareerData *cd, const char *const *inst, int n);
 /* [inferred] available = race.stage == s->stage && !(won && CR_HIDE_WON) && !suv && !hidden && type != SCRIPTED &&
  *   (mode STAGE || mode SCRIPTED || (mode URL && stage_wins >= ((arg >> 16) & 0xFF))
- *    || (mode URL_FINAL && url_wins >= ((arg >> 24) & 0xFF))). SPONSOR races are not available in S1.
+ *    || (mode URL_FINAL && url_wins >= ((arg >> 24) & 0xFF))). Sponsor events require a signed contract.
  * Scripted story events (type CD_TYPE_SCRIPTED, DDAY_EVENT_A/B) are objectives (cr_objective), never map races. */
 int  cr_available(const CareerState *s, const CareerData *cd, int race);
 int  cr_list(const CareerState *s, const CareerData *cd, int *out, int cap);          /* available race indices */
@@ -78,6 +90,15 @@ int  cr_apply(CareerState *s, const CareerData *cd, const CrResult *r, CrRewardF
  * (nsponsors == 0 || sponsor wins >= req_sponsor). DVD covers are not tracked in S1 and count as met. */
 int  cr_stage_complete(const CareerState *s, const CareerData *cd);
 int  cr_stage_wins(const CareerState *s, const CareerData *cd, int stage);           /* first wins in that stage */
+
+/* Sponsors: index into cd->sponsor, -1 when unsigned. A stage offers only its own hashes.
+ * [inferred] reputation is the average earned points per entered race; no style field was found.
+ * Race selectors 1..5 map to circuit/drift/drag/sprint/Street X, selecting the first three matching
+ * sponsor events in table order. Signing and URL first-win bonuses are paid once. */
+int cr_sponsor_current(const CareerState *, const CareerData *);
+int cr_sponsor_eligible(const CareerState *, const CareerData *, int sponsor);
+int cr_sponsor_pending(const CareerState *, const CareerData *);
+int cr_sponsor_choose(CareerState *, const CareerData *, int sponsor);
 
 /* ---- story objectives and shops (M6 car lot) ---- */
 /* Current story objective: the first scripted event of the current stage that is not done and whose unlock_arg
@@ -172,6 +193,36 @@ int  cr_world_wins_total(const CareerState *s, const CareerData *cd);
 int  cr_region_percent(const CareerState *s, const CareerData *cd, int stage);
 /* Win percent for the "Win Percent:" row: lifetime wins over lifetime entries, 0..100 (0 when nothing entered). */
 int  cr_win_percent(const CareerState *s);
+/* ---- vinyl shop (graphics): docs/parity/VINYLS.md ----
+ * Designs have no global id table (the list lives per car, inside CARS/<CAR>/VINYLS.BIN, and the texture keys do
+ * not overlap between cars), so career state stores cd_hash of the upper-cased design token. The four layer slots
+ * are retail's VINYL_LAYER_1..4; colours are VINYL-group paint part keys of the design's A/B/C channels. */
+enum { CR_VINYL_CAT_FLAMES = 1, CR_VINYL_CAT_UNIQUE, CR_VINYL_CAT_TEAR, CR_VINYL_CAT_SPARK, CR_VINYL_CAT_EXOTIC,
+       CR_VINYL_CAT_SMEAR, CR_VINYL_CAT_ANIMAL, CR_VINYL_CAT_CIRCUIT, CR_VINYL_CAT_STRIPE, CR_VINYL_CAT_SPLASH,
+       CR_VINYL_CAT_MODERN, CR_VINYL_CAT_LIGHTNING, CR_VINYL_CAT_FLAG, CR_VINYL_CAT_TRIBAL, CR_VINYL_CAT_WILD,
+       CR_VINYL_CAT_MANUFACTURER, CR_VINYL_CAT_BODY, CR_VINYL_CAT_HOODS, CR_VINYL_CAT_TOP,
+       CR_VINYL_CAT_AFTERMARKET, CR_VINYL_CAT_CONTEST, CR_VINYL_CAT_ARTFACTORY, CR_VINYL_CAT_RACING };
+uint32_t cr_vinyl_hash(const char *token);                       /* cd_hash of the upper-cased token */
+const CrVinyl *cr_vinyl_layer(const CareerState *s, int layer);  /* active car's layer, or NULL */
+/* Colour channels a design offers: 1 for artFactory styles, 3 (A/B/C) otherwise; -1 = not a design token. */
+int  cr_vinyl_design_colors(const char *design);
+/* Vinyl colour slot of a design channel: artFactory shares channel 0; others A -> 0, B -> 1, C -> 2. -1 = none. */
+int  cr_vinyl_color_channel(const char *design, int ch);
+/* Retail category of a design token (CR_VINYL_CAT_*), or -1 when no retail category admits the name.
+ * `car` is the CARS/ folder the catalogue came from, used only to skip the leading "<CAR>_" segment
+ * that retail names carry (GOLF_TEAR_002); pass NULL or "" for a bare family token (FLAME_005). */
+int  cr_vinyl_category(const char *design, const char *car);
+/* Unlock [inferred, docs/parity/VINYLS.md]: id 80 admits the buyable categories (tier 1), id 83 the exclusive
+ * art (art factory, hoods/tops, unique, manufacturer; tier 2). */
+int  cr_vinyl_open(const CareerState *s, const CareerData *cd, const char *design, const char *car);
+/* Layer slots trade at a paint shop (the retail graphics shop sells paint and vinyls together). */
+int  cr_vinyl_shop_open(const CareerState *s, const CareerData *cd, int shop);
+/* Price of a design [inferred]: the `b` field of the gate that admits it (the paint price source). -1 = locked. */
+int32_t cr_vinyl_price(const CareerState *s, const CareerData *cd, const char *design, const char *car);
+/* Validates shop, design, colour channels (open VINYL-group colours), funds and a real change; installs the layer
+ * and debits the bank. design "" or NULL removes the layer (free). Returns CR_PERF_* (OWNED = no change). */
+int  cr_vinyl_buy(CareerState *s, const CareerData *cd, int shop, int layer, const char *car,
+                  const char *design, const uint32_t colour[CR_VINYL_COLORS], int32_t *charged);
 
 /* Ordered, unique receipts keyed by name hash, stable across table reorderings.
  * Receive returns 1 only for a new receipt. Read returns 1 only for a held message. */
@@ -203,16 +254,16 @@ int  cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, i
  * {u16 tag, u16 0, u32 len, data}: 1 CORE, 2 RACES, 3 CAR, 4 POSE, 5 OWNED {u8 n<=5, u8 active, u8 region, u8 0,
  * n x char[32]} (schema 2); unknown tags kept in extra[] and rewritten. Schema 1 (or a missing TLV 5) migrates to
  * owned = {car} (none when car is empty), active 0, region CR_REGION_UNKNOWN. Schema > CR_SCHEMA -> INCOMPATIBLE.
- * TLV 8 = ordered SMS receipts (schema 5); TLV 9 = cover snapshot {u32 mag_mask, u32 dvd_mask, u32 stars, u32 0}
- * (schema 6). A save older than 6 has no TLV 9 and gets its masks from cr_covers_sync() after loading (callers
+ * TLV 8 = ordered SMS receipts (schema 5); TLV 11 = cover snapshot {u32 mag_mask, u32 dvd_mask, u32 stars, u32 0}
+ * (schema 7). A save older than 7 has no TLV 11 and gets its masks from cr_covers_sync() after loading (callers
  * that have the CareerData); that is the old-save migration for covers. */
 size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap);   /* 0 if cap too small */
 int  cr_parse(CareerState *s, const uint8_t *buf, size_t len);         /* ST_OK / ST_E_CORRUPT / ST_E_INCOMPATIBLE */
 /* Files live at <root>/<profile>/CR_FILE_NAME. Save writes a temp file then renames it (atomic replace). */
 int  cr_save_file(const char *root, const char *profile, const CareerState *s);   /* ST_OK or ST_E_* */
 int  cr_load_file(const char *root, const char *profile, CareerState *s);         /* ST_E_NOTFOUND = no career yet */
-/* Load with the cover migration: same as cr_load_file, then cr_covers_sync() so a save written before schema 6
- * (which has no TLV 9) arrives carrying the covers its records already earned. cd NULL -> plain load. */
+/* Load with the cover migration: same as cr_load_file, then cr_covers_sync() so a save written before schema 7
+ * (which has no TLV 11) arrives carrying the covers its records already earned. cd NULL -> plain load. */
 int  cr_load_sync(const char *root, const char *profile, CareerState *s, const CareerData *cd);
 int  cr_copy_file(const char *root, const char *from, const char *to);            /* for profile rename; NOTFOUND ok */
 #endif

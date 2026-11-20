@@ -3,6 +3,8 @@
 #include <stdint.h>
 #include <string.h>
 #include "../src/input_script.h"
+#include "controls_bind.h"
+#include "controls_sdl.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -108,6 +110,54 @@ int main(int argc, char **argv) {
     CHECK(s.n == 0);
 
     printf("input_script_test: %d checks, %d failures\n", checks, fails);
+    /* hold / rel / tap: scripted action holds for two-player runs */
+    CHECK(is_parse(&s, "5:hold=pad1:throttle,9:rel=pad1:throttle,10:tap=kb:start,12:hold=pad4:nos,13:tap=pad0:accept", err, sizeof err) == 1);
+    CHECK(s.n == 5);
+    n = is_events(&s, 4, ev, 8, 100, 100); CHECK(n == 0);
+    n = is_events(&s, 5, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].type == SDL_USEREVENT && ev[0].user.code == 2 && (intptr_t)ev[0].user.data1 == 2 && (intptr_t)ev[0].user.data2 == CB_ACT_THROTTLE);
+    n = is_events(&s, 6, ev, 8, 100, 100); CHECK(n == 0);
+    n = is_events(&s, 9, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 3 && (intptr_t)ev[0].user.data1 == 2 && (intptr_t)ev[0].user.data2 == CB_ACT_THROTTLE);
+    n = is_events(&s, 10, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 2 && (intptr_t)ev[0].user.data1 == 0 && (intptr_t)ev[0].user.data2 == IS_ACT_START);
+    n = is_events(&s, 11, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 3 && (intptr_t)ev[0].user.data1 == 0 && (intptr_t)ev[0].user.data2 == IS_ACT_START);
+    n = is_events(&s, 12, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 2 && (intptr_t)ev[0].user.data1 == 5 && (intptr_t)ev[0].user.data2 == CB_ACT_NITROUS);
+    n = is_events(&s, 13, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 2 && (intptr_t)ev[0].user.data1 == 1 && (intptr_t)ev[0].user.data2 == IS_ACT_ACCEPT);
+    n = is_events(&s, 14, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].user.code == 3 && (intptr_t)ev[0].user.data1 == 1);
+    CHECK(CX_EV_SYNTH_DOWN == 2 && CX_EV_SYNTH_UP == 3);
+    /* the action names are the CB_ACT values */
+    {
+        static const struct { const char *n; int v; } nm[] = { { "throttle", CB_ACT_THROTTLE }, { "brake", CB_ACT_BRAKE }, { "steer_left", CB_ACT_STEER_LEFT },
+            { "steer_right", CB_ACT_STEER_RIGHT }, { "handbrake", CB_ACT_HANDBRAKE }, { "nitrous", CB_ACT_NITROUS }, { "nos", CB_ACT_NITROUS },
+            { "shift_up", CB_ACT_SHIFT_UP }, { "shift_down", CB_ACT_SHIFT_DOWN }, { "look_back", CB_ACT_LOOK_BACK }, { "camera", CB_ACT_CAMERA },
+            { "hud", CB_ACT_HUD }, { "pause", CB_ACT_PAUSE }, { "reset_car", CB_ACT_RESET_CAR }, { "enter_race", CB_ACT_ENTER_RACE },
+            { "world_map", CB_ACT_WORLD_MAP }, { "read_sms", CB_ACT_READ_SMS }, { "career_stats", CB_ACT_CAREER_STATS } };
+        unsigned k;
+        char spec[64];
+        for (k = 0; k < sizeof nm / sizeof *nm; k++) {
+            snprintf(spec, sizeof spec, "1:hold=kb:%s", nm[k].n);
+            CHECK(is_parse(&s, spec, err, sizeof err) == 1);
+            n = is_events(&s, 1, ev, 8, 10, 10);
+            CHECK(n == 1 && (intptr_t)ev[0].user.data2 == nm[k].v);
+        }
+    }
+    CHECK(bad("1:hold=kb"));
+    CHECK(bad("1:hold=:throttle"));
+    CHECK(bad("1:hold=kb:"));
+    CHECK(bad("1:hold=pad5:throttle"));
+    CHECK(bad("1:hold=pad:throttle"));
+    CHECK(bad("1:hold=pad01:throttle"));
+    CHECK(bad("1:hold=mouse:throttle"));
+    CHECK(bad("1:hold=KB:throttle"));
+    CHECK(bad("1:tap=kb:fly"));
+    CHECK(bad("1:rel=kb:Throttle"));
+    CHECK(bad("1:hold="));
+    printf("input_script_test: %d checks, %d failed\n", checks, fails);
     printf(fails ? "FAIL\n" : "PASS\n");
     return fails ? 1 : 0;
 }
