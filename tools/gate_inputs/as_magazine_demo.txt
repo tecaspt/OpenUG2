@@ -1,0 +1,20 @@
+# Task AS: scripted magazine-browser run (menu-driven --career-status-open).
+# The stage machine drives Main -> Career -> Continue itself (LEFT steps the Main carousel,
+# Career auto-selects Continue when a save exists), so this script starts only after the
+# browser is open. Probe trace 2026-11-19: MAIN f0 -> CAREER f~105 -> roam f~170 ->
+# Magazine SELECT open f~282 (screen=MAGAZINE at the f=300 SCRIPT sample).
+#
+# One cover is earned, so SELECT shows a single slot: Return opens VIEW (the runtime photo
+# inside the retail U2_magazine_texture.tga frame), Escape returns to SELECT, Escape again
+# requests roam. (LEFT/RIGHT would also drive the browser, but with one earned cover a step
+# wraps to the same slot and the frame is pixel-identical, so it proves nothing here.)
+# shot=NAME writes NAME.png into the cwd; the runner copies them into
+# reports/parity/status/.
+310:shot=as-magazine-select.png
+330:key=Return
+440:shot=as-magazine-view.png
+460:key=Escape
+560:shot=as-magazine-select-2.png
+580:key=Escape
+700:shot=as-magazine-back-to-roam.png
+720:quit

@@ -5,7 +5,8 @@
 #include <string.h>
 
 #define CR_BUF_MAX 16384u
-#define CR_B_MAX   (8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 4096u)  /* + TLV 10 vinyls */
+/* TLV 11 (schema 7 cover snapshot) adds 8 + 16. */
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 4096u)  /* + TLV 10 vinyls */
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -72,6 +73,11 @@ CrReward cr_reward_placeholder(void *user, const CdRace *race, const CrResult *r
     }
     return r;
 }
+/* career status helpers are defined below the save code; the stage gate and advance() use them. */
+int cr_covers_sync(CareerState *s, const CareerData *cd);
+int cr_dvd_covers_met(const CareerState *s, const CareerData *cd, int stage);
+int cr_world_wins_total(const CareerState *s, const CareerData *cd);
+int cr_star_rating(const CareerState *s, const CareerData *cd);
 static int rule_is_win(const CrResult *r) { return r->place == 1 && !r->failed && !r->aborted; }
 /* [inferred] which categories count toward stage completion: everything except the intro/scripted category. */
 static int rule_counts_for_stage(const CdRace *r) { return r->category != CD_CAT_INTRO; }
@@ -108,7 +114,12 @@ int cr_stage_complete(const CareerState *s, const CareerData *cd)
     if (count_wins(s, cd, s->stage, -1) < st->req_total) return 0;
     if (count_wins(s, cd, s->stage, CD_CAT_URL) < st->req_url) return 0;
     if (st->nsponsors != 0 && count_wins(s, cd, s->stage, CD_CAT_SPONSOR) < st->req_sponsor) return 0;
-    return 1; /* DVD covers not tracked in S1: met */
+    /* [data] A stage also requires req_dvd (0x34A18 +0x2F) DVD covers: 0,0,1,2,3,4. The stage's own award
+     * rows offer exactly that many star levels (docs/parity/CAREER-STATUS.md 4), so the test is the car's
+     * visual rating against the pool boundary - see cr_dvd_covers_met. Reads the rating straight from the
+     * state, so this getter stays const; the cached masks are refreshed by advance()/load via cr_covers_sync. */
+    if (!cr_dvd_covers_met(s, cd, s->stage)) return 0;
+    return 1;
 }
 
 void cr_new(CareerState *s, const CareerData *cd, const char *car)
@@ -252,6 +263,7 @@ static void advance(CareerState *s, const CareerData *cd)
 {
     int guard;
     for (guard = 0; guard < CD_MAX_STAGES + 1; guard++) {
+        cr_covers_sync(s, cd);   /* [inferred] covers before the gate: cr_stage_complete tests them */
         if (!cr_stage_complete(s, cd) || !find_stage(cd, s->stage + 1)) break;
         s->stage++;
     }
@@ -956,6 +968,11 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
                 }
         }
     }
+    /* [inferred] TLV 11 (schema 7): the cover snapshot the status screens show. Derived state
+     * (cr_covers_sync), so an older save simply recomputes it on load instead of needing a migration table. */
+    p = tlv(p, 11, 16);
+    p32(p, s->mag_mask); p32(p + 4, s->dvd_mask); p32(p + 8, s->stars); p32(p + 12, 0);
+    p += 16;
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
      * that was cr_parse()d from a file a newer writer produced, but the bound is still checked
@@ -1077,6 +1094,11 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                     for (int c = 0; c < CR_VINYL_COLORS; c++) t.vinyl[i][j].colour[c] = g32(q + 4 + 4*c);
                 }
             break;
+        case 11:
+            if (schema < 7) break;   /* older saves carry no cover block: the loader derives it (cr_covers_sync) */
+            if (l != 16 || g32(d + 12)) return ST_E_CORRUPT;
+            t.mag_mask = g32(d); t.dvd_mask = g32(d + 4); t.stars = g32(d + 8);
+            break;
         default:
             if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
             memcpy(t.extra + t.nextra, v.b + pos, 8u + l);
@@ -1091,6 +1113,9 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     }
     if (config_count >= 0 && config_count != t.nowned) return ST_E_CORRUPT;
     if (perf_count >= 0 && perf_count != t.nowned) return ST_E_CORRUPT;   /* schema < 4 / missing: all stock (zeroed) */
+    /* Old-save migration: TLV 11 is a snapshot of cr_covers_sync, and pre-7 saves carry none. cr_parse has no
+     * CareerData here, so the loader (cr_load_file -> cr_covers_sync) recomputes the masks from the race
+     * records right after this returns; a stored snapshot is only ever a cache of the same result. */
     if (vinyl_count >= 0 && vinyl_count != t.nowned) return ST_E_CORRUPT;
     *dst = t;
     return ST_OK;
@@ -1155,6 +1180,13 @@ int cr_load_file(const char *root, const char *profile, CareerState *s)
     return cr_parse(s, buf, n);
 }
 
+int cr_load_sync(const char *root, const char *profile, CareerState *s, const CareerData *cd)
+{
+    int rc = cr_load_file(root, profile, s);
+    if (rc == ST_OK && cd) cr_covers_sync(s, cd);
+    return rc;
+}
+
 int cr_copy_file(const char *root, const char *from, const char *to)
 {
     char src[1024], dst[1024], tmp[1032];
@@ -1169,6 +1201,148 @@ int cr_copy_file(const char *root, const char *from, const char *to)
     return write_atomic(dst, tmp, buf, n);
 }
 
+/* ---- career status: covers, star rating, progress (docs/parity/CAREER-STATUS.md) ---- */
+
+/* [data] The 20 magazine award rows of chunk 0x34A16, in career order (stage, then the Nth world win of the
+ * condition). career_data.c does not read that chunk and career.c must not open files, so the rows are carried
+ * here; tools/career_status_probe.py re-derives them from GLOBALB.BUN and prints the same table. */
+static const CrCover cr_mag[CR_MAG_COVERS] = {
+    {2, 4}, {2, 8},
+    {3, 2}, {3, 6}, {3, 11}, {3, 18},
+    {4, 3}, {4, 7}, {4, 11}, {4, 16}, {4, 20}, {4, 27},
+    {5, 4}, {5, 9}, {5, 16}, {5, 20}, {5, 25}, {5, 28}, {5, 32}, {5, 34}
+};
+
+const CrCover *cr_cover_magazine(int i) { return i >= 0 && i < CR_MAG_COVERS ? &cr_mag[i] : NULL; }
+int cr_cover_dvd_stars(int i) { return i >= 0 && i < CR_DVD_COVERS ? i + 1 : 0; }   /* [data] star levels 1..10, one each */
+
+int cr_mag_index(int stage, int nth_win)
+{
+    int i;
+    for (i = 0; i < CR_MAG_COVERS; i++)
+        if (cr_mag[i].stage == stage && cr_mag[i].n == nth_win) return i;
+    return -1;
+}
+
+/* [inferred] Upgrades needed per star level. Every car is rated on a ten-star visual system and "the hotter the
+ * parts, the higher your rating gets" (LOADING_GAMEPLAY_VISUAL_RATING), but no formula or star table exists in
+ * the data, so this is ours. It is calibrated against the retail unlock tiers (0x34A1C: level 2 of most
+ * categories opens around stage 3, level 3 around stage 4) so the star level a stage's own purchases can reach
+ * always covers that stage's DVD pool - otherwise cr_stage_complete's DVD test would gate progress on parts the
+ * stage has not unlocked yet. */
+static const int cr_star_threshold[CR_STARS_MAX + 1] = { 0, 0, 2, 4, 6, 8, 11, 14, 17, 20, 24 };
+
+int cr_star_rating(const CareerState *s, const CareerData *cd)
+{
+    int i, lvl, n = 0, stars;
+    unsigned used = 0;
+    if (!s || s->nowned == 0 || s->active >= s->nowned) return 1;
+    /* [inferred] one visual upgrade per installed paint slot: body, rims, calipers, muffler, hoses, vinyl.
+     * cr_paint_slot maps a paint *group* to a slot (groups gloss/metal/pearl all fill slot 0), so iterate the
+     * groups and mark slots rather than comparing group to slot. */
+    for (i = 0; i < CD_PAINT_GROUPS; i++) {
+        int slot = cr_paint_slot(i);
+        if (slot >= 0 && s->paint[s->active][slot]) used |= 1u << slot;
+    }
+    for (i = 0; i < CR_PAINT_SLOTS; i++) if ((used >> i) & 1u) n++;
+    if (cd) {
+        float u[CD_PERF_CATS][4];
+        cr_perf_fraction(s, cd, u);
+        for (i = 0; i < CD_PERF_CATS; i++)
+            if ((lvl = cr_perf_level_of(u[i][0])) > 0) n += lvl;   /* [inferred] a maxed category counts its level */
+    }
+    for (stars = CR_STARS_MAX; stars >= 1; stars--)
+        if (n >= cr_star_threshold[stars]) break;
+    return stars;
+}
+
+int cr_covers_sync(CareerState *s, const CareerData *cd)
+{
+    int i, n = 0, wins = cr_world_wins_total(s, cd);
+    uint32_t mv = 0, dv = 0;
+    int stars = cr_star_rating(s, cd);
+    /* [inferred] The retail award condition is the Nth world win of the cover's stage; the only counter the
+     * save keeps is career-wide, and stages are sequential, so a career-wide world count is the closest
+     * faithful reading. The cover's own stage must already be reached, so a career that somehow has many wins
+     * in an early stage cannot collect later covers early. */
+    for (i = 0; i < CR_MAG_COVERS; i++)
+        if (cr_mag[i].stage <= s->stage && wins >= (int)cr_mag[i].n) mv |= 1u << i, n++;
+    for (i = 0; i < CR_DVD_COVERS; i++)
+        if (stars >= i + 1) dv |= 1u << i, n++;
+    s->mag_mask = mv; s->dvd_mask = dv; s->stars = (uint32_t)stars;
+    return n;
+}
+
+int cr_mag_won(const CareerState *s, int i) { return s && i >= 0 && i < CR_MAG_COVERS ? (int)((s->mag_mask >> i) & 1u) : 0; }
+int cr_dvd_won(const CareerState *s, int i) { return s && i >= 0 && i < CR_DVD_COVERS ? (int)((s->dvd_mask >> i) & 1u) : 0; }
+int cr_mag_count(const CareerState *s) { int i, n = 0; if (s) for (i = 0; i < CR_MAG_COVERS; i++) n += cr_mag_won(s, i); return n; }
+int cr_dvd_count(const CareerState *s) { int i, n = 0; if (s) for (i = 0; i < CR_DVD_COVERS; i++) n += cr_dvd_won(s, i); return n; }
+
+/* [data] Chunk 0x34A16 offers exactly req_dvd DVD rows per stage, in rising star level. The award rows carry a
+ * stage field of their own (1..4) while the stage table reads req_dvd on stages 0..5 = 0,0,1,2,3,4, and the two
+ * line up one-for-one: the career stage that requires N DVDs is the one whose pool has N levels. Pool per
+ * stage: 2 -> {1}, 3 -> {2,3}, 4 -> {4,5,6}, 5 -> {7,8,9,10} (docs/parity/CAREER-STATUS.md 4). career.c cannot
+ * read that chunk, so the pool boundary is derived from the stage table, which carries the same numbers: the
+ * highest star level a stage can hand out is the cumulative req_dvd up to and including it. */
+int cr_dvd_cap_stage(const CareerData *cd, int stage)
+{
+    const CdStage *st = cd ? find_stage(cd, stage) : NULL;
+    int i, cap = 0;
+    if (!st || st->req_dvd == 0) return 0;
+    /* Stage indexes in the table are the array order (stage[i].index), not the loop counter, so this cannot
+     * use find_stage(s) to walk them. */
+    for (i = 0; i < cd->nstage; i++) {
+        cap += cd->stage[i].req_dvd;
+        if (cd->stage[i].index == stage) break;
+    }
+    return cap > CR_DVD_COVERS ? CR_DVD_COVERS : cap;
+}
+
+int cr_dvd_covers_met(const CareerState *s, const CareerData *cd, int stage)
+{
+    const CdStage *st = cd ? find_stage(cd, stage) : NULL;
+    int cap;
+    if (!s || !st || st->req_dvd == 0) return 1;
+    cap = cr_dvd_cap_stage(cd, stage);
+    /* [inferred] A requirement with no offer in that stage cannot gate anything: do not invent one. */
+    if (cap <= 0) return 1;
+    return cr_star_rating(s, cd) >= cap;
+}
+
+int cr_wins_in(const CareerState *s, const CareerData *cd, int stage, int cat)
+{
+    return s && cd ? count_wins(s, cd, stage, cat) : 0;
+}
+int cr_world_wins_stage(const CareerState *s, const CareerData *cd, int stage)
+{
+    return cr_wins_in(s, cd, stage, CD_CAT_WORLD);
+}
+int cr_world_wins_total(const CareerState *s, const CareerData *cd)
+{
+    int st, n = 0;
+    if (!s || !cd) return 0;
+    /* Stage indexes are not contiguous (0 is the intro), so walk the array bounds, not find_stage(). */
+    for (st = 0; st < CD_MAX_STAGES; st++) n += cr_world_wins_stage(s, cd, st);
+    return n;
+}
+
+int cr_region_percent(const CareerState *s, const CareerData *cd, int stage)
+{
+    const CdStage *st = cd ? find_stage(cd, stage) : NULL;
+    int w;
+    /* [inferred] cd->stage[i].index is the stage number; callers of this UI row pass that number. Anything
+     * else (0 = the intro, a position in the array, an unreachable stage) has no region row to show: 100. */
+    if (!st || stage < 1 || st->index != stage || st->req_total == 0) return 100;
+    w = cr_wins_in(s, cd, stage, -1);
+    /* [data] retail's own sample row reads "120.00%", so the figure is not clamped at 100. */
+    return (int)((100 * (int64_t)w + st->req_total / 2) / st->req_total);
+}
+
+int cr_win_percent(const CareerState *s)
+{
+    if (!s || s->entered == 0) return 0;
+    return (int)(100 * (int64_t)s->won / s->entered);
+}
 
 int cr_sms_receive(CareerState *s, uint32_t hash, int read)
 {

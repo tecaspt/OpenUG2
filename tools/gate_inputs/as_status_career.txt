@@ -1,0 +1,30 @@
+# Task AS: scripted career run demonstrating the Status family (menu-driven
+# --career-status-open). The seed plants 3 stage-2 wins (not enough for a cover), so the
+# stage machine opens Status (not Magazine) on the first career-room frame.
+#
+# The stage machine drives Main -> Career -> Continue itself; this script starts only after the
+# Status family is open. A freshly opened family sits on the MASTER tab menu. The MASTER page
+# shows a header ("Career Status") and the tab labels, but has no content; pressing Return
+# opens whichever tab is highlighted (initially CAREER). Once CAREER is open, its seven value
+# rows show the stage requirements, win percent, magazine covers, star rating. RIGHT/LEFT
+# navigate within the family: on CAREER it returns to MASTER; on MASTER it moves the highlight
+# (MASTER -> CAREER -> REGION -> DVD wrap); on REGION/ DVD it pages through regions/covers.
+# Escape leaves the family back to roam (confirm=0) or cancels a pending leave (confirm=1).
+#
+# This run demonstrates the MASTER -> CAREER -> REGION -> DVD tour, then back-to-roam:
+# shot=NAME writes NAME.png into the cwd; the runner copies them to reports/parity/status/.
+310:shot=as-status-master.png
+330:key=Return
+430:shot=as-status-career.png
+450:key=Escape
+550:key=Right
+570:key=Return
+670:shot=as-status-region.png
+690:key=Escape
+710:key=Right
+730:key=Return
+830:shot=as-status-dvd.png
+850:key=Escape
+860:key=Escape
+960:shot=as-status-back-to-roam.png
+980:quit

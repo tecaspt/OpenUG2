@@ -62,6 +62,7 @@ SFX_FE_TEST_SRC := src/sfx_fe.c src/sfx_play.c src/sfx_bank.c
 SRC += src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c
 HDRS += src/postrace_stats.h
 SRC += src/fe_sms.c
+SRC += src/fe_status.c src/fe_magazine.c   # Task AS: career Status family + magazine covers
 SRC += src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c
 SRC += src/career_data.c src/career.c src/career_host.c   # M6 career
 SRC += src/race_rules.c   # M7 race rules (task F)
@@ -1029,6 +1030,7 @@ fe-screen-test: tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_
 # M1 task B screens (docs/parity/M1-SCREENS-INTEGRATION.md)
 SCREENS_TEST_SRC = src/career.c src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c src/race_rules.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
 SCREENS_TEST_SRC += src/fe_worldmap.c src/career_data.c src/pause_menu.c
+SCREENS_TEST_SRC += src/fe_status.c src/fe_magazine.c   # Task AS: fe_menu now depends on both (career.c for cr_mag_won / cr_stage_wins)
 fe-track-test: tools/fe_track_test.c src/fe_track.c src/fe_car.c $(HDRS)
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/fe_track_test.c src/fe_track.c src/fe_car.c src/race_rules.c -lm -Wl,--gc-sections -o build/fe_track_test
@@ -1050,6 +1052,24 @@ fe-sms-test: tools/fe_sms_test.c $(SMS_TEST_SRC) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_sms_test.c $(SMS_TEST_SRC) -o build/fe_sms_test $(SDL_LIBS) $(SETTINGS_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
 	./build/fe_sms_test
+# Task AS: the career Status family (UI_Status_Master/Region/Career/DVD). fe_status_host_check binds
+# and syncs each page against the retail packages through the FE asset loader, no GL. Like fe-sms-test
+# it copies GUI_ART_SRC + gui_view + options_menu + settings + the ugui blob and libpng/libcrypto; the
+# career core (career.c/career_data.c) supplies the getters the value nodes read. Needs $OPENUG2_DATA.
+STATUS_CHECK_SRC = src/fe_status.c src/career.c src/career_data.c $(GUI_ART_SRC) src/gui_view.c src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c src/garage.c $(UGUI_SRC)
+fe-status-check: tools/fe_status_host_check.c $(STATUS_CHECK_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_status_host_check.c $(STATUS_CHECK_SRC) -o build/fe_status_host_check $(SDL_LIBS) $(SETTINGS_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/fe_status_host_check "$$OPENUG2_DATA"
+fe-magazine-check: tools/fe_magazine_host_check.c $(STATUS_CHECK_SRC) src/fe_magazine.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_magazine_host_check.c src/fe_magazine.c $(STATUS_CHECK_SRC) -o build/fe_magazine_host_check $(SDL_LIBS) $(SETTINGS_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/fe_magazine_host_check "$$OPENUG2_DATA"
+# Task AS: seeds a career save with a cover already earned, so a cold-start screenshot script can
+# reach the Status family / Magazine browser without playing four stage-2 world races first.
+seed-career-save: tools/seed_career_save.c src/career.c src/career_data.c src/settings.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/seed_career_save.c src/career.c src/career_data.c src/settings.c -o build/seed_career_save $(SETTINGS_LIBS) -lz -lm
 .PHONY: fe-perf-test
 fe-perf-test: tools/fe_perf_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build
@@ -1316,6 +1336,9 @@ postrace-lap-test: tools/postrace_lap_test.c src/postrace_stats.h $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/postrace_lap_test.c src/world.c -Wl,--gc-sections -o build/postrace_lap_test -lm
 	./build/postrace_lap_test
 
+fe-status-host-check: fe-status-check
+fe-magazine-host-check: fe-magazine-check
+.PHONY: fe-status-host-check fe-magazine-host-check
 .PHONY: fe-sponsor-test
 fe-sponsor-test: tools/fe_sponsor_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build
