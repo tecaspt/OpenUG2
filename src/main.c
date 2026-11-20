@@ -2646,6 +2646,17 @@ static void apply_car_vinyl(void) {
 
 static Stage1Drive g_stage1;
 static int g_stage1_requested;
+/* TASK-AV 3 verification probe (--race-control-probe): while the player's car is finished
+ * (race_state 2), one line per simulation tick, so a scripted run can diff a held input across
+ * the finish. Only the caller's local copy of the pedal/steer values is reported; the probe
+ * itself changes nothing. */
+static int race_control_probe;
+static int race_control_probe_ticks = 1 << 20;   /* log at most this many finished ticks */
+static void race_control_probe_line(int race_state, long tick, const float pos[3],
+                                    float speed, float heading) {
+    printf("RCP %d tick=%ld pos=%.5f,%.5f speed=%.4f heading=%.6f\n",
+           race_state, tick, pos[0], pos[1], PHYS_KMH(speed), heading);
+}
 /* S5-11 world contact source. The scene selects the support height/normal; the
  * collision polygon selected at the same query point supplies the contact's
  * surface ID (attribute byte, identity over 0..28). The collision view follows
@@ -2823,7 +2834,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3123,6 +3134,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--laps")    && i+1 < argc) want_laps = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--track")   && i+1 < argc) { trackname = argv[++i]; track_explicit = 1; }
         else if (!strcmp(argv[i], "--menu")) force_menu = 1;
+        else if (!strcmp(argv[i], "--race-control-probe")) race_control_probe = 1;
         else if (!strcmp(argv[i], "--no-menu")) no_menu = 1;
         else if (!strcmp(argv[i], "--touch")) { touch_opt = 1; SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"); }
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
@@ -7128,6 +7140,8 @@ int main(int argc, char **argv) {
         ai_race=1;nai=0;race_state=0;
     }
     int racetimer = 0, finish_place = 0;
+    int race_control_mode = 1;   /* TASK-AV 3: 1 = player drives, 2 = released after the finish */
+    int race_control_ticks = 0;  /* TASK-AV 3: probe lines logged since the finish */
     HudRaceClock hud_race_clock={0};
     PrRaceStats race_stats={0};
     int outrun_slot=-1;Uint32 outrun_until=0; /* free-roam outrun shown on the race HUD */
@@ -7426,7 +7440,17 @@ int main(int argc, char **argv) {
                 SDL_Event sev[32];
                 int sn = is_events(&g_script, sf, sev, 32, ww0, wh0);
                 for (int si = 0; si < sn; si++) {
-                    if (sev[si].type == SDL_USEREVENT) {   /* tdown/tup: press the overlay button as a finger */
+                    if (sev[si].type == SDL_USEREVENT &&
+                        (sev[si].user.code == CX_EV_SYNTH_DOWN || sev[si].user.code == CX_EV_SYNTH_UP)) {
+                        /* hold/rel/tap: set the named action on the named source. This is state rather
+                           than a queued key event, so it is applied where it is produced - the event
+                           loop below only feeds cx_event_source(), which classifies it but has no
+                           consumer, and cx_synth_set is the only writer of the bits that
+                           cx_action_down_src() reads (controls_sdl.c). */
+                        cx_synth_set(&g_cx, (int)(intptr_t)sev[si].user.data1,
+                                     (int)(intptr_t)sev[si].user.data2,
+                                     sev[si].user.code == CX_EV_SYNTH_DOWN);
+                    } else if (sev[si].type == SDL_USEREVENT) {   /* tdown/tup: press the overlay button as a finger */
                         int btn = (int)(intptr_t)sev[si].user.data1;
                         float bx = 0, by = 0, br = 0;
                         tc_layout(&g_touch, btn, &bx, &by, &br);
@@ -7477,6 +7501,42 @@ int main(int argc, char **argv) {
                     continue;
                 }
             }
+            /* TASK-AV 1: retail binds World Map as its own driving action (controls_bind.c row
+             * 0x1E7E3391, keyboard default 0x32 = G). The free-roam pause carries no map row --
+             * SPEC_GUI_ART 2.2 puts 0x5E670A9E "Return to World Map" in the race family, gated on a
+             * map-launched race, and tvg07 counts it "Career mode, at most once" -- so the key, not
+             * a pause entry, opens the map while free roaming. Same screen and dialog chrome as the
+             * SMS bubble, whose action is bound one row below it the same way. */
+            if (pause_allowed && fem && g_career.active && g_career.race < 0 && !pause_frame &&
+                gflow.launch.free_run && !world.city.race.active && !pause_menu_is_open(pause_menu)) {
+                int map_key = e.type == SDL_KEYDOWN && !e.key.repeat &&
+                    cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_WORLD_MAP);
+                int map_pad = (int)((pad_edge >> CB_ACT_WORLD_MAP) & 1u);
+                if (map_key || map_pad) {
+                    FeMapIcon icons[FWM_MAX_ICONS];
+                    int n = wm_snapshot(&g_career, icons);
+                    if (n >= 0) {
+                        fem_open_world_map(fem, icons, n, carpos[0], carpos[1], heading);
+                        wm_from_pause = 1;
+                        pause_frame = 1;
+                        pause_cursor = SDL_ShowCursor(SDL_QUERY);
+                        SDL_ShowCursor(SDL_ENABLE);
+                        SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
+                        if (adev) SDL_PauseAudioDevice(adev, 1);
+                        printf("world map: opened icons=%d player=(%.3f %.3f)\n", n, carpos[0], carpos[1]);
+                        if (world_map_dev) {
+                            const FeWorldMap *state = fem_world_map_state(fem);
+                            for (int i = 0; state && i < n; i++) {
+                                float x, y;
+                                if (fwm_project(&state->projection, icons[i].x, icons[i].y, &x, &y))
+                                    printf("world map: icon=%d kind=%d id=%08x canvas=(%.3f %.3f)\n",
+                                           i, icons[i].kind, icons[i].id, x, y);
+                            }
+                        }
+                    } else fprintf(stderr, "world map: inconsistent career icon snapshot\n");
+                    continue;
+                }
+            }
             if (pause_allowed && (pause_key || pause_start) && !pause_menu_is_open(pause_menu)) {
                 if (pause_key && e.key.repeat) continue;
                 /* Consume the whole opening frame so no queued input reaches driving. */
@@ -7490,9 +7550,13 @@ int main(int argc, char **argv) {
                         pctx.from_map=0; /* no map-launched race origin is claimed by this flow */
                         pause_menu_set_context(pause_menu,&pctx);
                     }
-                    pause_menu_set_world_map_enabled(pause_menu,
-                        g_career.active && g_career.race<0 && gflow.state==GF_RUNNING &&
-                        gflow.launch.free_run && !world.city.race.active);
+                    /* TASK-AV 1: retail offers "Return to World Map" in the race pause
+                     * family, gated on a map-launched race (SPEC_GUI_ART §2.2 entry B.1,
+                     * vector pe-07-02 "Career mode, at most once"). Free roam was never
+                     * launched from the map, so its pause stays the
+                     * Explore/Options/Replay/Quit list; free roam opens the map on its own
+                     * World Map key, a few lines above. */
+                    pause_menu_set_world_map_enabled(pause_menu, 0);
                     pause_menu_open(pause_menu);
                     pause_cursor = SDL_ShowCursor(SDL_QUERY);
                     SDL_ShowCursor(SDL_ENABLE);
@@ -9476,6 +9540,7 @@ int main(int argc, char **argv) {
             ai_pose_now[k]=ais[k];
         }
         pose_ready=1;
+        int finished_control = race_state == 2 && !(url_live && !url_round.ready);
         for(int sim_tick=0;sim_tick<sim_steps;sim_tick++) {
         int stats_lap_completed=0;
         int pose_nai=draw_nai;
@@ -9487,14 +9552,14 @@ int main(int argc, char **argv) {
             ai_pose_generation[k]=slot>=0?traffic_routes[slot].respawns:0;
         }
         throttle=0.0f;
-        if (race_state == 1 && driving_keys) {
+        if (race_state == 1 && driving_keys && !finished_control) {
             float bound_throttle = cx_throttle(&g_cx, ks);      /* Throttle / Back-Reverse bindings, pad axes */
             if      (bound_throttle > 0.0f) throttle = bound_throttle;
             else if (shot && !sstatic && !capture_policy.freeze_motion && !perf_still) throttle = 1.0f;
             else if (bound_throttle < 0.0f)      throttle = bound_throttle;
         }
-        float steer = !driving_keys?0:cx_steer(&g_cx, ks);   /* Steering bindings, +1 left */
-        handbrake = (race_state==1 && driving_keys && cx_action_down(&g_cx, ks, CB_ACT_HANDBRAKE));
+        float steer = (!driving_keys || finished_control)?0:cx_steer(&g_cx, ks);   /* Steering bindings, +1 left */
+        handbrake = (race_state==1 && driving_keys && !finished_control && cx_action_down(&g_cx, ks, CB_ACT_HANDBRAKE));
         /* Auto-drive (camera-spring test): steady throttle + smooth sine steer fed
            straight into the physics, so the car throws itself through an S-curve
            hands-free. Interactive only -- gated on !shot so it never fights the
@@ -10685,7 +10750,16 @@ int main(int argc, char **argv) {
             finish_place = ahead + 1;
             race_state = 2;
         }
-
+        /* TASK-AV 3: the drive is released on the tick the player's own finish lands, which is
+         * what the frame-top `finished_control` reads from here on. A URL round whose field is
+         * still completing stays drivable -- that round is not over for the player yet. */
+        if (race_state == 2 && !(url_live && !url_round.ready) && race_control_mode != 2) {
+            race_control_mode = 2;
+            printf("race: player finished, control -> coast\n");
+        } else if (race_state == 1) race_control_mode = 1;
+        if (race_control_probe && race_state == 2 &&
+            ++race_control_ticks <= race_control_probe_ticks)
+            race_control_probe_line(race_state, (long)race_log.tick, carpos, speed, heading);
         if(race_log.file) {
             race_log.tick++;
             if(nwc || race_contact>0)race_log_write(&race_log,"CONTACT,%ld,%d,%.3f,%.3f,%.3f,%.3f,%.3f\n",

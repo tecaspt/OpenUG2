@@ -1,0 +1,20 @@
+{
+  "name": "av3_coast",
+  "env": ["OPENUG2_DATA"],
+  "steps": [
+    {"id": "build", "kind": "make", "targets": ["nfsu2"], "jobs": 2, "touch": "src/*.c",
+     "timeout": 5400, "max_warnings": 24},
+
+    {"id": "av3_coast_gas", "kind": "game", "binary": "nfsu2", "timeout": 1500,
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--career-dev", "1", "--race-control-probe",
+              "--input-script", "@tools/gate_inputs/av3_coast_gas.txt"],
+     "spec": "tools/log_specs/av3_coast_gas.spec"},
+
+    {"id": "av3_coast_steer", "kind": "game", "binary": "nfsu2", "timeout": 1500,
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--career-dev", "1", "--race-control-probe",
+              "--input-script", "@tools/gate_inputs/av3_coast_steer.txt"],
+     "spec": "tools/log_specs/av3_coast_steer.spec"}
+  ]
+}

@@ -1,0 +1,18 @@
+# av3_coast_steer: TASK-AV 3 - does the wheel still answer after the finish line? A race driven with
+# the keyboard steering held left from the green flag and never released near the finish, so the input
+# outlives it: any heading change after the `race: player finished` line is post-finish steering.
+#
+# Same --career-dev 1 opening, force-finish, pre-countdown hold and keyboard-vs-overlay reasoning
+# as av3_coast_gas.txt. No throttle is held here: the trace then isolates the steering path, and the
+# release at frame 13000 is only there to end the run cleanly.
+#
+# Read with --race-control-probe, one RCP line per finished tick; tools/log_specs/av3_coast_steer.spec
+# pins the shape of the trace and tools/av3_coast_check.py the heading column itself.
+10:key=Left
+20:key=Return
+40:key=Return
+100:key=Return
+120:key=Return
+60:hold=kb:steer_left
+13000:rel=kb:steer_left
+14800:quit
