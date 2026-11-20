@@ -26,6 +26,10 @@ int main(int argc, char **argv) {
     snprintf(s.owned[0], sizeof s.owned[0], "%s", argv[4]);
     snprintf(s.car, sizeof s.car, "%s", argv[4]);
     s.stage = 2; s.intro_done = 1;
+    /* A stage with an unsigned eligible sponsor opens the sponsor screen before anything else; the demo
+     * is about the status screens, so the stage-2 contract is already signed (first eligible one). */
+    for (int i = 0; i < cd.nsponsor; i++)
+        if (cr_sponsor_eligible(&s, &cd, i)) { s.sponsor[s.stage] = cd.sponsor[i].hash; break; }
     /* Win the first N stage-2 world races (WINS argument, default 4). The award table (chunk
      * 0x34A16 row 0) grants the first magazine cover on the 4th and the second on the 8th, so the
      * default yields exactly one cover; WINS=3 yields none, which makes --career-status-open open
