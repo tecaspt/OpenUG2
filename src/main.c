@@ -7387,6 +7387,14 @@ int main(int argc, char **argv) {
             ch_sms_tick(&g_career,carpos[0],carpos[1],deterministic_sim?1.0/PHYS_TICKRATE:fmin(frame_seconds,.1));
         int pause_frame = pause_menu_is_open(pause_menu) || (fem && fem_is_open(fem)) || pr_is_open(post);
         static long script_frame = 0; const long sf = script_frame++;
+        /* --frames is a hard run bound, not only the length of a --shot drive. A diagnostic
+           mode that never arms --shot had no bound at all (the --race-held-probe runs sat for
+           hours on this). Every shot path stops at the same budget, so this only bounds a run
+           that had no exit condition; a script's own quit: verb or a shorter --frames wins. */
+        if (shotframes_set && !shot && sf + 1 >= (long)shotframes) {
+            fprintf(stderr, "--frames %d: run bound reached with no capture mode armed, exiting\n", shotframes);
+            running = 0;
+        }
         if (script_spec && is_quit(&g_script, sf)) running = 0;
         if (retired_resident) {
             uint32_t begin = SDL_GetTicks();
