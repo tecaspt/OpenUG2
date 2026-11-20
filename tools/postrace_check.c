@@ -1,6 +1,7 @@
 #include "postrace.h"
 #include "race.h"
 #include "rhi_gl.h"
+#include "ugui/ugui_core.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,11 @@ static void save(const char *path, int w, int h) {
 static void key(PostRace *p,SDL_Keycode key) {
     SDL_Event e={0};e.type=SDL_KEYDOWN;e.key.keysym.sym=key;pr_event(p,&e,NULL);
     pr_update(p,0);
+}
+/* The action menu is the bound pr_bound_text screen, and its caption node is ICON_TITLE. */
+static const char *menu_caption(PostRace *p) {
+    assert(pr_screen(p)==PR_SCREEN_MENU);
+    return pr_bound_text(p,ug_hash_upper("ICON_TITLE"));
 }
 int main(int argc,char **argv) {
     assert(argc==3);assert(SDL_Init(SDL_INIT_VIDEO)==0);
@@ -78,9 +84,25 @@ int main(int argc,char **argv) {
                 key(p,SDLK_ESCAPE);assert(pr_screen(p)==PR_SCREEN_STATS);checks++;
                 key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_WORLD_MAP && !pr_status(p)[0]);checks++;
             }
+            if(screens[at]==PR_SCREEN_MENU) {
+                /* Item 2 with the real package: the carousel writes the focused entry's
+                 * caption into ICON_TITLE, so the resolved text names the row the player
+                 * is offered. No package authors these captions, so this is the evidence. */
+                assert(pr_menu_entries(p)==(scenario==0?2:3));checks++;
+                assert(!strcmp(menu_caption(p),"Restart"));checks++;
+                key(p,SDLK_RIGHT);
+                assert(!strcmp(menu_caption(p),scenario==0?"Quit to Main Menu":"Continue"));checks++;
+                key(p,SDLK_RIGHT);   /* no wrap at the end: Quick Race has no third entry */
+                assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;
+                key(p,SDLK_RETURN);   /* key() drains the action: the last entry quits to Main */
+                assert(!pr_is_open(p));checks++;
+                continue;
+            }
             if(at<count-1)key(p,SDLK_RETURN);
         }
-        key(p,SDLK_RIGHT);key(p,SDLK_RETURN);assert(!pr_is_open(p));checks++;
+        if(pr_is_open(p)) {   /* the menu above already closed the flow */
+            key(p,SDLK_RIGHT);key(p,SDLK_RETURN);assert(!pr_is_open(p));checks++;
+        }
     }
     pr_destroy(p);rhi_device_destroy();SDL_DestroyWindow(win);SDL_Quit();
     printf("postrace_check: %d checks PASS\n",checks);return 0;

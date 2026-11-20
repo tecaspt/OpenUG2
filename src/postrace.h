@@ -34,6 +34,9 @@ enum { PR_SCREEN_RESULTS, PR_SCREEN_TOURN_RESULTS, PR_SCREEN_TOURN_STANDINGS,
 int pr_flow(const PostRaceInfo *,int screens[7]);
 void pr_info_stats(PostRaceInfo *,const PrRaceStats *);
 int pr_screen(const PostRace *);
+/* Action-menu entry count for the opened race: Restart + Quit for a Quick Race, plus Continue
+ * when the race has somewhere to continue to (career return to the city, URL next round). */
+int pr_menu_entries(const PostRace *);
 const PostRaceInfo *pr_info(const PostRace *);
 const char *pr_bound_text(const PostRace *,uint32_t name_hash);
 PostRace *pr_create(const char *dataroot);

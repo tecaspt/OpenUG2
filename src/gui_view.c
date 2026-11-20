@@ -322,6 +322,7 @@ void gv_carousel_apply(GvCarousel *v, const GuiCarousel *car, const GvEntry *ent
     if (!v->bound) return;
     UgScene *sc = &v->scr->scene;
     int shown = n < v->nslots ? n : v->nslots;
+    for (int i = shown; i < car->n; i++) hide(sc, v->slot[i], 1);   /* a shrinking list must not leave a stale slot */
     for (int i = 0; i < shown && i < car->n; i++) {
         GcSlot g = gc_slot(car, i);
         int node = v->slot[i];
