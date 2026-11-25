@@ -20,9 +20,6 @@
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
-#define CR_REC_BOOKED 4               /* an objective retail resolves off-car (the prologue's car hand-over), so it
-                                       * is booked as paid without ever being raced: CR_REC_WON keeps it off the map,
-                                       * CR_REC_BOOKED keeps it out of the stage totals that gate the next stage. */
 
 /* One graphics-shop vinyl layer of an owned car (docs/parity/VINYLS.md). */
 typedef struct CrVinyl {
@@ -88,8 +85,9 @@ int  cr_intro_lot(const CareerState *s, const CareerData *cd);
  * (lot, a cr_intro_lot index). Writes the car into out when it is installed (inst, car folder names); 0 (out
  * emptied) when neither row has a preset, the table is missing, or the car is not installed. */
 int  cr_intro_car(const CareerData *cd, int lot, const CdRace *race, const char *const *inst, int n, char out[32]);
-/* Retail state after the prologue: Stage 0 with intro_done=1, bank 0, the scripted car owned and driven, and the
- * drive recorded as done (it is the objective retail names DDAY_EVENT_A, resolved by acquiring that car). */
+/* Retail state after the prologue: Stage 0 with intro_done=1, bank 0, the scripted car *lent* - driven as s->car but
+ * NOT in owned[], so it cannot be stored, upgraded or sold and the player still has to buy a starter car - and the
+ * car-lot objective left open for that purchase to close (cr_lot_buy resolves an objective whose shop is a car lot). */
 void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int region);
 /* [data] Post-prologue spawn: the opening's own locator zone ([data] Stage 0: CIRCUIT_0, the zone the drive race
  * is parked on) at its centre; data without that locator falls back to the corner of the zone grid. out =

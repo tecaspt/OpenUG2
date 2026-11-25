@@ -1323,23 +1323,25 @@ int main(void)
         CHECK(cr_available(&s, &rd, 4));
         rd.race[4].hidden = 1;
 
-        /* post-prologue: stage 0, no purse booked, the 350Z owned and driven, the lot objective closed */
+        /* post-prologue: stage 0, nothing booked, the 350Z driven but NOT owned (it is lent), the lot objective
+           still open because the purchase at the lot is what closes it, and the crib still behind that. */
         cr_new_intro(&s, &rd, "350Z", 0);
         CHECK(s.started && s.stage == 0 && s.intro_done && s.bank == 0);
-        CHECK(s.nowned == 1 && !strcmp(s.owned[0], "350Z") && !strcmp(s.car, "350Z") && s.active == 0);
-        CHECK(s.nrec == 1 && s.rec[0].hash == rd.race[9].name_hash &&
-              (s.rec[0].flags & (CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED)) ==
-                  (CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED));
-        /* A booked record was never driven, so it must not feed the stage's win totals nor close the stage. */
+        CHECK(s.nowned == 0 && !strcmp(s.car, "350Z"));      /* driven, not owned */
+        CHECK(!cr_owns(&s, "350Z") && !cr_owns(&s, "CAR_V"));   /* so it cannot be sold, stored or upgraded */
+        CHECK(s.nrec == 0);                              /* nothing is recorded as done by the hand-over */
         CHECK(cr_stage_wins(&s, &rd, 0) == 0 && !cr_stage_complete(&s, &rd));
-        CHECK(cr_objective(&s, &rd) == 2);       /* the crib is the live objective */
+        CHECK(cr_objective(&s, &rd) == 9);               /* the car lot is the live objective, not the crib */
         n = cr_list(&s, &rd, list, CD_MAX_RACES);   /* cr_list walks the table in order */
         CHECK(n == 2 && list[0] == 0 && list[1] == 1);   /* the scripted rows and the drive stay off the map */
         CHECK(cr_intro_race(&s, &rd) == 4);      /* a retry stays open, not a dead end */
-        CHECK(cr_owns(&s, "350Z") && !cr_owns(&s, "CAR_V"));
         len = cr_serialize(&s, buf, sizeof buf);
         CHECK(len && cr_parse(&s2, buf, len) == ST_OK && state_eq(&s, &s2));
-        /* no car to grant (data without presets) still yields a playable career */
+        /* Buying the starter car is what hands the loan back: the purchased car replaces it and is owned. */
+        CHECK(cr_lot_buy(&s, &rd, intro_inst, 3, "CAR_V", &o) == CR_LOT_OK);
+        CHECK(!strcmp(s.car, "CAR_V") && s.nowned == 1 && cr_owns(&s, "CAR_V") && !cr_owns(&s, "350Z"));
+        CHECK(cr_objective(&s, &rd) == 2);               /* lot objective closed, crib now live */
+        /* no car to lend (data without presets) still yields a playable career */
         cr_new_intro(&s, &rd, "", 1);
         CHECK(s.intro_done && s.nowned == 0 && !s.car[0] && s.region == 1);
 

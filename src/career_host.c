@@ -281,14 +281,25 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     ch->intro = 0; ch->race = -1; ch->resolved = 1; ch->at_shop = -1;
     free_roam_launch(car, out);
     ch_save(ch);
-    /* Names the zone it landed on (the opening's locator) so the line says where the player actually is. */
+    /* Names the zone it landed on (the opening's locator) so the line says where the player actually is, and names
+     * the car as lent: it is what the player drives but not what the player owns, and the objective that follows is
+     * the car lot where the loan is handed back for a starter car of their own. */
     {
         const char *where = "derived corner";
         int z = cd_find_zone(&ch->cd, cd_hash("CIRCUIT_0"));
+        int ob = cr_objective(&ch->st, &ch->cd), shop = ob >= 0 ? cd_find_shop(&ch->cd, ch->cd.race[ob].shop_hash) : -1;
 
         if (z >= 0 && ch->spawn[0] == ch->cd.zone[z].cx && ch->spawn[1] == ch->cd.zone[z].cy) where = "CIRCUIT_0";
-        snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s, spawn %s (%.1f %.1f), stage %d",
-                 car, where, ch->spawn[0], ch->spawn[1], stage);
+        /* Built in place, at ch->last's own size: every variable piece is short (a car folder, a zone token, a
+         * shop name) but the line names three of them, so it is composed once and its length is checked rather
+         * than trusted - a cut tail would hide the objective the player is meant to drive to. */
+        {
+            int head = snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s (lent), spawn %s (%.1f %.1f)",
+                                car, where, ch->spawn[0], ch->spawn[1]);
+            if (head > 0 && (size_t)head < sizeof ch->last)
+                snprintf(ch->last + head, sizeof ch->last - (size_t)head, ", %s next, stage %d",
+                         shop >= 0 ? ch->cd.shop[shop].name : "no objective shop", stage);
+        }
     }
     return 1;
 }

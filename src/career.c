@@ -83,10 +83,6 @@ static int rule_is_win(const CrResult *r) { return r->place == 1 && !r->failed &
 static int rule_counts_for_stage(const CdRace *r) { return r->category != CD_CAT_INTRO; }
 /* [inferred] visibility of a won race on the map. */
 static int rule_hidden_by_win(const CrRaceRec *rec) { return CR_HIDE_WON && rec && (rec->flags & CR_REC_WON); }
-/* A booked record is an objective retail resolved off-track (the prologue hands the player the car, which closes
- * DDAY_EVENT_A without it ever being driven); it is closed, so it stays off the map, but it was never raced and
- * must not feed the win totals that gate the next stage. */
-static int rule_booked(const CrRaceRec *rec) { return rec && (rec->flags & CR_REC_BOOKED); }
 
 /* first wins in `stage`, optionally restricted to a category (cat < 0 = all counted categories) */
 static int count_wins(const CareerState *s, const CareerData *cd, int stage, int cat)
@@ -95,7 +91,6 @@ static int count_wins(const CareerState *s, const CareerData *cd, int stage, int
     for (i = 0; i < s->nrec; i++) {
         int ri;
         const CdRace *r;
-        if (rule_booked(&s->rec[i])) continue;
         if (!(s->rec[i].flags & CR_REC_WON)) continue;
         ri = find_race(cd, s->rec[i].hash);
         if (ri < 0) continue;
@@ -205,24 +200,20 @@ int cr_intro_car(const CareerData *cd, int lot, const CdRace *race, const char *
     return 1;
 }
 
-/* The retail state after the prologue: Stage 0, intro done, the scripted car owned and driven, the drive itself
- * recorded as done (it is Stage 0's DDAY_EVENT_A: retail resolves that objective by the player acquiring the car,
- * so the finished drive closes it and leaves the crib objective open). Keeps the region column. */
+/* The retail state after the prologue: Stage 0, intro done, the scripted car *lent* (driven, not owned - see the
+ * body), the car-lot objective still open because the lot purchase is what closes it. Keeps the region column. */
 void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int region)
 {
-    int lot;
     cr_new_stage0(s, cd, region);
     s->intro_done = 1;
-    if (car && car[0]) {
-        set_name(s->owned[0], car); s->nowned = 1; s->active = 0;
-        set_name(s->car, car);
-    }
-    lot = cr_intro_lot(s, cd);
-    s->rec[0].hash = (lot >= 0) ? cd->race[lot].name_hash : name_hash("DDAY_EVENT_A");
-    s->rec[0].flags = CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED;
-    s->rec[0].best_place = 1;
-    s->rec[0].attempts = 1;
-    s->nrec = 1;
+    /* The opening car is lent, not given: it is what the player drives (s->car) and nothing more. It stays out of
+     * owned[], which is what keeps it unstorable, un-upgradeable and unsellable - every one of those paths indexes
+     * owned[] through the active car - and it is why the player still has to buy a starter car (nowned is 0, so the
+     * host's must-buy lot is still a must-buy lot). cr_lot_buy replaces s->car with the purchased car, which is the
+     * loan being handed back; nothing has to revoke it. */
+    if (car && car[0]) set_name(s->car, car);
+    /* The car-lot objective (DDAY_EVENT_A) is deliberately left open: the purchase that closes it is a real one
+     * made at the lot, and cr_lot_buy already resolves an objective whose shop is a car lot. */
 }
 
 /* Retail spawns the player at the airport after the opening (owner report). The spot is derived, not invented: the

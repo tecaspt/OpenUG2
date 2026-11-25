@@ -116,8 +116,8 @@ int main(int argc, char **argv)
               ch_lot_list(&ch, drive_lot, 64));
         CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
         printf("%s\n", ch.last);
-        CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
-              "the post-prologue career owns the scripted car");
+        CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
+              "the post-prologue career drives the scripted car without owning it (it is lent)");
         CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
         ax = dp[0]; ay = dp[1];
         CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
@@ -131,13 +131,16 @@ int main(int argc, char **argv)
         {
             int ob = cr_objective(&ch.st, &ch.cd);
             int sh = ob >= 0 ? cd_find_shop(&ch.cd, ch.cd.race[ob].shop_hash) : -1;
-            CHECK(ob >= 0 && sh >= 0 && ch.cd.shop[sh].type == CD_SHOP_CRIB,
-                  "the crib is the objective after the prologue (objective %d)", ob);
+            /* The loan is not a purchase, so the car-lot objective stays open: driving to the lot and buying a
+             * starter car is what closes it (and what hands the lent car back). */
+            CHECK(ob >= 0 && sh >= 0 && ch.cd.shop[sh].type == CD_SHOP_CAR_LOT,
+                  "the car lot is the objective after the prologue (objective %d)", ob);
         }
         CHECK(cr_stage_wins(&ch.st, &ch.cd, 0) == 0 && ch.st.stage == 0,
-              "the booked hand-over does not advance Stage 0 by itself");
+              "the hand-over does not advance Stage 0 by itself");
         CHECK(ch_begin(&ch, 0, argv[2], "CAREERP", "GOLF", &gl) != CH_BEGIN_FAIL &&
-              ch.st.intro_done && cr_owns(&ch.st, "350Z"), "the post-prologue save continues normally");
+              ch.st.intro_done && ch.st.nowned == 0 && !strcmp(ch.st.car, "350Z"),
+              "a save made before the purchase resumes in the lent car");
         snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f);
     }
     snprintf(prof, sizeof prof, "%s/CAREERT", argv[2]);
