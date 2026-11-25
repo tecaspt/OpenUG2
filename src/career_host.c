@@ -149,12 +149,19 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         int n = inst_list(ch, inst);
         cr_new_stage0(&ch->st, &ch->cd, cr_region_pick(&ch->cd, inst, n));
         career_intro_movie(CH_INTRO_MOVIE);
-        ret = ch_intro_start(ch, inst, n, out, NULL);
+        intro_car[0] = 0;
+        ret = ch_intro_start(ch, inst, n, out, intro_car);
         if (ret != CH_BEGIN_INTRO) {   /* no prologue in this data set: the retail post-prologue spawn, lot still to buy from */
             ret = CH_BEGIN_LOT;
-            cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
-            memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
-            ch->spawn_valid = 1;
+            if (intro_car[0]) {
+                /* The drive itself could not launch (its track is not in the catalogue) but its car is
+                 * installed, so the retail post-prologue state stands: the career owns that car. */
+                cr_new_intro(&ch->st, &ch->cd, intro_car, ch->st.region);
+                ret = CH_BEGIN_ROAM;
+                cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
+                memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
+                ch->spawn_valid = 1;
+            }
             free_roam_launch(car, out);
             if (!ch_save(ch)) return CH_BEGIN_FAIL;
         } else if (!ch_save(ch)) {
@@ -191,7 +198,9 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         ch->cd.sponsor[sponsor].name, ch->st.stage, (long long)ch->st.bank);
     ch->active = 1;
     if (ret != CH_BEGIN_INTRO) free_roam_launch(car, out);
-    if (ret == CH_BEGIN_LOT && !ch->spawn_valid) {   /* the lot screen opens over the lot marker */
+    /* The prologue fallback already placed the career at the airport; only a career that got no spawn at all
+     * is parked on the lot marker (that is the pre-task-AX behaviour the tests still check). */
+    if (ret == CH_BEGIN_LOT && !ch->spawn_valid) {
         ch->at_shop = lot_shop(ch);
         spawn_at_shop(ch, ch->at_shop);
     }
@@ -218,6 +227,7 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     cd = &ch->cd;
     r = cr_intro_race(&ch->st, cd);
     if (r < 0 || !cd->race[r].nheat || !cr_intro_car(cd, &cd->race[r], inst, n, car)) return CH_BEGIN_LOT;
+    if (car_out) snprintf(car_out, 32, "%s", car);   /* the named car, even when the track is missing */
     ev = ch_event(ch, cd->race[r].heat[0].track);
     if (!ev) return CH_BEGIN_LOT;
     memset(out, 0, sizeof *out);

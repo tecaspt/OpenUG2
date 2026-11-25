@@ -318,6 +318,7 @@ int main(int argc, char **argv) {
                            cd.race[c0].heat[0].track, cd.race[c0].heat[0].laps, cd.race[c0].purse,
                            cd.race[c0].rep_base, cd.race[c0].locator);
             }
+        }
         check_lot(&cd, argv[1]);
     }
     check_sms(&cd);

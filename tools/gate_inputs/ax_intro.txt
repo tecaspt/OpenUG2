@@ -1,0 +1,20 @@
+# ax_intro (task AX): the retail career start sequence, driven only by player keys - no developer
+# automation. 10 Left / 20 Return = Main -> Career -> Start New Career, which logs the movie hook and
+# launches the scripted prologue drive in the car the data names. The throttle is held from frame 40 so
+# the car really leaves the grid (shots at 240 on the grid, 3000 and 9000 mid-drive). Escape at 20000
+# ends the drive: a DNF, deliberately - the prologue's role in this sequence is the car hand-over, not
+# the purse, so the run never banks the 400-dollar purse. Return at 24120 answers its results screen the
+# way a player does, which places the career at the airport (shot at 24240); that placement, its position
+# and the car name, is what the log asserts. Escape at 28000 leaves free roam, 28100 quits.
+10:key=Left
+20:key=Return
+40:hold=kb:throttle
+240:shot=ax-0240-prologue-grid.png
+3000:shot=ax-3000-prologue-drive.png
+9000:shot=ax-9000-prologue-drive.png
+18000:rel=kb:throttle
+20000:key=Escape
+24120:key=Return
+24240:shot=ax-24240-airport.png
+28000:key=Escape
+28100:quit

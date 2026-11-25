@@ -1241,37 +1241,52 @@ int main(void)
         char car[32];
         float sp[4];
         build_lot_data();
-        /* the fixture's DDAY_A stands in for the retail scripted pair; the playable drive is a hidden
-           scripted-unlocked world race, which the M6 fixture did not have */
+        /* The M6 lot fixture has no playable scripted drive (both of its stage-0 DDAY rows are shop
+           events), so the retail shape is built here instead: the car-lot objective row (no preset,
+           as retail), the crib row it chains from, and the hidden scripted-unlocked drive race that
+           carries the preset - exactly STAGE_0_CIRCUIT_0 next to DDAY_EVENT_A/B. */
         mk(9, "STAGE_0_CIRCUIT_0", 0x400, CD_UNLOCK_SCRIPTED, CD_CAT_WORLD, 0, 0, 400, 100);
         cd.race[9].hidden = 1; cd.race[9].preset_hash = 0x777;
+        cd.race[1].preset_hash = 0;                  /* retail's car-lot objective names no car */
+        cd.race[1].name_hash = cd_hash("DDAY_EVENT_A");
+        cd.race[2].unlock_arg = cd.race[1].name_hash;   /* the crib chains from it, as DDAY_EVENT_B does */
+        cd.stage[0].final_race = cd.race[2].name_hash; /* the crib, not the car lot, closes Stage 0 */
         cd.nrace = 10;
         strcpy(cd.preset[0].car, "350Z"); strcpy(cd.preset[0].name, "DDAY_PLAYER_CAR");
         cd.preset[0].car_hash = cd_hash("350Z"); cd.preset[0].name_hash = 0x777;
         cd.npreset = 1;
         cr_new_stage0(&s, &cd, 0);
-        CHECK(cr_intro_race(&s, &cd) == 9);                              /* the scripted drive, not the shop events */
+        CHECK(cr_intro_race(&s, &cd) == 9);                              /* the drive, not the shop events */
         CHECK(cr_intro_car(&cd, &cd.race[9], intro_inst, 3, car) && !strcmp(car, "350Z"));
-        CHECK(!strcmp(car, "350Z"));
-        CHECK(!cr_intro_car(&cd, &cd.race[1], intro_inst, 3, car));      /* shop events carry no driveable car */
+        CHECK(!cr_intro_car(&cd, &cd.race[1], intro_inst, 3, car) && !car[0]);   /* a preset-less row drives nothing */
         CHECK(cr_intro_car(&cd, &cd.race[9], intro_inst, 3, NULL) == 0);
         CHECK(!cr_intro_car(&cd, NULL, intro_inst, 3, car));
         {   /* the preset car is not installed -> no prologue rather than a wrong car */
             static const char *const no350z[] = { "CAR_V" };
             CHECK(!cr_intro_car(&cd, &cd.race[9], no350z, 1, car) && !car[0]);
         }
-        /* the intro race is never listed on the map, before or after */
-        n = cr_list(&s, &cd, list, CD_MAX_RACES);
-        CHECK(n == 1 && list[0] == 0);
+        /* The fixture already had two visible Stage-0 rows (the optional race and the crib event); the drive
+           race is the third and the only hidden one. cr_available must reject it on that flag alone. */
+        CHECK(cr_available(&s, &cd, 9) == 0);
+        cd.race[9].hidden = 0;   /* the same row, so it is the hidden flag (not the scripted unlock) that hides it */
+        CHECK(cr_available(&s, &cd, 9) == 1);
+        cd.race[9].hidden = 1;
         /* post-prologue state: stage 0, the drive paid, the 350Z owned, DDAY_EVENT_A resolved */
         cr_new_intro(&s, &cd, "350Z", 0);
         CHECK(s.started && s.stage == 0 && s.intro_done && s.bank == 0);
         CHECK(s.nowned == 1 && !strcmp(s.owned[0], "350Z") && !strcmp(s.car, "350Z") && s.active == 0);
         CHECK(s.nrec == 1 && s.rec[0].hash == cd_hash("DDAY_EVENT_A") &&
-              (s.rec[0].flags & (CR_REC_WON | CR_REC_PAID)) == (CR_REC_WON | CR_REC_PAID));
-        CHECK(cr_objective(&s, &cd) == 2);                              /* the car lot is done; the crib is next */
+              (s.rec[0].flags & (CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED)) ==
+                  (CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED));
+        /* A booked record was never driven: it must not count toward the stage's win totals. */
+        CHECK(cr_stage_wins(&s, &cd, 0) == 0 && !cr_stage_complete(&s, &cd));
+        /* The car-lot objective is closed by the hand-over (booked as paid without being raced), so the crib
+           (race 2) is the live one; booking it must not feed the stage's win totals (see the crib check below). */
+        CHECK(cr_objective(&s, &cd) == 2);
+        /* Only the optional Stage-0 row stays on the map: the DDAY rows are the scripted (CD_TYPE_SCRIPTED)
+           objectives, never map entries, and the drive is hidden. */
         n = cr_list(&s, &cd, list, CD_MAX_RACES);
-        CHECK(n == 1 && list[0] == 0);                                   /* the optional stage-0 race stays open */
+        CHECK(n == 1 && list[0] == 0);
         CHECK(cr_intro_race(&s, &cd) == 9);                              /* a retry is allowed, not a dead end */
         CHECK(cr_owns(&s, "350Z") && !cr_owns(&s, "CAR_V"));
         /* the state survives the save round trip (schema unchanged, new field only) */
@@ -1280,23 +1295,18 @@ int main(void)
         /* no car to grant (data without presets) still yields a playable career */
         cr_new_intro(&s, &cd, "", 1);
         CHECK(s.intro_done && s.nowned == 0 && !s.car[0] && s.region == 1);
-        /* the airport spawn is derived from the zone grid: the zone nearest the city's min-x/min-y corner */
-        {
-            CareerData zd = cd;   /* keeps the race/preset fixture; only the zone grid changes */
-            float corner[4];
-            mkzone(0, 0x5000, 500, 500, 508, 508);
-            mkzone(1, 0x5001, -400, -900, -392, -892);   /* the north-west (airport) cluster */
-            mkzone(2, 0x5002, -396, -880, -388, -872);   /* nearest that corner */
-            zd.nzone = 3;
-            CHECK(cr_intro_spawn(&zd, zd.zone, 3, sp) && sp[0] == -392.0f && sp[1] == -886.0f &&
-                  sp[2] == 0.0f && sp[3] == 0.0f);
-            /* the corner itself is the min-x/min-y of the grid, not the min of a distance */
-            corner[0] = -404.0f; corner[1] = -904.0f;
-            CHECK(sp[0] > corner[0] && sp[1] > corner[1]);
-            CHECK(!cr_intro_spawn(&zd, zd.zone, 0, sp) && sp[0] == 0.0f);
-            CHECK(!cr_intro_spawn(&zd, NULL, 3, sp));
-            CHECK(!cr_intro_spawn(&zd, zd.zone, 3, NULL));
-        }
+        /* The airport spawn is derived from the zone grid: the zone whose centre sits nearest the grid's
+           min-x/min-y corner (the airport is the city's north-west cluster). mkzone only writes polygons -
+           real zones get cx/cy from cd_parse_zones - so the fixture sets them too. */
+        mkzone(3, 0x5000, 500, 500, 508, 508);      cd.zone[3].cx = 504.0f;   cd.zone[3].cy = 504.0f;
+        mkzone(4, 0x5001, -400, -900, -392, -892);  cd.zone[4].cx = -396.0f;  cd.zone[4].cy = -896.0f;
+        mkzone(5, 0x5002, -396, -880, -388, -872);  cd.zone[5].cx = -392.0f;  cd.zone[5].cy = -876.0f;
+        cd.nzone = 6;
+        CHECK(cr_intro_spawn(&cd, cd.zone, 6, sp) && sp[0] == -396.0f && sp[1] == -896.0f &&
+              sp[2] == 0.0f && sp[3] == 0.0f);
+        CHECK(!cr_intro_spawn(&cd, cd.zone, 0, sp) && sp[0] == 0.0f);
+        CHECK(!cr_intro_spawn(&cd, NULL, 6, sp));
+        CHECK(!cr_intro_spawn(&cd, cd.zone, 6, NULL));
     }
 
     printf("career_test: %d checks, %d failures\n", checks, fails);

@@ -83,6 +83,10 @@ static int rule_is_win(const CrResult *r) { return r->place == 1 && !r->failed &
 static int rule_counts_for_stage(const CdRace *r) { return r->category != CD_CAT_INTRO; }
 /* [inferred] visibility of a won race on the map. */
 static int rule_hidden_by_win(const CrRaceRec *rec) { return CR_HIDE_WON && rec && (rec->flags & CR_REC_WON); }
+/* A booked record is an objective retail resolved off-track (the prologue hands the player the car, which closes
+ * DDAY_EVENT_A without it ever being driven); it is closed, so it stays off the map, but it was never raced and
+ * must not feed the win totals that gate the next stage. */
+static int rule_booked(const CrRaceRec *rec) { return rec && (rec->flags & CR_REC_BOOKED); }
 
 /* first wins in `stage`, optionally restricted to a category (cat < 0 = all counted categories) */
 static int count_wins(const CareerState *s, const CareerData *cd, int stage, int cat)
@@ -91,6 +95,7 @@ static int count_wins(const CareerState *s, const CareerData *cd, int stage, int
     for (i = 0; i < s->nrec; i++) {
         int ri;
         const CdRace *r;
+        if (rule_booked(&s->rec[i])) continue;
         if (!(s->rec[i].flags & CR_REC_WON)) continue;
         ri = find_race(cd, s->rec[i].hash);
         if (ri < 0) continue;
@@ -190,7 +195,7 @@ void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int reg
         set_name(s->car, car);
     }
     s->rec[0].hash = name_hash("DDAY_EVENT_A");
-    s->rec[0].flags = CR_REC_WON | CR_REC_PAID;
+    s->rec[0].flags = CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED;
     s->rec[0].best_place = 1;
     s->rec[0].attempts = 1;
     s->nrec = 1;

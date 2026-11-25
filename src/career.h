@@ -20,6 +20,9 @@
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
+#define CR_REC_BOOKED 4               /* an objective retail resolves off-car (the prologue's car hand-over), so it
+                                       * is booked as paid without ever being raced: CR_REC_WON keeps it off the map,
+                                       * CR_REC_BOOKED keeps it out of the stage totals that gate the next stage. */
 
 /* One graphics-shop vinyl layer of an owned car (docs/parity/VINYLS.md). */
 typedef struct CrVinyl {

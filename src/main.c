@@ -8165,7 +8165,7 @@ int main(int argc, char **argv) {
                     /* M6: a career that still has no car opens the car lot at once, must buy. The lot opens when
                        the free-roam launch runs (the launch's loading screen would replace it).
                        Task AX: a brand new career does not - it runs the retail scripted drive first (the
-                       CH_BEGIN_INTRO launch above); ch_intro_finish opens the lot after it. */
+                       CH_BEGIN_INTRO launch above) and ends owning the 350Z, so no lot is forced after it. */
                     if (begin == CH_BEGIN_LOT) { lot_pending = 1; lot_must_buy = 1; }
                 }
             }
@@ -8455,6 +8455,23 @@ int main(int argc, char **argv) {
         if (post) {   /* post-race results -> game flow */
             int pr_act = pr_update(post, (float)fmin(frame_seconds, .1));
             static int career_dev_results;   /* --career-dev: Continue after a short look at the results */
+            /* Task AX: --career-dev shortens the scripted prologue rather than driving it. A win pays the purse,
+               which would hand a Stage-0 career cash it never earned and let it buy a lot car it should not own
+               yet (s7 and friends check that flow), so the drive is finished as a DNF: rewards off, the sequence
+               continues at the airport exactly as a finished drive does. --career-dev 2 or --career-ask keeps the
+               sequence manual, which is what the ax-intro step and s13 run. */
+            if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career)) {
+                static int intro_dnf;
+                if (++intro_dnf > 30) {
+                    SDL_Event ke; memset(&ke, 0, sizeof ke);
+                    intro_dnf = 0;
+                    ke.type = SDL_KEYDOWN; ke.key.keysym.sym = SDLK_BACKSPACE;
+                    ke.key.keysym.scancode = SDL_GetScancodeFromKey(SDLK_BACKSPACE);
+                    SDL_PushEvent(&ke);
+                    ke.type = SDL_KEYUP; SDL_PushEvent(&ke);
+                    printf("career-dev: prologue aborted (no rewards)\n");
+                }
+            }
             if (career_dev > 0 && g_career.active && pr_is_open(post) && pr_act == PR_ACT_NONE) {
                 /* Advance every family page, then select Continue on the action menu. */
                 int k = ++career_dev_results;
