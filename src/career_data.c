@@ -20,6 +20,7 @@
 #define CD_ID_BRANDS   0x00034A14u
 #define CD_ID_ULK      0x00034A1Cu
 #define CD_ID_PARTSDB  0x80034602u
+#define CD_ID_PRESETS  0x00030220u   /* scripted race cars (see parse_presets) */
 #define CD_ID_ZONES    0x0003414Au
 #define CD_ID_MARKERS  0x00034146u
 #define CD_MAX_FILE    (256u * 1024u * 1024u)
@@ -219,6 +220,41 @@ static void parse_perf(CareerData *cd, const uint8_t *buf, size_t co, size_t cs)
     }
 }
 
+/* Scripted race cars: the GLOBALB top-level chunk 0x80030220, 32 x 824-byte records [data]. Each record is
+ * {u32, u32 header, char[32] car folder, char[32] preset name, stock-car record} - the two u32s are the record's
+ * own pointers and are not read here; the car folder is at +0x08 and the preset name at +0x28, both NUL-padded
+ * into 32 bytes (row 0 = 350Z / DDAY_PLAYER_CAR, the rest are demo and rival-car presets). A race's preset_hash
+ * names the preset row and the row says which car that race must be driven in. Both fields are upper-case tokens
+ * in all 32 retail rows; a row whose fields are not tokens ends the scan, so a table that is not laid out as
+ * documented reads as npreset 0 rather than as garbage. Missing or malformed -> npreset 0. */
+static int preset_token_ok(const char *s) {
+    if (!s[0]) return 0;
+    for (const char *p = s; *p; p++)
+        if (!((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+    return 1;
+}
+
+static void parse_presets(CareerData *cd, const uint8_t *buf, size_t len) {
+    size_t co, cs;
+    unsigned i, n;
+    cd->npreset = 0;
+    if (!find_chunk(buf, 0, len, CD_ID_PRESETS, &co, &cs) || cs < CD_PRESET_BYTES) return;
+    n = (unsigned)(cs / CD_PRESET_BYTES);
+    if (n > CD_MAX_PRESET) n = CD_MAX_PRESET;
+    for (i = 0; i < n; i++) {
+        const uint8_t *r = buf + co + (size_t)i * CD_PRESET_BYTES;
+        char car[32], name[32];
+        fixed_str(r + CD_PRESET_CAR, 32, car, sizeof car);
+        fixed_str(r + CD_PRESET_NAME, 32, name, sizeof name);
+        if (!preset_token_ok(car) || !preset_token_ok(name)) break;
+        cd->preset[cd->npreset].car_hash = cd_hash(car);
+        cd->preset[cd->npreset].name_hash = cd_hash(name);
+        memcpy(cd->preset[cd->npreset].car, car, sizeof cd->preset[cd->npreset].car);
+        memcpy(cd->preset[cd->npreset].name, name, sizeof cd->preset[cd->npreset].name);
+        cd->npreset++;
+    }
+}
+
 /* Paint colours from the parts database (see career_data.h). Missing or malformed -> npaint 0. */
 static void parse_paint(CareerData *cd, const uint8_t *buf, size_t len) {
     static const char *grp[CD_PAINT_GROUPS] = { "GLOSS", "METAL", "PEARL", "RIM", "CALIPER", "MUFFLER", "HOSE", "VINYL" };
@@ -277,6 +313,11 @@ int cd_find_paint(const CareerData *cd, uint32_t key) {
 
 int cd_find_ulk(const CareerData *cd, uint32_t id) {
     for (int i = 0; i < cd->nulk; i++) if (cd->ulk[i].id == id) return i;
+    return -1;
+}
+
+int cd_find_preset(const CareerData *cd, uint32_t h) {
+    for (int i = 0; i < cd->npreset; i++) if (cd->preset[i].name_hash == h) return i;
     return -1;
 }
 
@@ -341,6 +382,7 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
     parse_sponsors(cd, buf, co, cs, bo, bs);
     parse_perf(cd, buf, co, cs);
     parse_paint(cd, buf, len);
+    parse_presets(cd, buf, len);
     return (int)nr;
 }
 
