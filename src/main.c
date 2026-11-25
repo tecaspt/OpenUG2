@@ -10888,14 +10888,11 @@ int main(int argc, char **argv) {
            dollars must not be able to buy the lot car it should not own yet, and s7 and friends test
            that buying flow. Doing it on the drive's own tick is what makes the line print once - the
            first version pushed a key from the results-page branch, which fired on every page and left
-           the race to be won by the finish below, paying the purse it meant to deny. Any non-zero
-           failure code prints DNF on the results page (postrace.c) and suppresses the purse
-           (career.c rule_is_win); none of the RR_FAIL_* causes fits a drive shortened by hand, so the
-           value is deliberately just "did not finish". --career-dev 2 or --career-ask keeps the
-           sequence manual, which is what the career-intro step and s13 run. */
+           the race to be won by the finish below, paying the purse it meant to deny. --career-dev 2 or
+           --career-ask keeps the sequence manual, which is what the career-intro step and s13 run. */
         if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career) &&
             race_state == 1 && world.city.race.active) {
-            world.city.race.failed = RR_FAIL_KNOCKOUT;
+            world.city.race.failed = RR_FAIL_DNF;
             world.city.race.finished = 1;
             finish_place = 0;
             race_state = 2;
