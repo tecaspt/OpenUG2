@@ -329,10 +329,14 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     memcpy(ch->st.pose, ch->spawn, sizeof ch->st.pose);
     ch_save(ch);
     /* Retail keeps the lot at the hand-over: the player is in a borrowed car and has to buy a starter car
-     * with it (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"). A player drives there; a drive the
-     * developer cut short pays nothing and its results screen has no rewards to show, so the lot is opened by
-     * the host instead (ch->lot_pending, consumed by main.c once the free-roam launch is live). */
-    if (ch->intro_lot_open) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
+     * with it (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"). A player who *finishes* the drive
+     * drives there; the two ways a headless run closes the drive early are the developer's word
+     * (--career-dev, armed by main.c through ch->intro_lot_open) and the player's own race-pause
+     * "Return to Explore Mode", which pays nothing either and has no results screen to leave the promise
+     * on. A must-buy Stage-0 career with no car of its own is what both cases test, so the host owes the
+     * lot whenever it hands over into one (ch->lot_pending, consumed by main.c once the free-roam launch
+     * is live). */
+    if (ch->intro_lot_open || ch->st.stage == 0) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
     /* A step that armed placement while the drive was still running is placed here, once, on top of the pose the
      * hand-over just derived - the only thing the flag moves is the car. */
     ch_apply_place_shop(ch);

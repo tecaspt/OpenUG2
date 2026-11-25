@@ -149,6 +149,15 @@ the same derived numbers, so the sequence is said exactly once on either path. *
 `intro_done` is a new field of the TLV
 save and every older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the
 saved pose, forced car lot.
+**[inferred: retail gameplay] A hand-over that never reached the results page owes the lot back.** The retail
+opening pays its purse on a *finished* drive and the player then drives the loan to the lot themselves. A
+headless run closes the drive early two ways — the developer's word (`--career-dev`, which arms the buy) and
+the player's own race pause ("Return to Explore Mode", which pays nothing and has no results screen the
+promise could live on). Both leave the same state: Stage 0, `nowned == 0`, a borrowed car, a measured 2976 m
+route to the lot. So `ch_intro_finish` queues the must-buy lot (`ch->lot_pending`, consumed by `main.c` once
+the free-roam launch is live) for either of them; `career_host_check` pins it. The gate steps `s7m` and
+`s7s_shop_ask` use that pause path — a bare key on the post-race results page restarts the race instead of
+continuing, so the pause is the only player key route out of a drive a script cannot steer.
 `cr_intro_race` also excludes shop rows (`!shop_hash`) — the car-lot objective is hidden, SCRIPTED-unlocked and
 argument-free like the drive, and only that clause keeps the two apart. Leaving that objective *open* (rather than
 booking it, as an earlier cut did) is what makes the hand-over honest: `count_wins` only counts races, and the

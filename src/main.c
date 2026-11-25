@@ -7989,8 +7989,15 @@ int main(int argc, char **argv) {
                 printf("career: first message after the hand-over: %s\n",
                        ch_post_intro(&g_career, post) ? post : "none");
                 printf("pause: race left for explore mode (%s)\n", expl_gl.track);
-                lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
-                career_place_raw = 0;
+                lot_dev_frames = 0; career_dev_frames = 0;
+                /* Must-buy follows the state, as everywhere else (the consumer sets it from nowned == 0):
+                   the hand-over leaves a borrowed car, so the lot the host just queued is a must-buy lot -
+                   clearing it here would sell the list as if the purchase were optional. */
+                /* ch_intro_finish re-derives the hand-over pose into ch->spawn (and the host may have
+                   armed a --career-place-shop placement on top of it), so the pending raw pose written
+                   by the career start is stale from here on; clearing the flag lets the block below
+                   take the fresh spawn instead of the drive's grid slot. */
+                career_heading_set = 0; career_place_raw = 0;
                 /* career_place_shop survives, as it does on the results-page path: it is one placement of this
                    hand-over, consumed by the placement block, and never a shortcut through a purchase. */
                 career_place = 1; career_launch = expl_gl; gf_start(&gflow, &expl_gl);

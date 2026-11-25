@@ -114,14 +114,15 @@ int main(int argc, char **argv)
         CHECK(ch.st.stage == 0 && ch.st.nowned == 0 && !ch.st.intro_done && ch.st.nrec == 0 &&
               ch_lot_list(&ch, drive_lot, 64) > 0, "Stage 0 waits behind the drive (%d lot cars)",
               ch_lot_list(&ch, drive_lot, 64));
-        /* The developer's --career-dev path arms ch->intro_lot_open at its DNF hook to say "I end the drive and
-         * automate the buy", so the hand-over owes the lot back. A hand-ended drive (--career-end-drive) or a real
-         * finish does not arm it, and the lot is left to the player's own keys - so the hand-over must not queue
-         * the lot unless the caller armed it. Armed here the way main.c does, before the hand-over runs. */
+        /* The hand-over into a must-buy Stage 0 always owes the lot back, whoever ended the drive: the
+         * --career-dev path arms ch->intro_lot_open at its DNF hook, and the player's own race-pause
+         * "Return to Explore Mode" arms nothing, yet that run is equally stuck - no results page, a
+         * borrowed car, 3 km of route to the lot. Stage 0 with no owned car IS the must-buy condition,
+         * so the host queues the lot for both. Armed here the way main.c's dev path does. */
         ch.intro_lot_open = 1;   /* this is what main.c's --career-dev path does at its DNF hook */
         CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
         printf("%s\n", ch.last);
-        CHECK(ch.lot_pending, "the armed hand-over queues the must-buy lot");
+        CHECK(ch.lot_pending, "the hand-over queues the must-buy lot");
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
               "the post-prologue career drives the scripted car without owning it (it is lent)");
         CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
