@@ -5,13 +5,13 @@
 # so the shot taken between the lot and the bought line is what pins this run to the manual path.
 #
 # Task AX put the retail opening in front of this step, and the review made the opening car a loan, so the run
-# now reads: movie hook, scripted drive, hand-over in the airport car park, then the must-buy lot that the
-# developer's short close of that drive leaves the host owing. Two documented flags carry the two obstacles a
-# key script cannot drive around - --career-end-drive (a two-lap circuit with no steering to script) and
-# --career-place-shop CC_CAR_LOT_1 (the car park is a measured 2976 m from the lot marker). Neither buys,
-# enters or answers anything: the lot screen, the confirm shot and the purchase below are still player keys, so
-# relaxing the count or the buy is still not the fix, and pointing the step at --career-dev is still out (that
-# flag is the auto-buy this step exists to exclude).
+# now reads: movie hook, scripted drive, hand-over in the airport car park, then the must-buy lot that leaving
+# the drive leaves the host owing. One documented flag carries the one obstacle a key script cannot drive
+# around: --career-place-shop CC_CAR_LOT_1 (the car park is a measured 2976 m from the lot marker). It moves
+# the car and nothing else - the drive is closed with the race pause and player keys (Escape, two Rights,
+# Return, Left, Return), the lot screen, the confirm shot and the purchase are still player keys, so relaxing
+# the count or the buy is still not the fix, and pointing the step at --career-dev is still out (that flag is
+# the auto-buy this step exists to exclude).
 capture LOT /career: lot (\d+) cars:/
 equal LOT 6
 expect 1 /career: bought [A-Z][A-Z0-9]+/

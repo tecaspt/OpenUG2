@@ -1,37 +1,48 @@
 # s7s_shop_ask: a new career reaches the car lot, is asked the retail "enter the car lot?" question,
 # answers Yes, and the lot opens - with an owned car on the list, which can only mean the player bought
-# one. No --career-dev: every key that opens a screen, answers a dialog or buys a car is the player's.
-# Ported frame for frame from reports/parity/m6lot-gate/s7s-shop-ask.sh, then re-based onto the retail
+# one. No --career-dev: every key that closes the drive, opens a screen, answers a dialog or buys a car
+# is the player's.
+# Ported key for key from reports/parity/m6lot-gate/s7s-shop-ask.sh, then re-based onto the retail
 # opening, which changed when the keys can land rather than what they do.
 #
-# Two developer flags, each for an obstacle a rule cannot drive around, and neither of which touches what
-# this step proves:
-#   --career-end-drive      the opening's scripted drive is a two-lap circuit; this ends it as a
-#                           did-not-finish (pays nothing) so free roam is reachable at all.
+# One developer flag, for an obstacle a rule cannot drive around, and it does not touch what this step
+# proves:
 #   --career-place-shop CC_CAR_LOT_1
 #                           the retail hand-over parks the player in the airport car park, ~3 km of
 #                           steered driving from the lot marker, so the drive onto the lot needs a car
 #                           parked near it. The flag moves the car only: it does not enter the shop, so
 #                           the 'asking to enter' line below can still only come from the player's own
 #                           Enter Race, and the Yes is still a keypress.
-# The frames are re-based past the opening: the hand-over and the must-buy lot it leaves open land around
-# 1250-1750, so the lot keys start at 1800 (choose + confirm, shot of the confirm prompt) and the shop
-# question is answered Yes at 2780/2790 - Left first, because every two-button dialog opens focused on
+#
+# The opening's scripted drive is closed exactly as ax_intro.txt closes it - the race pause, two Rights to
+# "Return to Explore Mode", Return, then Left (the dialog opens focused on Cancel) and Return. A bare key
+# on the post-race results page would restart the race instead, so the pause is the only way out that a
+# player also has. The hand-over and the must-buy lot it leaves open land a few hundred frames after that
+# last Return, so the lot keys start at 16900 (choose + confirm, shot of the confirm prompt); the shop
+# question is then answered at 17780/17790 - Left first, because every two-button dialog opens focused on
 # Cancel and a bare Return would cancel it.
 10:key=Left
 20:key=Return
 40:key=Return
-1800:key=Return
-1820:key=Return
-1830:shot=s7s_confirm.png
-2700:shot=s7s_roam.png
-2710:tdown=enter_race
-2714:tup=enter_race
+120:hold=kb:throttle
+15000:rel=kb:throttle
+15150:key=Escape
+15450:key=Right
+15750:key=Right
+16050:key=Return
+16350:key=Left
+16650:key=Return
+16900:key=Return
+16920:key=Return
+16930:shot=s7s_confirm.png
+17700:shot=s7s_roam.png
+17710:tdown=enter_race
+17714:tup=enter_race
 # The prompt shot sits between the ask appearing and the answer, which is what the spec's order rule
-# proves; the linter wants frames ascending, so it is 2715 rather than the shell's original 300.
-2715:shot=s7s_prompt.png
-2760:shot=s7s_ask.png
-2780:key=Left
-2790:key=Return
-2880:shot=s7s_lot.png
-2890:quit
+# proves; the linter wants frames ascending, so it is 17715 rather than the shell's original 300.
+17715:shot=s7s_prompt.png
+17760:shot=s7s_ask.png
+17780:key=Left
+17790:key=Return
+17880:shot=s7s_lot.png
+18600:quit

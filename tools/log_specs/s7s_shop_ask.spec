@@ -7,13 +7,13 @@
 # owned car (the '*' suffix on a car name) only exists after the purchase.
 #
 # Task AX put the retail opening in front of this step, and the review made the opening car a loan. The run now
-# reads: movie hook, scripted drive, hand-over in the airport car park, the must-buy lot that the developer's
-# short close of the drive leaves the host owing (that is where the owned car on the '*' rule below comes
-# from), then the free-roam drive onto the lot and the retail question. Two documented flags carry what a key
-# script cannot drive around - --career-end-drive and --career-place-shop CC_CAR_LOT_1, the car park being a
-# measured 2976 m from the lot marker. Neither enters a shop or answers a dialog, so 'asking to enter' can
-# still only come from the player's own Enter Race and the Yes is still a keypress; the rules below are the
-# same ones, only reachable again (see the matching note on s7m_lot.spec and TASK-AX-LOG for the measurements).
+# reads: movie hook, scripted drive, hand-over in the airport car park, the must-buy lot that leaving the drive
+# leaves the host owing (that is where the owned car on the '*' rule below comes from), then the free-roam drive
+# onto the lot and the retail question. One documented flag carries what a key script cannot drive around -
+# --career-place-shop CC_CAR_LOT_1, the car park being a measured 2976 m from the lot marker; the drive itself
+# is closed with the race pause and player keys. The flag only moves the car, so 'asking to enter' can still
+# only come from the player's own Enter Race and the Yes is still a keypress; the rules below are the same
+# ones, only reachable again (see the matching note on s7m_lot.spec and TASK-AX-LOG for the measurements).
 capture ZONE /career: shop zone (CC_CAR_LOT_1)/
 expect 1 /career: shop zone {ZONE}/
 expect 1 /career: asking to enter {ZONE}/

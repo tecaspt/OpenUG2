@@ -3117,11 +3117,13 @@ int main(int argc, char **argv) {
        opening hands the player over, the next free-roam placement happens at that shop's marker instead of at the
        opening's spot. It buys nothing, answers no dialog, and skips no state: a step that uses it still has to
        reach a shop, drive onto the lot and make the purchase itself, which is exactly what the manual-lot steps
-       test and could not reach since the opening put the player 1.1 km from the nearest lot. */
+       test and could not reach since the opening put the player a measured 2976 m of nav route from the lot. */
     const char *career_place_shop = NULL;
     /* --career-end-drive: dev/test only. Ends the scripted opening drive as a did-not-finish on the drive's own
        tick, so the results page opens without anyone steering a two-lap circuit headlessly. It rewards nothing;
-       what it replaces is only the steering, never the hand-over, the lot, or the shop question. */
+       what it replaces is only the steering. A key script that wants free roam instead uses the race pause
+       (Escape, two Rights to "Return to Explore Mode", Return, Left, Return) exactly as a player does - a bare
+       key on the results page restarts the race - so the gate steps do not need this flag. */
     int career_end_drive = 0;
     int career_status_open = 0;      /* --career-status-open: screenshot aid for the Status
                                         family / Magazine browser. Forces the front end on, drives

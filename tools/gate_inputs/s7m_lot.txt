@@ -1,28 +1,39 @@
 # s7m_lot: buy a car by hand with no --career-dev help - the lot opens, one screenshot proves the
 # confirm prompt is up, and the purchase is made by the player's own keys.
 #
-# Two developer flags are present, and each is here for a reason that a rule cannot cover:
-#   --career-end-drive      the retail opening runs before free roam, and its scripted drive is a two-lap
-#                           circuit that a script with no steering cannot finish; this ends the drive as a
-#                           did-not-finish, paying nothing. It replaces steering only - the hand-over, the
-#                           lot screen and the purchase below are still the player's keys.
+# One developer flag is present, and it is here for a reason that a rule cannot cover:
 #   --career-place-shop CC_CAR_LOT_1
 #                           the retail hand-over parks the player in the airport car park, ~3 km of steered
 #                           driving from the lot marker (measured: a 108-node, 2976 m route). The flag moves
 #                           the car to that marker at the hand-over and nothing else: it does not enter the
 #                           shop, does not buy, does not answer a dialog.
-# Everything the step actually tests is unchanged and still done by keys: Return to open the highlighted
-# car, a screenshot of the confirm prompt, Return to confirm the purchase.
+# Everything the step actually tests is unchanged and still done by keys: leaving the drive, Return to open
+# the highlighted car, a screenshot of the confirm prompt, Return to confirm the purchase.
 #
-# The frame plan is written around the retail opening, which runs first: the hand-over, and the must-buy
-# lot that the developer's short close of the drive leaves the host owing, land around frames 1250-1750.
-# The lot keys below therefore start at 1800 - the same three keys the manual purchase always took.
+# The drive is closed the way a player closes it, with the keys the race pause itself wants, and no
+# developer automation (see ax_intro.txt for why each hop is 300 frames apart): Escape opens the pause, two
+# Rights reach "Return to Explore Mode", Return picks it, the confirmation dialog opens focused on Cancel so
+# Left moves onto the confirm button, and the last Return presses it. Leaving the drive resolves it as
+# not-finished, which pays nothing and feeds the same hand-over a finished drive does. A bare key on the
+# post-race results page does not do that - it restarts the race - so there is no shortcut through results.
+#
+# The hand-over lands a few hundred frames after that last Return and auto-opens the must-buy lot on top of
+# it (the stage 0 car is chosen there), so the lot keys start at frame 16900, well after the pause's ~320 ms
+# exit transition and after the lot screen has had time to draw.
 10:key=Left
 20:key=Return
 40:key=Return
-1800:key=Return
-1820:key=Return
-1830:shot=s7m_confirm.png
-1840:key=Return
-2100:shot=s7m_roam.png
-2110:quit
+120:hold=kb:throttle
+15000:rel=kb:throttle
+15150:key=Escape
+15450:key=Right
+15750:key=Right
+16050:key=Return
+16350:key=Left
+16650:key=Return
+16900:key=Return
+16920:key=Return
+16930:shot=s7m_confirm.png
+16940:key=Return
+17400:shot=s7m_roam.png
+18600:quit
