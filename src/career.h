@@ -92,6 +92,12 @@ void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int reg
 /* [data] Post-prologue spawn: the opening's own locator zone ([data] Stage 0: CIRCUIT_0, the zone the drive race
  * is parked on) at its centre; data without that locator falls back to the corner of the zone grid. out =
  * {x, y, 0, 0} (the host picks the nearest road and its heading). 0 when no zone names a spot. */
+/* The hand-over pose cr_intro_spawn writes for a retail-shaped opening, exposed so the host can name it in
+ * its log line instead of restating numbers that belong to the rule. See career.c for the measurement. */
+#define CR_INTRO_PARK_X  1690.0f
+#define CR_INTRO_PARK_Y  -940.0f
+#define CR_INTRO_PARK_Z    24.4f
+#define CR_INTRO_PARK_H 1.5707963f
 int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4]);
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */

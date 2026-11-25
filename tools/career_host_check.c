@@ -114,18 +114,28 @@ int main(int argc, char **argv)
         CHECK(ch.st.stage == 0 && ch.st.nowned == 0 && !ch.st.intro_done && ch.st.nrec == 0 &&
               ch_lot_list(&ch, drive_lot, 64) > 0, "Stage 0 waits behind the drive (%d lot cars)",
               ch_lot_list(&ch, drive_lot, 64));
+        /* The place-less close of the drive (the developer's DNF, main.c's --career-dev-end-drive) pays nothing,
+         * so the host owes the must-buy lot back at the hand-over; a raced finish pays its purse and leaves the
+         * player to drive to the lot. ch_on_result is what notices, so the drive is closed through it first. */
+        CHECK(ch_on_result(&ch, 0, 0, 1, 0, 0.0) && ch.lot_rc == 0 && !ch.st.bank,
+              "the place-less drive pays nothing (bank %lld)", (long long)ch.st.bank);
         CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
         printf("%s\n", ch.last);
+        CHECK(ch.lot_pending, "the hand-over after a place-less drive queues the must-buy lot");
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
               "the post-prologue career drives the scripted car without owning it (it is lent)");
         CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
         ax = dp[0]; ay = dp[1];
         CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
         CHECK(ax != lx || ay != ly, "the hand-over pose (%.1f %.1f) is not the lot marker (%.1f %.1f)", ax, ay, lx, ly);
-        /* [data] the hand-over lands on the opening's own locator zone, CIRCUIT_0 - the zone the scripted drive
-         * is parked on - not on the car lot's marker and not on an unrelated grid corner. */
+        /* [inferred: retail gameplay] The hand-over is not the race's locator zone: retail parks the player in
+         * the airport car park in front of the terminal, so the pose is the measured car-park pose (see
+         * CR_INTRO_PARK_* in career.h) and the CIRCUIT_0 zone only names which district the opening ran in. */
+        CHECK(ax == CR_INTRO_PARK_X && ay == CR_INTRO_PARK_Y,
+              "the hand-over pose (%.1f %.1f) is the airport car park (%.1f %.1f)",
+              ax, ay, (double)CR_INTRO_PARK_X, (double)CR_INTRO_PARK_Y);
         CHECK(zone_centre_of(&ch, cd_hash("CIRCUIT_0"), &sx, &sy), "the CIRCUIT_0 locator zone is present");
-        CHECK(ax == sx && ay == sy, "the hand-over pose (%.1f %.1f) is the CIRCUIT_0 centre (%.1f %.1f)", ax, ay, sx, sy);
+        CHECK(ax != sx || ay != sy, "the car park is not the start line (%.1f %.1f vs %.1f %.1f)", ax, ay, sx, sy);
         CHECK(cr_intro_spawn(&ch.cd, ch.cd.zone, ch.cd.nzone, dp) && dp[0] == ax && dp[1] == ay,
               "the pose is the one cr_intro_spawn derives (%.1f %.1f)", dp[0], dp[1]);
         {

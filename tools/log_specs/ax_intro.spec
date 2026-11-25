@@ -16,8 +16,12 @@ equal PRO STAGE_0_CIRCUIT_0
 expect /career: prologue STAGE_0_CIRCUIT_0 \(event 4011, STREAM[A-Z0-9]+, car 350Z\)/
 expect /pause: opened at \(-?[\d.]+ -?[\d.]+ -?[\d.]+\)/
 expect /pause: race left for explore mode \(STREAM[A-Z0-9]+\)/
-expect /career: prologue done, car 350Z \(lent\), spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
+# The hand-over names its place (the airport car park is three words, a derived fallback is two) and quotes the
+# heading, so both are matched loosely here - career_host_check pins the pose itself to CR_INTRO_PARK_*.
+expect /career: prologue done, car 350Z \(lent\), spawn [A-Za-z0-9_ ]+ \(-?[\d.]+ -?[\d.]+ head -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
 expect /career: placed at \(-?[\d.]+ -?[\d.]+ -?[\d.]+\) heading -?[\d.]+/
+# The retail order the review asked to see in the log: the loaned car is handed over, and only then does the
+# first instruction say where to drive. This path is the pause-menu one, so no lot may be opened on it.
 order /career: intro movie/ /career: prologue / /career: new stage/ /career: prologue done/
 order /career: prologue done/ /career: placed at/
 order /pause: opened at/ /pause: race left for explore mode/

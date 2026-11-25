@@ -139,6 +139,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     snprintf(ch->profile, sizeof ch->profile, "%s", profile);
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
+    ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0;
     int ret = CH_BEGIN_ROAM;
     char intro_car[32];
     intro_car[0] = 0;
@@ -179,10 +180,43 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
          * the opening; anything else resumes where the player left the car. */
         int pre_intro = ch->st.stage == 0 && ch->st.nowned == 0 && !ch->st.intro_done;
         if (pre_intro) {
+            char lent[32] = "";
+            char pose_name[24] = "derived corner";
+            int ob = cr_objective(&ch->st, &ch->cd), shop = ob >= 0 ? cd_find_shop(&ch->cd, ch->cd.race[ob].shop_hash) : -1;
+
             if (!cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->spawn)) {
                 ch->spawn[0] = ch->spawn[1] = ch->spawn[2] = ch->spawn[3] = 0.0f;
+                snprintf(pose_name, sizeof pose_name, "unknown");
+            } else if (ch->spawn[0] == CR_INTRO_PARK_X && ch->spawn[1] == CR_INTRO_PARK_Y) {
+                snprintf(pose_name, sizeof pose_name, "airport car park");
             }
             ch->spawn_valid = 1;
+            /* The drive was cut short before the hand-over could run, so Continue picks the sequence up at that
+             * step: the same line it would have printed, from the same numbers. It has to be the host that says
+             * it - the save already has the scripted car as the one being driven, so by here nothing else in the
+             * program knows the prologue ever happened. [inferred: retail order] The loan is announced before the
+             * instruction that follows it (cr_sms_deliver below, and ch_post_intro on the live path). */
+            {
+                /* The preset row is the last word on which car the prologue ran in; the save's own `car` is
+                 * what the state already carries when that row is gone from this data set. */
+                int lot = cr_intro_lot(&ch->st, &ch->cd);
+                int pp = lot >= 0 ? cd_find_preset(&ch->cd, ch->cd.race[lot].preset_hash) : -1;
+                const CdPreset *pr = pp >= 0 ? &ch->cd.preset[pp] : NULL;
+                if (pr && pr->car[0]) snprintf(lent, sizeof lent, "%s", pr->car);
+                else if (ch->st.car[0]) snprintf(lent, sizeof lent, "%s", ch->st.car);
+            }
+            {
+                int head = snprintf(ch->last, sizeof ch->last,
+                                    "career: prologue done, car %s (lent), spawn %s (%.1f %.1f head %.2f)",
+                                    lent[0] ? lent : "?", pose_name, ch->spawn[0], ch->spawn[1], ch->spawn[3]);
+                if (head > 0 && (size_t)head < sizeof ch->last)
+                    snprintf(ch->last + head, sizeof ch->last - (size_t)head, ", %s next, stage %d",
+                             shop >= 0 ? ch->cd.shop[shop].name : "no objective shop", ch->st.stage);
+            }
+            /* Continue has to announce the loan before the instruction that follows it, so the sequence is said
+               once rather than twice: this prints it and cr_sms_deliver below has no new message to queue. */
+            printf("%s\n", ch->last);
+            ch->post_intro_shown = 1;
         } else if (ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f) {
             memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn); ch->spawn_valid = 1;
         }
@@ -250,6 +284,8 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     return CH_BEGIN_INTRO;
 }
 
+/* The hand-over: the state the prologue leaves behind (cr_new_intro), the scene retail plays at that moment
+ * (career_intro_movie, which M3 will play), and the pose it leaves the player in (cr_intro_spawn). */
 int ch_intro_finish(CareerHost *ch, GfLaunch *out)
 {
     const char *inst[CH_MAX_INST];
@@ -274,28 +310,40 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
                  pr && pr->car[0] ? pr->car : "?");
         return 0;
     }
+    /* [inferred: retail order] The drive ends, then Rachel's airport scene plays, and only then is the player
+     * left in the car park. Playback is milestone M3, so this names the scene and moves on. */
+    career_intro_movie(CH_HANDOVER_MOVIE);
     cr_new_intro(&ch->st, &ch->cd, car, ch->st.region);
     cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
     memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
     ch->spawn_valid = 1;
     ch->intro = 0; ch->race = -1; ch->resolved = 1; ch->at_shop = -1;
     free_roam_launch(car, out);
+    /* The hand-over pose is also the saved pose: a Continue has to resume in that car park, not at whatever grid
+     * slot the drive left behind. */
+    memcpy(ch->st.pose, ch->spawn, sizeof ch->st.pose);
     ch_save(ch);
-    /* Names the zone it landed on (the opening's locator) so the line says where the player actually is, and names
-     * the car as lent: it is what the player drives but not what the player owns, and the objective that follows is
-     * the car lot where the loan is handed back for a starter car of their own. */
+    /* Retail keeps the lot at the hand-over: the player is in a borrowed car and has to buy a starter car
+     * with it (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"). A player drives there; a drive the
+     * developer cut short pays nothing and its results screen has no rewards to show, so the lot is opened by
+     * the host instead (ch->lot_pending, consumed by main.c once the free-roam launch is live). */
+    if (ch->intro_lot_open) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
+    /* Names where the player was left, and names the car as lent: it is what the player drives but not what
+     * the player owns, and the objective that follows is the car lot where the loan is handed back for a
+     * starter car of their own. The scene hook above already logged itself, so the log reads movie, hand-over,
+     * then - only after the hand-over - whatever the career sends next (ch_post_intro). */
     {
         const char *where = "derived corner";
-        int z = cd_find_zone(&ch->cd, cd_hash("CIRCUIT_0"));
         int ob = cr_objective(&ch->st, &ch->cd), shop = ob >= 0 ? cd_find_shop(&ch->cd, ch->cd.race[ob].shop_hash) : -1;
 
-        if (z >= 0 && ch->spawn[0] == ch->cd.zone[z].cx && ch->spawn[1] == ch->cd.zone[z].cy) where = "CIRCUIT_0";
-        /* Built in place, at ch->last's own size: every variable piece is short (a car folder, a zone token, a
+        if (ch->spawn[0] == CR_INTRO_PARK_X && ch->spawn[1] == CR_INTRO_PARK_Y) where = "airport car park";
+        /* Built in place, at ch->last's own size: every variable piece is short (a car folder, a place name, a
          * shop name) but the line names three of them, so it is composed once and its length is checked rather
          * than trusted - a cut tail would hide the objective the player is meant to drive to. */
         {
-            int head = snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s (lent), spawn %s (%.1f %.1f)",
-                                car, where, ch->spawn[0], ch->spawn[1]);
+            int head = snprintf(ch->last, sizeof ch->last,
+                                "career: prologue done, car %s (lent), spawn %s (%.1f %.1f head %.2f)",
+                                car, where, ch->spawn[0], ch->spawn[1], ch->spawn[3]);
             if (head > 0 && (size_t)head < sizeof ch->last)
                 snprintf(ch->last + head, sizeof ch->last - (size_t)head, ", %s next, stage %d",
                          shop >= 0 ? ch->cd.shop[shop].name : "no objective shop", stage);
@@ -304,6 +352,25 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     return 1;
 }
 
+int ch_post_intro(CareerHost *ch, char to[32])
+{
+    /* The first thing the retail hand-over does is tell the player where to drive. Until the SMS queue exists,
+     * this names the objective that message has to announce - the same car-lot row the GPS arrow points at -
+     * rather than inventing a message id, and it says it once per career start (the Continue path has already
+     * said it from ch_begin). Returns 0 when there is nothing left to announce, so a caller can say so honestly
+     * instead of printing a fixed line. */
+    int ob, shop;
+    if (to) to[0] = 0;
+    if (!ch || !ch->loaded || !ch->active || !to) return 0;
+    if (ch->intro || ch->post_intro_shown) return 0;   /* not handed over yet, or already announced */
+    ob = cr_objective(&ch->st, &ch->cd);
+    if (ob < 0 || !ch->cd.race[ob].shop_hash) return 0;
+    shop = cd_find_shop(&ch->cd, ch->cd.race[ob].shop_hash);
+    if (shop < 0) return 0;
+    snprintf(to, 32, "%s", ch->cd.shop[shop].name);
+    ch->post_intro_shown = 1;
+    return 1;
+}
 
 int ch_zone(const CareerHost *ch, float x, float y, float kmh)
 {
@@ -368,6 +435,11 @@ int ch_on_result(CareerHost *ch, int finish_place, int ncars, int failed, int ab
     memset(&ch->outcome, 0, sizeof ch->outcome);
     if (!cr_apply(&ch->st, &ch->cd, &res, NULL, NULL, &ch->outcome)) return 0;
     ch->resolved = 1;
+    /* The prologue drive is the one race whose result is not the end of the matter: it is still waiting for its
+     * hand-over. A raced finish names a place, so the only place-less close of that race is the developer's
+     * DNF (--career-dev / --career-end-drive), which pays nothing - and a borrower with no purse still has to
+     * reach a starter car, which is what queues the lot at the hand-over. */
+    if (ch->intro == CH_BEGIN_INTRO && finish_place < 1) ch->intro_lot_open = 1;
     ch_save(ch);
     snprintf(ch->last, sizeof ch->last, "career: %s place %d%s +%d cash +%d rep -> bank %lld rep %u stage %d%s",
              ch->cd.race[ch->race].name, finish_place, failed ? " (failed)" : aborted ? " (aborted)" : "",
@@ -443,6 +515,13 @@ int ch_take_spawn(CareerHost *ch, float spawn[4])
     if (!ch || !ch->spawn_valid || !spawn) return 0;
     memcpy(spawn, ch->spawn, sizeof ch->spawn);
     ch->spawn_valid = 0;
+    return 1;
+}
+
+int ch_peek_spawn(const CareerHost *ch, float spawn[4])
+{
+    if (!ch || !ch->spawn_valid || !spawn) return 0;
+    memcpy(spawn, ch->spawn, sizeof ch->spawn);
     return 1;
 }
 

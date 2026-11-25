@@ -3,16 +3,23 @@
 #   python3 -I tools/log_assert.py tools/log_specs/s7_carlot.spec <gate>/s7.log
 capture STAGE /career: new stage (\d+) bank/
 equal STAGE 0
-# Task AX moved the first two rules on purpose. A new career no longer opens the lot and buys its
+# Task AX moved the first rules on purpose. A new career no longer opens the lot and buys its
 # first car: the retail opening runs first, and its scripted drive has to end before anything else can
 # (the log shows the movie hook, the drive and the hand-over, bank still 0 because the drive was ended
-# rather than won). Under the review's correction the opening car is *lent* rather than given, so a
-# must-buy career-dev run does buy a starter car again - but that purchase happens after the hand-over
-# and past this step's 175-frame screenshot window, so 'lot 6 cars:' still cannot appear in these
-# frames. What this step still owns, and still checks, is that a Stage-0 career reaches the crib and
-# completes its stage; the lot itself is covered by s7m (manual purchase) and s7s (the shop ask).
+# rather than won). Under the review's correction the opening car is *lent* rather than given, so the lot
+# still has to be bought in - and because this step ends the drive on the developer's word, which pays no
+# purse, the host opens that must-buy lot at the hand-over (ch->lot_pending). 'lot 6 cars:' still lands
+# after this step's 175-frame screenshot window. What this step owns, and checks, is the whole tail: the
+# instruction, the purchase, the crib, and stage 0 -> 1. The manual route is s7m, the shop ask is s7s.
 expect /career: intro movie [A-Za-z0-9_]+ \(not played\)/
-expect /career: prologue done, car [A-Z0-9]+ \(lent\), spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
+expect /career: prologue done, car [A-Z0-9]+ \(lent\), spawn [A-Za-z0-9_ ]+ \(-?[\d.]+ -?[\d.]+ head -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
+# The retail instruction that follows the hand-over, and the must-buy lot that the developer's short close of
+# the drive leaves the host owing (ch->lot_pending) - a player who raced the drive earns a purse instead and
+# drives to the lot. The purchase is what makes the crib step below reachable again.
+expect /career: first message after the hand-over: CC_CAR_LOT_1/
+expect /career-dev: buy first lot car/
+expect /career: bought \S+ for/
+order /career: prologue done/ /career: first message after the hand-over/ /career: bought/
 expect /career: stage {STAGE} ->/
 order /career: new stage/ /career: prologue done/ /career-dev: crib/
 order /career-dev: crib/ /career: stage (\d+) -> (\d+)/

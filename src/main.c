@@ -2841,7 +2841,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-shop", "--career-end-drive", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3106,6 +3106,13 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
+    int career_airport_survey = 0;  /* --career-airport-survey: dev/test only, census the airport meshes
+                                   in world space. Read-only. */
+    const char *career_report_pose = NULL; /* --career-report-pose <file>: dev/test only. Reads a list of
+                                   "x y [heading]" poses and prints, for each, the area code the engine fused
+                                   onto its nearest nav node plus the route distance to the car lot - the only
+                                   airport-area evidence the shipped data binds to coordinates. Read-only: it
+                                   consumes no spawn and changes no pose, objective or flow. */
     /* --career-place-shop <HASH-NAME>: dev/test only, and it moves the car and nothing else. After the scripted
        opening hands the player over, the next free-roam placement happens at that shop's marker instead of at the
        opening's spot. It buys nothing, answers no dialog, and skips no state: a step that uses it still has to
@@ -3167,6 +3174,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
+        else if (!strcmp(argv[i], "--career-report-pose") && i + 1 < argc) career_report_pose = argv[++i];
+        else if (!strcmp(argv[i], "--career-airport-survey")) career_airport_survey = 1;
         else if (!strcmp(argv[i], "--career-place-shop") && i+1 < argc) career_place_shop = argv[++i];
         else if (!strcmp(argv[i], "--career-end-drive")) career_end_drive = 1;   /* tests: end the scripted drive on its own tick */
         else if (!strcmp(argv[i], "--career-status-open")) career_status_open = 1;  /* Task AS: open status/magazines after career load */
@@ -7972,7 +7981,11 @@ int main(int argc, char **argv) {
             int back = ch_intro_pending(&g_career) ? ch_intro_finish(&g_career, &expl_gl)
                                                    : ch_return(&g_career, carname, &expl_gl);
             if (back) {
+                char post[32];
                 printf("%s\n", g_career.last);
+                /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
+                printf("career: first message after the hand-over: %s\n",
+                       ch_post_intro(&g_career, post) ? post : "none");
                 printf("pause: race left for explore mode (%s)\n", expl_gl.track);
                 lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
                 career_place_raw = 0;
@@ -8324,7 +8337,14 @@ int main(int argc, char **argv) {
                     printf("career: back to free roam\n");
                 }
             }
-            /* M6: the must-buy lot of a new career opens once its free-roam launch is running. */
+            /* M6: the must-buy lot of a new career opens once its free-roam launch is running. A hand-over that
+               ended the drive on the developer's word asks for the same thing through the host (ch->lot_pending),
+               because the hand-over leaves the player in a borrowed car and the lot is where that ends. */
+            if (g_career.lot_pending && g_career.active && !lot_pending &&
+                gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
+                g_career.lot_pending = 0;
+                lot_pending = 1; lot_must_buy = 1;
+            }
             if (lot_pending && g_career.active && gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
                 lot_pending = 0; lot_dev_frames = 0;
                 career_open_lot(fem, lot_must_buy);
@@ -8373,7 +8393,12 @@ int main(int argc, char **argv) {
                 }
             }
             float ce_x = carpos[0], ce_y = carpos[1], ce_kmh = PHYS_KMH(speed);
-            if (career_dev > 0 && career_roam && g_career.st.stage == 0 && !lot_pending && g_career.st.nowned > 0 &&
+            /* --career-dev Stage 0 stops while the career still has no car of its own: that pause is the
+               purchase. The loaned prologue car is deliberately not in owned[], so `intro_done` (the hand-over
+               happened) is what tells this apart from a brand-new career waiting at the lot - the same condition
+               the lot screen uses for "must buy" (main.c: must_buy = nowned == 0), stated once here. */
+            if (career_dev > 0 && career_roam && g_career.st.stage == 0 && !lot_pending &&
+                (g_career.st.nowned > 0 || g_career.st.intro_done) &&
                 ++career_dev_frames > 90) {
                 /* --career-dev Stage 0: the drive to the crib is skipped; leave the crib Garage at once (stage 0 -> 1). */
                 GfLaunch gl;
@@ -8523,8 +8548,11 @@ int main(int argc, char **argv) {
             case PR_ACT_CONTINUE:
                 if (g_career.active && ch_intro_pending(&g_career)) {   /* task AX: the scripted drive ended */
                     GfLaunch gl;
+                    char post[32];
                     if (ch_intro_finish(&g_career, &gl)) {
                         printf("%s\n", g_career.last);
+                        printf("career: first message after the hand-over: %s\n",
+                               ch_post_intro(&g_career, post) ? post : "none");
                         /* Retail hands the player a lent car, so nothing is bought yet and the lot stays a lot the
                            player has to reach and buy in. --career-place-shop, if given, is honoured by the
                            placement below rather than cleared here: the flag has already earned its keep by getting
@@ -8973,6 +9001,72 @@ int main(int argc, char **argv) {
                     /* The HUD borrows this city's nav graph for race-map bakes;
                        the previous one was freed with old_city above. */
                     if (hud) city_map_apply(hud, &scene, &world.city, trackname, city_map_size);
+                if (career_airport_survey) {
+                    /* Read-only census of the airport complex, in the world frame the renderer draws and the
+                     * collision pass sees. The shipped data names no airport zone or marker
+                     * (docs/parity/M6-CAREER.md), so the terminal and the apron in front of it have to be read
+                     * off the geometry before any hand-over pose can be picked: every mesh of this region
+                     * whose asset name says AIRPORT is printed with the world box the loader computed for it.
+                     * Runs here rather than in the menu block because the city scene is only assembled after
+                     * the track switch. It changes nothing, and it is spent on this load. */
+                    int seen = 0, drawn = 0;
+                    float mn[3] = {1e30f,1e30f,1e30f}, mx[3] = {-1e30f,-1e30f,-1e30f};
+                    for (int i = 0; i < scene.count; i++) {
+                        const N2Mesh *m = &scene.meshes[i];
+                        const char *anm = m->sname;   /* the name the loader read from the mesh's own
+                                                        0x134011 chunk - what the district table keys off */
+                        float b[6];
+                        if (!strstr(anm, "AIRPORT")) continue;
+                        seen++;
+                        if (!m->verts || m->nverts <= 0) continue;
+                        n2_mesh_bbox(m, b);
+                        drawn++;
+                        for (int c = 0; c < 2; c++) {
+                            mn[c] = fminf(mn[c], b[2*c]);
+                            mx[c] = fmaxf(mx[c], b[2*c+1]);
+                        }
+                        mn[2] = fminf(mn[2], b[4]); mx[2] = fmaxf(mx[2], b[5]);
+                        printf("airport-mesh: %-32s X[%8.1f..%8.1f] Y[%8.1f..%8.1f] Z[%6.1f..%6.1f] "
+                               "verts %5d tris %5d\n",
+                               anm, b[0], b[1], b[2], b[3], b[4], b[5], m->nverts, m->nidx / 3);
+                    }
+                    printf("airport-survey: %d named, %d with geometry%s X[%.1f..%.1f] Y[%.1f..%.1f] Z[%.1f..%.1f]\n",
+                           seen, drawn, drawn ? ", complex" : "", mn[0], mx[0], mn[1], mx[1], mn[2], mx[2]);
+                    career_airport_survey = 0;
+                }
+                if (career_report_pose) {
+                    /* Read-only survey of the airport hand-over area (task AX): for each
+                     * "x y" line of the file, print the area code the engine fused onto the nearest
+                     * nav node and the A* route a GPS arrow would show towards the car-lot objective.
+                     * The shipped data binds the airport to no coordinates (docs/parity/M6-CAREER.md),
+                     * so the district table and the road network are the only in-data way to say
+                     * "this pose is in the airport area, and the lot is N metres of road away".
+                     * Consumes nothing: no spawn, no pose, no objective, no flow. One-shot. */
+                    char lnp[128];
+                    FILE *pf = fopen(career_report_pose, "r");
+                    if (!pf) fprintf(stderr, "career-dev: --career-report-pose cannot open %s\n", career_report_pose);
+                    else {
+                        int ob = cr_objective(&g_career.st, &g_career.cd);
+                        int lot = ob >= 0 ? cd_find_shop(&g_career.cd, g_career.cd.race[ob].shop_hash) : -1;
+                        int gz = lot >= 0 ? cd_find_zone(&g_career.cd, g_career.cd.shop[lot].zone_hash) : -1;
+                        int g0 = gz >= 0 ? world_nav_nearest(&world, world.city.race.active ? 0 : g_career.cd.zone[gz].cx,
+                                                             g_career.cd.zone[gz].cy) : -1;
+                        static int rpath[8192];
+                        while (fgets(lnp, sizeof lnp, pf)) {
+                            float px = 0, py = 0;
+                            if (lnp[0] == '#' || sscanf(lnp, "%f %f", &px, &py) != 2) continue;
+                            int d = world_district_at(&world, px, py, 1e30f);
+                            int s0 = world_nav_nearest(&world, px, py);
+                            float rd = 0;
+                            int rn = s0 >= 0 && g0 >= 0 ? world_route(&world, s0, g0, rpath, 8192, &rd) : 0;
+                            printf("pose-report: (%.1f %.1f) area %s nav %d lot %s route %d nodes %.0f m\n",
+                                   px, py, d >= 0 ? world.city.dist[d].tok : "none", s0,
+                                   lot >= 0 ? g_career.cd.shop[lot].name : "none", rn, rd);
+                        }
+                        fclose(pf);
+                    }
+                    career_report_pose = NULL;
+                }
                     resident_args.scenery_event=resident_scenery_applied=scenery_preview_set?scenery_event:-1;
                     if (career_heading_set && career_place_raw) {   /* --career-place-raw: tests park inside a shop zone */
                         next_spawn[0] = career_raw_pose[0]; next_spawn[1] = career_raw_pose[1]; next_spawn[2] = career_raw_pose[2];

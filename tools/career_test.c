@@ -1345,16 +1345,18 @@ int main(void)
         cr_new_intro(&s, &rd, "", 1);
         CHECK(s.intro_done && s.nowned == 0 && !s.car[0] && s.region == 1);
 
-        /* The hand-over spawn is the opening's own locator zone (CIRCUIT_0), not the car lot's zone and not the
-           grid corner; data without that locator falls back to the corner zone. */
-        CHECK(cr_intro_spawn(&rd, rd.zone, rd.nzone, sp) && sp[0] == 353.0f && sp[1] == -485.0f &&
+        /* The hand-over of a retail-shaped opening (a data set that has the scripted drive) is the airport car
+           park, not the drive's own locator zone and not the car lot's zone. Data without that drive falls back
+           to the min-corner zone, which is what the remaining checks below pin down. */
+        CHECK(cr_intro_spawn(&rd, rd.zone, rd.nzone, sp) && sp[0] == CR_INTRO_PARK_X && sp[1] == CR_INTRO_PARK_Y &&
+              sp[2] == CR_INTRO_PARK_Z && sp[3] == CR_INTRO_PARK_H);
+        rd.race[4].locator_hash = 0x1234;   /* no drive: the corner rule, and it ignores the airport */
+        CHECK(cr_intro_spawn(&rd, rd.zone, rd.nzone, sp) && sp[0] == -392.0f && sp[1] == -896.0f &&
               sp[2] == 0.0f && sp[3] == 0.0f);
-        rd.race[4].locator_hash = 0x1234;
-        CHECK(cr_intro_spawn(&rd, rd.zone, rd.nzone, sp) && sp[0] == -392.0f && sp[1] == -896.0f);
         rd.race[4].locator_hash = H_CCT0;
-        /* The locator wins over the corner rule, so when the locator zone itself is missing from the table the
-           opening has no spot at all - the caller keeps its own spawn rather than an unrelated corner. */
-        CHECK(!cr_intro_spawn(&rd, rd.zone, 2, sp) && sp[0] == 0.0f && sp[1] == 0.0f);
+        /* With the drive present the corner rule is not consulted at all, so when the locator zone itself is
+           missing from the table the opening still has its car park - the pose never depends on zone count. */
+        CHECK(cr_intro_spawn(&rd, rd.zone, 2, sp) && sp[0] == CR_INTRO_PARK_X && sp[1] == CR_INTRO_PARK_Y);
         CHECK(!cr_intro_spawn(&rd, rd.zone, 0, sp));
         CHECK(!cr_intro_spawn(&rd, NULL, rd.nzone, sp));
         CHECK(!cr_intro_spawn(&rd, rd.zone, rd.nzone, NULL));

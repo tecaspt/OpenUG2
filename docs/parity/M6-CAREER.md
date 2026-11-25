@@ -85,15 +85,38 @@ Bayview with that car. What the data says about each step:
   `LS_PSAMovie`; VP6 itself is milestone M3.
   **[inferred]** the career-start cinematic is `Scene01`: the logos and `FMVOpening` are boot/attract material and
   the scene rows are numbered from 1, `Scene01` being the only one that plays before the first race.
-- **[data] There is no airport spawn point.** The Airport is a Bayview neighbourhood (`NEIGHBOURHOOD_AIRPORT`,
-  `ENGAGE_TIPS_AIRPORT_SUBJECT/BODY` in `LANGUAGES/Labels.bin`, `LOCATION_ICON_AIRPORT` in GLOBALB), and its
-  `SGN_AIRPORTWELCOME` / `XB_AIRPORT*` strings are scenery mesh names. `TrackPosMarkersFreeRoam.bin` (0x34146)
-  has 25 hash-only markers and every one is a shop name — car lot, crib, … — none for the airport. The nearest
-  named thing is the prologue's own `STAGE_0_CIRCUIT_0` locator zone, `CIRCUIT_0`, whose polygon
-  (`349,-489 | 357,-489 | 357,-481 | 349,-481`) centres on **(353.0, −485.0)**. That zone is what the hand-over uses:
-  it is in the data, it is where the drive was just played, and it is provably not any shop marker (the car lot's
-  `CC_CAR_LOT_1` sits at (−720.0, −876.4), the crib's `CRIB_1` at (648.5, −96.6)); `cr_intro_spawn` falls back to
-  the grid-corner derivation only for data that has no such locator.
+  **[inferred: retail order]** the scene after the prologue drive — Rachel at the airport, where the loan is
+  handed over — is `Scene05`: the list runs `Scene01`, `Scene05`, `Scene06` … with no `Scene02`–`Scene04`
+  anywhere in the table or in `MOVIES/`, so `Scene05` is the next story beat the data can actually name, and
+  `MOVIES/Scene05_en.vp6` is shipped. `ch_intro_finish` logs it through the same hook
+  (`career: intro movie Scene05 (not played)`) immediately before the hand-over line, so the log reads
+  movie, drive, second movie, hand-over, first instruction.
+- **[data] There is no airport *spawn marker*, so the hand-over pose is derived from the airport's geometry.**
+  The Airport is a Bayview neighbourhood (`NEIGHBOURHOOD_AIRPORT`, `ENGAGE_TIPS_AIRPORT_SUBJECT/BODY` in
+  `LANGUAGES/Labels.bin`, `LOCATION_ICON_AIRPORT` in GLOBALB), and its `SGN_AIRPORTWELCOME` / `XB_AIRPORT*`
+  strings are scenery mesh names. `TrackPosMarkersFreeRoam.bin` (0x34146) has 25 hash-only markers and every one
+  is a shop name — car lot, crib, … — none for the airport. The prologue's own `STAGE_0_CIRCUIT_0` locator zone,
+  `CIRCUIT_0`, polygon (`349,-489 | 357,-489 | 357,-481 | 349,-481`) centre **(353.0, −485.0)**, is therefore not
+  the hand-over: it is an 8×8 m race locator on the track the drive just ran, and the retail hand-over is a parked
+  car, not a start line. It still has to be named (it is the only Stage-0 scripted/hidden/`CIRCUIT_0` row in the
+  table, i.e. the discriminator `cr_intro_spawn` uses to tell a retail-shaped opening from data that has no
+  prologue at all), and for data with no such locator `cr_intro_spawn` still falls back to the grid-corner
+  derivation.
+- **[inferred: retail gameplay] The measured hand-over pose.** `--career-airport-survey` walks the live city scene
+  and prints the world box of every mesh whose short name contains `AIRPORT`; the airport complex spans
+  **X[1618.9 .. 1829.7] Y[−1063.3 .. −546.8] Z[23.8 .. 46.1]**, the terminal (`XB_AIRPORTENTB_1A_GH_00`) stands at
+  X[1663.5 .. 1700.5] Y[−835.1 .. −754.2] (its front edge **Y = −835.1**, centroid ≈ (1682.0, −794.7)) and the
+  multi-storey car park (`XB_IP_AIRPORTPARKBLD_1A_00`) at X[1738.6 .. 1829.7] Y[−817.8 .. −634.2] (centroid ≈
+  (1784.2, −726.0)). The pose in front of the glass, in the open deck rather than a road lane, is
+  **`CR_INTRO_PARK_*` = (1690.0, −940.0, z 24.4, heading 1.5708)** — 45 m straight ahead of the terminal facade,
+  which is the 40–80 m the owner's screenshot shows. `--career-report-pose` confirms it in the live world:
+  `area IP` (the airport's own area code, fused onto the nav graph), `nav 13080`, and a 108-node / 2976 m route to
+  `CC_CAR_LOT_1`, so the objective arrow points off past the terminal rather than into it. Bank 0 is the free-roam
+  default: the pose carries no banking, and the engine snaps the car to the road's own heading on placement
+  (pre-existing behaviour, not part of the hand-over).
+  **Trap for the next reader:** the L4RA `.BUN` world boxes are *not* the live city's (offline, `TRN_` spans only
+  X[−3308 .. 2017]), so this pose had to be measured through the loaded scene, not from the file — offline-only
+  derivation puts the car in the wrong place.
 - **[data] Nothing at Stage 0 sells the 350Z, and that is the argument for lending it.** The car-unlock table
   0x34A1F lists 24 cars with their unlock races; 350Z unlocks at `S4_URL_2` (stage 4), so no Stage-0 car lot row
   names it. `[inferred: retail gameplay]` Opening the career with a car the player can never buy would make it a
@@ -117,8 +140,12 @@ Bayview with that car. What the data says about each step:
 OpenUG2 implements the sequence without the movie (see `handoffs/TASK-AX-LOG.md` for the decisions):
 `ch_begin(new)` → `career_intro_movie("Scene01")` (logs `career: intro movie Scene01 (not played)`) →
 `ch_intro_start` launches `STAGE_0_CIRCUIT_0` in the 350Z → the result goes through `ch_intro_finish`, which
-records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, the 350Z *lent*, the car-lot objective
-`DDAY_EVENT_A` left open) and launches free roam on the opening's own `CIRCUIT_0` zone. **No schema bump**:
+names the second scene (`career: intro movie Scene05 (not played)`), records the post-prologue state
+(`cr_new_intro`: stage 0, `intro_done`, the 350Z *lent*, the car-lot objective `DDAY_EVENT_A` left open) and
+launches free roam at the airport car park. `ch_post_intro` then names what the first instruction announces
+(`career: first message after the hand-over: CC_CAR_LOT_1`), so the log itself carries the retail ordering;
+when a save written before the hand-over is continued instead, `ch_begin` prints the same hand-over line from
+the same derived numbers, so the sequence is said exactly once on either path. **No schema bump**:
 `intro_done` is a new field of the TLV
 save and every older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the
 saved pose, forced car lot.
@@ -129,15 +156,12 @@ Stage-0 `req_total = 1` is now satisfied by the purchase the player actually mak
 
 ## Inferred policies (replace from owner captures)
 
-0. The hand-over spot is the opening's own locator zone, `CIRCUIT_0`, at its centre (353.0, −485.0) and
-   heading 0 (`cr_intro_spawn`, which writes heading 0 as part of the pose); for data without that locator it
-   falls back to the free-roam zone closest to the city's minimum-x/minimum-y corner. Both are printed as
-   numbers on every run (`career: prologue done, car …, spawn
-   CIRCUIT_0 (x y)`) so one owner capture can replace the derivation with a constant. The owner report says
-   "spawning in the airport with the 350Z"; the data has no airport spawn point (above), so this lands the
-   player at the opening's location, which is the airport-adjacent L4RA strip the prologue just ran on.
-   The placement line that follows (`career: placed at (351.6 -485.8 17.6) heading 0.67` on one run) is that
-   pose after the host's ordinary road-snapping, so it differs from the stored pose by a few metres and a
+0. The hand-over spot is the airport car park, `CR_INTRO_PARK_*` = (1690.0, −940.0, z 24.4) heading 1.5708,
+   derived from the live airport meshes as above; the pose is named in the log (`spawn airport car park`) and
+   pinned by `career_host_check`. For data with no scripted prologue at all `cr_intro_spawn` still falls back to
+   the free-roam zone closest to the city's minimum-x/minimum-y corner, printed as `spawn derived corner (x y)`.
+   Both print their numbers so one owner capture can replace the constant. The placement line that follows is
+   that pose after the host's ordinary road-snapping, so it differs from the stored pose by a few metres and a
    snapped heading; that snapping is pre-existing free-roam behaviour, not part of the hand-over.
 0b. The drive ends on a player action, not on a win. The retail race pause offers "Return to Explore Mode"
    and confirms it with a dialog; `FE_ACTION_EXPLORE` had no handler in this host, so the entry resumed the
