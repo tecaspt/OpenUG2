@@ -8458,7 +8458,7 @@ int main(int argc, char **argv) {
             /* Task AX: --career-dev shortens the scripted prologue rather than driving it. A win pays the purse,
                which would hand a Stage-0 career cash it never earned and let it buy a lot car it should not own
                yet (s7 and friends check that flow), so the drive is finished as a DNF: rewards off, the sequence
-               continues at the airport exactly as a finished drive does. --career-dev 2 or --career-ask keeps the
+               continues at the hand-over spot exactly as a finished drive does. --career-dev 2 or --career-ask keeps the
                sequence manual, which is what the ax-intro step and s13 run. */
             if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career)) {
                 static int intro_dnf;
@@ -8498,7 +8498,7 @@ int main(int argc, char **argv) {
                         /* Retail hands the player a car straight after the prologue, so the lot is not forced;
                            it opens on driving into it like every other shop. */
                         lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
-                        career_place_raw = 0;   /* the airport pose is placed on the road like any other */
+                        career_place_raw = 0;   /* the hand-over pose is placed on the road like any other */
                         career_place = 1; career_launch = gl; gf_start(&gflow, &gl);
                         break;
                     }

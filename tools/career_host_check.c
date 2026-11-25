@@ -98,7 +98,7 @@ int main(int argc, char **argv)
 
     /* Task AX, the sequence itself, on its own profile: a new career answers with the prologue launch in the
      * car the data names (the 350Z, event 4011), and closing that drive leaves the career owning it and placed
-     * at the derived airport pose, with the crib as the objective that follows. */
+     * at the opening's own locator zone, with the crib as the objective that follows. */
     {
         CrLotCar drive_lot[64];
         float ax, ay, sx, sy, lx, ly, dp[4];
@@ -118,7 +118,7 @@ int main(int argc, char **argv)
         printf("%s\n", ch.last);
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
               "the post-prologue career owns the scripted car");
-        CHECK(ch_take_spawn(&ch, dp), "the airport spawn is offered");
+        CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
         ax = dp[0]; ay = dp[1];
         CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
         CHECK(ax != lx || ay != ly, "the hand-over pose (%.1f %.1f) is not the lot marker (%.1f %.1f)", ax, ay, lx, ly);

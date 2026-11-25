@@ -48,15 +48,15 @@ void career_intro_movie(const char *name);
 /* Starts the retail career start sequence: logs the movie hook, then fills the launch of the scripted prologue
  * drive in its [data] preset car (DDAY_PLAYER_CAR = 350Z). CH_BEGIN_INTRO when the prologue runs (out is its race
  * launch, car_out - optional - gets the car); CH_BEGIN_LOT when the data offers no prologue, and ch_begin then
- * hands the career to the car lot at the airport spawn. */
+ * hands the career to the car lot at its marker. */
 int  ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out, char car_out[32]);
 /* Ends the prologue after its race result: the retail post-prologue state (Stage 0, intro done, the preset car
- * granted) and a free-roam launch at the airport spawn; logs the spawn position. 1 when applied. */
+ * granted) and a free-roam launch at the opening's own locator zone; logs the spawn position. 1 when applied. */
 int  ch_intro_finish(CareerHost *ch, GfLaunch *out);
 /* 1 while the career start sequence still waits for its scripted drive to end (ch->race is that race). */
 int  ch_intro_pending(const CareerHost *ch);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set).
- * The prologue drive is the exception - retail puts the player at the airport after it, so ch_begin/
+ * The prologue drive is the exception - the hand-over spot is not the pre-race pose, so ch_begin/
  * ch_intro_finish have already queued that spawn and it is used as-is. */
 int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
 /* Starts a new career (new_career=1) or continues the saved one for profile under root. Fills a free-roam launch

@@ -69,6 +69,11 @@ Bayview with that car. What the data says about each step:
   DDAY_PLAYER_CAR_OLD` and `RX8 / DDAY_PLAYER_CAR_OLD_RX8` are the same scripted car in earlier builds, and the
   rest are `DEMO_AI_*`, per-rival (`CALEB_GTO`, `NIKKI_MUSTANGGT`, `SNOOP_DOGG`, …) and `DEMO_PRESET_n` rows.
   A race's `preset_hash` names a row, so `DDAY_EVENT_A` names the 350Z — the owner's report is in the data.
+  **The preset rides on the objective, not on the drive**: `STAGE_0_CIRCUIT_0` (row 64) has `preset_hash = 0`,
+  only `DDAY_EVENT_A` (row 86) carries `DDAY_PLAYER_CAR`. So a rule that reads the drive row's preset alone finds
+  no car and drops the whole prologue — the first version of this task did exactly that and silently fell back to
+  the car lot. `cr_intro_lot` finds the stage's scripted objective with no unlock argument and a shop (`DDAY_EVENT_A`;
+  `DDAY_EVENT_B` is gated behind it), and `cr_intro_car` uses that row's preset when the drive row has none.
   `career_data.c` reads it (`CdPreset`, `cd_find_preset`); `cd_find_preset(cd, ug_hash("DDAY_PLAYER_CAR")) == 0`.
 - **[data] The movie is a named `MOVIES/*.vp6` row.** GLOBALB chunk type **0x39020** at 0x7a2a00 is a run of
   48-byte records (`{u32 type 0x39020, u32 40, 0x11 padding, char[32] name}` at a 0x30 stride); the 29 rows are
@@ -84,25 +89,41 @@ Bayview with that car. What the data says about each step:
   `ENGAGE_TIPS_AIRPORT_SUBJECT/BODY` in `LANGUAGES/Labels.bin`, `LOCATION_ICON_AIRPORT` in GLOBALB), and its
   `SGN_AIRPORTWELCOME` / `XB_AIRPORT*` strings are scenery mesh names. `TrackPosMarkersFreeRoam.bin` (0x34146)
   has 25 hash-only markers and every one is a shop name — car lot, crib, … — none for the airport. The nearest
-  named thing is the prologue's own `STAGE_0_CIRCUIT_0` locator zone at (353.0, −485.0).
+  named thing is the prologue's own `STAGE_0_CIRCUIT_0` locator zone, `CIRCUIT_0`, whose polygon
+  (`349,-489 | 357,-489 | 357,-481 | 349,-481`) centres on **(353.0, −485.0)**. That zone is what the hand-over uses:
+  it is in the data, it is where the drive was just played, and it is provably not any shop marker (the car lot's
+  `CC_CAR_LOT_1` sits at (−720.0, −876.4), the crib's `CRIB_1` at (648.5, −96.6)); `cr_intro_spawn` falls back to
+  the grid-corner derivation only for data that has no such locator.
 - **[data] The 350Z is granted, not bought.** The car-unlock table 0x34A1F lists 24 cars with their unlock races;
   350Z unlocks at `S4_URL_2` (stage 4), so nothing at Stage 0 sells it. `cr_new_intro` therefore writes the
   preset car into `owned[0]`/`car` directly.
+- **[data] The two unlock columns are all-or-nothing.** `cr_region_pick` accepts a column only when *every* car
+  its unlock rows name is installed, so a catalogue missing one unlock car (the 350Z among them) has no valid
+  column B and a new career lands on column A — whose Stage-0 car lot is a *different* seven starters (adds
+  `MIATA`) rather than column B's six. This is a property of the table, not of the prologue; it surprised the host
+  check when a test catalogue dropped the 350Z to exercise the no-prologue branch.
 
 OpenUG2 implements the sequence without the movie (see `handoffs/TASK-AX-LOG.md` for the decisions):
 `ch_begin(new)` → `career_intro_movie("Scene01")` (logs `career: intro movie Scene01 (not played)`) →
 `ch_intro_start` launches `STAGE_0_CIRCUIT_0` in the 350Z → the result goes through `ch_intro_finish`, which
-records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, owns the 350Z, `DDAY_EVENT_A` paid) and
-launches free roam at the airport. **No schema bump**: `intro_done` is a new field of the TLV save and every
-older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the saved pose,
-forced car lot.
+records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, owns the 350Z, `DDAY_EVENT_A` booked) and
+launches free roam on the opening's own `CIRCUIT_0` zone. **No schema bump**: `intro_done` is a new field of the TLV
+save and every older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the
+saved pose, forced car lot.
+The hand-over books `DDAY_EVENT_A` with a third record flag, `CR_REC_BOOKED`: the objective retail closes by the car
+hand-over was never *raced*, so `count_wins` skips booked records. Without that flag the hand-over would satisfy
+Stage 0's `req_total = 1` and let a career skip straight to the stage promotion it never earned.
+`cr_intro_race` also excludes shop rows (`!shop_hash`) — the car-lot objective is hidden, SCRIPTED-unlocked and
+argument-free like the drive, and only that clause keeps the two apart.
 
 ## Inferred policies (replace from owner captures)
 
-0. The airport spawn is derived, not read: the airport buildings sit in L4RA's north-west, so the spot is the
-   centre of the free-roam zone closest to the city's minimum-x/minimum-y corner (`cr_intro_spawn`), heading 0.
-   It is printed as numbers on every run (`career: prologue done, car …, airport spawn (x y)`) so one owner
-   capture can replace the derivation with a constant.
+0. The hand-over spot is the opening's own locator zone, `CIRCUIT_0`, at its centre (353.0, −485.0), heading 0
+   (`cr_intro_spawn`); for data without that locator it falls back to the free-roam zone closest to the city's
+   minimum-x/minimum-y corner. Both are printed as numbers on every run (`career: prologue done, car …, spawn
+   CIRCUIT_0 (x y)`) so one owner capture can replace the derivation with a constant. The owner report says
+   "spawning in the airport with the 350Z"; the data has no airport spawn point (above), so this lands the player
+   at the opening's location, which is the airport-adjacent L4RA strip the prologue just ran on.
 1. Stage 0 (intro/DDAY) is skipped: a new career starts at stage 1 with bank 0.
 2. Only a first win pays: purse + reputation base (100); losses and repeats pay nothing; won events disappear.
 3. Stage complete = first wins in the stage ≥ stage requirement (+URL/sponsor counts); DVD covers count as met.

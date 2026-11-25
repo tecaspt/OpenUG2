@@ -144,7 +144,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     intro_car[0] = 0;
     if (new_career) {
         /* Retail opens a new career with the story movie, then a scripted drive in a preset car, and puts the
-         * player at the airport afterwards (docs/parity/M6-CAREER.md "Career start sequence"). */
+         * player at the opening's location afterwards (docs/parity/M6-CAREER.md "Career start sequence"). */
         const char *inst[CH_MAX_INST];
         int n = inst_list(ch, inst);
         cr_new_stage0(&ch->st, &ch->cd, cr_region_pick(&ch->cd, inst, n));
@@ -175,7 +175,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
             snprintf(ch->last, sizeof ch->last, "career: no saved career to continue (%d)", rc);
             return CH_BEGIN_FAIL;
         }
-        /* A save written at the start of the sequence (no car yet) resumes at the airport, the retail spot after
+        /* A save written at the start of the sequence (no car yet) resumes at the hand-over spot, the retail one after
          * the opening; anything else resumes where the player left the car. */
         int pre_intro = ch->st.stage == 0 && ch->st.nowned == 0 && !ch->st.intro_done;
         if (pre_intro) {
@@ -198,7 +198,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         ch->cd.sponsor[sponsor].name, ch->st.stage, (long long)ch->st.bank);
     ch->active = 1;
     if (ret != CH_BEGIN_INTRO) free_roam_launch(car, out);
-    /* The prologue fallback already placed the career at the airport; only a career that got no spawn at all
+    /* The prologue fallback already placed the career at the hand-over spot; only a career with no spawn at all
      * is parked on the lot marker (that is the pre-task-AX behaviour the tests still check). */
     if (ret == CH_BEGIN_LOT && !ch->spawn_valid) {
         ch->at_shop = lot_shop(ch);
@@ -274,8 +274,15 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     ch->intro = 0; ch->race = -1; ch->resolved = 1; ch->at_shop = -1;
     free_roam_launch(car, out);
     ch_save(ch);
-    snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s, airport spawn (%.1f %.1f), stage %d",
-             car, ch->spawn[0], ch->spawn[1], stage);
+    /* Names the zone it landed on (the opening's locator) so the line says where the player actually is. */
+    {
+        const char *where = "derived corner";
+        int z = cd_find_zone(&ch->cd, cd_hash("CIRCUIT_0"));
+
+        if (z >= 0 && ch->spawn[0] == ch->cd.zone[z].cx && ch->spawn[1] == ch->cd.zone[z].cy) where = "CIRCUIT_0";
+        snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s, spawn %s (%.1f %.1f), stage %d",
+                 car, where, ch->spawn[0], ch->spawn[1], stage);
+    }
     return 1;
 }
 
