@@ -25,15 +25,20 @@
 40:key=Return
 120:hold=kb:throttle
 15000:rel=kb:throttle
-15150:key=Escape
-15450:key=Right
-15750:key=Right
-16050:key=Return
-16350:key=Left
-16650:key=Return
-16900:key=Return
-16920:key=Return
-16930:shot=s7m_confirm.png
-16940:key=Return
-17400:shot=s7m_roam.png
+# ax_intro presses Escape 120 frames after releasing the throttle and 150 after the previous key; this
+# run's whole drive ran 2x slower under a contended lock, so the first pause key waits a full 300 here.
+15300:key=Escape
+15600:key=Right
+15900:key=Right
+16200:key=Return
+16500:key=Left
+16800:key=Return
+# The pause exit reloads the city region, which takes ~500 frames once it starts (measured on the
+# ax_intro run: confirm at 16620, 'career: placed at' two blocks later), so the must-buy lot that the
+# hand-over auto-opens is not on screen yet at 16900 - the lot keys wait for it.
+17400:key=Return
+17420:key=Return
+17430:shot=s7m_confirm.png
+17440:key=Return
+18000:shot=s7m_roam.png
 18600:quit
