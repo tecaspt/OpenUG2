@@ -96,12 +96,14 @@
     {"id": "s7m", "kind": "game", "binary": "nfsu2", "timeout": 900, "xdg": "s7m",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
-              "--input-script", "10:key=Left,20:key=Return,40:key=Return,100:key=Right,120:key=Return,130:shot=s7m_confirm.png,140:key=Return,300:shot=s7m_roam.png,301:quit"],
+              "--career-end-drive", "--career-place-shop", "CC_CAR_LOT_1",
+              "--input-script", "@tools/gate_inputs/s7m_lot.txt"],
      "spec": "tools/log_specs/s7m_lot.spec", "shots_min": 2},
 
     {"id": "s7s_shop_ask", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7s",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-place-raw",
+              "--career-end-drive", "--career-place-shop", "CC_CAR_LOT_1",
               "--input-script", "@tools/gate_inputs/s7s_shop_ask.txt"],
      "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 5},
 

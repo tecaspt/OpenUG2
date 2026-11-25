@@ -1,21 +1,35 @@
-# s7s_shop_ask: a new career buys a car by hand, then drives onto the car lot and answers the
-# retail "enter the car lot?" question Yes. No --career-dev: every key here is the player's.
-# Ported frame for frame from reports/parity/m6lot-gate/s7s-shop-ask.sh.
+# s7s_shop_ask: a new career reaches the car lot, is asked the retail "enter the car lot?" question,
+# answers Yes, and the lot opens - with an owned car on the list, which can only mean the player bought
+# one. No --career-dev: every key that opens a screen, answers a dialog or buys a car is the player's.
+# Ported frame for frame from reports/parity/m6lot-gate/s7s-shop-ask.sh, then re-based onto the retail
+# opening, which changed when the keys can land rather than what they do.
+#
+# Two developer flags, each for an obstacle a rule cannot drive around, and neither of which touches what
+# this step proves:
+#   --career-end-drive      the opening's scripted drive is a two-lap circuit; this ends it as a
+#                           did-not-finish (pays nothing) so free roam is reachable at all.
+#   --career-place-shop CC_CAR_LOT_1
+#                           the hand-over spot is 1142 m from the lot marker, so the drive onto the lot
+#                           needs a car parked near it. The flag moves the car only: it does not enter the
+#                           shop, so the 'asking to enter' line below can still only come from the
+#                           player's own Enter Race, and the Yes is still a keypress.
+# 100-130: the must-buy lot after the hand-over (the opening car is lent, so a purchase is required),
+# choose + confirm, shot of the confirm prompt. 420/430 answer the shop question Yes - Left first,
+# because every two-button dialog opens focused on Cancel and a bare Return would cancel it.
 10:key=Left
 20:key=Return
 40:key=Return
-100:key=Return
-120:key=Return
-130:shot=s7s_confirm.png
-330:shot=s7s_roam.png
-340:tdown=enter_race
-344:tup=enter_race
-# The prompt shot is on 345 rather than the shell's frame 300: the linter wants the frames
-# ascending, and the parser matches frames exactly in any order, so what carries the meaning is only
-# that the frame falls between the ask appearing and the answer - which the spec's order rule proves.
-345:shot=s7s_prompt.png
-400:shot=s7s_ask.png
-420:key=Left
-430:key=Return
-520:shot=s7s_lot.png
-521:quit
+500:key=Return
+520:key=Return
+530:shot=s7s_confirm.png
+700:shot=s7s_roam.png
+710:tdown=enter_race
+714:tup=enter_race
+# The prompt shot sits between the ask appearing and the answer, which is what the spec's order rule
+# proves; the linter wants frames ascending, so it is 715 rather than the shell's original 300.
+715:shot=s7s_prompt.png
+760:shot=s7s_ask.png
+780:key=Left
+790:key=Return
+880:shot=s7s_lot.png
+890:quit

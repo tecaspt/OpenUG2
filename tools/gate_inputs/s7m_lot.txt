@@ -1,0 +1,24 @@
+# s7m_lot: buy a car by hand with no --career-dev help - the lot opens, one screenshot proves the
+# confirm prompt is up, and the purchase is made by the player's own keys.
+#
+# Two developer flags are present, and each is here for a reason that a rule cannot cover:
+#   --career-end-drive      the retail opening runs before free roam, and its scripted drive is a two-lap
+#                           circuit that a 301-frame script with no steering cannot finish; this ends the
+#                           drive as a did-not-finish, paying nothing. It replaces steering only - the
+#                           hand-over, the lot screen and the purchase below are still the player's keys.
+#   --career-place-shop CC_CAR_LOT_1
+#                           the hand-over places the player at CIRCUIT_0 (353.0, -485.0), 1142 m from the
+#                           lot marker, and the objective is the lot rather than a spot one can roll into.
+#                           The flag moves the car to that marker and nothing else: it does not enter the
+#                           shop, does not buy, does not answer a dialog.
+# Everything the step actually tests is unchanged and still done by keys: Return to open the highlighted
+# car, a screenshot of the confirm prompt, Return to confirm the purchase.
+10:key=Left
+20:key=Return
+40:key=Return
+420:key=Return
+440:key=Return
+450:shot=s7m_confirm.png
+460:key=Return
+700:shot=s7m_roam.png
+710:quit
