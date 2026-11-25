@@ -16,7 +16,10 @@ capture LOT /career: lot (\d+) cars:/
 equal LOT 6
 expect 1 /career: bought [A-Z][A-Z0-9]+/
 expect 1 /script: wrote s7m_confirm\.png/
-order /career: new stage/ /career: prologue done/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
+# The order anchor is 'new stage 0', not 'new stage': the promotion line 'career: stage 0 -> 1' also
+# contains 'stage' and would match first on an 'earliest occurrence' read. This step quits before any
+# promotion, but anchoring the stage number costs nothing and cannot be stolen by a later line.
+order /career: new stage 0/ /career: prologue done/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
 forbid /[Ss]egmentation fault/
 
 # Why 'bought <CAR>' and not 'bought <CAR> for $0 at <SHOP>': the purchase line is written to stdout
