@@ -24,6 +24,15 @@
 #include "ugui/ugui_ui.h"
 
 #define FE_EXIT_TIMEOUT_MS 700.0f     /* safety: a package whose exit script never reports completion */
+/* Task AW: the same safety net, so it costs the same number of frames in a scripted run.
+ * m->locked keeps input dropped between two screens for as long as this wait runs; measured in
+ * milliseconds it costs ~8 frames at the ~90 ms/frame a scripted run really has on this board and
+ * 42 frames once the host advances the timers by a fixed 1/60 s - so the key frames of a script
+ * land after the hand-off on one machine and inside it on another (the s2 Quick Race launch
+ * landing on Sprint rather than Drag). Counting the wait in frames of the fixed step keeps a
+ * hand-off the same width whatever the step is. */
+#define FE_EXIT_TIMEOUT_FRAME_MS (1000.0f / 60.0f)
+#define FE_EXIT_TIMEOUT_FRAMES (int)(FE_EXIT_TIMEOUT_MS / FE_EXIT_TIMEOUT_FRAME_MS)
 #define FE_M1_MAIN_ENABLED ((1u << FE_MAIN_CUSTOMIZE)|(1u << FE_MAIN_QUICK_RACE)|(1u << FE_MAIN_OPTIONS)|(1u << FE_MAIN_PROFILE))   /* Options joins in M2 */
 
 typedef struct FeHook { const char *name; } FeHook;
@@ -54,7 +63,7 @@ struct FeMenu {
     int has_carousel;            /* the current screen is a carousel */
     int visual;                  /* the current screen was built and can be drawn */
     int exit_sent;               /* the authored exit script was started */
-    float exit_wait_ms;
+    int exit_wait_frames;          /* frames the authored exit has been awaited (FE_EXIT_TIMEOUT_FRAMES) */
     int back_pressed;
     int locked;                  /* a request was issued: input is ignored until the host reacts */
     unsigned icon_warned;
@@ -165,7 +174,7 @@ static void drop_view(FeMenu *m) {
     m->map_pressed = -1;
     m->has_carousel = 0;
     m->exit_sent = 0;
-    m->exit_wait_ms = 0;
+    m->exit_wait_frames = 0;
 }
 
 static void set_status(FeMenu *m, const char *fmt, const char *a) {
@@ -1124,9 +1133,12 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     if (is_logic_screen(m)) {
         fes_update(&m->fes, seconds);
         if (m->fes.exiting) {
-            m->exit_wait_ms += ms;
+            /* Task AW: the wait is counted in frames, not in milliseconds, so a screen hand-off is
+               the same number of frames whatever step the host advances the timers with (see
+               FE_EXIT_TIMEOUT_FRAMES). m->locked holds input until the hand-off ends. */
+            m->exit_wait_frames++;
             /* the authored exit script reports completion; without art there is nothing to wait for */
-            if (!m->visual || m->scr.exit_done || m->exit_wait_ms >= FE_EXIT_TIMEOUT_MS) fes_exit_complete(&m->fes);
+            if (!m->visual || m->scr.exit_done || m->exit_wait_frames >= FE_EXIT_TIMEOUT_FRAMES) fes_exit_complete(&m->fes);
         }
         int id = -1;
         FesEvent ev = fes_poll(&m->fes, &id);
