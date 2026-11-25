@@ -14,10 +14,11 @@
 
 #define CH_CITY_TRACK   "STREAML4RA"   /* [data] career free roam city (race locators live in ROUTESL4RA) */
 #define CH_ENGAGE_KMH   30.0f          /* [inferred] race engagement speed limit; shops have no speed gate */
+#define CH_INTRO_MOVIE  "Scene01"      /* [inferred] career start cinematic = MOVIES/Scene01_en.vp6 (see career_intro_movie) */
 #define CH_MAX_INST     64
 
 /* ch_begin results */
-enum { CH_BEGIN_FAIL = 0, CH_BEGIN_ROAM = 1, CH_BEGIN_LOT = 2 };
+enum { CH_BEGIN_FAIL = 0, CH_BEGIN_ROAM = 1, CH_BEGIN_LOT = 2, CH_BEGIN_INTRO = 3 };
 
 typedef struct CareerHost {
     CareerData cd;
@@ -35,10 +36,29 @@ typedef struct CareerHost {
     CrOutcome outcome;    /* outcome of the last applied result / lot buy / crib visit */
     int  at_shop;         /* shop the player is in (host sets it from ch_shop_zone on entering), -1 unknown */
     int  lot_rc;          /* CR_LOT_* of the last ch_lot_buy */
+    int  intro;           /* career start sequence: CH_BEGIN_INTRO while the scripted drive runs, else 0 */
 } CareerHost;
 
 /* Loads the career data. 1 ok, 0 (host keeps Career disabled; ch->last says why). */
 int  ch_init(CareerHost *ch, const char *dataroot, const GameCatalog *cat);
+/* [inferred] The opening cinematic of a new career is the first story scene, MOVIES/Scene01_en.vp6
+ * (docs/parity/M6-CAREER.md "Career start sequence"). VP6 playback is milestone M3, so this hook only reports the
+ * movie retail plays here; it logs "career: intro movie <name> (not played)". NULL/"" reports the default. */
+void career_intro_movie(const char *name);
+/* Starts the retail career start sequence: logs the movie hook, then fills the launch of the scripted prologue
+ * drive in its [data] preset car (DDAY_PLAYER_CAR = 350Z). CH_BEGIN_INTRO when the prologue runs (out is its race
+ * launch, car_out - optional - gets the car); CH_BEGIN_LOT when the data offers no prologue, and ch_begin then
+ * hands the career to the car lot at the airport spawn. */
+int  ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out, char car_out[32]);
+/* Ends the prologue after its race result: the retail post-prologue state (Stage 0, intro done, the preset car
+ * granted) and a free-roam launch at the airport spawn; logs the spawn position. 1 when applied. */
+int  ch_intro_finish(CareerHost *ch, GfLaunch *out);
+/* 1 while the career start sequence still waits for its scripted drive to end (ch->race is that race). */
+int  ch_intro_pending(const CareerHost *ch);
+/* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set).
+ * The prologue drive is the exception - retail puts the player at the airport after it, so ch_begin/
+ * ch_intro_finish have already queued that spawn and it is used as-is. */
+int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
 /* Starts a new career (new_career=1) or continues the saved one for profile under root. Fills a free-roam launch
  * into the career city. CH_BEGIN_FAIL (0) when there is no saved career to continue or the save fails/refuses.
  * New career: Stage 0, region picked from the installed cars, no car -> CH_BEGIN_LOT (open the car lot at once,

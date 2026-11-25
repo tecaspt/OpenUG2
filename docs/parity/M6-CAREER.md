@@ -52,8 +52,57 @@ Data checks exit 77 (SKIP) without `OPENUG2_DATA`.
 - Stage 1 = 4013 L4RA, 4101 L4RA, 4201 L4RB, 4311 L4RC, 4602 L4RF, purse 250 each [data].
 - Zones are 8x8 m squares in L4RA coordinates; the race itself runs in the heat's region [data].
 
+## Career start sequence (task AX)
+
+The retail new-career sequence is: opening movie → a scripted drive in a preset car → the player loose in
+Bayview with that car. What the data says about each step:
+
+- **[data] The drive is a real race.** Stage 0 (`0x34A18` row 0) holds 5 races (`0x34A11`): the scripted story
+  events `DDAY_EVENT_A` (shop hash `CC_CAR_LOT_1`, `preset_hash = ug_hash("DDAY_PLAYER_CAR")`) and `DDAY_EVENT_B`
+  (shop hash `CRIB_1`, unlock arg = `DDAY_EVENT_A`, and the stage's `final_race`), plus three hidden world races.
+  `STAGE_0_CIRCUIT_0` is the playable one: event **4011** in L4RA, **2 laps**, purse **400**, rep base **100**,
+  `nai` 3, `hidden` 1, unlock mode SCRIPTED with no argument — so it is always available and never on the map.
+  Stage 0's `req_total` is 1, met by `DDAY_EVENT_B`.
+- **[data] The car is the 350Z.** GLOBALB top-level chunk **0x80030220** (data at 0x76e988, 26 368 B) is the
+  scripted-race preset table: **32 records × 824 bytes**, `{u32, u32, char[32] car folder at +0x08, char[32]
+  preset name at +0x28, stock-car record}`. Row 0 = **350Z / DDAY_PLAYER_CAR**; `LANCEREVO8 /
+  DDAY_PLAYER_CAR_OLD` and `RX8 / DDAY_PLAYER_CAR_OLD_RX8` are the same scripted car in earlier builds, and the
+  rest are `DEMO_AI_*`, per-rival (`CALEB_GTO`, `NIKKI_MUSTANGGT`, `SNOOP_DOGG`, …) and `DEMO_PRESET_n` rows.
+  A race's `preset_hash` names a row, so `DDAY_EVENT_A` names the 350Z — the owner's report is in the data.
+  `career_data.c` reads it (`CdPreset`, `cd_find_preset`); `cd_find_preset(cd, ug_hash("DDAY_PLAYER_CAR")) == 0`.
+- **[data] The movie is a named `MOVIES/*.vp6` row.** GLOBALB chunk type **0x39020** at 0x7a2a00 is a run of
+  48-byte records (`{u32 type 0x39020, u32 40, 0x11 padding, char[32] name}` at a 0x30 stride); the 29 rows are
+  `ealogo`/`ealogo_dn|du|en|fr|gr|it|sp|sw`, `THX_logo`(_fr/_it), `FMVOpening`, `PSA`, `Scene01`,
+  `Scene05`–`Scene20`, the tutorial reels (`DragTut`, `DriftTut`, `StreetXTut`, `TeamDriftTut`, `OrganicsTut`)
+  and the neighbourhood reels (`IndustEast`, `IndustWest`, `Suburban`, `UpperClass`, `Track11`). `MOVIES/` ships
+  exactly those (`Scene01_en.vp6` = 41 MB, the largest). Playback is `GLOBAL/GlobalB.lzc@0x797200
+  IG_PlayMovie.fng` (a kind-7 `UG_OBJ_MOVIE` node) driven from `FrontB.lzc`'s `LS_BlankMovie` / `LS_THXMovie` /
+  `LS_PSAMovie`; VP6 itself is milestone M3.
+  **[inferred]** the career-start cinematic is `Scene01`: the logos and `FMVOpening` are boot/attract material and
+  the scene rows are numbered from 1, `Scene01` being the only one that plays before the first race.
+- **[data] There is no airport spawn point.** The Airport is a Bayview neighbourhood (`NEIGHBOURHOOD_AIRPORT`,
+  `ENGAGE_TIPS_AIRPORT_SUBJECT/BODY` in `LANGUAGES/Labels.bin`, `LOCATION_ICON_AIRPORT` in GLOBALB), and its
+  `SGN_AIRPORTWELCOME` / `XB_AIRPORT*` strings are scenery mesh names. `TrackPosMarkersFreeRoam.bin` (0x34146)
+  has 25 hash-only markers and every one is a shop name — car lot, crib, … — none for the airport. The nearest
+  named thing is the prologue's own `STAGE_0_CIRCUIT_0` locator zone at (353.0, −485.0).
+- **[data] The 350Z is granted, not bought.** The car-unlock table 0x34A1F lists 24 cars with their unlock races;
+  350Z unlocks at `S4_URL_2` (stage 4), so nothing at Stage 0 sells it. `cr_new_intro` therefore writes the
+  preset car into `owned[0]`/`car` directly.
+
+OpenUG2 implements the sequence without the movie (see `handoffs/TASK-AX-LOG.md` for the decisions):
+`ch_begin(new)` → `career_intro_movie("Scene01")` (logs `career: intro movie Scene01 (not played)`) →
+`ch_intro_start` launches `STAGE_0_CIRCUIT_0` in the 350Z → the result goes through `ch_intro_finish`, which
+records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, owns the 350Z, `DDAY_EVENT_A` paid) and
+launches free roam at the airport. **No schema bump**: `intro_done` is a new field of the TLV save and every
+older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the saved pose,
+forced car lot.
+
 ## Inferred policies (replace from owner captures)
 
+0. The airport spawn is derived, not read: the airport buildings sit in L4RA's north-west, so the spot is the
+   centre of the free-roam zone closest to the city's minimum-x/minimum-y corner (`cr_intro_spawn`), heading 0.
+   It is printed as numbers on every run (`career: prologue done, car …, airport spawn (x y)`) so one owner
+   capture can replace the derivation with a constant.
 1. Stage 0 (intro/DDAY) is skipped: a new career starts at stage 1 with bank 0.
 2. Only a first win pays: purse + reputation base (100); losses and repeats pay nothing; won events disappear.
 3. Stage complete = first wins in the stage ≥ stage requirement (+URL/sponsor counts); DVD covers count as met.

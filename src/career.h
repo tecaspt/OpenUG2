@@ -70,6 +70,22 @@ void cr_new(CareerState *s, const CareerData *cd, const char *car);
 /* New career at Stage 0 (story start): started=1, stage=0, no car owned, bank 0 (Defaults: starting cash 0). region is
  * the car-unlock column (0 A, 1 B; anything else stores CR_REGION_UNKNOWN). */
 void cr_new_stage0(CareerState *s, const CareerData *cd, int region);
+/* ---- retail career start sequence (docs/parity/M6-CAREER.md) ---- */
+/* [inferred] The scripted drive of the opening is the current stage's first playable (non-scripted), hidden,
+ * scripted-unlocked race with no unlock argument ([data] Stage 0: STAGE_0_CIRCUIT_0, event 4011, 2 laps).
+ * Race index, or -1 when the stage has none. */
+int  cr_intro_race(const CareerState *s, const CareerData *cd);
+/* [data] The car the scripted drive must be driven in: the race's preset_hash names a GLOBALB 0x80030220 row
+ * (cd->preset[]), and that row carries the car folder (DDAY_PLAYER_CAR = 350Z). Writes it into out when it is one
+ * of the installed cars (inst, car folder names); 0 (out emptied) when the race has no preset, the table is
+ * missing, or the car is not installed. */
+int  cr_intro_car(const CareerData *cd, const CdRace *race, const char *const *inst, int n, char out[32]);
+/* Retail state after the prologue: Stage 0 with intro_done=1, bank 0, the scripted car owned and driven, and the
+ * drive recorded as done (it is the objective retail names DDAY_EVENT_A, resolved by acquiring that car). */
+void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int region);
+/* [inferred] Post-prologue spawn at the airport: the free-roam zone centre closest to the city's north-west
+ * corner. out = {x, y, 0, 0} (host picks nearest road and heading). 0 when there is no zone. */
+int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4]);
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */
 int  cr_region_pick(const CareerData *cd, const char *const *inst, int n);

@@ -8162,8 +8162,10 @@ int main(int argc, char **argv) {
                     gf_start(&gflow, &gl);
                     career_launch = gl;
                     crib_garage = 0; lot_pending = 0;
-                    /* M6: a new career (or a Stage 0 career without a car) opens the car lot at once, must buy.
-                       The lot opens when the free-roam launch runs (the launch's loading screen would replace it). */
+                    /* M6: a career that still has no car opens the car lot at once, must buy. The lot opens when
+                       the free-roam launch runs (the launch's loading screen would replace it).
+                       Task AX: a brand new career does not - it runs the retail scripted drive first (the
+                       CH_BEGIN_INTRO launch above); ch_intro_finish opens the lot after it. */
                     if (begin == CH_BEGIN_LOT) { lot_pending = 1; lot_must_buy = 1; }
                 }
             }
@@ -8472,6 +8474,18 @@ int main(int argc, char **argv) {
                 gf_pause_action(&gflow, FE_ACTION_RESTART); break;
             case PR_ACT_QUIT_MAIN: url_live = knockout_live = 0; gf_pause_action(&gflow, FE_ACTION_QUIT); break;
             case PR_ACT_CONTINUE:
+                if (g_career.active && ch_intro_pending(&g_career)) {   /* task AX: the scripted drive ended */
+                    GfLaunch gl;
+                    if (ch_intro_finish(&g_career, &gl)) {
+                        printf("%s\n", g_career.last);
+                        /* Retail hands the player a car straight after the prologue, so the lot is not forced;
+                           it opens on driving into it like every other shop. */
+                        lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
+                        career_place_raw = 0;   /* the airport pose is placed on the road like any other */
+                        career_place = 1; career_launch = gl; gf_start(&gflow, &gl);
+                        break;
+                    }
+                }
                 if (g_career.active) {   /* M6: back to the career city at the pre-race pose */
                     GfLaunch gl;
                     if (ch_return(&g_career, carname, &gl)) {

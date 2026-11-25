@@ -65,6 +65,13 @@ int ch_init(CareerHost *ch, const char *dataroot, const GameCatalog *cat)
     return 1;
 }
 
+/* [inferred] The opening cinematic of a new career is the first story scene (docs/parity/M6-CAREER.md "Career start
+ * sequence"). VP6 playback is milestone M3, so this hook only reports which MOVIES/<name>_en.vp6 retail plays. */
+void career_intro_movie(const char *name)
+{
+    printf("career: intro movie %s (not played)\n", name && name[0] ? name : CH_INTRO_MOVIE);
+}
+
 static int ch_save(CareerHost *ch)
 {
     int rc = cr_save_file(ch->root, ch->profile, &ch->st);
@@ -133,19 +140,43 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
     int ret = CH_BEGIN_ROAM;
+    char intro_car[32];
+    intro_car[0] = 0;
     if (new_career) {
+        /* Retail opens a new career with the story movie, then a scripted drive in a preset car, and puts the
+         * player at the airport afterwards (docs/parity/M6-CAREER.md "Career start sequence"). */
         const char *inst[CH_MAX_INST];
         int n = inst_list(ch, inst);
         cr_new_stage0(&ch->st, &ch->cd, cr_region_pick(&ch->cd, inst, n));
-        if (!ch_save(ch)) return CH_BEGIN_FAIL;
-        ret = CH_BEGIN_LOT;
+        career_intro_movie(CH_INTRO_MOVIE);
+        ret = ch_intro_start(ch, inst, n, out, NULL);
+        if (ret != CH_BEGIN_INTRO) {   /* no prologue in this data set: the retail post-prologue spawn, lot still to buy from */
+            ret = CH_BEGIN_LOT;
+            cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
+            memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
+            ch->spawn_valid = 1;
+            free_roam_launch(car, out);
+            if (!ch_save(ch)) return CH_BEGIN_FAIL;
+        } else if (!ch_save(ch)) {
+            /* The prologue launch is live but the Stage-0 save failed: keep playing the sequence; the save is
+             * retried when it ends. [inferred] A lost save here costs the sequence nothing. */
+            fprintf(stderr, "career: prologue running without a save\n");
+        }
     } else {
         int rc = cr_load_file(root, profile, &ch->st);
         if (rc != ST_OK || !ch->st.started) {
             snprintf(ch->last, sizeof ch->last, "career: no saved career to continue (%d)", rc);
             return CH_BEGIN_FAIL;
         }
-        if (ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f) {
+        /* A save written at the start of the sequence (no car yet) resumes at the airport, the retail spot after
+         * the opening; anything else resumes where the player left the car. */
+        int pre_intro = ch->st.stage == 0 && ch->st.nowned == 0 && !ch->st.intro_done;
+        if (pre_intro) {
+            if (!cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->spawn)) {
+                ch->spawn[0] = ch->spawn[1] = ch->spawn[2] = ch->spawn[3] = 0.0f;
+            }
+            ch->spawn_valid = 1;
+        } else if (ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f) {
             memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn); ch->spawn_valid = 1;
         }
         if (ch->st.car[0]) car = ch->st.car;   /* [inferred] continue in the career car */
@@ -159,8 +190,8 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     if (sponsor >= 0) printf("career: sponsor restored %s stage %d bank %lld\n",
         ch->cd.sponsor[sponsor].name, ch->st.stage, (long long)ch->st.bank);
     ch->active = 1;
-    free_roam_launch(car, out);
-    if (ret == CH_BEGIN_LOT) {   /* the lot screen opens over the lot marker */
+    if (ret != CH_BEGIN_INTRO) free_roam_launch(car, out);
+    if (ret == CH_BEGIN_LOT && !ch->spawn_valid) {   /* the lot screen opens over the lot marker */
         ch->at_shop = lot_shop(ch);
         spawn_at_shop(ch, ch->at_shop);
     }
@@ -168,9 +199,69 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     snprintf(ch->last, sizeof ch->last, "career: %s stage %d bank %lld rep %u, %d events available, region %c%s",
              new_career ? "new" : "continue", ch->st.stage, (long long)ch->st.bank, ch->st.rep,
              cr_list(&ch->st, &ch->cd, nav, CD_MAX_RACES), ch->st.region < 2 ? 'A' + ch->st.region : '?',
-             ret == CH_BEGIN_LOT ? ", car lot" : "");
+             ret == CH_BEGIN_LOT ? ", car lot" : ret == CH_BEGIN_INTRO ? ", prologue" : "");
     return ret;
 }
+
+int ch_intro_pending(const CareerHost *ch) { return ch && ch->intro == CH_BEGIN_INTRO; }
+
+/* The scripted drive: [data] the race's preset row names the car (DDAY_PLAYER_CAR = 350Z), the race itself is
+ * Stage 0's hidden scripted circuit ([data] STAGE_0_CIRCUIT_0, event 4011). Fills out as ch_engage does. */
+int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out, char car_out[32])
+{
+    const CareerData *cd;
+    const GcEvent *ev;
+    char car[32];
+    int r;
+    if (car_out) car_out[0] = 0;
+    if (!ch || !ch->loaded || !out) return CH_BEGIN_FAIL;
+    cd = &ch->cd;
+    r = cr_intro_race(&ch->st, cd);
+    if (r < 0 || !cd->race[r].nheat || !cr_intro_car(cd, &cd->race[r], inst, n, car)) return CH_BEGIN_LOT;
+    ev = ch_event(ch, cd->race[r].heat[0].track);
+    if (!ev) return CH_BEGIN_LOT;
+    memset(out, 0, sizeof *out);
+    out->event_id = ev->id;
+    snprintf(out->track, sizeof out->track, "STREAM%s", ev->region);
+    snprintf(out->car, sizeof out->car, "%s", car);
+    out->laps = cd->race[r].heat[0].laps;
+    out->difficulty = 1;                       /* [inferred] career difficulty: medium */
+    ch->race = r; ch->resolved = 0; ch->intro = CH_BEGIN_INTRO;
+    if (car_out) snprintf(car_out, 32, "%s", car);
+    snprintf(ch->last, sizeof ch->last, "career: prologue %s (event %d, %s, car %s)",
+             cd->race[r].name, ev->id, out->track, car);
+    return CH_BEGIN_INTRO;
+}
+
+int ch_intro_finish(CareerHost *ch, GfLaunch *out)
+{
+    const char *inst[CH_MAX_INST];
+    int n, r = ch->race, stage = ch->st.stage;
+    char car[32];
+    if (!ch || !ch->loaded || !ch->active || !out || !ch_intro_pending(ch) || r < 0 || r >= ch->cd.nrace) return 0;
+    car[0] = 0;
+    n = inst_list(ch, inst);
+    if (!cr_intro_car(&ch->cd, &ch->cd.race[r], inst, n, car)) {
+        /* The scripted car is no longer installed (a catalogue that changed mid-run): drop the sequence and let
+         * the ordinary Stage-0 flow (the car lot) take the career from here. */
+        ch->intro = 0; ch->race = -1; ch->resolved = 1;
+        snprintf(ch->last, sizeof ch->last, "career: prologue skipped, car %s not installed",
+                 ch->cd.race[r].preset_hash && cd_find_preset(&ch->cd, ch->cd.race[r].preset_hash) >= 0
+                     ? ch->cd.preset[cd_find_preset(&ch->cd, ch->cd.race[r].preset_hash)].car : "?");
+        return 0;
+    }
+    cr_new_intro(&ch->st, &ch->cd, car, ch->st.region);
+    cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
+    memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
+    ch->spawn_valid = 1;
+    ch->intro = 0; ch->race = -1; ch->resolved = 1; ch->at_shop = -1;
+    free_roam_launch(car, out);
+    ch_save(ch);
+    snprintf(ch->last, sizeof ch->last, "career: prologue done, car %s, airport spawn (%.1f %.1f), stage %d",
+             car, ch->spawn[0], ch->spawn[1], stage);
+    return 1;
+}
+
 
 int ch_zone(const CareerHost *ch, float x, float y, float kmh)
 {
