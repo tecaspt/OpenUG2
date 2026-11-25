@@ -118,13 +118,29 @@ argument-free like the drive, and only that clause keeps the two apart.
 
 ## Inferred policies (replace from owner captures)
 
-0. The hand-over spot is the opening's own locator zone, `CIRCUIT_0`, at its centre (353.0, −485.0), heading 0
-   (`cr_intro_spawn`); for data without that locator it falls back to the free-roam zone closest to the city's
-   minimum-x/minimum-y corner. Both are printed as numbers on every run (`career: prologue done, car …, spawn
+0. The hand-over spot is the opening's own locator zone, `CIRCUIT_0`, at its centre (353.0, −485.0) and
+   heading 0 (`cr_intro_spawn`, which writes heading 0 as part of the pose); for data without that locator it
+   falls back to the free-roam zone closest to the city's minimum-x/minimum-y corner. Both are printed as
+   numbers on every run (`career: prologue done, car …, spawn
    CIRCUIT_0 (x y)`) so one owner capture can replace the derivation with a constant. The owner report says
-   "spawning in the airport with the 350Z"; the data has no airport spawn point (above), so this lands the player
-   at the opening's location, which is the airport-adjacent L4RA strip the prologue just ran on.
-1. Stage 0 (intro/DDAY) is skipped: a new career starts at stage 1 with bank 0.
+   "spawning in the airport with the 350Z"; the data has no airport spawn point (above), so this lands the
+   player at the opening's location, which is the airport-adjacent L4RA strip the prologue just ran on.
+   The placement line that follows (`career: placed at (351.6 -485.8 17.6) heading 0.67` on one run) is that
+   pose after the host's ordinary road-snapping, so it differs from the stored pose by a few metres and a
+   snapped heading; that snapping is pre-existing free-roam behaviour, not part of the hand-over.
+0b. The drive ends on a player action, not on a win. The retail race pause offers "Return to Explore Mode"
+   and confirms it with a dialog; `FE_ACTION_EXPLORE` had no handler in this host, so the entry resumed the
+   still-armed race. It now returns the career through the same call the results page makes
+   (`ch_intro_finish` while the opening is pending, `ch_return` afterwards), which resolves the drive and
+   places the player at the hand-over pose. Leaving counts as did-not-finish (`RR_FAIL_DNF`), which is also
+   what `--career-dev` uses to shorten the drive, so neither pays the 400-dollar purse: a Stage-0 career
+   that has not earned it must not be able to buy the lot car. Quit to Main Menu is not this exit — it goes
+   through `ch_suspend`, which saves and deactivates the career, and the hand-over never happens.
+1. Stage 0 is no longer skipped: a new career runs the opening (movie hook, scripted drive, hand-over) and
+   then sits at stage 0 with bank 0, owning the story car, with the crib as its objective. This replaced the
+   earlier policy of starting at stage 1; the stage is still 0 and `req_total` is still 1, and the booked
+   hand-over does not satisfy it (`CR_REC_BOOKED` is skipped by the win count), so the crib race is still
+   required to leave Stage 0.
 2. Only a first win pays: purse + reputation base (100); losses and repeats pay nothing; won events disappear.
 3. Stage complete = first wins in the stage ≥ stage requirement (+URL/sponsor counts); DVD covers count as met.
 4. Engage below 30 km/h inside the zone; text `ENTER RACE: <name> $<purse>` (retail ENGAGE_* dialog not yet used).
@@ -135,7 +151,7 @@ argument-free like the drive, and only that clause keeps the two apart.
 
 ## Not yet (next slices)
 
-Stage 0 intro and car lot, UI_CareerSelect / world map, ENGAGE dialog art, SMS, multi-heat
+The VP6 movie itself (the hook is logged, not played), UI_CareerSelect / world map, ENGAGE dialog art, SMS, multi-heat
 URL tournaments and per-race AI count (M7 race rules), DVD/magazine covers, car/part unlocks, shops, retail save import.
 
 
