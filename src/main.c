@@ -7948,6 +7948,26 @@ int main(int argc, char **argv) {
             }
         }
         int gf_handled = pause_action != FE_ACTION_NONE ? gf_pause_action(&gflow, pause_action) : 0;
+        /* Task AX: "Return to Explore Mode" from a race pause. The retail race pause offers the entry
+           and the pause screen confirms it, so leaving a drive this way is a player action, not a
+           developer one; until now the entry existed and did nothing here (the branch below logged an
+           unsupported action and dropped the player back into the still-armed race). A career race goes
+           back through the career host - the same call the results page makes - so the drive is
+           resolved, the career stays alive, and the player is placed where the host says the city
+           should open: after the scripted prologue that is the hand-over spot in the hand-over car. */
+        if (pause_action == FE_ACTION_EXPLORE && world.city.race.active && g_career.active) {
+            GfLaunch expl_gl;
+            int back = ch_intro_pending(&g_career) ? ch_intro_finish(&g_career, &expl_gl)
+                                                   : ch_return(&g_career, carname, &expl_gl);
+            if (back) {
+                printf("%s\n", g_career.last);
+                printf("pause: race left for explore mode (%s)\n", expl_gl.track);
+                lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
+                career_place_raw = 0;
+                career_place = 1; career_launch = expl_gl; gf_start(&gflow, &expl_gl);
+                gf_handled = 1;
+            }
+        }
         if (pause_action == FE_ACTION_QUIT && !gf_handled) running = 0;
         else if (pause_action != FE_ACTION_NONE) {
             /* The adapter returns RESUME when the screen's exit script has finished (SPEC_GUI_ART 2.4:
@@ -8455,23 +8475,6 @@ int main(int argc, char **argv) {
         if (post) {   /* post-race results -> game flow */
             int pr_act = pr_update(post, (float)fmin(frame_seconds, .1));
             static int career_dev_results;   /* --career-dev: Continue after a short look at the results */
-            /* Task AX: --career-dev shortens the scripted prologue rather than driving it. A win pays the purse,
-               which would hand a Stage-0 career cash it never earned and let it buy a lot car it should not own
-               yet (s7 and friends check that flow), so the drive is finished as a DNF: rewards off, the sequence
-               continues at the hand-over spot exactly as a finished drive does. --career-dev 2 or --career-ask keeps the
-               sequence manual, which is what the ax-intro step and s13 run. */
-            if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career)) {
-                static int intro_dnf;
-                if (++intro_dnf > 30) {
-                    SDL_Event ke; memset(&ke, 0, sizeof ke);
-                    intro_dnf = 0;
-                    ke.type = SDL_KEYDOWN; ke.key.keysym.sym = SDLK_BACKSPACE;
-                    ke.key.keysym.scancode = SDL_GetScancodeFromKey(SDLK_BACKSPACE);
-                    SDL_PushEvent(&ke);
-                    ke.type = SDL_KEYUP; SDL_PushEvent(&ke);
-                    printf("career-dev: prologue aborted (no rewards)\n");
-                }
-            }
             if (career_dev > 0 && g_career.active && pr_is_open(post) && pr_act == PR_ACT_NONE) {
                 /* Advance every family page, then select Continue on the action menu. */
                 int k = ++career_dev_results;
@@ -10879,6 +10882,25 @@ int main(int argc, char **argv) {
                     if (race_drivers[k].progress.finished) ++finish_place;
             }
             race_state=2;
+        }
+        /* Task AX: --career-dev shortens the scripted prologue instead of driving it, ending the drive
+           as a did-not-finish so the purse is not paid: a Stage-0 career that has not earned the 400
+           dollars must not be able to buy the lot car it should not own yet, and s7 and friends test
+           that buying flow. Doing it on the drive's own tick is what makes the line print once - the
+           first version pushed a key from the results-page branch, which fired on every page and left
+           the race to be won by the finish below, paying the purse it meant to deny. Any non-zero
+           failure code prints DNF on the results page (postrace.c) and suppresses the purse
+           (career.c rule_is_win); none of the RR_FAIL_* causes fits a drive shortened by hand, so the
+           value is deliberately just "did not finish". --career-dev 2 or --career-ask keeps the
+           sequence manual, which is what the career-intro step and s13 run. */
+        if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career) &&
+            race_state == 1 && world.city.race.active) {
+            world.city.race.failed = RR_FAIL_KNOCKOUT;
+            world.city.race.finished = 1;
+            finish_place = 0;
+            race_state = 2;
+            career_dev_frames = 0;
+            printf("career-dev: prologue ended, no rewards\n");
         }
         if (career_dev > 0 && g_career.active && g_career.race >= 0 && race_state == 1 && world.city.race.active &&
             ++career_dev_frames > 120) {   /* --career-dev: finish the career race in the requested place */

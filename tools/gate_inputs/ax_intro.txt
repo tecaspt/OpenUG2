@@ -1,13 +1,21 @@
 # ax_intro (task AX): the retail career start sequence, driven only by player keys - no developer
-# automation. 10 Left / 20 Return walks Main -> Career, and the 40 Return commits Start New Career,
-# which logs the movie hook and launches the scripted prologue drive in the car the data names (the
-# third press is what s6c sends too; with a save present the second one is only the restart
-# confirmation). The throttle is held from frame 120 so the car really leaves the grid (shots at 240
-# on the grid, 3000 and 9000 mid-drive). Escape at 20000 ends the drive: a DNF, deliberately - the
-# prologue's role in this sequence is the car hand-over, not the purse, so the run never banks the
-# 400-dollar purse. Return at 24120 answers its results screen the way a player does, which hands the
-# car over at the opening's own zone (shot at 24240); that placement, its position and the car name,
-# is what the log asserts. Escape at 28000 leaves free roam, 28100 quits.
+# automation. 10 Left / 20 Return / 40 Return walks Main -> Career -> Start New Career (the third
+# press is what s6c sends too; with a save present the second one is only the restart confirmation),
+# which logs the movie hook and launches the scripted prologue drive in the car the data names. The
+# throttle is held from frame 120 so the car really leaves the grid (shots at 240 on the grid, 3000
+# and 9000 mid-drive).
+# The drive is then ended by the retail race pause, with the keys that screen itself wants. Escape at
+# 15120 opens it; the list opens on entry 1 (Resume Race), so two Rights (15300, 15450) reach
+# "Return to Explore Mode" and 15750 activates it - one press per 0.3 s carousel tween, and the
+# spacing is what tools/fe_screens_check.c uses for the same carousel. That opens a confirmation
+# dialog which opens focused on Cancel (gui_dialog.c gives every two-button dialog initial_focus 1),
+# so 16050 Left moves focus onto the confirm button and 16500 Return presses it; a Return without the
+# Left cancels instead (seen in a real run, which resumed the race).
+# A headless script cannot steer two laps of circuit 4011, and the prologue's role here is the car
+# hand-over, not the 400-dollar purse: leaving the drive resolves it as not-finished, which pays
+# nothing and feeds the same hand-over a finished drive does (the career-test and host-check cases
+# cover the win side). The hand-over state is shot at 17400 - its placement, position and car name are
+# what the log asserts - and 20000 Escape / 20100 quit then leave free roam.
 10:key=Left
 20:key=Return
 40:key=Return
@@ -15,9 +23,13 @@
 240:shot=ax-0240-prologue-grid.png
 3000:shot=ax-3000-prologue-drive.png
 9000:shot=ax-9000-prologue-drive.png
-18000:rel=kb:throttle
+15000:rel=kb:throttle
+15120:key=Escape
+15300:key=Right
+15450:key=Right
+15750:key=Return
+16050:key=Left
+16500:key=Return
+17400:shot=ax-17400-handover.png
 20000:key=Escape
-24120:key=Return
-24240:shot=ax-24240-handover.png
-28000:key=Escape
-28100:quit
+20100:quit
