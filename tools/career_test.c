@@ -1234,6 +1234,71 @@ int main(void)
     CHECK(s2.config[0].car.body_kit == 1 && s2.config[0].car.parts[N2_PART_AUDIO] == 101);
     cd.shop[3].open_stage = 2;
     CHECK(cr_shop_install(&s, &cd, 3, &cfg) == ST_E_ARG);
+
+    /* ---- task AX: the retail career start sequence (see docs/parity/M6-CAREER.md) ---- */
+    {
+        static const char *const intro_inst[] = { "350Z", "CAR_V", "CAR_W" };
+        char car[32];
+        float sp[4];
+        build_lot_data();
+        /* the fixture's DDAY_A stands in for the retail scripted pair; the playable drive is a hidden
+           scripted-unlocked world race, which the M6 fixture did not have */
+        mk(9, "STAGE_0_CIRCUIT_0", 0x400, CD_UNLOCK_SCRIPTED, CD_CAT_WORLD, 0, 0, 400, 100);
+        cd.race[9].hidden = 1; cd.race[9].preset_hash = 0x777;
+        cd.nrace = 10;
+        strcpy(cd.preset[0].car, "350Z"); strcpy(cd.preset[0].name, "DDAY_PLAYER_CAR");
+        cd.preset[0].car_hash = cd_hash("350Z"); cd.preset[0].name_hash = 0x777;
+        cd.npreset = 1;
+        cr_new_stage0(&s, &cd, 0);
+        CHECK(cr_intro_race(&s, &cd) == 9);                              /* the scripted drive, not the shop events */
+        CHECK(cr_intro_car(&cd, &cd.race[9], intro_inst, 3, car) && !strcmp(car, "350Z"));
+        CHECK(!strcmp(car, "350Z"));
+        CHECK(!cr_intro_car(&cd, &cd.race[1], intro_inst, 3, car));      /* shop events carry no driveable car */
+        CHECK(cr_intro_car(&cd, &cd.race[9], intro_inst, 3, NULL) == 0);
+        CHECK(!cr_intro_car(&cd, NULL, intro_inst, 3, car));
+        {   /* the preset car is not installed -> no prologue rather than a wrong car */
+            static const char *const no350z[] = { "CAR_V" };
+            CHECK(!cr_intro_car(&cd, &cd.race[9], no350z, 1, car) && !car[0]);
+        }
+        /* the intro race is never listed on the map, before or after */
+        n = cr_list(&s, &cd, list, CD_MAX_RACES);
+        CHECK(n == 1 && list[0] == 0);
+        /* post-prologue state: stage 0, the drive paid, the 350Z owned, DDAY_EVENT_A resolved */
+        cr_new_intro(&s, &cd, "350Z", 0);
+        CHECK(s.started && s.stage == 0 && s.intro_done && s.bank == 0);
+        CHECK(s.nowned == 1 && !strcmp(s.owned[0], "350Z") && !strcmp(s.car, "350Z") && s.active == 0);
+        CHECK(s.nrec == 1 && s.rec[0].hash == cd_hash("DDAY_EVENT_A") &&
+              (s.rec[0].flags & (CR_REC_WON | CR_REC_PAID)) == (CR_REC_WON | CR_REC_PAID));
+        CHECK(cr_objective(&s, &cd) == 2);                              /* the car lot is done; the crib is next */
+        n = cr_list(&s, &cd, list, CD_MAX_RACES);
+        CHECK(n == 1 && list[0] == 0);                                   /* the optional stage-0 race stays open */
+        CHECK(cr_intro_race(&s, &cd) == 9);                              /* a retry is allowed, not a dead end */
+        CHECK(cr_owns(&s, "350Z") && !cr_owns(&s, "CAR_V"));
+        /* the state survives the save round trip (schema unchanged, new field only) */
+        len = cr_serialize(&s, buf, sizeof buf);
+        CHECK(len && cr_parse(&s2, buf, len) == ST_OK && state_eq(&s, &s2));
+        /* no car to grant (data without presets) still yields a playable career */
+        cr_new_intro(&s, &cd, "", 1);
+        CHECK(s.intro_done && s.nowned == 0 && !s.car[0] && s.region == 1);
+        /* the airport spawn is derived from the zone grid: the zone nearest the city's min-x/min-y corner */
+        {
+            CareerData zd = cd;   /* keeps the race/preset fixture; only the zone grid changes */
+            float corner[4];
+            mkzone(0, 0x5000, 500, 500, 508, 508);
+            mkzone(1, 0x5001, -400, -900, -392, -892);   /* the north-west (airport) cluster */
+            mkzone(2, 0x5002, -396, -880, -388, -872);   /* nearest that corner */
+            zd.nzone = 3;
+            CHECK(cr_intro_spawn(&zd, zd.zone, 3, sp) && sp[0] == -392.0f && sp[1] == -886.0f &&
+                  sp[2] == 0.0f && sp[3] == 0.0f);
+            /* the corner itself is the min-x/min-y of the grid, not the min of a distance */
+            corner[0] = -404.0f; corner[1] = -904.0f;
+            CHECK(sp[0] > corner[0] && sp[1] > corner[1]);
+            CHECK(!cr_intro_spawn(&zd, zd.zone, 0, sp) && sp[0] == 0.0f);
+            CHECK(!cr_intro_spawn(&zd, NULL, 3, sp));
+            CHECK(!cr_intro_spawn(&zd, zd.zone, 3, NULL));
+        }
+    }
+
     printf("career_test: %d checks, %d failures\n", checks, fails);
     printf(fails ? "FAIL\n" : "PASS\n");
     return fails != 0;
