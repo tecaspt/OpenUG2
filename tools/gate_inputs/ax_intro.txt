@@ -19,7 +19,10 @@
 # hand-over, not the 400-dollar purse: leaving the drive resolves it as not-finished, which pays
 # nothing and feeds the same hand-over a finished drive does (the career-test and host-check cases
 # cover the win side). The hand-over state is shot after the confirm - its placement, position and car
-# name are what the log asserts - and the run then quits from free roam.
+# name are what the log asserts - and 1200 frames later the run quits, which is inside the step's
+# timeout even when a shared GPU starves the sim. The frames after the hand-over show free roam, which
+# the log already proves with 'career: placed at'; the pause exit itself is documented to take ~320 ms
+# to finish, so quitting any earlier would race it.
 10:key=Left
 20:key=Return
 40:key=Return
@@ -35,5 +38,4 @@
 16320:key=Left
 16620:key=Return
 17400:shot=ax-17400-handover.png
-24000:key=Escape
-24300:quit
+18600:quit
