@@ -9,11 +9,13 @@
 # logs the movie hook and the prologue launch before it places the car, and the forced car lot is
 # gone (the prologue leaves the player owning the 350Z, so nothing has to be bought to drive). The
 # edit is exactly that swap - the lot rule becomes the prologue rules - and nothing else moved.
+# The order is the one the game actually prints: the movie hook and the drive are logged from inside
+# the career host while it starts, and the new-stage summary follows them (verified on a real run).
 capture STAGE /career: new stage (\d+) bank/
 equal STAGE 0
 expect /career: intro movie [A-Za-z0-9_]+ \(not played\)/
 expect /career: prologue [A-Z0-9_]+ \(event [0-9]+, STREAM[A-Z0-9]+, car [A-Z0-9]+\)/
 expect /career: placed at \(-?[\d.]+ -?[\d.]+ -?[\d.]+\) heading -?[\d.]+/
-order /career: new stage/ /career: intro movie/ /career: prologue / /career: placed at/
+order /career: intro movie/ /career: prologue / /career: new stage/ /career: placed at/
 forbid /career: lot [1-9][0-9]* cars:/
 forbid /[Ss]egmentation fault/
