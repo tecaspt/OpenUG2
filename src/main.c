@@ -7416,6 +7416,14 @@ int main(int argc, char **argv) {
         double frame_seconds=(resident_frame_counter-sim_counter)/sim_frequency;
         sim_counter=resident_frame_counter;
         float frame_scale=deterministic_sim?1:(float)fmin(frame_seconds*PHYS_TICKRATE,8);
+        /* Task AW: the front end, pause menu, dialogs and post-race screen advance their animations,
+           exit waits (FE_EXIT_TIMEOUT_MS) and repeat delays on the seconds passed to their update.
+           Fed a measured wall-clock delta, one slow frame lets an animation finish earlier in frame
+           terms, so a later scripted keypress lands on a different entry (s2 under load: QR_MODE ->
+           QR_TRACK instead of the Free Run launch). While a run is deterministic (an --input-script
+           or a capture) drive those timers with a fixed step per frame instead; without one the
+           measured delta is used exactly as before. */
+        const float ui_frame_seconds=deterministic_sim?(float)(1.0/60.0):(float)fmin(frame_seconds,.1);
         int sim_reset=0,presentation_snap=0;
         if(g_career.active && g_career.race<0 && gflow.launch.free_run && !world.city.race.active &&
            !pause_menu_is_open(pause_menu) && !(fem && fem_is_open(fem)))
@@ -7901,7 +7909,7 @@ int main(int argc, char **argv) {
                 if(om_take_profile_request(mirror_options) && profile)fem_persist_profile(fem);
             }
         }
-        FeAction pause_action = pause_menu_update(pause_menu, (float)fmin(frame_seconds, .1));
+        FeAction pause_action = pause_menu_update(pause_menu, ui_frame_seconds);
         if(gc.settings.mouse_look!=saved_mouse_look){
             gamecam_save(&gc);saved_mouse_look=gc.settings.mouse_look;
         }
@@ -8030,7 +8038,7 @@ int main(int argc, char **argv) {
                 snprintf(garage_current.rim_brand,sizeof garage_current.rim_brand,"%s",wheel_brands[wheel_brand]);
                 garage_current.rim_style=wheel_style;
                 fem_garage_current(fem,carname,&garage_current);}
-            FemRequest frq = fem_update(fem, (float)fmin(frame_seconds, .1));
+            FemRequest frq = fem_update(fem, ui_frame_seconds);
             if(sms_open && fem_screen(fem)==FEM_SCR_SMS && frq.kind==FEM_REQ_CAREER_ROAM) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
@@ -8451,7 +8459,7 @@ int main(int argc, char **argv) {
             }
         }
         if (post) {   /* post-race results -> game flow */
-            int pr_act = pr_update(post, (float)fmin(frame_seconds, .1));
+            int pr_act = pr_update(post, ui_frame_seconds);
             static int career_dev_results;   /* --career-dev: Continue after a short look at the results */
             if (career_dev > 0 && g_career.active && pr_is_open(post) && pr_act == PR_ACT_NONE) {
                 /* Advance every family page, then select Continue on the action menu. */
@@ -8502,7 +8510,7 @@ int main(int argc, char **argv) {
             gh.race_failed = world.city.race.failed; gh.finish_place = finish_place; gh.cars = nai + 1;
             gh.race_seconds = hud_race_clock.elapsed; gh.race_error = g_dbg.race_error;
             if (url_live && race_state == 2 && !url_round.ready) { gh.race_state = 1; gh.race_failed = 0; }   /* M7 P4: field still finishing */
-            GfCommand gcmd = gf_step(&gflow, &gh, (float)fmin(frame_seconds, .1));
+            GfCommand gcmd = gf_step(&gflow, &gh, ui_frame_seconds);
             switch (gcmd.kind) {
             case GF_CMD_SHOW_LOADING:
                 if (fem) fem_set_loading(fem, gflow.launch.free_run ? -1 : gflow.launch.event_id);
