@@ -4,13 +4,15 @@
 capture STAGE /career: new stage (\d+) bank/
 equal STAGE 0
 # Task AX moved the first two rules on purpose. A new career no longer opens the lot and buys its
-# first car: the retail opening runs first, and the prologue hands the player the 350Z (the log shows
-# the movie hook, the scripted drive and the hand-over, and bank stays 0 because the drive was ended
-# rather than won). So the lot never has to be bought from, and 'lot 6 cars:' / 'bought ...' cannot
-# appear. What this step still owns - and still checks - is that a Stage-0 career reaches the crib and
+# first car: the retail opening runs first, and its scripted drive has to end before anything else can
+# (the log shows the movie hook, the drive and the hand-over, bank still 0 because the drive was ended
+# rather than won). Under the review's correction the opening car is *lent* rather than given, so a
+# must-buy career-dev run does buy a starter car again - but that purchase happens after the hand-over
+# and past this step's 175-frame screenshot window, so 'lot 6 cars:' still cannot appear in these
+# frames. What this step still owns, and still checks, is that a Stage-0 career reaches the crib and
 # completes its stage; the lot itself is covered by s7m (manual purchase) and s7s (the shop ask).
 expect /career: intro movie [A-Za-z0-9_]+ \(not played\)/
-expect /career: prologue done, car [A-Z0-9]+, spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), stage 0/
+expect /career: prologue done, car [A-Z0-9]+ \(lent\), spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
 expect /career: stage {STAGE} ->/
 order /career: new stage/ /career: prologue done/ /career-dev: crib/
 order /career-dev: crib/ /career: stage (\d+) -> (\d+)/

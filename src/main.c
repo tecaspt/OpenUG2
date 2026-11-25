@@ -2841,7 +2841,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-shop", "--career-end-drive", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3106,6 +3106,16 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
+    /* --career-place-shop <HASH-NAME>: dev/test only, and it moves the car and nothing else. After the scripted
+       opening hands the player over, the next free-roam placement happens at that shop's marker instead of at the
+       opening's spot. It buys nothing, answers no dialog, and skips no state: a step that uses it still has to
+       reach a shop, drive onto the lot and make the purchase itself, which is exactly what the manual-lot steps
+       test and could not reach since the opening put the player 1.1 km from the nearest lot. */
+    const char *career_place_shop = NULL;
+    /* --career-end-drive: dev/test only. Ends the scripted opening drive as a did-not-finish on the drive's own
+       tick, so the results page opens without anyone steering a two-lap circuit headlessly. It rewards nothing;
+       what it replaces is only the steering, never the hand-over, the lot, or the shop question. */
+    int career_end_drive = 0;
     int career_status_open = 0;      /* --career-status-open: screenshot aid for the Status
                                         family / Magazine browser. Forces the front end on, drives
                                         Main -> Career -> Continue with pushed keys (the save must
@@ -3157,6 +3167,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
+        else if (!strcmp(argv[i], "--career-place-shop") && i+1 < argc) career_place_shop = argv[++i];
+        else if (!strcmp(argv[i], "--career-end-drive")) career_end_drive = 1;   /* tests: end the scripted drive on its own tick */
         else if (!strcmp(argv[i], "--career-status-open")) career_status_open = 1;  /* Task AS: open status/magazines after career load */
         else if (!strcmp(argv[i], "--career-bank") && i+1 < argc) career_bank = atoll(argv[++i]);   /* tests: bank after a career load/new */
         else if (!strcmp(argv[i], "--debug-sink") && i+1 < argc) debug_sink = atol(argv[++i]);
@@ -7964,6 +7976,8 @@ int main(int argc, char **argv) {
                 printf("pause: race left for explore mode (%s)\n", expl_gl.track);
                 lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
                 career_place_raw = 0;
+                /* career_place_shop survives, as it does on the results-page path: it is one placement of this
+                   hand-over, consumed by the placement block, and never a shortcut through a purchase. */
                 career_place = 1; career_launch = expl_gl; gf_start(&gflow, &expl_gl);
                 gf_handled = 1;
             }
@@ -8453,6 +8467,19 @@ int main(int argc, char **argv) {
             if (career_place) {
                 career_place = 0;
                 float sp[4];
+                /* --career-place-shop: developer placement of this one hand-over only. It moves the car and nothing
+                   else - no purchase, no objective, no dialog answered - and it is spent here, so it cannot follow
+                   the player around for the rest of the career. Taken before the ordinary spawn so the pose placed
+                   below is the shop marker's. */
+                if (career_place_shop) {
+                    int want = ch_shop_by_name(&g_career, career_place_shop);
+                    if (want < 0) fprintf(stderr, "career-dev: --career-place-shop %s is not a shop in this data\n",
+                                          career_place_shop);
+                    else if (!ch_place_at_shop(&g_career, want))
+                        fprintf(stderr, "career-dev: --career-place-shop %s has no usable marker\n",
+                                career_place_shop);
+                    career_place_shop = NULL;
+                }
                 if (ch_take_spawn(&g_career, sp)) {
                     g_focus_override[0] = sp[0]; g_focus_override[1] = sp[1]; g_focus_override_set = 1;
                     career_heading = sp[3]; career_heading_set = 1;
@@ -8498,8 +8525,10 @@ int main(int argc, char **argv) {
                     GfLaunch gl;
                     if (ch_intro_finish(&g_career, &gl)) {
                         printf("%s\n", g_career.last);
-                        /* Retail hands the player a car straight after the prologue, so the lot is not forced;
-                           it opens on driving into it like every other shop. */
+                        /* Retail hands the player a lent car, so nothing is bought yet and the lot stays a lot the
+                           player has to reach and buy in. --career-place-shop, if given, is honoured by the
+                           placement below rather than cleared here: the flag has already earned its keep by getting
+                           the drive ended, and it moves the car and nothing else. */
                         lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
                         career_place_raw = 0;   /* the hand-over pose is placed on the road like any other */
                         career_place = 1; career_launch = gl; gf_start(&gflow, &gl);
@@ -10883,15 +10912,16 @@ int main(int argc, char **argv) {
             }
             race_state=2;
         }
-        /* Task AX: --career-dev shortens the scripted prologue instead of driving it, ending the drive
-           as a did-not-finish so the purse is not paid: a Stage-0 career that has not earned the 400
-           dollars must not be able to buy the lot car it should not own yet, and s7 and friends test
-           that buying flow. Doing it on the drive's own tick is what makes the line print once - the
-           first version pushed a key from the results-page branch, which fired on every page and left
-           the race to be won by the finish below, paying the purse it meant to deny. --career-dev 2 or
-           --career-ask keeps the sequence manual, which is what the career-intro step and s13 run. */
-        if (career_dev > 0 && career_dev < 2 && !career_ask && ch_intro_pending(&g_career) &&
-            race_state == 1 && world.city.race.active) {
+        /* Task AX: end the scripted prologue drive as a did-not-finish so the purse is not paid - a Stage-0 career
+           that has not earned the 400 dollars must not be able to buy the lot car it should not own yet, and the
+           buying steps test that flow. Doing it on the drive's own tick is what makes the line print once - the
+           first version pushed a key from the results-page branch, which fired on every page and left the race to
+           be won by the finish below, paying the purse it meant to deny. Two ways in, both developer ones:
+           --career-dev 1 (which is what the automation flag has always meant) or an explicit --career-end-drive,
+           which is what a step that must not use --career-dev still needs to get out of a two-lap circuit it has no
+           steering for. --career-dev 2 or --career-ask keeps the sequence manual, which is what career-intro runs. */
+        if (((career_dev > 0 && career_dev < 2 && !career_ask) || career_end_drive) &&
+            ch_intro_pending(&g_career) && race_state == 1 && world.city.race.active) {
             world.city.race.failed = RR_FAIL_DNF;
             world.city.race.finished = 1;
             finish_place = 0;

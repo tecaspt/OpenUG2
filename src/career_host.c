@@ -311,6 +311,23 @@ int ch_zone(const CareerHost *ch, float x, float y, float kmh)
     return cr_zone_hit(&ch->st, &ch->cd, x, y);
 }
 
+int ch_shop_by_name(const CareerHost *ch, const char *name)
+{
+    if (!ch || !ch->loaded || !name || !name[0]) return -1;
+    return cd_find_shop(&ch->cd, cd_hash(name));
+}
+
+int ch_place_at_shop(CareerHost *ch, int shop)
+{
+    if (!ch || !ch->loaded || !ch->active || shop < 0 || shop >= ch->cd.nshop) return 0;
+    if (!spawn_at_shop(ch, shop)) return 0;
+    /* Deliberately not ch->at_shop: that field means "the player is standing in this shop", which is what arms lot
+     * entry and the shop prompts. Being placed near one is not being in one, so a caller that uses this still has to
+     * drive onto the lot and answer the retail question itself. */
+    printf("career-dev: placed at shop %s (%.1f %.1f)\n", ch->cd.shop[shop].name, ch->spawn[0], ch->spawn[1]);
+    return 1;
+}
+
 int ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const char *car, GfLaunch *out)
 {
     int r = ch_zone(ch, x, y, kmh);

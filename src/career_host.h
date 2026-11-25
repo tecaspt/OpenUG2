@@ -51,10 +51,17 @@ void career_intro_movie(const char *name);
  * hands the career to the car lot at its marker. */
 int  ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out, char car_out[32]);
 /* Ends the prologue after its race result: the retail post-prologue state (Stage 0, intro done, the preset car
- * granted) and a free-roam launch at the opening's own locator zone; logs the spawn position. 1 when applied. */
+ * lent - driven, not owned) and a free-roam launch at the opening's own locator zone; logs the spawn position.
+ * 1 when applied. */
 int  ch_intro_finish(CareerHost *ch, GfLaunch *out);
 /* 1 while the career start sequence still waits for its scripted drive to end (ch->race is that race). */
 int  ch_intro_pending(const CareerHost *ch);
+/* Developer/test placement aid, and placement only: ch_shop_by_name resolves a shop the way the data spells its
+ * hash-name ("CC_CAR_LOT_1") and -1 when the name is empty, unknown, or a shop type this host does not open;
+ * ch_place_at_shop then points the pending spawn and the saved pose at that shop's marker. Neither buys a car,
+ * completes an objective, nor answers a dialog - a caller that uses them still has to do all of that itself. */
+int  ch_shop_by_name(const CareerHost *ch, const char *name);
+int  ch_place_at_shop(CareerHost *ch, int shop);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set).
  * The prologue drive is the exception - the hand-over spot is not the pre-race pose, so ch_begin/
  * ch_intro_finish have already queued that spawn and it is used as-is. */

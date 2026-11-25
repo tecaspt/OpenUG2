@@ -16,7 +16,7 @@ equal PRO STAGE_0_CIRCUIT_0
 expect /career: prologue STAGE_0_CIRCUIT_0 \(event 4011, STREAM[A-Z0-9]+, car 350Z\)/
 expect /pause: opened at \(-?[\d.]+ -?[\d.]+ -?[\d.]+\)/
 expect /pause: race left for explore mode \(STREAM[A-Z0-9]+\)/
-expect /career: prologue done, car 350Z, spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), stage 0/
+expect /career: prologue done, car 350Z \(lent\), spawn [A-Za-z0-9_]+ \(-?[\d.]+ -?[\d.]+\), CC_CAR_LOT_1 next, stage 0/
 expect /career: placed at \(-?[\d.]+ -?[\d.]+ -?[\d.]+\) heading -?[\d.]+/
 order /career: intro movie/ /career: prologue / /career: new stage/ /career: prologue done/
 order /career: prologue done/ /career: placed at/
