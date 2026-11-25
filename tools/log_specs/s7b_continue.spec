@@ -4,13 +4,16 @@
 # 'continue' with a stage number is the whole point: a run that silently started a new game would
 # print 'new stage 0' and still drive fine, so a new game is forbidden here rather than merely absent.
 #
-# Task AX changed one word of this on purpose. The previous run (s7) no longer buys a 240SX: the retail
-# opening hands over the 350Z, and with a car already owned nothing is bought - so the car that save
-# carries is now 350Z (measured against that save: it continues at stage 2, bank 1250, car 350Z). Same
-# rule, naming the car the flow actually produces.
+# Task AX is why this rule names a car at all. The retail opening *lends* the prologue car, so a career that
+# finished the prologue still had nothing to keep and had to buy a starter at the lot; the s7 save this step
+# resumes therefore carries a purchased starter, not the loaned 350Z. `cd_lot_preset` (column B of the Stage-0
+# car-lot row, from the data: 240SX / E36 / GOLF / MIATA / MR2 / RX7 / SUNB, in that order) is the engine's own
+# pick-list order, so `240SX` is the one the auto-buy in s7 takes - the same name s7_carlot.spec checks, from
+# the same table, rather than a string copied from a log. Measured state of that save before and after the
+# change: stage 2, bank 1250. The name itself is re-confirmed by this run.
 capture STAGE /career: continue stage (\d+) bank/
 range STAGE 1 99
-expect 1 /car switched in process: 350Z/
-order /career: continue stage/ /career: placed at/ /car switched in process: 350Z/
+expect 1 /car switched in process: 240SX/
+order /career: continue stage/ /career: placed at/ /car switched in process: 240SX/
 forbid /career: new stage/
 forbid /[Ss]egmentation fault/

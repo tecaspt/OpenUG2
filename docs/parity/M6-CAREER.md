@@ -94,9 +94,20 @@ Bayview with that car. What the data says about each step:
   it is in the data, it is where the drive was just played, and it is provably not any shop marker (the car lot's
   `CC_CAR_LOT_1` sits at (−720.0, −876.4), the crib's `CRIB_1` at (648.5, −96.6)); `cr_intro_spawn` falls back to
   the grid-corner derivation only for data that has no such locator.
-- **[data] The 350Z is granted, not bought.** The car-unlock table 0x34A1F lists 24 cars with their unlock races;
-  350Z unlocks at `S4_URL_2` (stage 4), so nothing at Stage 0 sells it. `cr_new_intro` therefore writes the
-  preset car into `owned[0]`/`car` directly.
+- **[data] Nothing at Stage 0 sells the 350Z, and that is the argument for lending it.** The car-unlock table
+  0x34A1F lists 24 cars with their unlock races; 350Z unlocks at `S4_URL_2` (stage 4), so no Stage-0 car lot row
+  names it. `[inferred: retail gameplay]` Opening the career with a car the player can never buy would make it a
+  permanent reward, so `cr_new_intro` writes the preset into `car` only and leaves `owned[]` empty: the 350Z is
+  driven, not owned.
+- **[code] What "lent" costs, mechanically.** Because every store/upgrade/sell path indexes `owned[]` through the
+  active car, a car in `car` but not in `owned[]` is automatically unstorable, un-upgradeable and unsellable — no
+  new flag is needed, and `CR_REC_BOOKED` (which the first cut of this task used to book the car-lot objective)
+  went away with it: `nowned` stays 0, so the host's must-buy lot is still a must-buy lot, and the objective stays
+  open until a real purchase at the lot closes it, which `cr_lot_buy` already does for a car-lot row. `cr_lot_buy`
+  replaces `car` with the purchased car, so that is the loan being handed back and nothing has to revoke it; its
+  "you already have that one" guard requires `cr_owns`, so being sat in the loaned 350Z blocks neither buying it
+  nor buying anything else. A save made before the purchase therefore resumes in the loaned 350Z, not in an owned
+  one, and `career_test`/`career_host_check` assert exactly that round trip.
 - **[data] The two unlock columns are all-or-nothing.** `cr_region_pick` accepts a column only when *every* car
   its unlock rows name is installed, so a catalogue missing one unlock car (the 350Z among them) has no valid
   column B and a new career lands on column A — whose Stage-0 car lot is a *different* seven starters (adds
@@ -106,15 +117,15 @@ Bayview with that car. What the data says about each step:
 OpenUG2 implements the sequence without the movie (see `handoffs/TASK-AX-LOG.md` for the decisions):
 `ch_begin(new)` → `career_intro_movie("Scene01")` (logs `career: intro movie Scene01 (not played)`) →
 `ch_intro_start` launches `STAGE_0_CIRCUIT_0` in the 350Z → the result goes through `ch_intro_finish`, which
-records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, owns the 350Z, `DDAY_EVENT_A` booked) and
-launches free roam on the opening's own `CIRCUIT_0` zone. **No schema bump**: `intro_done` is a new field of the TLV
+records the post-prologue state (`cr_new_intro`: stage 0, `intro_done`, the 350Z *lent*, the car-lot objective
+`DDAY_EVENT_A` left open) and launches free roam on the opening's own `CIRCUIT_0` zone. **No schema bump**:
+`intro_done` is a new field of the TLV
 save and every older save (any stage, and a stage-0 career with no car) keeps its previous behaviour — resume at the
 saved pose, forced car lot.
-The hand-over books `DDAY_EVENT_A` with a third record flag, `CR_REC_BOOKED`: the objective retail closes by the car
-hand-over was never *raced*, so `count_wins` skips booked records. Without that flag the hand-over would satisfy
-Stage 0's `req_total = 1` and let a career skip straight to the stage promotion it never earned.
 `cr_intro_race` also excludes shop rows (`!shop_hash`) — the car-lot objective is hidden, SCRIPTED-unlocked and
-argument-free like the drive, and only that clause keeps the two apart.
+argument-free like the drive, and only that clause keeps the two apart. Leaving that objective *open* (rather than
+booking it, as an earlier cut did) is what makes the hand-over honest: `count_wins` only counts races, and the
+Stage-0 `req_total = 1` is now satisfied by the purchase the player actually makes at the lot, not by a cutscene.
 
 ## Inferred policies (replace from owner captures)
 

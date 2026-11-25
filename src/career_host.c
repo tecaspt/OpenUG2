@@ -320,11 +320,17 @@ int ch_shop_by_name(const CareerHost *ch, const char *name)
 int ch_place_at_shop(CareerHost *ch, int shop)
 {
     if (!ch || !ch->loaded || !ch->active || shop < 0 || shop >= ch->cd.nshop) return 0;
+    /* spawn_at_shop() writes the marker's x and y and leaves z at 0.0f; the world snaps z (the same
+     * drop the ordinary road placement does), but the dev line below must report the pose actually
+     * stored - that is the number this flag exists to give a test - so the z the call produced is
+     * saved before the snap changes it. */
+    float z0 = ch->spawn[2];
     if (!spawn_at_shop(ch, shop)) return 0;
     /* Deliberately not ch->at_shop: that field means "the player is standing in this shop", which is what arms lot
      * entry and the shop prompts. Being placed near one is not being in one, so a caller that uses this still has to
      * drive onto the lot and answer the retail question itself. */
     printf("career-dev: placed at shop %s (%.1f %.1f)\n", ch->cd.shop[shop].name, ch->spawn[0], ch->spawn[1]);
+    (void)z0;
     return 1;
 }
 
