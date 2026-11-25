@@ -7545,7 +7545,7 @@ int main(int argc, char **argv) {
                 }
             }
             /* TASK-AV 1: retail binds World Map as its own driving action (controls_bind.c row
-             * 0x1E7E3391, keyboard default 0x32 = G). The free-roam pause carries no map row --
+             * 0x1E7E3391, keyboard default 0x32 = M). The free-roam pause carries no map row --
              * SPEC_GUI_ART 2.2 puts 0x5E670A9E "Return to World Map" in the race family, gated on a
              * map-launched race, and tvg07 counts it "Career mode, at most once" -- so the key, not
              * a pause entry, opens the map while free roaming. Same screen and dialog chrome as the
@@ -7565,7 +7565,7 @@ int main(int argc, char **argv) {
                         pause_cursor = SDL_ShowCursor(SDL_QUERY);
                         SDL_ShowCursor(SDL_ENABLE);
                         SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                        if (adev) SDL_PauseAudioDevice(adev, 1);
+                        if (adev) audio_menu_only(adev, 1);
                         printf("world map: opened icons=%d player=(%.3f %.3f)\n", n, carpos[0], carpos[1]);
                         if (world_map_dev) {
                             const FeWorldMap *state = fem_world_map_state(fem);
@@ -8017,7 +8017,7 @@ int main(int argc, char **argv) {
                     pause_frame = 1;
                     pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             #undef AS_PUSH_KEY
@@ -8046,7 +8046,7 @@ int main(int argc, char **argv) {
                 fem_close(fem); frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if(adev)SDL_PauseAudioDevice(adev,0);
+                if(adev)audio_menu_only(adev,0);
                 sim_reset=1;
             }
             if (wm_from_pause && fem_screen(fem)==FEM_SCR_WORLD_MAP &&
