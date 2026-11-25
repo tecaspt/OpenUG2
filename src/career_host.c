@@ -205,10 +205,17 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         spawn_at_shop(ch, ch->at_shop);
     }
     int nav[CD_MAX_RACES];
+    /* The prologue launch line that ch_intro_start wrote is the one that names the drive (the race row, its
+     * event, the car the preset names), and nothing else says the sequence started - so it is carried through
+     * the [inferred] summary below rather than overwritten. One line each, in sequence order. */
+    char intro_line[sizeof ch->last];
+    intro_line[0] = 0;
+    if (ret == CH_BEGIN_INTRO) snprintf(intro_line, sizeof intro_line, "%s", ch->last);
     snprintf(ch->last, sizeof ch->last, "career: %s stage %d bank %lld rep %u, %d events available, region %c%s",
              new_career ? "new" : "continue", ch->st.stage, (long long)ch->st.bank, ch->st.rep,
              cr_list(&ch->st, &ch->cd, nav, CD_MAX_RACES), ch->st.region < 2 ? 'A' + ch->st.region : '?',
              ret == CH_BEGIN_LOT ? ", car lot" : ret == CH_BEGIN_INTRO ? ", prologue" : "");
+    if (intro_line[0]) printf("%s\n", intro_line);
     return ret;
 }
 
