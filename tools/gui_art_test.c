@@ -95,6 +95,43 @@ static void test_tvg07(void) {
     CHECK(pe_build(NULL, e) == 0, "NULL context");
 }
 
+/* ---- TASK-AV 1: which pause family owns "Return to World Map" ---------------------------------
+ * tvg07 counts the entry in the race family only ("Career mode, at most once") and SPEC_GUI_ART 2.2
+ * files it as entry B.1 of the race list, gated on a map-launched race. The career free-roam pause
+ * must therefore not carry it: free roam opens the map on its own driving key instead. */
+static void test_world_map_ownership(void) {
+    PauseEntry e[PE_MAX];
+    PauseContext c;
+    pe_context_default(&c);
+    c.mode = PE_MODE_CAREER;
+    c.race = PE_RACE_NONE;                            /* free roam / explore mode */
+    int n = pe_build(&c, e), has = 0;
+    for (int i = 0; i < n; i++) if (e[i].id == PE_WORLD_MAP) has = 1;
+    CHECK(!has, "career free-roam pause has no Return to World Map (found in %d entries)", n);
+    CHECK(e[0].id == PE_EXPLORE_FREE && e[n - 1].id == PE_QUIT_MAIN, "career free-roam pause is Explore..Quit");
+    c.from_map = 1;                                   /* the flag alone must not smuggle it in */
+    n = pe_build(&c, e);
+    for (int i = 0; i < n; i++) if (e[i].id == PE_WORLD_MAP) has = 1;
+    CHECK(!has, "free roam stays map-free even with from_map set (%d entries)", n);
+
+    /* the race family does own it: exactly once, first in the list, career + map-launched only */
+    c.race = 1;
+    n = pe_build(&c, e);
+    CHECK(n >= 2 && e[0].id == PE_WORLD_MAP, "map-launched career race pause opens with Return to World Map");
+    int count = 0;
+    for (int i = 0; i < n; i++) if (e[i].id == PE_WORLD_MAP) count++;
+    CHECK(count == 1, "Return to World Map appears exactly once (%d)", count);
+    CHECK(e[0].label_key == 0x5E670A9Eu, "the row keeps the retail label key %08X", e[0].label_key);
+    c.mode = 0;                                       /* quick race: no map to return to */
+    n = pe_build(&c, e);
+    for (int i = 0; i < n; i++) if (e[i].id == PE_WORLD_MAP) has = 1;
+    CHECK(!has, "no Return to World Map outside career mode");
+    c.mode = PE_MODE_CAREER; c.from_map = 0;
+    n = pe_build(&c, e);
+    for (int i = 0; i < n; i++) if (e[i].id == PE_WORLD_MAP) has = 1;
+    CHECK(!has, "a career race not launched from the map has no Return to World Map");
+}
+
 /* ---- tvg08: icon carousel -------------------------------------------------------------------- */
 static void car_for(GuiCarousel *c, const char *package, int n, int cur1) {
     gc_init(c, !strcmp(package, "UI_PauseOptionsMain.fng") ? GC_RAIL_HUB : GC_RAIL_PAUSE);
@@ -786,6 +823,7 @@ int main(int argc, char **argv) {
     test_dialog_frames();
     if (argc > 1) g_dir = argv[1];
     test_tvg07();
+    test_world_map_ownership();
     test_tvg08();
     test_tvg09();
     test_tvg10();

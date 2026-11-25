@@ -99,9 +99,14 @@ fem_status reports the reason. No replacement native map or invented icon art is
 
 [data] Existing free-roam pause has no World Map entry; Return to World Map is offered by the
 race/from_map context. The base adapter also maps Garage to FE_ACTION_WORLD_MAP; this task splits those actions.
-[inferred] Add an opt-in career-free-roam entry using the existing retail row and confirmation
-via pause_menu.c/h, retaining default lists and Back/Continue behavior. Split Garage from Map.
-The reuse of race-return wording while exploring is an adaptation; it is not proven retail behavior.
+TASK-AV 1 withdraws the [inferred] career-free-roam opt-in that this section used to request (the
+production host now passes 0 to pause_menu_set_world_map_enabled): [data] calls the retail free-roam
+pause's own resume row "Return to Explore Mode" (0x194efa7a plus three siblings), [static] files
+`0x5E670A9E` "Return to World Map" as the *race* pause family entry B.1 (SPEC_GUI_ART §2.2) under the
+counting rule "Career mode, at most once" (tvg07_pause_entries.json), and free roam is not launched
+from the map, so it has no map to return to. Split Garage from Map stays. The map is reached through
+the front-end World Map entry. The setter and its injection path remain for the screen check; no
+production caller enables them.
 
 [data] The current host accepts GPS worldXY through g_dbg.gps_want_x/y +gps_request. The HUD already
 has a GPS selector icon but currently gets a snapped navigation endpoint; the old25m arrival check
@@ -204,9 +209,9 @@ retail captures would help refine them. Decorative authored left rails remain in
 
 ## Host integration follow-up
 
-[data] The production host now opens the map from career free-roam pause, validates
-stable destination identities, feeds the existing GPS solver and minimap icon
-contract, and clears guidance inside the selected zone. The frame/presentation
+[data] The production host validates stable destination identities, feeds the existing GPS solver
+and minimap icon contract, and clears guidance inside the selected zone (TASK-AV 1: it no longer
+opens the map from the career free-roam pause - see "Pause and GPS integration requirements"). The frame/presentation
 order from the scene render-scale integration is preserved. Integration base:
 760f585, merged by ea0ef0e; implementation checkpoint: d05a429.
 

@@ -1,0 +1,42 @@
+# av3_coast_gas: TASK-AV 3 - does the player's foot still reach the throttle after the finish
+# line? A race driven with the throttle held from before the countdown through the finish and never
+# released near it, so the press outlives the flag: any speed gain after the `race: player finished`
+# line is post-finish acceleration.
+#
+# --career-dev 1 does the menu work a script would otherwise have to key through by hand: it buys the
+# first lot car, skips the crib drive, engages the first listed race, and force-finishes that race in
+# first place about 120 frames after the green flag, printing `race: player finished, control ->
+# coast` on the tick the finish lands. The frames below 240 are the s7s_shop_ask opening that gets the
+# front end to Career (main menu -> Career -> new career -> accept the lot car), which the automation
+# still needs in order to have a career at all.
+#
+# This is the only headless route to a finish line that works today. The alternatives were tried and
+# do not: --event 4174 is a Drift event, whose finish never sets race_state 2, so the probe printed
+# nothing; and a bare --event boots with world.city.race armed but ai_race and race_prepare_pending
+# clear, so race_state sits at 1 with no countdown, no field and no finish - the front end
+# (game_flow -> race_start_request) is what sets those, as confirmed against main.c.
+#
+# `hold=kb:throttle` is the keyboard throttle action, not the touch overlay pedal (`tdown=gas`): the
+# overlay only reaches physics where it is enabled and drawn, while hold/rel synthesise through the
+# same per-source control state the bindings read (input_script.h), which is what the drive path at
+# the top of the simulation loop consumes.
+#
+# The hold has to start before the countdown and stay down through it. [data] A run that presses at
+# frame 240, into a race already 60 frames of countdown old, showed the throttle never reaching the car:
+# the Script trailer reported held=0x0 and spd=0.0 on every racing frame, while the same source had
+# held=0x8 for the 30 frames right after the press - the state was set and then dropped. Held from
+# frame 60 the trailer reports the pedal down through countdown and racing, and the car rolls. There is
+# deliberately no release anywhere near the finish: the `rel` at frame 13000 only ends the run cleanly,
+# long after the trace the checker reads.
+#
+# Read with --race-control-probe, one `RCP <race_state> tick=... pos=... speed=... heading=...` line
+# per finished tick; tools/log_specs/av3_coast_gas.spec asserts the shape of the trace and
+# tools/av3_coast_check.py the trace itself.
+10:key=Left
+20:key=Return
+40:key=Return
+100:key=Return
+120:key=Return
+60:hold=kb:throttle
+13000:rel=kb:throttle
+14800:quit

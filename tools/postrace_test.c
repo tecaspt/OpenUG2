@@ -19,6 +19,13 @@ int main(void) {
     assert(pr_update(p,1)==0);pr_open(p,&info);e.key.keysym.sym=SDLK_ESCAPE;
     pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_QUIT_MAIN);
     int checked=9;
+    /* Item 2: the action menu needs the real package to build a focus, so the mode rule is
+     * checked through the entry count here; the focus mapping is postrace_check's job. */
+    for(int career=0;career<2;career++)for(int url=0;url<2;url++) {
+        info=(PostRaceInfo){.kind=url?N2_RACE_URL:N2_RACE_SPRINT,.career=career,.have_url_standings=url};
+        pr_open(p,&info);
+        assert(pr_menu_entries(p)==2+(career||url));checked+=2;
+    }
     /* Independent expected sequences: changes to the flow builder must preserve
      * the screen contract, rather than merely agreeing with its own output. */
     static const int expected[2][2][6]={
@@ -44,12 +51,11 @@ int main(void) {
                 navigate(p,method,0);assert(pr_update(p,0)==0 && pr_screen(p)==flow[i+1]);checked++;
             }
         }
-        e=(SDL_Event){0};
-        if(method==0){e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_RIGHT;pr_event(p,&e,NULL);navigate(p,method,0);}
-        else if(method==1){e.type=SDL_CONTROLLERBUTTONDOWN;e.cbutton.button=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;pr_event(p,&e,NULL);navigate(p,method,0);}
-        else {e.type=SDL_FINGERDOWN;e.tfinger.x=.9f;e.tfinger.y=.5f;pr_event(p,&e,NULL);e.type=SDL_FINGERUP;pr_event(p,&e,NULL);
-            e.type=SDL_FINGERDOWN;e.tfinger.x=.5f;pr_event(p,&e,NULL);e.type=SDL_FINGERUP;pr_event(p,&e,NULL);}
-        assert(pr_update(p,0)==PR_ACT_CONTINUE);checked++;
+        int shown=pr_screen(p);   /* with no package the menu never opens, so the select key pages on */
+        if(shown!=PR_SCREEN_MENU || method!=2) {   /* a tap has no page key once the family page is gone */
+            navigate(p,method,0);
+            assert(pr_update(p,0)==(shown==PR_SCREEN_MENU?PR_ACT_RESTART:PR_ACT_CONTINUE));checked++;
+        }
         pr_open(p,&info);navigate(p,method,1);assert(pr_update(p,0)==PR_ACT_QUIT_MAIN);checked++;
     }
     info=(PostRaceInfo){.kind=N2_RACE_DRAG};pr_open(p,&info);

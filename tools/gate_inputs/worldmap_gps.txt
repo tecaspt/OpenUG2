@@ -4,20 +4,16 @@
 # instead (TASK-AF-LOG): a Stage 0 career must buy a car before the city is drivable, hence the
 # purchase below - the same key pair on the same frames as tools/gate_inputs/s7s_shop_ask.txt.
 #
-# The pause menu of a career in free roam is
-#   [0] Return to Explore Mode  [1] Options  [2] Replay  [3] Return to World Map  [4] Quit to Main Menu
-# so World Map is two Rights from the opening focus, which sits on [1] (pause_screen.c focuses entry
-# 1) - a third Right overshoots onto Quit to Main Menu. Activating it opens an OK/Cancel dialog that
-# starts focused on Cancel, the retail two-button default (gui_dialog.c, `initial_focus = 1`), so the
-# answer is Left then Return; a bare Return posts MSG_CANCEL and only resumes. S3's
-# key=Left,key=Return pair is that dialog answer, not a menu movement.
+# TASK-AV 1: the map is opened on its own World Map key, the retail binding of controls action
+# 0x1E7E3391 (keyboard default 0x32 = G), not from a pause-menu row. The career free-roam pause is
+# Explore Mode / Options / Replay / Quit; "Return to World Map" belongs to the race pause family
+# (SPEC_GUI_ART 2.2 entry B.1, "Career mode, at most once" in tvg07_pause_entries.json). The key only
+# reads while free roaming in a career with no race in progress, and it consumes its frame, so the
+# map is open from that frame on - no menu navigation, no tween clearance and no OK/Cancel dialog
+# answer before it. The frames that used to walk a pause carousel are gone.
 #
-# Leave >= 100 frames (~1.5 s) between pause-menu presses. Carousel steps are ignored while a step is
-# tweening (GC_TWEEN_S 0.3 s, gui_carousel.c) and the tween keeps running past the frame that carries
-# the input, so presses closer together read as one - measured on this binary: 40 and 60 frames apart,
-# the second Right never moved the selection and the run sat in PAUSE to its last frame; 100 frames
-# moved it every time (s3 left ~117). Frames after the map is open do not need that clearance - the
-# map has no tween - so the TAB and Return there sit 20 frames apart, as in s3.
+# Driving is likewise paused while the map screen is up, which is why the gas is released before G is
+# pressed and the frames after the map closes need no clearance of their own.
 #
 # After that: choose a race icon with TAB (the map's own next-destination key) and Right, read the GPS
 # route back off the WM probe lines, and let the map close itself by choosing the destination - that is
@@ -45,12 +41,7 @@
 120:key=Return
 240:tdown=gas
 300:tup=gas
-520:key=Escape
-620:key=Right
-720:key=Right
-820:key=Return
-920:key=Left
-960:key=Return
+520:key=G
 1000:shot=wmgps-map.png
 1020:key=Tab
 1040:key=Right

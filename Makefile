@@ -731,6 +731,14 @@ drive-stage1-test: tools/drive_stage1_test.c src/lateral.c src/drive_stage1.c sr
 	./build/drive_stage1_test
 
 .PHONY: drive-stage1-test
+
+# A stationary car with no input must not creep, and the driving numbers must not move.
+drive-idle-test: tools/drive_idle_test.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/drive_stage1.h src/drivetrain.c src/braking.c src/resistance.c src/physics.c $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/drive_idle_test.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/drivetrain.c src/braking.c src/resistance.c src/physics.c -o build/drive_idle_test -lm
+	./build/drive_idle_test
+
+.PHONY: drive-idle-test
 # Pure building blocks of the authored-art screens (pause entries, carousel, dialogs, row layout,
 # transition timing) vs test-vectors-gui tvg07..tvg11. GL-free and SDL-free.
 OPTIONS_SPEC ?= docs/cleanroom-settings

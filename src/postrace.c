@@ -296,19 +296,42 @@ static int pointer_hit(const PostRace *p,float x,float y) {
         action=0;
         if(y>=385 && y<=472)action=x<220?(p->flow_at>0?-1:PR_ACT_QUIT_MAIN):x>=400?PR_ACT_CONTINUE:0;
     }
-    if(p->phase==PR_SCREEN_MENU && y<400)action=x<220?10:x>420?11:12;
+    /* The action menu owns the whole screen: the authored results labels below the
+     * carousel must not stay live there (they used to fire Continue under the pointer). */
+    if(p->phase==PR_SCREEN_MENU)action=y<400?(x<220?10:x>420?11:12):0;
     return action;
 }
+/* [data] UI_postrace.fng authors no action caption (fng_dump: 7 text nodes, none of them
+ * Restart/Continue/Quit), so the row content is an executable decision. [inferred] Only a
+ * race that has somewhere to continue to shows Continue: career returns to the city and a URL
+ * tournament advances to its next round; Quick Race has neither, so it offers Restart + Quit. */
+static int menu_actions(const PostRace *p,int actions[3]) {
+    static const int full[]={PR_ACT_RESTART,PR_ACT_CONTINUE,PR_ACT_QUIT_MAIN};
+    static const int quick[]={PR_ACT_RESTART,PR_ACT_QUIT_MAIN};
+    int career=p->info.career || p->info.have_url_standings;
+    for(int i=0;i<(career?3:2);i++)actions[i]=career?full[i]:quick[i];
+    return career?3:2;
+}
+static int menu_activate(const PostRace *p) {
+    int actions[3],n=menu_actions(p,actions);
+    int cur=p->carousel.cur;
+    /* gc_step never leaves [0,n-1] once gc_set_entries ran; cur outside that range means the
+     * menu never got its focus (no package), where the select key pages on like any page. */
+    if(cur<0 || cur>=n)return PR_ACT_CONTINUE;
+    return actions[cur];
+}
+/* Test hook: the number of action-menu entries a completed race offers. */
+int pr_menu_entries(const PostRace *p){int a[3];return p?menu_actions(p,a):0;}
 void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
     if(!p || !p->open || p->pending)return;
     if(e->type==SDL_KEYDOWN && !e->key.repeat) {
-        if(e->key.keysym.sym==SDLK_RETURN)p->pending=p->phase==PR_SCREEN_MENU?(p->carousel.cur==0?PR_ACT_RESTART:p->carousel.cur==1?PR_ACT_CONTINUE:PR_ACT_QUIT_MAIN):PR_ACT_CONTINUE;
+        if(e->key.keysym.sym==SDLK_RETURN)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_RIGHT)gc_step(&p->carousel,1);
         if(e->key.keysym.sym==SDLK_r)p->pending=PR_ACT_RESTART;
         if(e->key.keysym.sym==SDLK_ESCAPE)p->pending=(p->phase!=PR_SCREEN_MENU && p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
     } else if(e->type==SDL_CONTROLLERBUTTONDOWN) {
-        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A)p->pending=p->phase==PR_SCREEN_MENU?(p->carousel.cur==0?PR_ACT_RESTART:p->carousel.cur==1?PR_ACT_CONTINUE:PR_ACT_QUIT_MAIN):PR_ACT_CONTINUE;
+        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)gc_step(&p->carousel,1);
         if(e->cbutton.button==SDL_CONTROLLER_BUTTON_X)p->pending=PR_ACT_RESTART;
@@ -321,7 +344,7 @@ void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
         else {
             if(p->pressed==action) {
                 if(action==10 || action==11)gc_step(&p->carousel,action==10?-1:1);
-                else if(action==12)p->pending=p->carousel.cur==0?PR_ACT_RESTART:p->carousel.cur==1?PR_ACT_CONTINUE:PR_ACT_QUIT_MAIN;
+                else if(action==12)p->pending=menu_activate(p);
                 else p->pending=action;
             }
             p->pressed=0;
@@ -334,7 +357,7 @@ void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
         if(e->type==SDL_FINGERDOWN)p->pressed=action;
         else {if(action && action==p->pressed) {
             if(action==10 || action==11)gc_step(&p->carousel,action==10?-1:1);
-            else p->pending=action==12?(p->carousel.cur==0?PR_ACT_RESTART:p->carousel.cur==1?PR_ACT_CONTINUE:PR_ACT_QUIT_MAIN):action;
+            else p->pending=action==12?menu_activate(p):action;
         }p->pressed=0;}
     } else if(e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST)p->pressed=0;
 }
@@ -346,26 +369,37 @@ int pr_update(PostRace *p,float seconds) {
         if(p->flow_at+1<p->flow_count) p->phase=p->flow[++p->flow_at];
         if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_RESULTS) {family_open(p);return 0;}
         gv_screen_free(&p->menu);
-        gc_init(&p->carousel,GC_RAIL_PAUSE);gc_set_entries(&p->carousel,3,NULL);
+        /* The entry count is decided before the art loads: it depends only on where the
+         * race can go next, never on whether the package is present. */
+        int actions[3],n=menu_actions(p,actions);
+        gc_init(&p->carousel,GC_RAIL_PAUSE);gc_set_entries(&p->carousel,n,NULL);
+        action=0;
         int valid=gv_screen_load(&p->menu,&p->assets,"UI_postrace.fng");
         if(valid)for(int i=0;i<fe_binding_sets[4].count;i++)
             if(fe_identity_find(p->menu.pk,&fe_binding_sets[4].identity[i])<0) {
                 valid=0;snprintf(p->menu.status,sizeof p->menu.status,"postrace menu identity mismatch");break;
             }
         if(!valid || !gv_carousel_bind(&p->view,&p->menu,&p->carousel)) {
-            snprintf(p->status,sizeof p->status,"%s",p->menu.status);p->visual=0;return 0;
+            snprintf(p->status,sizeof p->status,"%s",p->menu.status);p->visual=0;
+            gc_init(&p->carousel,GC_RAIL_PAUSE);   /* no focus to show without the art */
+            return 0;
         }
-        const uint32_t icons[]={0xb295a6b6,0x62aa0df6,0x4c9e34e6};
-        const uint32_t labels[]={0x80833fc2,0xde02cf84,0xc7e1420c};
-        const char *fallback[]={"Restart","Continue","Quit to Main Menu"};
-        for(int i=0;i<3;i++){p->entries[i].tex=gv_texture(&p->assets,icons[i]);p->entries[i].label=gv_text(&p->assets,labels[i],fallback[i]);}
-        action=0;
+        p->phase=PR_SCREEN_MENU;p->flow_at=p->flow_count-1;
+        /* Art is authored per action, so it is looked up by action, never by row: the
+         * Quick Race row takes the quit icon straight from the career third slot. */
+        const uint32_t icons[PR_ACT_QUIT_MAIN+1]={0,0xb295a6b6,0x62aa0df6,0x4c9e34e6};
+        const uint32_t labels[PR_ACT_QUIT_MAIN+1]={0,0x80833fc2,0xde02cf84,0xc7e1420c};
+        const char *fallback[PR_ACT_QUIT_MAIN+1]={"","Restart","Continue","Quit to Main Menu"};
+        for(int i=0;i<n;i++) {
+            p->entries[i].tex=gv_texture(&p->assets,icons[actions[i]]);
+            p->entries[i].label=gv_text(&p->assets,labels[actions[i]],fallback[actions[i]]);
+        }
     }
     if(action){p->open=0;return action;}
     if(p->phase==PR_SCREEN_MENU && p->visual) {
         gc_update(&p->carousel,seconds);
         gv_screen_update(&p->menu,seconds>0?seconds*1000:0);
-        gv_carousel_apply(&p->view,&p->carousel,p->entries,3,NULL,0,0);
+        gv_carousel_apply(&p->view,&p->carousel,p->entries,p->carousel.n,NULL,0,0);
         return 0;
     }
     if(p->visual && p->phase!=PR_SCREEN_RESULTS) {
