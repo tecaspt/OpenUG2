@@ -154,7 +154,9 @@ static void set_name(char dst[32], const char *src);
 
 /* [inferred] The scripted drive of the sequence is Stage 0's first playable (non-scripted) race, which is
  * `hidden` and unlocks scripted with no argument ([data] STAGE_0_CIRCUIT_0, event 4011, 2 laps): it is the only
- * Stage-0 race a Stage-0 career could not otherwise reach. -1 when the data has none. */
+ * Stage-0 race a Stage-0 career could not otherwise reach. The no-shop clause keeps the car-lot objective - also
+ * hidden, scripted and argument-free, but it opens CC_CAR_LOT_1 - from posing as the drive.
+ * -1 when the data has none. */
 int cr_intro_race(const CareerState *s, const CareerData *cd)
 {
     int i;
@@ -162,20 +164,40 @@ int cr_intro_race(const CareerState *s, const CareerData *cd)
     for (i = 0; i < cd->nrace; i++) {
         const CdRace *r = &cd->race[i];
         if (r->stage == s->stage && r->type != CD_TYPE_SCRIPTED && r->hidden &&
-            r->unlock_mode == CD_UNLOCK_SCRIPTED && !r->unlock_arg) return i;
+            r->unlock_mode == CD_UNLOCK_SCRIPTED && !r->unlock_arg && !r->shop_hash) return i;
     }
     return -1;
 }
 
-/* [data] The car the scripted drive is driven in: the race's preset_hash names a GLOBALB 0x80030220 row and that
- * row carries the car folder (DDAY_PLAYER_CAR = 350Z). out unchanged and 0 when the race has no preset, the
- * preset table is missing, or its car is not among the installed cars (inst, car folder names). */
-int cr_intro_car(const CareerData *cd, const CdRace *race, const char *const *inst, int n, char out[32])
+/* [data] Stage 0's opening is the scripted objective with no unlock argument (retail DDAY_EVENT_A, which opens the
+ * CC_CAR_LOT_1 car lot); the objective gated behind it (DDAY_EVENT_B) is not the opening. -1 when the stage has
+ * none. */
+int cr_intro_lot(const CareerState *s, const CareerData *cd)
 {
+    int i;
+    if (!s || !cd) return -1;
+    for (i = 0; i < cd->nrace; i++) {
+        const CdRace *r = &cd->race[i];
+        if (r->stage == s->stage && r->type == CD_TYPE_SCRIPTED &&
+            r->unlock_mode == CD_UNLOCK_SCRIPTED && !r->unlock_arg && r->shop_hash) return i;
+    }
+    return -1;
+}
+
+/* [data] The story car of the opening rides on the car-lot objective (DDAY_EVENT_A's preset_hash names the
+ * GLOBALB 0x80030220 row DDAY_PLAYER_CAR, which carries the 350Z), while the drive row's preset stays empty; so
+ * the race's own preset wins and the lot row's (lot, a cr_intro_lot index) is the fallback. out is emptied and 0
+ * returned when neither has a preset, the preset table is missing, or its car is not installed (inst). */
+int cr_intro_car(const CareerData *cd, int lot, const CdRace *race, const char *const *inst, int n, char out[32])
+{
+    uint32_t ph = 0;
     int p, k;
     if (out) out[0] = 0;
-    if (!cd || !race || !race->preset_hash || !out) return 0;
-    p = cd_find_preset(cd, race->preset_hash);
+    if (!cd || !race || !out) return 0;
+    if (race->preset_hash) ph = race->preset_hash;
+    else if (lot >= 0 && lot < cd->nrace && cd->race[lot].preset_hash) ph = cd->race[lot].preset_hash;
+    if (!ph) return 0;
+    p = cd_find_preset(cd, ph);
     if (p < 0 || !cd->preset[p].car[0]) return 0;
     k = installed(inst, n, cd->preset[p].car_hash);
     if (k < 0 || !inst[k] || !inst[k][0]) return 0;
@@ -188,41 +210,54 @@ int cr_intro_car(const CareerData *cd, const CdRace *race, const char *const *in
  * so the finished drive closes it and leaves the crib objective open). Keeps the region column. */
 void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int region)
 {
+    int lot;
     cr_new_stage0(s, cd, region);
     s->intro_done = 1;
     if (car && car[0]) {
         set_name(s->owned[0], car); s->nowned = 1; s->active = 0;
         set_name(s->car, car);
     }
-    s->rec[0].hash = name_hash("DDAY_EVENT_A");
+    lot = cr_intro_lot(s, cd);
+    s->rec[0].hash = (lot >= 0) ? cd->race[lot].name_hash : name_hash("DDAY_EVENT_A");
     s->rec[0].flags = CR_REC_WON | CR_REC_PAID | CR_REC_BOOKED;
     s->rec[0].best_place = 1;
     s->rec[0].attempts = 1;
     s->nrec = 1;
 }
 
-/* [inferred] Retail spawns the player at the airport after the opening (owner report; the world ships no named
- * spawn point there - see the doc), so the spot is derived rather than invented: the free-roam locator zone whose
- * centre sits closest to the airport corner (the smallest x and y in the city - the airport is L4RA's north-west
- * cluster [data] STREAML4RA.BUN). z/heading stay 0 so the host picks the nearest road and its stored heading.
- * Returns 0 when there is no zone. */
+/* Retail spawns the player at the airport after the opening (owner report). The spot is derived, not invented: the
+ * opening's own locator zone - [data] Stage 0: CIRCUIT_0, the zone STAGE_0_CIRCUIT_0 is parked on - at its centre
+ * (353 -485), which is not the car lot's shop marker (-720 -876) or any other shop marker. Data without that
+ * locator falls back to [inferred] the free-roam zone centre closest to the airport corner (the smallest x and y
+ * in the city - the airport is L4RA's north-west cluster [data] STREAML4RA.BUN). z/heading stay 0 so the host
+ * picks the nearest road and its stored heading. Returns 0 when there is no zone. */
 int cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4])
 {
+    uint32_t want = cd_hash("CIRCUIT_0");
     float ax = 1e30f, ay = 1e30f, best = 1e30f;
-    int i, at = -1;
+    int i, at = -1, drive = -1;
     if (!out) return 0;
     out[0] = out[1] = out[2] = out[3] = 0.0f;
-    if (!zone || nzone <= 0) return 0;
+    if (!cd || !zone || nzone <= 0) return 0;
+    for (i = 0; i < cd->nrace; i++) {
+        const CdRace *r = &cd->race[i];
+        if (r->stage == 0 && r->type != CD_TYPE_SCRIPTED && r->hidden &&
+            r->unlock_mode == CD_UNLOCK_SCRIPTED && !r->unlock_arg && r->locator_hash == want) { drive = i; break; }
+    }
     for (i = 0; i < nzone; i++) {
+        if (drive >= 0 && zone[i].hash == want) {
+            out[0] = zone[i].cx; out[1] = zone[i].cy;
+            return 1;
+        }
         if (zone[i].cx < ax) ax = zone[i].cx;
         if (zone[i].cy < ay) ay = zone[i].cy;
     }
+    if (drive >= 0) return 0;   /* the opening names a location this world has no zone for */
     for (i = 0; i < nzone; i++) {
         float dx = zone[i].cx - ax, dy = zone[i].cy - ay, d = dx * dx + dy * dy;
         if (d < best) { best = d; at = i; }
     }
     if (at < 0) return 0;
-    (void)cd;
     out[0] = zone[at].cx; out[1] = zone[at].cy;
     return 1;
 }

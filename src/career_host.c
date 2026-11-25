@@ -221,12 +221,13 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     const CareerData *cd;
     const GcEvent *ev;
     char car[32];
-    int r;
+    int r, lot;
     if (car_out) car_out[0] = 0;
     if (!ch || !ch->loaded || !out) return CH_BEGIN_FAIL;
     cd = &ch->cd;
     r = cr_intro_race(&ch->st, cd);
-    if (r < 0 || !cd->race[r].nheat || !cr_intro_car(cd, &cd->race[r], inst, n, car)) return CH_BEGIN_LOT;
+    lot = cr_intro_lot(&ch->st, cd);
+    if (r < 0 || !cd->race[r].nheat || !cr_intro_car(cd, lot, &cd->race[r], inst, n, car)) return CH_BEGIN_LOT;
     if (car_out) snprintf(car_out, 32, "%s", car);   /* the named car, even when the track is missing */
     ev = ch_event(ch, cd->race[r].heat[0].track);
     if (!ev) return CH_BEGIN_LOT;
@@ -237,7 +238,6 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     out->laps = cd->race[r].heat[0].laps;
     out->difficulty = 1;                       /* [inferred] career difficulty: medium */
     ch->race = r; ch->resolved = 0; ch->intro = CH_BEGIN_INTRO;
-    if (car_out) snprintf(car_out, 32, "%s", car);
     snprintf(ch->last, sizeof ch->last, "career: prologue %s (event %d, %s, car %s)",
              cd->race[r].name, ev->id, out->track, car);
     return CH_BEGIN_INTRO;
@@ -246,18 +246,25 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
 int ch_intro_finish(CareerHost *ch, GfLaunch *out)
 {
     const char *inst[CH_MAX_INST];
-    int n, r = ch->race, stage = ch->st.stage;
+    int n, r = ch->race, stage = ch->st.stage, lot;
     char car[32];
     if (!ch || !ch->loaded || !ch->active || !out || !ch_intro_pending(ch) || r < 0 || r >= ch->cd.nrace) return 0;
     car[0] = 0;
     n = inst_list(ch, inst);
-    if (!cr_intro_car(&ch->cd, &ch->cd.race[r], inst, n, car)) {
+    lot = cr_intro_lot(&ch->st, &ch->cd);
+    if (!cr_intro_car(&ch->cd, lot, &ch->cd.race[r], inst, n, car)) {
         /* The scripted car is no longer installed (a catalogue that changed mid-run): drop the sequence and let
          * the ordinary Stage-0 flow (the car lot) take the career from here. */
+        const CdPreset *pr = NULL;
+        uint32_t ph = ch->cd.race[r].preset_hash;
+        int pp;
+
+        if (!ph && lot >= 0) ph = ch->cd.race[lot].preset_hash;
+        pp = ph ? cd_find_preset(&ch->cd, ph) : -1;
+        if (pp >= 0) pr = &ch->cd.preset[pp];
         ch->intro = 0; ch->race = -1; ch->resolved = 1;
         snprintf(ch->last, sizeof ch->last, "career: prologue skipped, car %s not installed",
-                 ch->cd.race[r].preset_hash && cd_find_preset(&ch->cd, ch->cd.race[r].preset_hash) >= 0
-                     ? ch->cd.preset[cd_find_preset(&ch->cd, ch->cd.race[r].preset_hash)].car : "?");
+                 pr && pr->car[0] ? pr->car : "?");
         return 0;
     }
     cr_new_intro(&ch->st, &ch->cd, car, ch->st.region);
