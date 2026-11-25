@@ -114,14 +114,14 @@ int main(int argc, char **argv)
         CHECK(ch.st.stage == 0 && ch.st.nowned == 0 && !ch.st.intro_done && ch.st.nrec == 0 &&
               ch_lot_list(&ch, drive_lot, 64) > 0, "Stage 0 waits behind the drive (%d lot cars)",
               ch_lot_list(&ch, drive_lot, 64));
-        /* The place-less close of the drive (the developer's DNF, main.c's --career-dev-end-drive) pays nothing,
-         * so the host owes the must-buy lot back at the hand-over; a raced finish pays its purse and leaves the
-         * player to drive to the lot. ch_on_result is what notices, so the drive is closed through it first. */
-        CHECK(ch_on_result(&ch, 0, 0, 1, 0, 0.0) && ch.lot_rc == 0 && !ch.st.bank,
-              "the place-less drive pays nothing (bank %lld)", (long long)ch.st.bank);
+        /* The developer's --career-dev path arms ch->intro_lot_open at its DNF hook to say "I end the drive and
+         * automate the buy", so the hand-over owes the lot back. A hand-ended drive (--career-end-drive) or a real
+         * finish does not arm it, and the lot is left to the player's own keys - so the hand-over must not queue
+         * the lot unless the caller armed it. Armed here the way main.c does, before the hand-over runs. */
+        ch.intro_lot_open = 1;   /* this is what main.c's --career-dev path does at its DNF hook */
         CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
         printf("%s\n", ch.last);
-        CHECK(ch.lot_pending, "the hand-over after a place-less drive queues the must-buy lot");
+        CHECK(ch.lot_pending, "the armed hand-over queues the must-buy lot");
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
               "the post-prologue career drives the scripted car without owning it (it is lent)");
         CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
@@ -235,7 +235,9 @@ int main(int argc, char **argv)
     ch.at_shop = cribidx;
     CHECK(ch_crib_done(&ch, &gl), "crib");
     printf("%s\n", ch.last);
-    CHECK(!strcmp(ch.last, "career: stage 0 -> 1") && ch.st.stage == 1 && ch.st.intro_done, "stage 0 -> 1 at the crib");
+    CHECK(!strncmp(ch.last, "career: stage 0 -> 1", 20) && ch.st.stage == 1 && ch.st.intro_done,
+          "stage 0 -> 1 at the crib (%s)", ch.last);
+    CHECK(strstr(ch.last, "stage complete") != NULL, "the promotion line names the promotion it is: %s", ch.last);
     CHECK(gl.free_run && !strcmp(gl.car, "FOCUS") && ch_take_spawn(&ch, sp) && sp[0] == cx && sp[1] == cy, "crib spawn");
     CHECK(ch_crib_done(&ch, &gl) && ch.st.stage == 1, "second crib visit changes nothing");
     nicon = ch_icons(&ch, ic, 64);

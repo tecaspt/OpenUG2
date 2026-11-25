@@ -9,27 +9,29 @@
 #   --career-end-drive      the opening's scripted drive is a two-lap circuit; this ends it as a
 #                           did-not-finish (pays nothing) so free roam is reachable at all.
 #   --career-place-shop CC_CAR_LOT_1
-#                           the hand-over spot is 1142 m from the lot marker, so the drive onto the lot
-#                           needs a car parked near it. The flag moves the car only: it does not enter the
-#                           shop, so the 'asking to enter' line below can still only come from the
-#                           player's own Enter Race, and the Yes is still a keypress.
-# 100-130: the must-buy lot after the hand-over (the opening car is lent, so a purchase is required),
-# choose + confirm, shot of the confirm prompt. 420/430 answer the shop question Yes - Left first,
-# because every two-button dialog opens focused on Cancel and a bare Return would cancel it.
+#                           the retail hand-over parks the player in the airport car park, ~3 km of
+#                           steered driving from the lot marker, so the drive onto the lot needs a car
+#                           parked near it. The flag moves the car only: it does not enter the shop, so
+#                           the 'asking to enter' line below can still only come from the player's own
+#                           Enter Race, and the Yes is still a keypress.
+# The frames are re-based past the opening: the hand-over and the must-buy lot it leaves open land around
+# 1250-1750, so the lot keys start at 1800 (choose + confirm, shot of the confirm prompt) and the shop
+# question is answered Yes at 2780/2790 - Left first, because every two-button dialog opens focused on
+# Cancel and a bare Return would cancel it.
 10:key=Left
 20:key=Return
 40:key=Return
-500:key=Return
-520:key=Return
-530:shot=s7s_confirm.png
-700:shot=s7s_roam.png
-710:tdown=enter_race
-714:tup=enter_race
+1800:key=Return
+1820:key=Return
+1830:shot=s7s_confirm.png
+2700:shot=s7s_roam.png
+2710:tdown=enter_race
+2714:tup=enter_race
 # The prompt shot sits between the ask appearing and the answer, which is what the spec's order rule
-# proves; the linter wants frames ascending, so it is 715 rather than the shell's original 300.
-715:shot=s7s_prompt.png
-760:shot=s7s_ask.png
-780:key=Left
-790:key=Return
-880:shot=s7s_lot.png
-890:quit
+# proves; the linter wants frames ascending, so it is 2715 rather than the shell's original 300.
+2715:shot=s7s_prompt.png
+2760:shot=s7s_ask.png
+2780:key=Left
+2790:key=Return
+2880:shot=s7s_lot.png
+2890:quit

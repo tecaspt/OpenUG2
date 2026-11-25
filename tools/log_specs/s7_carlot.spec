@@ -24,6 +24,9 @@ expect /career: stage {STAGE} ->/
 order /career: new stage/ /career: prologue done/ /career-dev: crib/
 order /career-dev: crib/ /career: stage (\d+) -> (\d+)/
 expect 1 /stage complete/
+# The promotion line carries the crib it happened at and the purse it paid, so the pairing is checkable here
+# rather than by a hand grep: STAGE is the stage left, so the line must name stage {STAGE} -> {STAGE}+1 at a crib.
+expect /career: stage {STAGE} -> [0-9]+ at [A-Z0-9_]+, \+[0-9]+ cash \+[0-9]+ rep, stage complete/
 within /career: stage (\d+) -> (\d+)/ /stage complete/ 500
 # The brief's crash set was Segmentation|ASan|abort; a sanitizer's own banner is
 # "ERROR: AddressSanitizer:" / "SUMMARY: AddressSanitizer:" / "ERROR: LeakSanitizer:", which a bare

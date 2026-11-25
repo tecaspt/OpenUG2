@@ -54,7 +54,9 @@ int ch_init(CareerHost *ch, const char *dataroot, const GameCatalog *cat)
 {
     if (!ch) return 0;
     memset(ch, 0, sizeof *ch);
-    ch->race = -1; ch->cat = cat; ch->at_shop = -1;
+    /* Every shop-index field's empty value is -1, not the 0 memset leaves: 0 is a real shop (index 0 would be a
+     * valid lot/crib), so leaving place_shop at 0 would arm a placement on the very first hand-over. */
+    ch->race = -1; ch->cat = cat; ch->at_shop = -1; ch->place_shop = -1;
     if (!dataroot || !cd_load(&ch->cd, dataroot)) {
         snprintf(ch->last, sizeof ch->last, "career data unavailable: %s", ch->cd.error[0] ? ch->cd.error : "no data root");
         return 0;
@@ -140,6 +142,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
     ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0;
+    ch->place_shop = -1;   /* a fresh career starts with no armed placement (0 would be a real shop) */
     int ret = CH_BEGIN_ROAM;
     char intro_car[32];
     intro_car[0] = 0;
@@ -215,6 +218,8 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
             }
             /* Continue has to announce the loan before the instruction that follows it, so the sequence is said
                once rather than twice: this prints it and cr_sms_deliver below has no new message to queue. */
+            /* The armed placement lands on top of that derived pose, exactly as it does on the live hand-over. */
+            ch_apply_place_shop(ch);
             printf("%s\n", ch->last);
             ch->post_intro_shown = 1;
         } else if (ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f) {
@@ -328,6 +333,9 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
      * developer cut short pays nothing and its results screen has no rewards to show, so the lot is opened by
      * the host instead (ch->lot_pending, consumed by main.c once the free-roam launch is live). */
     if (ch->intro_lot_open) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
+    /* A step that armed placement while the drive was still running is placed here, once, on top of the pose the
+     * hand-over just derived - the only thing the flag moves is the car. */
+    ch_apply_place_shop(ch);
     /* Names where the player was left, and names the car as lent: it is what the player drives but not what
      * the player owns, and the objective that follows is the car lot where the loan is handed back for a
      * starter car of their own. The scene hook above already logged itself, so the log reads movie, hand-over,
@@ -387,17 +395,26 @@ int ch_shop_by_name(const CareerHost *ch, const char *name)
 int ch_place_at_shop(CareerHost *ch, int shop)
 {
     if (!ch || !ch->loaded || !ch->active || shop < 0 || shop >= ch->cd.nshop) return 0;
-    /* spawn_at_shop() writes the marker's x and y and leaves z at 0.0f; the world snaps z (the same
-     * drop the ordinary road placement does), but the dev line below must report the pose actually
-     * stored - that is the number this flag exists to give a test - so the z the call produced is
-     * saved before the snap changes it. */
-    float z0 = ch->spawn[2];
-    if (!spawn_at_shop(ch, shop)) return 0;
+    /* Armed, not applied: a step that asks for placement is usually still inside the scripted drive, and moving
+     * the saved pose now would be moved straight back by the hand-over a moment later. The marker is resolved
+     * here, where a bad name can still be reported, and the pose is written by ch_apply_place_shop. */
+    if (!cd_find_marker(&ch->cd, ch->cd.shop[shop].hash) &&
+        cd_find_zone(&ch->cd, ch->cd.shop[shop].zone_hash) < 0) return 0;
+    ch->place_shop = shop;
+    printf("career-dev: placement armed for shop %s\n", ch->cd.shop[shop].name);
+    return 1;
+}
+
+int ch_apply_place_shop(CareerHost *ch)
+{
+    if (!ch || ch->place_shop < 0 || ch->place_shop >= ch->cd.nshop) return 0;
+    int shop = ch->place_shop;
+    ch->place_shop = -1;
     /* Deliberately not ch->at_shop: that field means "the player is standing in this shop", which is what arms lot
      * entry and the shop prompts. Being placed near one is not being in one, so a caller that uses this still has to
      * drive onto the lot and answer the retail question itself. */
+    if (!spawn_at_shop(ch, shop)) return 0;
     printf("career-dev: placed at shop %s (%.1f %.1f)\n", ch->cd.shop[shop].name, ch->spawn[0], ch->spawn[1]);
-    (void)z0;
     return 1;
 }
 
@@ -436,10 +453,10 @@ int ch_on_result(CareerHost *ch, int finish_place, int ncars, int failed, int ab
     if (!cr_apply(&ch->st, &ch->cd, &res, NULL, NULL, &ch->outcome)) return 0;
     ch->resolved = 1;
     /* The prologue drive is the one race whose result is not the end of the matter: it is still waiting for its
-     * hand-over. A raced finish names a place, so the only place-less close of that race is the developer's
-     * DNF (--career-dev / --career-end-drive), which pays nothing - and a borrower with no purse still has to
-     * reach a starter car, which is what queues the lot at the hand-over. */
-    if (ch->intro == CH_BEGIN_INTRO && finish_place < 1) ch->intro_lot_open = 1;
+     * hand-over. The hand-over owes a must-buy lot back only when the developer ended the drive on the drive's
+     * own tick (--career-dev, which automates the whole opening and never steers to the lot). A hand-ended drive
+     * (--career-end-drive) or a real finish leaves the lot to the player's own keys, so the caller says which by
+     * arming ch->intro_lot_open before this call; a genuine race out is never confused with the dev cut. */
     ch_save(ch);
     snprintf(ch->last, sizeof ch->last, "career: %s place %d%s +%d cash +%d rep -> bank %lld rep %u stage %d%s",
              ch->cd.race[ch->race].name, finish_place, failed ? " (failed)" : aborted ? " (aborted)" : "",
@@ -591,7 +608,11 @@ int ch_crib_done(CareerHost *ch, GfLaunch *out)
     spawn_at_shop(ch, crib);
     ch_save(ch);
     if (ch->st.stage != before)
-        snprintf(ch->last, sizeof ch->last, "career: stage %d -> %d", before, ch->st.stage);
+        /* The promotion is the news, so it says where the player stands and what the objective was worth: the
+         * crib it happened at, and the Stage-1 purse the career starts its second stage with. */
+        snprintf(ch->last, sizeof ch->last, "career: stage %d -> %d at %s, +%d cash +%d rep, stage complete",
+                 before, ch->st.stage, crib >= 0 ? ch->cd.shop[crib].name : "no crib",
+                 ch->outcome.reward.cash, ch->outcome.reward.rep);
     else
         snprintf(ch->last, sizeof ch->last, "career: garage left, stage %d", ch->st.stage);
     return 1;

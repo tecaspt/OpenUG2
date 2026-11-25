@@ -4,25 +4,19 @@
 # gate.sh grepped '^career: (lot |bought)'. The purchase alone would also be printed by career-dev,
 # so the shot taken between the lot and the bought line is what pins this run to the manual path.
 #
-# BROKEN BY TASK AX, AND WHAT A FIX HAS TO SURVIVE - read before touching this.
-# The rules below are still what retail does, and they still hold after the new-career opening: at the
-# post-prologue hand-over cr_lot_list returns 6 cars and all six Stage-0 starters cost $0, so a manual
-# purchase succeeds at bank 0. What no longer reaches them is the step's key choreography. A new career
-# now runs the retail opening first, so at frame 100 (this step's first lot key) the car is staging for
-# STAGE_0_CIRCUIT_0 - a real run logs 'race armed: event 4011 ... 2 lap(s)' and then nothing the lot
-# could answer (measured, see TASK-AX-LOG). It used to get its lot visit free: the forced first
-# purchase placed the player on the CC_CAR_LOT_1 marker and set at_shop. After the hand-over the player
-# is at CIRCUIT_0 (353.0, -485.0) - 1142 m from that marker, the objective is CRIB_1 rather than the
-# lot, and at_shop is -1 - so no replay of the old keys can open a shop without ~1.1 km of steered
-# driving. Do not "fix" this by relaxing the count or the buy, or by pointing the step at --career-dev
-# (that flag is the auto-buy this step exists to exclude). Either park a new career at a lot through a
-# documented flag, or give the step a scripted route; both are gate-design calls outside task AX's
-# ownership, so it is reported rather than guessed at.
+# Task AX put the retail opening in front of this step, and the review made the opening car a loan, so the run
+# now reads: movie hook, scripted drive, hand-over in the airport car park, then the must-buy lot that the
+# developer's short close of that drive leaves the host owing. Two documented flags carry the two obstacles a
+# key script cannot drive around - --career-end-drive (a two-lap circuit with no steering to script) and
+# --career-place-shop CC_CAR_LOT_1 (the car park is a measured 2976 m from the lot marker). Neither buys,
+# enters or answers anything: the lot screen, the confirm shot and the purchase below are still player keys, so
+# relaxing the count or the buy is still not the fix, and pointing the step at --career-dev is still out (that
+# flag is the auto-buy this step exists to exclude).
 capture LOT /career: lot (\d+) cars:/
 equal LOT 6
 expect 1 /career: bought [A-Z][A-Z0-9]+/
 expect 1 /script: wrote s7m_confirm\.png/
-order /career: new stage/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
+order /career: new stage/ /career: prologue done/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
 forbid /[Ss]egmentation fault/
 
 # Why 'bought <CAR>' and not 'bought <CAR> for $0 at <SHOP>': the purchase line is written to stdout

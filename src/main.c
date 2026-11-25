@@ -8206,6 +8206,18 @@ int main(int argc, char **argv) {
                     career_save_shown = 1; fem_set_career(fem, 1, 1);
                     garage_reload_pending = 1; garage_load_failed = 0;
                     career_place = 1;
+                    /* --career-place-shop is armed before the career runs, so it survives the scripted drive and
+                       lands at the hand-over: it moves the car to that shop's marker and nothing else - no buy,
+                       no objective, no dialog answered - and the host spends it there, once. */
+                    if (career_place_shop) {
+                        int want = ch_shop_by_name(&g_career, career_place_shop);
+                        if (want < 0) fprintf(stderr, "career-dev: --career-place-shop %s is not a shop in this data\n",
+                                              career_place_shop);
+                        else if (!ch_place_at_shop(&g_career, want))
+                            fprintf(stderr, "career-dev: --career-place-shop %s has no usable marker\n",
+                                    career_place_shop);
+                        career_place_shop = NULL;
+                    }
                     gf_start(&gflow, &gl);
                     career_launch = gl;
                     crib_garage = 0; lot_pending = 0;
@@ -8492,19 +8504,8 @@ int main(int argc, char **argv) {
             if (career_place) {
                 career_place = 0;
                 float sp[4];
-                /* --career-place-shop: developer placement of this one hand-over only. It moves the car and nothing
-                   else - no purchase, no objective, no dialog answered - and it is spent here, so it cannot follow
-                   the player around for the rest of the career. Taken before the ordinary spawn so the pose placed
-                   below is the shop marker's. */
-                if (career_place_shop) {
-                    int want = ch_shop_by_name(&g_career, career_place_shop);
-                    if (want < 0) fprintf(stderr, "career-dev: --career-place-shop %s is not a shop in this data\n",
-                                          career_place_shop);
-                    else if (!ch_place_at_shop(&g_career, want))
-                        fprintf(stderr, "career-dev: --career-place-shop %s has no usable marker\n",
-                                career_place_shop);
-                    career_place_shop = NULL;
-                }
+                /* --career-place-shop was armed at the career start and applied by the host at the hand-over, so
+                   the spawn taken below is already the shop marker's when that flag was given. */
                 if (ch_take_spawn(&g_career, sp)) {
                     g_focus_override[0] = sp[0]; g_focus_override[1] = sp[1]; g_focus_override_set = 1;
                     career_heading = sp[3]; career_heading_set = 1;
@@ -11021,6 +11022,9 @@ int main(int argc, char **argv) {
             finish_place = 0;
             race_state = 2;
             career_dev_frames = 0;
+            /* Only the --career-dev family automates the purchase, so only it is owed the auto-opened lot. A step
+               that just ends the drive with --career-end-drive keeps its own manual lot keys. */
+            if (career_dev > 0 && career_dev < 2 && !career_ask) g_career.intro_lot_open = 1;
             printf("career-dev: prologue ended, no rewards\n");
         }
         if (career_dev > 0 && g_career.active && g_career.race >= 0 && race_state == 1 && world.city.race.active &&

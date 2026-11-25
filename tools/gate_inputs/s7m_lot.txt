@@ -3,22 +3,26 @@
 #
 # Two developer flags are present, and each is here for a reason that a rule cannot cover:
 #   --career-end-drive      the retail opening runs before free roam, and its scripted drive is a two-lap
-#                           circuit that a 301-frame script with no steering cannot finish; this ends the
-#                           drive as a did-not-finish, paying nothing. It replaces steering only - the
-#                           hand-over, the lot screen and the purchase below are still the player's keys.
+#                           circuit that a script with no steering cannot finish; this ends the drive as a
+#                           did-not-finish, paying nothing. It replaces steering only - the hand-over, the
+#                           lot screen and the purchase below are still the player's keys.
 #   --career-place-shop CC_CAR_LOT_1
-#                           the hand-over places the player at CIRCUIT_0 (353.0, -485.0), 1142 m from the
-#                           lot marker, and the objective is the lot rather than a spot one can roll into.
-#                           The flag moves the car to that marker and nothing else: it does not enter the
+#                           the retail hand-over parks the player in the airport car park, ~3 km of steered
+#                           driving from the lot marker (measured: a 108-node, 2976 m route). The flag moves
+#                           the car to that marker at the hand-over and nothing else: it does not enter the
 #                           shop, does not buy, does not answer a dialog.
 # Everything the step actually tests is unchanged and still done by keys: Return to open the highlighted
 # car, a screenshot of the confirm prompt, Return to confirm the purchase.
+#
+# The frame plan is written around the retail opening, which runs first: the hand-over, and the must-buy
+# lot that the developer's short close of the drive leaves the host owing, land around frames 1250-1750.
+# The lot keys below therefore start at 1800 - the same three keys the manual purchase always took.
 10:key=Left
 20:key=Return
 40:key=Return
-420:key=Return
-440:key=Return
-450:shot=s7m_confirm.png
-460:key=Return
-700:shot=s7m_roam.png
-710:quit
+1800:key=Return
+1820:key=Return
+1830:shot=s7m_confirm.png
+1840:key=Return
+2100:shot=s7m_roam.png
+2110:quit

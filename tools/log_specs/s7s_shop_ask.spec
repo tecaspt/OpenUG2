@@ -6,16 +6,14 @@
 # whole point: the question comes after the zone, the Yes after the question, and a lot carrying an
 # owned car (the '*' suffix on a car name) only exists after the purchase.
 #
-# BROKEN BY TASK AX, AND WHAT A FIX HAS TO SURVIVE - read before touching this.
-# The assertions still describe retail and still hold post-opening (a new career does own a car after
-# the prologue, so the '*' rule is satisfiable); what no longer reaches them is the step's route to the
-# lot. A new career now runs the retail opening before free roam, so the step's early keys fall inside
-# the prologue drive, and after the hand-over the player is placed at CIRCUIT_0 (353.0, -485.0) - 1142 m
-# from the CC_CAR_LOT_1 marker - with the objective set to CRIB_1, not the lot, and at_shop -1. Getting
-# to the lot now needs ~1.1 km of steered driving, which this step never scripted because the forced
-# first purchase used to hand it a parked car. Keep the rules; give the step either a documented flag
-# that parks a new career at a shop, or a scripted route. Both are gate-design calls outside task AX's
-# ownership (see the identical note on s7m_lot.spec and TASK-AX-LOG for the measurements).
+# Task AX put the retail opening in front of this step, and the review made the opening car a loan. The run now
+# reads: movie hook, scripted drive, hand-over in the airport car park, the must-buy lot that the developer's
+# short close of the drive leaves the host owing (that is where the owned car on the '*' rule below comes
+# from), then the free-roam drive onto the lot and the retail question. Two documented flags carry what a key
+# script cannot drive around - --career-end-drive and --career-place-shop CC_CAR_LOT_1, the car park being a
+# measured 2976 m from the lot marker. Neither enters a shop or answers a dialog, so 'asking to enter' can
+# still only come from the player's own Enter Race and the Yes is still a keypress; the rules below are the
+# same ones, only reachable again (see the matching note on s7m_lot.spec and TASK-AX-LOG for the measurements).
 capture ZONE /career: shop zone (CC_CAR_LOT_1)/
 expect 1 /career: shop zone {ZONE}/
 expect 1 /career: asking to enter {ZONE}/
