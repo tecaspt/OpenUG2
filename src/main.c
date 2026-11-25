@@ -7545,7 +7545,7 @@ int main(int argc, char **argv) {
                 }
             }
             /* TASK-AV 1: retail binds World Map as its own driving action (controls_bind.c row
-             * 0x1E7E3391, keyboard default 0x32 = G). The free-roam pause carries no map row --
+             * 0x1E7E3391, keyboard default 0x32 = M). The free-roam pause carries no map row --
              * SPEC_GUI_ART 2.2 puts 0x5E670A9E "Return to World Map" in the race family, gated on a
              * map-launched race, and tvg07 counts it "Career mode, at most once" -- so the key, not
              * a pause entry, opens the map while free roaming. Same screen and dialog chrome as the
