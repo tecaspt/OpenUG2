@@ -255,6 +255,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
              cr_list(&ch->st, &ch->cd, nav, CD_MAX_RACES), ch->st.region < 2 ? 'A' + ch->st.region : '?',
              ret == CH_BEGIN_LOT ? ", car lot" : ret == CH_BEGIN_INTRO ? ", prologue" : "");
     if (intro_line[0]) printf("%s\n", intro_line);
+    fflush(stdout);
     return ret;
 }
 
@@ -286,6 +287,9 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     ch->race = r; ch->resolved = 0; ch->intro = CH_BEGIN_INTRO;
     snprintf(ch->last, sizeof ch->last, "career: prologue %s (event %d, %s, car %s)",
              cd->race[r].name, ev->id, out->track, car);
+    /* Gate specs grep these lines while stdout is a pipe: flush at the source, so every caller
+       (the ch_begin success print, ch_status, the continue path) lands in the log in order. */
+    fflush(stdout);
     return CH_BEGIN_INTRO;
 }
 
@@ -567,6 +571,8 @@ const char *ch_lot_line(const CrLotCar *c, int n, char *buf, int cap)
     int k = snprintf(buf, (size_t)cap, "career: lot %d cars:", n);
     for (int i = 0; c && i < n && k >= 0 && k < cap; i++)
         k += snprintf(buf + k, (size_t)(cap - k), " %s%s", c[i].name, c[i].owned ? "*" : "");
+    /* The lot list is gate evidence; a piped stdout must not hold it until the next block fills. */
+    fflush(stdout);
     return buf;
 }
 
