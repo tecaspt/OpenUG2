@@ -79,15 +79,25 @@
 16914:key=Return           # confirm the purchase - the must-buy lot doing its job, the s7m cadence that
                            # bought the 240SX through gates 11, 12 and 13.
 16960:key=Return           # close the confirm prompt; the buy's reload is already streaming under it
-16961:wait=LOADING         # the buy's reload. Back on a lot only resumes the live scene (no reload),
-                           # so this is the run's ONE remaining reload and the only screen token it
-                           # prints; the loop head samples nothing until the reload is over and the
-                           # scene is drawn around the bought car. Every frame below counts from here.
-# The answer keys follow the ask on the old probe's timing (press 340, ask by 346, answer 420/430);
-# 17710 was the frame that passed the old probe, so the press keeps that offset from the release.
-17125:shot=s7s_confirm.png # the bought car parked on its own lot zone, free roam running
-17130:key=Escape           # Back on the lot list closes it; free roam is live under the bought car,
-                           # standing inside the shop's own zone - the raw re-arm's whole point.
+16961:wait=LOADING         # the buy's reload - the run's one remaining reload. It streams with the
+                           # front end shut and the loop head sampling nothing, so the consumer that
+                           # starts it names the screen to the gate clock itself (main.c, beside the
+                           # hand-over's CAREER_LOT arm - the only way a gate can ever see a reload
+                           # that consumes every sample). A latch this late cannot be the menu boot's:
+                           # the hand-over unscreens LOADING on its way out. Every frame below counts
+                           # from the reload's first sampled frame.
+# Back on the lot RESUMES the live scene - the leave never reloads - so the only key the visit still
+# needs is the one that closes it, and it can land on the reload's first sampled frame: gate13's
+# reopen drew its list 270 of those frames late and every later frame still belonged to the list, so
+# the key repeats its UP while the list draws (never a DOWN, engine-pinned) and its final UP lands
+# the leave the frame it really is up. The bought car is then roaming the zone the raw re-arm placed
+# it in - the root cause of gate10..13 was this pose sitting OUTSIDE the quad ('shop zone none').
+17060:key=Escape           # Back on the lot closes the visit; free roam is live under the bought car
+# The Enter press waits 650 more frames because the bought car stands at the zone CENTRE (the raw
+# re-arm), where the roaming traffic spawns and drives: gate14 caught a press at 33 km/h, and the
+# shop zone is only named under CH_ENGAGE_KMH; at 650 gate14 measured the zone line printing
+# 'CC_CAR_LOT_1' with spd 0.0. The answer keys then follow the old passing probe's cadence
+# (press 340, ask by 346) from a press that has a world under it.
 17710:tdown=enter_race     # with the list shut, the Enter Race edge lands on the free roam under the
 17714:tup=enter_race       # car, inside the lot's zone - the only source the 'asking to enter' line has
 17715:shot=s7s_prompt.png  # the ask lands within a frame of a press that has a world under it
