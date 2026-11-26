@@ -70,16 +70,24 @@
                            # un-answered until the Enter Race press below, which is what the spec orders
 16960:key=Return           # close the confirm prompt; the lot stays open (must-buy: no plain exit while
                            # the owned list was empty - now it is not, so leaving is real)
-17000:key=Right            # onto 'Leave the lot' - the lot is still open after the prompt closes
-17060:key=Return           # leave: the career host re-launches free roam around the bought car at the
+17000:key=Return           # close the confirm prompt the way s7m_lot closes it: the prompt is already
+                           # down (the buy consumed it), so this arms FEL_MSG_CONFIRM and does nothing
+                           # else - harmless. gate11's run showed what the alternative was: a single
+                           # Escape at this slot closed the WHOLE lot instead (Back with no prompt
+                           # falls through to FEL_EV_LEAVE), the buy never happened, and the career
+                           # went back to free roam car-less: 'shop zone none', no ask, no answer.
+17060:key=Escape           # the one Back this run needs: no prompt is up, so the lot widget takes it
+                           # as LEAVE. The must-buy guard no longer bites - the buy cleared
+                           # lot_must_buy (main.c), and the player owns the 240SX by now. This is the
+                           # key the career host re-launches free roam on, around the bought car at the
                            # lot marker (a same-car reload, the s7 path pays it too). gate9 measured
                            # the tail: Right+Return at these frames closed the lot and the reload ran
                            # behind the screen=NONE lines; pressing Enter Race into that window died
                            # silently, so the ask has to wait for the reload to be over.
-17065:shot=s7s_confirm.png # the fifth shot: the buy reload's first drawn frame - the bought car at the
-                           # lot marker, a frame after the leave (the loop holds inside the reload
-                           # from here, so nothing else can be on screen yet)
-17070:wait=LOADING         # the leave-the-lot reload is its own loading window, and main.c clears
+17125:shot=s7s_confirm.png # the fifth shot: the leave reload's first drawn frame - the bought car at
+                           # the lot marker, five frames after the lot closed (the loop holds inside
+                           # the reload from here, so nothing else can be on screen yet)
+17130:wait=LOADING         # the leave-the-lot reload is its own loading window, and main.c clears
                            # the LOADING latch as the hand-over arms its watch: the buy reload
                            # streams INSIDE the CAREER_LOT gate's hold, where the loop head samples
                            # nothing, so without that disarm this gate would ride the stale latch
