@@ -8082,6 +8082,13 @@ int main(int argc, char **argv) {
                 career_heading_set = 0; career_place_raw = 0;
                 /* career_place_shop survives, as it does on the results-page path: it is one placement of this
                    hand-over, consumed by the placement block, and never a shortcut through a purchase. */
+                /* Task AS: the front-end update further down runs again on THIS frame, once the
+                   hand-over reload below returns - and a frame can only stand on one screen, so the
+                   reload's own screen would overwrite the CAREER_LOT the hand-over just armed, leaving
+                   a wait=CAREER_LOT shut forever (the list only ever opens on the next frame, and
+                   nothing re-arms it then). Claiming the frame here keeps the hand-over's arming the
+                   last word, which is what that call site was written to be. */
+                script_frame_sampled = sf;
                 career_place = 1; career_launch = expl_gl; gf_start(&gflow, &expl_gl);
                 gf_handled = 1;
             }
