@@ -2841,7 +2841,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3106,6 +3106,12 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
+    int career_place_raw_rearm = 0;   /* --career-place-raw-rearm: dev/test only, re-aimed by a completed purchase
+                                   (see the FEM_REQ_LOT_BUY consumer) and consumed by the next placement, which is
+                                   the buy's own - so the bought car is placed at the lot zone centre verbatim
+                                   instead of road-snapped onto a road outside the zone (markers sit on zone
+                                   edges). Without this the answer to the retail shop ask could never come,
+                                   because a snapped lot pose prints 'career: shop zone none'. */
     int career_airport_survey = 0;  /* --career-airport-survey: dev/test only, census the airport meshes
                                    in world space. Read-only. */
     const char *career_report_pose = NULL; /* --career-report-pose <file>: dev/test only. Reads a list of
@@ -3179,6 +3185,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
+        else if (!strcmp(argv[i], "--career-place-raw-rearm")) career_place_raw_rearm = 1;   /* tests: the buy's placement keeps the zone-centre pose */
         else if (!strcmp(argv[i], "--career-report-pose") && i + 1 < argc) career_report_pose = argv[++i];
         else if (!strcmp(argv[i], "--career-airport-survey")) career_airport_survey = 1;
         else if (!strcmp(argv[i], "--career-place-shop") && i+1 < argc) career_place_shop = argv[++i];
@@ -8304,6 +8311,10 @@ int main(int argc, char **argv) {
                 if (ok) {   /* free roam in the bought car at the lot marker */
                     garage_reload_pending = 1; garage_load_failed = 0;
                     lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
+                    /* ch_lot_buy above set at_shop to the lot and armed its marker spawn, so the placement
+                       this launch runs can take the zone-centre raw pose -- see the placement block. One
+                       re-arm per purchase; the placement below consumes it. */
+                    if (career_place_raw_rearm) career_place_raw = 1;
                     career_place = 1;
                     gf_start(&gflow, &gl);
                     career_launch = gl;
@@ -8618,6 +8629,12 @@ int main(int argc, char **argv) {
                     GfLaunch gl;
                     char post[32];
                     if (ch_intro_finish(&g_career, &gl)) {
+                        /* The reload that follows holds the loop inside this branch for as long as the city
+                           streams, and the loop head samples no screen while it does (gate11's s7s log ends
+                           mid-reload at the 64 KB block's end). A wait=CAREER_LOT would stick through the
+                           hand-over's own lot opening if the loop head had not armed the watch first, so the
+                           hand-over arms the screen watch here, where the reload's destination is known. */
+                        if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
                         printf("%s\n", g_career.last);
                         printf("career: first message after the hand-over: %s\n",
                                ch_post_intro(&g_career, post) ? post : "none");

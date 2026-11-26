@@ -102,8 +102,8 @@
 
     {"id": "s7s_shop_ask", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7s",
      "env": {"SDL_AUDIODRIVER": "dummy"},
-     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-place-raw",
-              "--career-place-shop", "CC_CAR_LOT_1",
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
               "--input-script", "@tools/gate_inputs/s7s_shop_ask.txt"],
      "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 5},
 
