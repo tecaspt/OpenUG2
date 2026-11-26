@@ -3125,6 +3125,8 @@ int main(int argc, char **argv) {
        (Escape, two Rights to "Return to Explore Mode", Return, Left, Return) exactly as a player does - a bare
        key on the results page restarts the race - so the gate steps do not need this flag. */
     int career_end_drive = 0;
+    int script_verbose = 0;            /* --input-script-verbose: one line per frame: screen, open gates, deferral */
+    const char *script_screen = NULL;  /* the SCRIPT screen= token of this frame, fed to the wait= gates */
     int career_status_open = 0;      /* --career-status-open: screenshot aid for the Status
                                         family / Magazine browser. Forces the front end on, drives
                                         Main -> Career -> Continue with pushed keys (the save must
@@ -3172,6 +3174,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--touch")) { touch_opt = 1; SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"); }
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
         else if (!strcmp(argv[i], "--input-script") && i+1 < argc) script_spec = argv[++i];
+        else if (!strcmp(argv[i], "--input-script-verbose")) script_verbose = 1;
         else if (!strcmp(argv[i], "--career-dev") && i+1 < argc) career_dev = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
@@ -7445,6 +7448,7 @@ int main(int argc, char **argv) {
             ch_sms_tick(&g_career,carpos[0],carpos[1],deterministic_sim?1.0/PHYS_TICKRATE:fmin(frame_seconds,.1));
         int pause_frame = pause_menu_is_open(pause_menu) || (fem && fem_is_open(fem)) || pr_is_open(post);
         static long script_frame = 0; const long sf = script_frame++;
+        static long sf_script = 0; sf_script = sf;   /* the frame the script answers in (gates shift it) */
         /* --frames is a hard run bound, not only the length of a --shot drive. A diagnostic
            mode that never arms --shot had no bound at all (the --race-held-probe runs sat for
            hours on this). Every shot path stops at the same budget, so this only bounds a run
@@ -7453,7 +7457,31 @@ int main(int argc, char **argv) {
             fprintf(stderr, "--frames %d: run bound reached with no capture mode armed, exiting\n", shotframes);
             running = 0;
         }
-        if (script_spec && is_quit(&g_script, sf)) running = 0;
+        script_screen = "NONE";
+        if (pause_menu_is_open(pause_menu)) script_screen = "PAUSE";
+        else if (fem && fem_is_open(fem)) {
+            /* One table for both the SCRIPT line and the wait= gates; the indices are the FEM_SCR_*
+               values, and it stays in sync with IS_SCREEN_NAMES by the input-script-test check that
+               compares the two lists. */
+            static const char *const scr_names[] = {"NONE","MAIN","QR_MODE","QR_TRACK","QR_OPTIONS","QR_CAR",
+                                                    "LOADING","OPTIONS","PROFILE","CAREER","GARAGE","CAREER_LOT",
+                                                    "WORLD_MAP","SMS","STATUS","MAGAZINE"};
+            int scr = (int)fem_screen(fem);
+            script_screen = (scr >= 0 && scr < (int)(sizeof scr_names / sizeof *scr_names) && scr_names[scr])
+                            ? scr_names[scr] : "NONE";
+        }
+        if (script_spec) {
+            /* The wait= gates read the same screen token the SCRIPT line prints - one table, one
+               truth - so a script can hold until a screen is actually up instead of guessing its
+               frame. The gate clock is computed once here, before anything else reads the script:
+               is_events, is_shot and is_quit all answer in the shifted frame it returns. */
+            is_screen(&g_script, script_screen);
+            sf_script = is_script_frame(&g_script, sf);
+            if (script_verbose && sf % 30 == 0)
+                printf("script-clock f=%ld script=%ld screen=%s gates=%d shift=%ld\n", sf, sf_script,
+                       script_screen, is_script_gates_open(&g_script), (long)(sf - sf_script));
+            if (is_quit(&g_script, sf)) running = 0;
+        }
         if (retired_resident) {
             uint32_t begin = SDL_GetTicks();
             /* ponytail: work quota, not a hard millisecond deadline. Keep GL
@@ -7504,7 +7532,7 @@ int main(int argc, char **argv) {
             tc_set_frame(&g_touch, pause_frame, tctx, th > 0 ? (float)tw / (float)th : 1.0f);
             if (script_spec) {
                 SDL_Event sev[32];
-                int sn = is_events(&g_script, sf, sev, 32, ww0, wh0);
+                int sn = is_events(&g_script, sf_script, sev, 32, ww0, wh0);
                 for (int si = 0; si < sn; si++) {
                     if (sev[si].type == SDL_USEREVENT &&
                         (sev[si].user.code == CX_EV_SYNTH_DOWN || sev[si].user.code == CX_EV_SYNTH_UP)) {
@@ -14550,7 +14578,7 @@ int main(int argc, char **argv) {
             pause_menu_draw(pause_menu, pw, ph);
         }
         if (script_spec) {
-            const char *sp = is_shot(&g_script, sf);
+            const char *sp = is_shot(&g_script, sf_script);
             if (sp) {
                 if (capture_frame_png(sp, W, H)) printf("script: wrote %s (%dx%d)\n", sp, W, H);
                 else fprintf(stderr, "script: capture of %s failed\n", sp);
@@ -14559,19 +14587,13 @@ int main(int argc, char **argv) {
                 if (world_map_dev) printf("WM f=%ld active=%d kind=%d id=%08x route=%d marker=%d pos=(%.3f %.3f)\n",
                     sf,wm_destination_valid,wm_destination.kind,wm_destination.id,g_dbg.gps_n,
                     hud_active && wm_destination_valid,carpos[0],carpos[1]);
-                const char *scr_names[] = {"NONE","MAIN","QR_MODE","QR_TRACK","QR_OPTIONS","QR_CAR","LOADING",
-                                           "OPTIONS","PROFILE","CAREER","GARAGE","CAREER_LOT","WORLD_MAP",
-                                           [FEM_SCR_SMS]="SMS",
-                                           [FEM_SCR_CAREER_STATUS]="STATUS", [FEM_SCR_MAGAZINE]="MAGAZINE"};
-                int scr = fem && fem_is_open(fem) ? (int)fem_screen(fem) : 0;
-                if (scr < 0 || scr > FEM_SCR_MAGAZINE || !scr_names[scr]) scr = 0;
                 /* vinyl=binds/paints: cumulative body+misc meshes that took the shared career
                    decal over the meshes that were painted at all. The bind is a fallback for
                    panels with no texture of their own, so these two numbers say whether a
                    decal can physically appear on this car -- pixel diffs cannot. */
                 printf("SCRIPT f=%ld screen=%s rs=%d ract=%d ev=%d trk=%s car=%s spd=%.1f held=0x%x"
                        " vinyl=%llu/%llu\n", sf,
-                       pause_menu_is_open(pause_menu) ? "PAUSE" : scr_names[scr], race_state, world.city.race.active,
+                       script_screen, race_state, world.city.race.active,
                        world.city.race.active && world.city.race.ev >= 0 ? world.city.ev[world.city.race.ev].id : 0,
                        trackname, carname, PHYS_KMH(speed), (unsigned)tc_held(&g_touch),
                        g_dbg.vinyl_binds, g_dbg.vinyl_paints);

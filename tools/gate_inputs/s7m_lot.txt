@@ -17,30 +17,30 @@
 # not-finished, which pays nothing and feeds the same hand-over a finished drive does. A bare key on the
 # post-race results page does not do that - it restarts the race - so there is no shortcut through results.
 #
-# The hand-over lands a few hundred frames after that last Return and auto-opens the must-buy lot on top of
-# it (the stage 0 car is chosen there), so the lot keys start at frame 16900, well after the pause's ~320 ms
-# exit transition and after the lot screen has had time to draw.
+# What frames cannot know is WHEN the city is back. The pause exit reloads the region in about half a
+# second of wall clock but a variable number of GAME frames (measured: ~2 blocks quiet, minutes under
+# contention), and the must-buy lot the hand-over owes opens on top of that reload. A tail keyed on
+# frames misses both ways (probe s7m5, quiet GPU: the lot was already open at f=16830 and the keys at
+# 17400 hit an unhighlighted lot; probe s7m3, contended: the pause keys themselves never latched). So
+# everything after the pause keys rides on wait= gates: the script sticks on its last frame until the
+# named screen is on show, then the tail - relative spacing kept - keys on it. Frame numbers under a
+# gate only need to be early enough. Frames 10/20 stay as legacy insurance against a stale menu at
+# load, before any gate.
 10:key=Left
 20:key=Return
 40:key=Return
 120:hold=kb:throttle
 15000:rel=kb:throttle
-# ax_intro presses Escape 120 frames after releasing the throttle and 150 after the previous key; this
-# run's whole drive ran 2x slower under a contended lock, so the first pause key waits a full 300 here.
 15300:key=Escape
 15600:key=Right
 15900:key=Right
 16200:key=Return
 16500:key=Left
 16800:key=Return
-# The pause exit reloads the city region, which takes a few hundred frames once it starts (measured on
-# the ax_intro run: confirm at 16620, 'career: placed at' two SCRIPT blocks later; the s7s4 probe saw
-# the same shape), so the must-buy lot that the hand-over auto-opens is not on screen at 16900 - the
-# first lot key waits until 17400, ~450 frames after the placement line, and the two-Return car choose
-# keeps the old 20-frame spacing that the manual purchase always used.
-17400:key=Return
-17420:key=Return
-17430:shot=s7m_confirm.png
-17440:key=Return
+16850:wait=CAREER_LOT     # reload over, the must-buy lot is on show - wherever that lands in real time
+16900:key=Return          # the deal cell is highlighted; Return opens the confirm prompt
+16920:key=Return
+16930:shot=s7m_confirm.png
+16940:key=Return
 18000:shot=s7m_roam.png
 18600:quit

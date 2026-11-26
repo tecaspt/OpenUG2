@@ -24,6 +24,16 @@
  *                   (cx_event_source, cx_synth_set) consumes them.
  *   F:shot=PATH     screenshot request at frame F (see is_shot)
  *   F:quit          quit request at frame F (see is_quit)
+ *   wait=NAME       gate: the script stops at this point - no later command fires, an earlier hold
+ *                   keeps its state - until the named screen has been reported up by the host
+ *                   (is_screen). NAME is one of the SCRIPT screen= tokens (CAREER_LOT, PAUSE, SMS,
+ *                   CAREER, MAIN, ...). On the first frame its screen is up the tail resumes exactly
+ *                   where the gate sits, keeping every later command's relative spacing. This exists
+ *                   because the career hand-over's city reload finishes on wall-clock time, not game
+ *                   frames: a fixed frame for "press Return once the lot is open" is minutes early
+ *                   on a contended GPU and lands on a half-open lot on a quiet one. Screens latch
+ *                   once seen; a wait whose screen never appears holds the rest of the script - so
+ *                   it belongs BEFORE the quit:, which needs no screen and always fires last.
  */
 #ifndef OPENUG2_INPUT_SCRIPT_H
 #define OPENUG2_INPUT_SCRIPT_H
@@ -35,9 +45,15 @@ extern "C" {
 #endif
 
 #define IS_MAX_ITEMS 512
+#define IS_GATE_MAX 32      /* wait= gates live in a 32-bit armed mask; a script that long is a bug */
 #define IS_PATH_MAX 192
 
-enum { IS_KEY, IS_PAD, IS_CLICK, IS_FDOWN, IS_FUP, IS_TDOWN, IS_TUP, IS_SHOT, IS_QUIT, IS_SHOLD, IS_SREL, IS_STAP };
+enum { IS_KEY, IS_PAD, IS_CLICK, IS_FDOWN, IS_FUP, IS_TDOWN, IS_TUP, IS_SHOT, IS_QUIT, IS_SHOLD, IS_SREL, IS_STAP, IS_WAIT };
+
+/* Screen names of wait=, matched against main.c's SCRIPT screen= token table (the FEM_SCR_* names plus
+ * PAUSE). Stored by index so is_screen_name can reject a bad one at parse time. */
+extern const char *const IS_SCREEN_NAMES[];
+#define IS_SCREEN_COUNT 16
 
 /* Menu actions of hold/rel/tap, above the CB_ACT_* range (which stays below 32 so it fits a held-bit mask). */
 enum { IS_ACT_START = 32, IS_ACT_ACCEPT = 33, IS_ACT_BACK = 34 };
@@ -53,15 +69,35 @@ typedef struct IsItem {
     char path[IS_PATH_MAX];
 } IsItem;
 
-typedef struct InputScript { int n; IsItem item[IS_MAX_ITEMS]; } InputScript;
+typedef struct InputScript {
+    int n;
+    IsItem item[IS_MAX_ITEMS];
+    unsigned screens_seen;                 /* bitmask of IS_SCREEN_NAMES indices the host reported */
+    unsigned gate_release;                 /* bitmask of wait= gates (by item index) released; a set bit no longer holds */
+    long wait_shift;                       /* scripted frames after a gate are read this many later */
+    int verbose;                           /* --input-script-verbose: one line per gate release */
+} InputScript;
 
 /* Returns 1 on success; 0 with a message in err (n bytes) on bad input. */
 int is_parse(InputScript *s, const char *spec_or_at_file, char *err, size_t n);
-/* Writes the events due at `frame` (releases of earlier taps first, then new events); returns the count (<= max). */
+/* Writes the events due at `frame` (releases of earlier taps first, then new events); returns the count (<= max).
+ * A wait= gate that opens on this frame shifts every command behind it onto this frame (see wait_shift). */
 int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, int win_h);
-/* Screenshot path scheduled for this frame, or NULL. */
+/* The scripted frame actually readable at real frame `frame`, with gates applied (it also releases
+ * the gates whose screens latched). Callers that compare frames (is_shot, is_quit) use it; so does
+ * the host, once per frame, before anything else asks the script. */
+long is_script_frame(InputScript *s, long frame);
+/* How many wait= gates have not released yet (for the --input-script-verbose line). */
+int is_script_gates_open(const InputScript *s);
+/* Reports which screen the host is on (name from the SCRIPT screen= table, or "NONE"); the SCRIPT line
+ * prints PAUSE in place of a front-end name, so this is fed the same token the log carries. Unknown
+ * names are ignored. Latches: a screen once seen stays seen, which is what makes a wait one-shot. */
+void is_screen(InputScript *s, const char *screen_name);
+/* 1 when the named screen has been reported since the run started (for logging and tests). */
+int is_screen_seen(const InputScript *s, const char *screen_name);
+/* Screenshot path scheduled at real frame `frame`, gates included, or NULL. */
 const char *is_shot(const InputScript *s, long frame);
-/* 1 once the quit frame is reached (frame >= quit frame). */
+/* 1 once the quit frame is reached in script time (gates included). */
 int is_quit(const InputScript *s, long frame);
 
 #ifdef __cplusplus

@@ -22,10 +22,17 @@
 # opens focused on Cancel so Left moves onto the confirm button before the final Return presses it. A
 # bare key on the post-race results page would restart the race instead, so the pause is the only way
 # out that a player also has. After that last Return the hand-over runs and the pause exit reloads the
-# city region, which takes a few hundred frames under load (ax_intro: confirm at 16620, 'career: placed
-# at' two SCRIPT blocks later); the roam shot at 17400 proves free roam is up, and the shop keys wait
-# behind it: tdown/tup of Enter Race at 17710/17714, the answer at 18300/18310 - Left first, because
-# every two-button dialog opens focused on Cancel and a bare Return would cancel it.
+# city region - about half a second of wall clock but a variable count of GAME frames (~2 blocks on a
+# quiet GPU, minutes under contention, measured across probes s7m5/s7s4/s7m3), so everything after the
+# pause keys rides on wait= gates: the pause keys wait for the PAUSE list to actually be up, the roam
+# shot and the Enter Race press wait for the reload to be over (the screen is NONE again), and each
+# gate shifts the whole tail so relative spacing - including the tdown/tup pair - survives the wait.
+# The reload itself shows no token the gates can name, so the release trick the engine test pins is
+# used: a Return one frame BEFORE the gate repeats its tap every stuck frame (harmless while the
+# city streams and the hand-over SMS plays - the SMS closes on its own timer and the FE ignores it),
+# and the gate on the NEXT frame releases the moment free roam is back, landing the key's final UP.
+# Two arrow presses then take FE focus off any button before Enter Race is pressed.
+# The answer keys follow the ask on the old probe's timing (press 340, ask by 346, answer 420/430).
 10:key=Left
 20:key=Return
 40:key=Return
@@ -34,11 +41,16 @@
 # ax_intro presses Escape 120 frames after releasing the throttle and 150 after the previous key; a
 # contended GPU runs the whole drive slower, so the first pause key waits a full 300 here.
 15300:key=Escape
+15320:wait=PAUSE          # the pause list is really up (a contended GPU draws it much later in frames)
 15600:key=Right
 15900:key=Right
 16200:key=Return
 16500:key=Left
 16800:key=Return
+16850:key=Return          # sticks (and repeats) through the reload until free roam is back...
+16851:wait=MAIN           # ...and this gate releases on the first frame the screen is none of the above
+16852:key=Up              # the repeated Return landed on the FE, Up takes the focus off any button
+16853:key=Down            # ...and back: whichever way, no FE button stays highlighted under the gates
 17400:shot=s7s_roam.png
 # The Enter Race edge is consumed on the frame it arrives, so the press has to land after the whole
 # region reload: measured on the s7s4 probe, 'career: placed at' at line 775 (f~16860) and 'career: shop
