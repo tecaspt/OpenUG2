@@ -7456,6 +7456,7 @@ int main(int argc, char **argv) {
         int pause_frame = pause_menu_is_open(pause_menu) || (fem && fem_is_open(fem)) || pr_is_open(post);
         static long script_frame = 0; const long sf = script_frame++;
         static long sf_script = 0; sf_script = sf;   /* the frame the script answers in (gates shift it) */
+        static long script_frame_sampled = -1;       /* which frame fed the gates its screen token last */
         /* --frames is a hard run bound, not only the length of a --shot drive. A diagnostic
            mode that never arms --shot had no bound at all (the --race-held-probe runs sat for
            hours on this). Every shot path stops at the same budget, so this only bounds a run
@@ -7483,11 +7484,6 @@ int main(int argc, char **argv) {
            only in-game way to time a key to a Yes/No question - s7s answers the retail shop ask. */
         else if (pause_menu_confirm_only(pause_menu)) script_screen = "PAUSE";
         if (script_spec) {
-            /* The wait= gates read the same screen token the SCRIPT line prints - one table, one
-               truth - so a script can hold until a screen is actually up instead of guessing its
-               frame. The gate clock is computed once here, before anything else reads the script:
-               is_events, is_shot and is_quit all answer in the shifted frame it returns. */
-            is_screen(&g_script, script_screen);
             sf_script = is_script_frame(&g_script, sf);
             if (script_verbose && sf % 30 == 0) {
                 /* stdout is block-buffered into the gate runner's pipe, so the clock lines
@@ -7808,13 +7804,20 @@ int main(int argc, char **argv) {
                     career_enter = 1;   /* Enter Race inside a career event zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
-                         career_shop >= 0 && !pause_menu_is_open(pause_menu)) {
+                         career_shop >= 0 && !pause_menu_is_open(pause_menu) &&
+                         !(fem && fem_is_open(fem) && fem_input_locked(fem))) {
                     /* The edge has to be consumed where it lands, or a press that arrives while the ask's
                        own dialog is up queues a SECOND ask the instant the first is answered (the YES
                        branch runs on the answer frame, so the queued press answers its own question
                        unseen - probe gate14 logged 'answered No' then 'answered Yes' one gate apart).
-                       Free roam has no other dialog to stand in the way: the FE covers it through
-                       career_roam, and the race question keeps its own !ask_live guard by its site. */
+                       The front end covers free roam through career_roam while it is read live, and the
+                       race question keeps its own !ask_live guard by its site.
+                       Task AS (gate14/17): the fourth guard is the frame a visit has already posted its
+                       request on. fem_event returns at its head while the menu is locked, so on that
+                       frame a key reaches here instead of the menu - and here it is free roam's Enter
+                       Race, arming an ask that answers itself the moment the visit closes (gate17 read
+                       it as 'answered No' then 'asking to enter' again). `locked` is fem_event's own
+                       "not listening" state, so nothing reaches the scene while it is set. */
                     shop_enter = 1;     /* Enter Race / Shop inside a car lot or crib zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
@@ -8045,16 +8048,25 @@ int main(int argc, char **argv) {
                    site, so a wait=CAREER_LOT releases on the first scripted frame the clock reads
                    after the hand-over - wherever the reload's last real frame happened to be. */
                 /* Arm the watch only while the lot is genuinely owed: the buy clears lot_pending, so a
-                   later wait=CAREER_LOT in the same run must not latch off a stale arm and release on
-                   a screen the script is still waiting to leave. */
-                if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
-                /* MAIN and LOADING are disarmed with the watch, not just MAIN: the loop head names
-                   free roam NONE, so a MAIN latch can only be the menu boot, and a LOADING latch
-                   this early can only be an earlier window - while the hand-over reload itself
-                   streams inside the CAREER_LOT gate's hold, where the loop head samples nothing. A
-                   later wait=MAIN or wait=LOADING must wait for the reload it is actually aimed at,
-                   so both stale latches clear here. */
-                if (g_career.lot_pending || lot_pending) { unscreen(&g_script, "MAIN"); unscreen(&g_script, "LOADING"); }
+                   later wait=CAREER_LOT in the same run must not latch off a stale arm and release on a
+                   screen the script is still waiting to leave.
+                   The unscreen/`script_frame_sampled` pair keeps the arming honest: a frame can only
+                   stand on one screen, so the arm replaces that frame's sample instead of adding a
+                   second reading beside it (an earlier LOADING latch that was already the same frame's
+                   reading would otherwise survive and release a later wait=LOADING early). */
+                if (g_career.lot_pending || lot_pending) {
+                    if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                    is_screen(&g_script, "CAREER_LOT");
+                    script_frame_sampled = sf;
+                }
+                /* MAIN and LOADING are disarmed with the watch, not just MAIN: free roam samples as
+                   NONE, so a MAIN latch can only be the menu boot, and a LOADING latch this early can
+                   only be an earlier window - the hand-over reload itself streams while this branch
+                   holds the loop, where nothing samples. A later wait=MAIN or wait=LOADING must wait
+                   for the reload it is actually aimed at, so both stale latches clear here. */
+                if (g_career.lot_pending || lot_pending) {
+                    unscreen(&g_script, "MAIN"); unscreen(&g_script, "LOADING");
+                }
                 /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
                 printf("career: first message after the hand-over: %s\n",
                        ch_post_intro(&g_career, post) ? post : "none");
@@ -8157,6 +8169,16 @@ int main(int argc, char **argv) {
                 garage_current.rim_style=wheel_style;
                 fem_garage_current(fem,carname,&garage_current);}
             FemRequest frq = fem_update(fem, (float)fmin(frame_seconds, .1));
+            if (script_spec && script_frame_sampled != sf) {
+                /* The frame's one sample of the screen table for the wait= gates: what the loop head
+                   named above is what the gates see, so a visit owns a frame while it still owns the
+                   input. `script_frame_sampled` keeps the sample single-valued per frame - a frame can
+                   only stand on one screen - and lets the host's own arming (the hand-over, the Yes
+                   answer, a request this frame hands to the host) be the last word on it, which is what
+                   those call sites were written to be. */
+                is_screen(&g_script, script_screen);
+                script_frame_sampled = sf;
+            }
             if(sms_open && fem_screen(fem)==FEM_SCR_SMS && frq.kind==FEM_REQ_CAREER_ROAM) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
@@ -8234,6 +8256,43 @@ int main(int argc, char **argv) {
                 fem_show_error(fem, "Garage configuration is not ready. Select a profile or retry the car.");
                 frq.kind = FEM_REQ_NONE;
             }
+            /* Task AS (gate16/17): a scripted Enter-Race edge that lands while the front end owns the
+             * input never reaches the block that consumes it - fem_event takes the key and the loop
+             * `continue`s - so it sits armed and fires on the first frame free roam is back. The buy is
+             * the case that exposes it: its reload closes the lot through the game flow's GF_CLOSE, and
+             * the armed edge then opened a SECOND lot visit on that first free-roam frame - which is
+             * what the probes read as a stray answer ('answered No', then a second 'asking to enter'):
+             * the ask's own dialog swallows the script's next key (gate14's guard), the answer comes
+             * back No, and the block below re-asks a frame later. A key that landed on the menu belongs
+             * to the visit that is closing, and the keys that closed it are already spent. Only the
+             * requests that end a visit drop it; the World Map's destination row is the one request the
+             * screen keeps standing on (its own consumer below leaves the map open and re-arms it). */
+            if (frq.kind != FEM_REQ_NONE && frq.kind != FEM_REQ_SET_DESTINATION) shop_enter = 0;
+            /* Task AS: a wait= gate is only usable across a front-end transition if the frame that hands
+             * the scene to the host already names where the script stands by the time the frame is done.
+             * gf_step does not reach GF_CLOSE until a later frame (and the streaming below finishes
+             * inside THIS one), so the loop-head sample of such a frame can only ever name the visit
+             * that is closing - and a gate would park on it until the transition had long since ended,
+             * delivering every key written behind it hundreds of frames late, onto whatever opened in
+             * the meantime (gate14..20: the leave Escape arriving on the ask's own dialog). The names
+             * below are the state this frame actually ends in, read the way the loop head reads it: the
+             * reload in flight, or the visit the host is about to put up. */
+            {
+                const char *after = NULL;
+                if (frq.kind == FEM_REQ_LOT_BUY || frq.kind == FEM_REQ_PERF_BUY ||
+                    frq.kind == FEM_REQ_PAINT_BUY || frq.kind == FEM_REQ_VINYL_BUY ||
+                    frq.kind == FEM_REQ_SPONSOR_SIGN)
+                    after = "LOADING";   /* a launch, or a refused purchase re-opened on this frame */
+                else if (frq.kind == FEM_REQ_CAREER)
+                    after = fem_screen(fem) == FEM_SCR_PROFILE ? "PROFILE" : "MAIN";   /* refused: the menu kept it */
+                else if (frq.kind == FEM_REQ_CAREER_ROAM)
+                    after = "NONE";      /* the leave is answered here; free roam is live under it */
+                if (after) {
+                    if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                    is_screen(&g_script, after);
+                    script_frame_sampled = sf;   /* the arm replaces this frame's reading */
+                }
+            }
             if (frq.kind == FEM_REQ_QUICK_RACE) {   /* M7 P5: explicit Quick Race options */
                 if (!rr_options_valid(&frq.rules)) {
                     fem_show_error(fem, "Invalid race options");
@@ -8244,6 +8303,21 @@ int main(int argc, char **argv) {
                 }
             }
             if (frq.kind == FEM_REQ_QUIT) running = 0;
+            else if (frq.kind == FEM_REQ_CAREER_ROAM && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT &&
+                     !lot_must_buy) {
+                /* The host mirrors the lot's own rule: fel_input refuses Back while the visit is a
+                   must-buy one (fe_lot's FEL_MSG_MUST_BUY - Rachel wants her 350Z back before anything
+                   else), so a request that still arrives with the must-buy flag set is not a leave
+                   either way, and running it would hand free roam to a career that owns no car. (fe_lot
+                   sets that caption itself, at line 48 of fel_input; this only catches a request that
+                   was posted while its state and the host's disagreed - and fem locks the row after
+                   posting, so nothing else is in flight.) No caption is repeated from here: fe_lot
+                   latches FelMsg until the next input or fel_open and fel_sync repaints it every frame,
+                   so a message set at this point - after the lot already posted LEAVE, so the visit is
+                   over - would stay on screen across the reload this request starts. The refusal is
+                   fe_lot's; the host only refuses to run what fe_lot never agreed to. */
+                frq.kind = FEM_REQ_NONE;
+            }
             else if (frq.kind == FEM_REQ_QUICK_RACE || frq.kind == FEM_REQ_FREE_RUN) {
                 GfLaunch gl; memset(&gl, 0, sizeof gl);
                 gl.free_run = frq.kind == FEM_REQ_FREE_RUN;
@@ -8321,12 +8395,24 @@ int main(int argc, char **argv) {
                        this launch runs can take the zone-centre raw pose -- see the placement block. One
                        re-arm per purchase; the placement below consumes it. */
                     if (career_place_raw_rearm) career_place_raw = 1;
-                    /* The buy's reload carries the lot's own name, so a script's wait=LOADING can be
-                       aimed at IT rather than at the menu boot's: the hand-over unscreens both MAIN and
-                       LOADING, so a latch this late in a run can only be the reload this launch starts.
-                       Arming it is nothing the list itself does not already print ('fem: screen
-                       LOADING') and nothing plays over the buy - the reload consumes the whole visit. */
-                    if (career_place_raw_rearm) is_screen(&g_script, "LOADING");
+                    /* Task AS (gate14..20): the reload this launch starts has no frame of its own to
+                       name, so a script's wait=LOADING would never see it. gf_step only leaves
+                       GF_LOADING on the next iteration, and the streaming below runs inside THIS one, so
+                       while the city loaded the front end kept standing on its own LOADING screen and
+                       the one sample of the frame named that visit; the reload then ends on the frame
+                       the game flow closes the menu, and free roam - NONE - never latches either. Keys
+                       written behind such a gate arrive hundreds of frames late, onto whatever opened in
+                       the meantime (gate14..20: the leave Escape landing on the ask's own dialog, which
+                       the spec read as 'answered No' then a second ask). So the host names the frame the
+                       way the script has to read it: LOADING for the reload in flight. The screen is not
+                       invented - fem_set_loading put it up, fe_menu.c prints 'fem: screen LOADING' for
+                       it, and the hand-over disarmed the latch on its way out, so this late in a run it
+                       can only be this launch. A wait= that wants the other end waits for PAUSE/NONE. */
+                    if (career_place_raw_rearm) {
+                        if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                        is_screen(&g_script, "LOADING");
+                        script_frame_sampled = sf;   /* the arm replaces this frame's reading */
+                    }
                     career_place = 1;
                     gf_start(&gflow, &gl);
                     career_launch = gl;
