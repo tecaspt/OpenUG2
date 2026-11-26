@@ -41,23 +41,46 @@
 # ax_intro presses Escape 120 frames after releasing the throttle and 150 after the previous key; a
 # contended GPU runs the whole drive slower, so the first pause key waits a full 300 here.
 15300:key=Escape
-15320:wait=PAUSE          # the pause list is really up (a contended GPU draws it much later in frames)
+15301:wait=PAUSE          # the pause list is really up (a contended GPU draws it hundreds of real
+                         # frames late; a second Escape near the late list would close it again -
+                         # measured on probe gate8). One gate serves the whole pause visit: a screen
+                         # latches once and frees its gate forever, so all five keys below run on
+                         # confirmed PAUSE state, spaced exactly as listed.
 15600:key=Right
 15900:key=Right
 16200:key=Return
 16500:key=Left
-16800:key=Return
-16850:key=Return          # sticks (and repeats) through the reload until free roam is back...
-16851:wait=MAIN           # ...and this gate releases on the first frame the screen is none of the above
-16852:key=Up              # the repeated Return landed on the FE, Up takes the focus off any button
-16853:key=Down            # ...and back: whichever way, no FE button stays highlighted under the gates
-17400:shot=s7s_roam.png
-# The Enter Race edge is consumed on the frame it arrives, so the press has to land after the whole
-# region reload: measured on the s7s4 probe, 'career: placed at' at line 775 (f~16860) and 'career: shop
-# zone none' only at line 778, after the nav/district census printed. 17710 clears that with ~300 frames
-# to spare, and the ask fires within a frame of the press (old passing probe: press 340, ask by 346).
+16800:key=Return           # confirm 'yes, leave the race'
+16801:wait=CAREER_LOT      # the hand-over owes a must-buy lot to a stage-0 career with no car, so the
+                           # pause-exit reload lands INSIDE the lot; main.c names that screen to the
+                           # gate clock at the hand-over (the loop head would only sample it after the
+                           # whole reload), so this releases on the first frame after it - wherever the
+                           # reload actually ended. No key sits on the gate frame: the engine replays a
+                           # gate-frame key's DOWN every held frame (pinned by the engine test), and a
+                           # stuck Return bought a car straight out of the lot on probe gate7.
+16900:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
+16910:shot=s7s_roam.png    # the purchase prompt over the lot - the s7m confirm shot's twin, taken
+                           # before any buying key so the reload below can never cover it
+16920:key=Return           # confirm the purchase - the must-buy lot doing its job. This is the lot the
+                           # hand-over queued BEFORE any ask: the step's own question stays unasked and
+                           # un-answered until the Enter Race press below, which is what the spec orders
+16960:key=Return           # close the confirm prompt; the lot stays open (must-buy: no plain exit while
+                           # the owned list was empty - now it is not, so leaving is real)
+17000:key=Right            # onto 'Leave the lot' - the lot is still open after the prompt closes
+17060:key=Return           # leave: the career host re-launches free roam around the bought car at the
+                           # lot marker (a same-car reload, the s7 path pays it too). gate9 measured
+                           # the tail: Right+Return at these frames closed the lot and the reload ran
+                           # behind the screen=NONE lines; pressing Enter Race into that window died
+                           # silently, so the ask has to wait for the reload to be over.
+17070:wait=MAIN            # free roam is back for good (the loop head samples LOADING during the buy
+                           # reload, so this gate cannot latch early; it releases on the first frame
+                           # the screen is NONE again)
 17710:tdown=enter_race
 17714:tup=enter_race
+# The Enter Race edge is consumed on the frame it arrives, so the press lands only after that gate:
+# on gate9 the reload was still running at the old press frame and the ask never happened. Measured
+# there, 'career: shop zone none' prints a few script frames after the placement line, and the ask
+# fires within a frame of a press that has a world under it (old passing probe: press 340, ask 346).
 # The prompt shot sits between the ask appearing and the answer, which is what the spec's order rule
 # proves; the linter wants frames ascending, so it is 17715 rather than the shell's original 300.
 17715:shot=s7s_prompt.png

@@ -1,46 +1,55 @@
-# s7m_lot: buy a car by hand with no --career-dev help - the lot opens, one screenshot proves the
-# confirm prompt is up, and the purchase is made by the player's own keys.
-#
-# One developer flag is present, and it is here for a reason that a rule cannot cover:
+# s7m_lot: the retail opening through to a bought car, driven only by player keys.
+#   python3 -I tools/log_assert.py tools/log_specs/s7m_lot.spec <gate>/s7m.log
+# No --career-dev: the intro movie hook, the scripted prologue drive, the race pause that closes it,
+# the hand-over, the must-buy lot the hand-over owes, the confirm prompt and the purchase are all the
+# game's own screens reached by the player's own keys. The one developer flag is the taxi
 #   --career-place-shop CC_CAR_LOT_1
-#                           the retail hand-over parks the player in the airport car park, ~3 km of steered
-#                           driving from the lot marker (measured: a 108-node, 2976 m route). The flag moves
-#                           the car to that marker at the hand-over and nothing else: it does not enter the
-#                           shop, does not buy, does not answer a dialog.
-# Everything the step actually tests is unchanged and still done by keys: leaving the drive, Return to open
-# the highlighted car, a screenshot of the confirm prompt, Return to confirm the purchase.
+# which moves the car to the lot marker at the hand-over and nothing else (see s7s_shop_ask.txt and
+# TASK-AX-LOG: the airport car park is a measured 2976 m nav route from that marker - the drive the
+# loaned car is meant to be, not something a gate step's timeout can steer headlessly).
 #
-# The drive is closed the way a player closes it, with the keys the race pause itself wants, and no
-# developer automation (see ax_intro.txt for why each hop is 300 frames apart): Escape opens the pause, two
-# Rights reach "Return to Explore Mode", Return picks it, the confirmation dialog opens focused on Cancel so
-# Left moves onto the confirm button, and the last Return presses it. Leaving the drive resolves it as
-# not-finished, which pays nothing and feeds the same hand-over a finished drive does. A bare key on the
-# post-race results page does not do that - it restarts the race - so there is no shortcut through results.
+# Timing model: the drive runs on the throttle held from frame 120 to 15000, then the race pause closes
+# it exactly like a player does - Escape opens the pause list, two Rights reach "Return to Explore
+# Mode", Return picks it, the confirm dialog opens focused on Cancel so Left steps onto the confirm
+# button, and the last Return leaves. Every pause key waits for the pause list to actually be up
+# (wait=PAUSE): a contended GPU draws it hundreds of real frames after the Escape, and a second Escape
+# would close the list again (measured on probe gate8: Escape at 15300 plus Escape near the late-opened
+# list toggled it shut, and the run only left the drive when the race timed out instead of through the
+# player's own door). Each key therefore sits one frame behind its gate: while the gate holds, the
+# engine replays that key's UP every frame - never a DOWN - so the list can neither toggle twice nor
+# take an action until its moment; when the screen latch releases the gate, the tail resumes one script
+# frame after it and every later key is spaced exactly as listed.
 #
-# What frames cannot know is WHEN the city is back. The pause exit reloads the region in about half a
-# second of wall clock but a variable number of GAME frames (measured: ~2 blocks quiet, minutes under
-# contention), and the must-buy lot the hand-over owes opens on top of that reload. A tail keyed on
-# frames misses both ways (probe s7m5, quiet GPU: the lot was already open at f=16830 and the keys at
-# 17400 hit an unhighlighted lot; probe s7m3, contended: the pause keys themselves never latched). So
-# everything after the pause keys rides on wait= gates: the script sticks on its last frame until the
-# named screen is on show, then the tail - relative spacing kept - keys on it. Frame numbers under a
-# gate only need to be early enough. Frames 10/20 stay as legacy insurance against a stale menu at
-# load, before any gate.
+# After the last Return the hand-over runs: loaned 350Z, objective CC_CAR_LOT_1 - and the host owes a
+# must-buy lot to a career that ends stage 0 with no car, so the pause-exit reload lands INSIDE the lot
+# (lot_pending). The reload holds the loop in the pause branch, so the loop head never samples the lot
+# screen; main.c names it to the gate clock directly (is_screen at the hand-over), and wait=CAREER_LOT
+# releases on the first frame the clock reads next - wherever that lands in real time. From there the
+# deal cell is highlighted (the same screen s7 drives): two Returns buy, a third closes the confirm
+# prompt, Right steps to 'Leave the lot' (only real once the owned list is non-empty), Return leaves,
+# and the roam shot proves free roam came back in the bought car.
 10:key=Left
 20:key=Return
 40:key=Return
 120:hold=kb:throttle
 15000:rel=kb:throttle
 15300:key=Escape
+15301:wait=PAUSE           # the pause list is really up - see the timing model above. One gate for the
+                           # whole pause visit: a screen latches once and releases its gate forever, so
+                           # every key from here to the last Return runs on confirmed PAUSE state, and
+                           # there is exactly one Escape, so the list cannot toggle shut (gate8)
 15600:key=Right
 15900:key=Right
 16200:key=Return
 16500:key=Left
 16800:key=Return
-16850:wait=CAREER_LOT     # reload over, the must-buy lot is on show - wherever that lands in real time
-16900:key=Return          # the deal cell is highlighted; Return opens the confirm prompt
-16920:key=Return
+16801:wait=CAREER_LOT      # the hand-over queues the must-buy lot; main.c names that screen to the
+                           # gate clock, so this releases on the first frame after the reload
+16900:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
+16920:key=Return           # confirm the purchase
 16930:shot=s7m_confirm.png
-16940:key=Return
+16960:key=Return           # close the prompt; the lot stays open (must-buy: no plain exit before owning)
+17000:key=Right            # onto 'Leave the lot' - only real once the owned list is non-empty (U3)
+17060:key=Return           # leave closes the lot and hands free roam back in the bought car
 18000:shot=s7m_roam.png
 18600:quit
