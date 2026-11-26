@@ -3115,6 +3115,7 @@ int main(int argc, char **argv) {
     const char *resident_drive_audit = NULL;  /* M151: physics-driven boundary audit */
     int resident_sync = 0; /* M154 synchronous A/B control; production prepares off-thread */
     int resident_realtime = 0;
+    int uncapped = getenv("OPENUG2_UNCAPPED") && getenv("OPENUG2_UNCAPPED")[0]=='1';   /* gate fast mode: no vsync, no 60 Hz pacing; sim stays fixed-step */
     /* M145 diagnostic: after the resident-route-audit's two swaps complete,
        teleport within the still-active resident (no new swap) to an exact
        X,Y,HEADING pose and capture one more frame. Production resident
@@ -3532,6 +3533,7 @@ int main(int argc, char **argv) {
             resident_drive_audit = argv[++i];
         else if (!strcmp(argv[i], "--resident-sync")) resident_sync = 1;
         else if (!strcmp(argv[i], "--resident-realtime")) resident_realtime = 1;
+        else if (!strcmp(argv[i], "--uncapped")) uncapped = 1;
         else if (!strcmp(argv[i], "--resident-route-hold") && i+3 < argc) {
             resident_route_hold_set = 1;
             resident_route_hold[0] = (float)atof(argv[++i]);
@@ -4771,7 +4773,7 @@ int main(int argc, char **argv) {
     /* The device also sets tightly packed readback rows (odd-width captures)
        and the swap interval: audits pace explicitly, so no vsync for them. */
     { RhiDeviceDesc dev = { RHI_BACKEND_DEFAULT,
-                            (shot || ai_drive_audit) ? 0u : (uint32_t)RHI_DEVICE_VSYNC, win };
+                            (shot || ai_drive_audit || uncapped) ? 0u : (uint32_t)RHI_DEVICE_VSYNC, win };
       if (rhi_device_create(&dev) != RHI_OK) return 1; }
     N2_IOS_AFTER_GL(win);   /* iOS: cap the GL backing scale (fill-rate) before anything reads the drawable size */
     const RhiCaps *caps = rhi_caps();
@@ -14452,7 +14454,7 @@ int main(int argc, char **argv) {
         /* Raw --shot audits can simulate seconds during a few milliseconds of
            real I/O. Opt-in pacing makes worker latency comparable to interactive
            60 Hz driving. No physics inputs or integration equations change. */
-        if ((resident_drive_audit || ai_drive_audit) && resident_realtime && running) {
+        if ((resident_drive_audit || ai_drive_audit) && resident_realtime && !uncapped && running) {
             Uint64 freq = SDL_GetPerformanceFrequency();
             Uint64 elapsed = SDL_GetPerformanceCounter() - resident_frame_counter;
             if (elapsed < freq / 60)
