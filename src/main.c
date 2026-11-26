@@ -1870,7 +1870,23 @@ static int fem_profile_delete_hook(FeMenu *menu, const char *name) {
 
 /* Build a complete resident map off to the side. The active resident remains
  * untouched until every CPU, collision, texture and batch step succeeds. */
-static int prepare_map_switch(const char *troot, const char *track,
+/* Task AY: present one loading-screen frame (animations advance, window stays responsive) while
+ * a synchronous world switch is in progress. No-op unless the loading screen is up. */
+static unsigned loading_pump_frames;
+static void loading_present(FeMenu *fem, float seconds) {
+    if (!fem || fem_screen(fem) != FEM_SCR_LOADING) return;
+    SDL_PumpEvents();
+    RhiFrameInfo fr;
+    if (rhi_frame_begin(&fr) != RHI_OK) return;
+    fem_update(fem, seconds);          /* loading has no input; the request is ignored */
+    fem_draw(fem, fr.width, fr.height);
+    static int shot_n; const char *dir = getenv("OPENUG2_LOADING_SHOTS");   /* evidence hook: PNG of every 8th pump frame */
+    if (dir && !(shot_n++ % 8)) { char path[600]; snprintf(path, sizeof path, "%s/loading-pump-%03d.png", dir, shot_n / 8); capture_frame_png(path, fr.width, fr.height); }
+    rhi_frame_end();
+    loading_pump_frames++;
+}
+
+static int prepare_map_switch(FeMenu *fem, const char *troot, const char *track,
                               int scenery_event, int sky_profile,
                               const WResidentPolicy *policy,
                               WorldResident **out, float spawn[3],
@@ -1884,13 +1900,43 @@ static int prepare_map_switch(const char *troot, const char *track,
     if (!candidate) return 0;
     WResidentBuildArgs args = { troot, track, scenery_event, sky_profile, *policy };
     WResidentBuildTiming timing = {0};
+    int animate = fem && fem_screen(fem) == FEM_SCR_LOADING && !getenv("OPENUG2_LOADING_SYNC");   /* env: A/B the old blocking path */
+    Uint32 switch_t0 = SDL_GetTicks();
+    float p[3], h = 0.0f;
+    if (animate) {
+        /* CPU preparation on the loader thread, GL uploads in small steps, a loading frame between
+         * each poll/step; the same data and order as the synchronous path below. */
+        free(candidate); candidate = NULL;
+        WResidentJob *job = NULL;
+        if (!world_resident_job_start(&job, &args, focus[0], focus[1])) return 0;
+        Uint32 last = SDL_GetTicks();
+        int st;
+        while (!(st = world_resident_job_take(&job, &candidate, &timing))) {
+            Uint32 now = SDL_GetTicks();
+            loading_present(fem, (float)(now - last) * 0.001f); last = now;
+            SDL_Delay(4);
+        }
+        if (st < 0) { world_resident_free(candidate); return 0; }
+        if (!ss_nearest_surface(&candidate->world.scene, focus[0], focus[1], p, &h)) {
+            world_resident_free(candidate); return 0;
+        }
+        for (;;) {
+            st = world_resident_finish_step(candidate, p[0], p[1], p[2], 24, &timing);
+            if (st != 0) break;
+            Uint32 now = SDL_GetTicks();
+            loading_present(fem, (float)(now - last) * 0.001f); last = now;
+        }
+        if (st < 0) { world_resident_free(candidate); return 0; }
+        printf("loading: %u animated frames presented during the %s load, %u ms total\n", loading_pump_frames, track, (unsigned)(SDL_GetTicks() - switch_t0));
+    } else {
     if (!world_resident_prepare(candidate, &args, focus[0], focus[1], &timing)) {
         world_resident_free(candidate); return 0;
     }
-    float p[3], h = 0.0f;
     if (!ss_nearest_surface(&candidate->world.scene, focus[0], focus[1], p, &h) ||
         !world_resident_finish(candidate, p[0], p[1], p[2], &timing)) {
         world_resident_free(candidate); return 0;
+    }
+    printf("loading: sync %s load, %u ms total\n", track, (unsigned)(SDL_GetTicks() - switch_t0));
     }
     memcpy(spawn, p, sizeof p); *heading = h; *out = candidate;
     return 1;
@@ -7553,7 +7599,7 @@ int main(int argc, char **argv) {
                 }
             }
             /* TASK-AV 1: retail binds World Map as its own driving action (controls_bind.c row
-             * 0x1E7E3391, keyboard default 0x32 = G). The free-roam pause carries no map row --
+             * 0x1E7E3391, keyboard default 0x32 = M). The free-roam pause carries no map row --
              * SPEC_GUI_ART 2.2 puts 0x5E670A9E "Return to World Map" in the race family, gated on a
              * map-launched race, and tvg07 counts it "Career mode, at most once" -- so the key, not
              * a pause entry, opens the map while free roaming. Same screen and dialog chrome as the
@@ -7573,7 +7619,7 @@ int main(int argc, char **argv) {
                         pause_cursor = SDL_ShowCursor(SDL_QUERY);
                         SDL_ShowCursor(SDL_ENABLE);
                         SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                        if (adev) SDL_PauseAudioDevice(adev, 1);
+                        if (adev) audio_menu_only(adev, 1);
                         printf("world map: opened icons=%d player=(%.3f %.3f)\n", n, carpos[0], carpos[1]);
                         if (world_map_dev) {
                             const FeWorldMap *state = fem_world_map_state(fem);
@@ -8025,7 +8071,7 @@ int main(int argc, char **argv) {
                     pause_frame = 1;
                     pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) SDL_PauseAudioDevice(adev, 1);
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             #undef AS_PUSH_KEY
@@ -8054,7 +8100,7 @@ int main(int argc, char **argv) {
                 fem_close(fem); frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if(adev)SDL_PauseAudioDevice(adev,0);
+                if(adev)audio_menu_only(adev,0);
                 sim_reset=1;
             }
             if (wm_from_pause && fem_screen(fem)==FEM_SCR_WORLD_MAP &&
@@ -8858,7 +8904,7 @@ int main(int argc, char **argv) {
                     candidate_resident = NULL;
                 }
                 int ok = fabsf(PHYS_KMH(speed)) <= 1.0f &&
-                    prepare_map_switch(troot, next_track, scenery_preview_set?scenery_event:-1,
+                    prepare_map_switch(fem, troot, next_track, scenery_preview_set?scenery_event:-1,
                                        sky_profile, &resident_policy,
                                        &next_resident, next_spawn, &next_heading);
                 if (ok) ok = world_city_load(&next_city, &next_resident->world,
