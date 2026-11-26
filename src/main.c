@@ -8013,6 +8013,16 @@ int main(int argc, char **argv) {
             if (back) {
                 char post[32];
                 printf("%s\n", g_career.last);
+                /* The hand-over queues the must-buy lot (lot_pending; the loop opens it as soon as the
+                   reload has free roam running), and the pause-exit reload holds the loop in this
+                   branch, so the loop head would first name that screen only after the whole reload.
+                   Arm the screen watch now instead: the gate clock latches screens at its own call
+                   site, so a wait=CAREER_LOT releases on the first scripted frame the clock reads
+                   after the hand-over - wherever the reload's last real frame happened to be. */
+                /* Arm the watch only while the lot is genuinely owed: the buy clears lot_pending, so a
+                   later wait=CAREER_LOT in the same run must not latch off a stale arm and release on
+                   a screen the script is still waiting to leave. */
+                if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
                 /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
                 printf("career: first message after the hand-over: %s\n",
                        ch_post_intro(&g_career, post) ? post : "none");
@@ -8239,6 +8249,7 @@ int main(int argc, char **argv) {
                     fem_open(fem, FEM_SCR_PROFILE);
                 } else {
                     printf("%s\n", g_career.last);
+                    fflush(stdout);   /* the spec asserts against this line while a piped stdout still blocks */
                     if (career_bank >= 0) { g_career.st.bank = career_bank; printf("career: bank set to %lld (--career-bank)\n", career_bank); }
                     career_save_shown = 1; fem_set_career(fem, 1, 1);
                     garage_reload_pending = 1; garage_load_failed = 0;
