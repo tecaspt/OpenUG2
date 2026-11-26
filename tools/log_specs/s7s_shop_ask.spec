@@ -13,14 +13,18 @@
 # the lot marker - and the drive itself is closed with player keys, so the ask, the dialog and the Yes are
 # still the step's own (see the matching note on s7m_lot.spec and TASK-AX-LOG for the measurements). The
 # first lot list of the run belongs to the must-buy lot that the early hand-over leaves open BEFORE the ask
-# (it counts the cars, 'lot 6 cars:', no star); the rule below pins the lot the ANSWER opens - the shop
+# (it counts the cars, 'lot 6 cars:', no star); the rules below pin the lot the ANSWER opens - the shop
 # list with the player's active car starred - which is what the retail question is for.
+#
+# The zone line repeats every frame the car sits in a shop zone, so 'exactly 1' is not its grammar (an
+# older probe with a slower reload logged 71 of them); 'asking' and 'answered' print once per press and
+# keep their exact counts.
 capture ZONE /career: shop zone (CC_CAR_LOT_1)/
-expect 1 /career: shop zone {ZONE}/
+expect /career: shop zone {ZONE}/
 expect 1 /career: asking to enter {ZONE}/
 expect 1 /career: shop question answered Yes/
 forbid /career: shop question answered No/
-order /career: new stage 0/ /career: shop zone {ZONE}/ /career: asking to enter {ZONE}/ /career: shop question answered Yes/
+order /career: new stage 0/ /career: prologue done/ /career: bought/ /career: shop zone {ZONE}/ /career: asking to enter {ZONE}/ /career: shop question answered Yes/
 expect 1 /career: prologue done/
 expect 1 /career: lot [A-Z0-9]+ \S+.*\*/
 order /career: shop question answered Yes/ /career: lot [A-Z0-9]+ \S+.*\*/
