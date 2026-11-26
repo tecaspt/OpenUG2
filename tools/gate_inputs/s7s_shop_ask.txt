@@ -61,6 +61,8 @@
 16900:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
 16910:shot=s7s_roam.png    # the purchase prompt over the lot - the s7m confirm shot's twin, taken
                            # before any buying key so the reload below can never cover it
+16915:shot=s7s_confirm.png # the same window one step later - the step's fifth shot, framing the
+                           # must-buy purchase the hand-over queued before the ask
 16920:key=Return           # confirm the purchase - the must-buy lot doing its job. This is the lot the
                            # hand-over queued BEFORE any ask: the step's own question stays unasked and
                            # un-answered until the Enter Race press below, which is what the spec orders
