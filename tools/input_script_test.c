@@ -201,6 +201,20 @@ int main(int argc, char **argv) {
     CHECK(is_events(&s, 5, ev, 8, 10, 10) == 1);                    /* before the gate: fires */
     CHECK(is_script_frame(&s, 10000) == 8);                          /* stuck on the gate frame forever */
     CHECK(is_events(&s, 10000, ev, 8, 10, 10) == 0);                 /* the key after it never arrives */
+
+    /* unscreen clears a latch: a gate that waits on a screen the host can only name again after
+       a transition (free roam prints NONE, so MAIN can only be the menu boot) must not release
+       off the stale early latch. */
+    CHECK(is_parse(&s, "5:key=A,8:wait=MAIN,10:key=B", err, sizeof err) == 1);
+    is_screen(&s, "MAIN");                       /* the menu boot latched MAIN long ago */
+    unscreen(&s, "MAIN");                        /* the host disarms it when arming its reload watch */
+    CHECK(!is_screen_seen(&s, "MAIN"));
+    CHECK(is_script_frame(&s, 8) == 8 && is_script_frame(&s, 500) == 8);  /* stuck on the gate frame: the reload is not over */
+    CHECK(is_events(&s, 500, ev, 8, 10, 10) == 0);
+    is_screen(&s, "MAIN");                       /* free roam relaunched: MAIN is real again */
+    CHECK(is_script_frame(&s, 501) == 8);        /* the latch frame itself still reads the gate */
+    CHECK(is_events(&s, 502, ev, 8, 10, 10) == 0);
+    CHECK(is_events(&s, 503, ev, 8, 10, 10) == 1 && ev[0].key.keysym.sym == SDLK_b);
     {
         /* the engine's screen list is main.c's SCRIPT screen= table verbatim (the tokens a script
            plans against); main.c keeps the matching IS_SCREEN_NAMES indices as FEM_SCR_* values */

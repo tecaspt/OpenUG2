@@ -95,6 +95,9 @@ int is_script_gates_open(const InputScript *s);
 void is_screen(InputScript *s, const char *screen_name);
 /* 1 when the named screen has been reported since the run started (for logging and tests). */
 int is_screen_seen(const InputScript *s, const char *screen_name);
+/* Clears one latch, so a wait=NAME gate cannot release off a screen the host named during an
+   earlier, unrelated phase (e.g. the menu-boot MAIN before a reload a gate is meant to cover). */
+void unscreen(InputScript *s, const char *screen_name);
 /* Screenshot path scheduled at real frame `frame`, gates included, or NULL. */
 const char *is_shot(const InputScript *s, long frame);
 /* 1 once the quit frame is reached in script time (gates included). */

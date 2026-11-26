@@ -8023,6 +8023,10 @@ int main(int argc, char **argv) {
                    later wait=CAREER_LOT in the same run must not latch off a stale arm and release on
                    a screen the script is still waiting to leave. */
                 if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
+                /* The loop head names free roam NONE, never MAIN, so a MAIN latch can only be the
+                   menu boot. Disarm it with the new watch: otherwise a later wait=MAIN releases off
+                   that stale boot latch instead of the reload it is meant to wait for. */
+                if (g_career.lot_pending || lot_pending) unscreen(&g_script, "MAIN");
                 /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
                 printf("career: first message after the hand-over: %s\n",
                        ch_post_intro(&g_career, post) ? post : "none");

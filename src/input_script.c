@@ -80,6 +80,16 @@ int is_screen_seen(const InputScript *s, const char *screen_name) {
     return i >= 0 && (s->screens_seen & (1u << (unsigned)i)) != 0;
 }
 
+/* Clears a latch. The host calls it when a screen a later gate waits on could only have been
+   named by an earlier, unrelated phase of the run - a stale latch would release that gate before
+   the reload it is meant to wait for. Unknown names are ignored, like is_screen. */
+void unscreen(InputScript *s, const char *screen_name) {
+    int i;
+    if (!s || !screen_name) return;
+    i = screen_index(screen_name);
+    if (i >= 0) s->screens_seen &= ~(1u << (unsigned)i);
+}
+
 /* 1 once the gate item `gi`'s screen has latched - the frame is checked by the caller, which works
    in script time. Releasing adds the time already waited to wait_shift, so the tail resumes on the
    gate's own frame and keeps its relative spacing from there. */
