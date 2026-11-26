@@ -7470,6 +7470,11 @@ int main(int argc, char **argv) {
             script_screen = (scr >= 0 && scr < (int)(sizeof scr_names / sizeof *scr_names) && scr_names[scr])
                             ? scr_names[scr] : "NONE";
         }
+        /* A host confirmation shown over the running scene (the shop-ask dialog) draws as the pause
+           menu does but the fem stays shut, so the loop head would name it NONE. Name it PAUSE: a
+           script gate on PAUSE then releases on the frame the dialog is really up, which is the
+           only in-game way to time a key to a Yes/No question - s7s answers the retail shop ask. */
+        else if (pause_menu_confirm_only(pause_menu)) script_screen = "PAUSE";
         if (script_spec) {
             /* The wait= gates read the same screen token the SCRIPT line prints - one table, one
                truth - so a script can hold until a screen is actually up instead of guessing its
@@ -7477,9 +7482,15 @@ int main(int argc, char **argv) {
                is_events, is_shot and is_quit all answer in the shifted frame it returns. */
             is_screen(&g_script, script_screen);
             sf_script = is_script_frame(&g_script, sf);
-            if (script_verbose && sf % 30 == 0)
+            if (script_verbose && sf % 30 == 0) {
+                /* stdout is block-buffered into the gate runner's pipe, so the clock lines
+                   have to leave on their own - gate11's s7s forensics read the log only after
+                   the 64 KB block filled. The loop-end SCRIPT line below flushes on every
+                   10th print, so the live tail of a run is never more than 300 frames old. */
                 printf("script-clock f=%ld script=%ld screen=%s gates=%d shift=%ld\n", sf, sf_script,
                        script_screen, is_script_gates_open(&g_script), (long)(sf - sf_script));
+                fflush(stdout);
+            }
             if (is_quit(&g_script, sf)) running = 0;
         }
         if (retired_resident) {
@@ -8012,7 +8023,8 @@ int main(int argc, char **argv) {
                                                    : ch_return(&g_career, carname, &expl_gl);
             if (back) {
                 char post[32];
-                printf("%s\n", g_career.last);
+                printf("%s\n", g_career.last); fflush(stdout);   /* the reload that follows buffers
+                   stdout for minutes of wall clock - gate11 forensics read a 64 KB block only */
                 /* The hand-over queues the must-buy lot (lot_pending; the loop opens it as soon as the
                    reload has free roam running), and the pause-exit reload holds the loop in this
                    branch, so the loop head would first name that screen only after the whole reload.
@@ -8023,10 +8035,13 @@ int main(int argc, char **argv) {
                    later wait=CAREER_LOT in the same run must not latch off a stale arm and release on
                    a screen the script is still waiting to leave. */
                 if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
-                /* The loop head names free roam NONE, never MAIN, so a MAIN latch can only be the
-                   menu boot. Disarm it with the new watch: otherwise a later wait=MAIN releases off
-                   that stale boot latch instead of the reload it is meant to wait for. */
-                if (g_career.lot_pending || lot_pending) unscreen(&g_script, "MAIN");
+                /* MAIN and LOADING are disarmed with the watch, not just MAIN: the loop head names
+                   free roam NONE, so a MAIN latch can only be the menu boot, and a LOADING latch
+                   this early can only be an earlier window - while the hand-over reload itself
+                   streams inside the CAREER_LOT gate's hold, where the loop head samples nothing. A
+                   later wait=MAIN or wait=LOADING must wait for the reload it is actually aimed at,
+                   so both stale latches clear here. */
+                if (g_career.lot_pending || lot_pending) { unscreen(&g_script, "MAIN"); unscreen(&g_script, "LOADING"); }
                 /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
                 printf("career: first message after the hand-over: %s\n",
                        ch_post_intro(&g_career, post) ? post : "none");
@@ -14612,6 +14627,8 @@ int main(int argc, char **argv) {
                        world.city.race.active && world.city.race.ev >= 0 ? world.city.ev[world.city.race.ev].id : 0,
                        trackname, carname, PHYS_KMH(speed), (unsigned)tc_held(&g_touch),
                        g_dbg.vinyl_binds, g_dbg.vinyl_paints);
+                if (sf % 300 == 0) fflush(stdout);   /* the live tail never lags more than 300 frames
+                   into the pipe's 64 KB block - a polling human or a stuck run reads in real time */
             }
         }
         pf_mark(PF_POST_DRAW); pf_gpu(pf_frame,-1);

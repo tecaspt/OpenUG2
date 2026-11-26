@@ -58,12 +58,14 @@
                            # reload actually ended. No key sits on the gate frame: the engine replays a
                            # gate-frame key's DOWN every held frame (pinned by the engine test), and a
                            # stuck Return bought a car straight out of the lot on probe gate7.
+                           # gate11 measured the wait itself: the PAUSE list was already latched long
+                           # before, so the gate fell at the hand-over frame and everything after it is
+                           # the reload's own frames - the lot's first drawn frame and the Return below
+                           # land ~100 frames later whatever the GPU, so 16900 needs no slack.
 16900:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
 16910:shot=s7s_roam.png    # the purchase prompt over the lot - the s7m confirm shot's twin, taken
                            # before any buying key so the reload below can never cover it
-16915:shot=s7s_confirm.png # the same window one step later - the step's fifth shot, framing the
-                           # must-buy purchase the hand-over queued before the ask
-16920:key=Return           # confirm the purchase - the must-buy lot doing its job. This is the lot the
+16914:key=Return           # confirm the purchase - the must-buy lot doing its job. This is the lot the
                            # hand-over queued BEFORE any ask: the step's own question stays unasked and
                            # un-answered until the Enter Race press below, which is what the spec orders
 16960:key=Return           # close the confirm prompt; the lot stays open (must-buy: no plain exit while
@@ -74,23 +76,42 @@
                            # the tail: Right+Return at these frames closed the lot and the reload ran
                            # behind the screen=NONE lines; pressing Enter Race into that window died
                            # silently, so the ask has to wait for the reload to be over.
-17070:wait=MAIN            # free roam is back for good (the loop head samples LOADING during the buy
-                           # reload, so this gate cannot latch early; it releases on the first frame
-                           # the screen is NONE again)
-17710:tdown=enter_race
-17714:tup=enter_race
+17065:shot=s7s_confirm.png # the fifth shot: the buy reload's first drawn frame - the bought car at the
+                           # lot marker, a frame after the leave (the loop holds inside the reload
+                           # from here, so nothing else can be on screen yet)
+17070:wait=LOADING         # the leave-the-lot reload is its own loading window, and main.c clears
+                           # the LOADING latch as the hand-over arms its watch: the buy reload
+                           # streams INSIDE the CAREER_LOT gate's hold, where the loop head samples
+                           # nothing, so without that disarm this gate would ride the stale latch
+                           # and fall instantly. It releases on the first frame of the leave reload;
+                           # every key below rides the shift, because gate11 measured that a planned
+                           # press frame can never cover a shared GPU's reload (the buy reload alone
+                           # ran ~1400 real frames). gate11 also killed the old wait=MAIN: free roam
+                           # prints NONE and never latches MAIN again, so that clock sat on the gate
+                           # until the 1500 s budget died.
+17710:tdown=enter_race     # 640 frames into the window: the reload has drawn the city block around
+17714:tup=enter_race       # the car by now and the Enter Race edge lands on a world under it
 # The Enter Race edge is consumed on the frame it arrives, so the press lands only after that gate:
 # on gate9 the reload was still running at the old press frame and the ask never happened. Measured
 # there, 'career: shop zone none' prints a few script frames after the placement line, and the ask
 # fires within a frame of a press that has a world under it (old passing probe: press 340, ask 346).
 # The prompt shot sits between the ask appearing and the answer, which is what the spec's order rule
 # proves; the linter wants frames ascending, so it is 17715 rather than the shell's original 300.
-17715:shot=s7s_prompt.png
+17715:shot=s7s_prompt.png  # the ask lands within a frame of a press that has a world under it (the
+                           # old passing probe: press 340, ask 346), so 5 frames after the release the
+                           # question is up - the shot sits between ask and answer, the order the
+                           # spec proves
 17760:shot=s7s_ask.png
-# The dialog opens on the frame the ask prints and its exit takes ~320 ms of frames after the press
-# (old passing probe: answer keys at 420/430, 'answered Yes' before f=450), so the answer goes in here
-# and the lot screen - opened by the Yes with the loaned 350Z starred on its list - is shot after it.
-18300:key=Left
-18310:key=Return
-18500:shot=s7s_lot.png
+# gate11 answered the ask too early: the Left landed while no dialog existed yet, so the focused
+# Cancel was never moved and the Return died in the reload - never a keypress into a real question.
+# The dialog itself is now a screen the gates can name: main.c reports a lone host confirmation (the
+# confirm_only dialog the shop ask shows over the running scene) as PAUSE, and every two-button
+# dialog opens focused on the second button - Cancel (gui_dialog.c initial_focus 1) - so Left steps
+# onto Yes and Return presses it, the same shape as the race-return confirm. The key one frame before
+# the gate replays its UP while the gate holds, which a dialog that is not up yet never sees.
+17764:key=Left             # one frame before the gate: stuck frames replay this key's UP only
+17765:wait=PAUSE           # the frame the ask's dialog is really up
+17766:key=Left             # focus onto Yes - the authored response: Left is absolute, focus = 0
+17776:key=Return           # press Yes; the answer line prints on the frame the dialog closes
+17900:shot=s7s_lot.png       # the lot the Yes opens, with the loaned 350Z starred on its list
 18600:quit

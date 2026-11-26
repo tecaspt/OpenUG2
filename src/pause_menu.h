@@ -15,6 +15,10 @@ PauseMenu *pause_menu_create(const char *dataroot);
 void pause_menu_destroy(PauseMenu *p);
 void pause_menu_open(PauseMenu *p);
 int pause_menu_is_open(const PauseMenu *p);
+/* Non-zero while a host confirmation (pause_menu_confirm) is up on its own - the two-button dialog
+ * over the running scene, not the pause list. Hosts name that window to their screen clocks so a
+ * test script can wait for the question itself; input routing keeps using pause_menu_is_open. */
+int pause_menu_confirm_only(const PauseMenu *p);
 void pause_menu_event(PauseMenu *p, const SDL_Event *e, SDL_Window *win);
 /* Window-point input; dimensions are logical window units, as in SDL events. */
 void pause_menu_pointer(PauseMenu *p, float x, float y, int width, int height);
