@@ -87,12 +87,15 @@
                            # the hand-over unscreens LOADING on its way out. Every frame below counts
                            # from the reload's first sampled frame.
 # Back on the lot RESUMES the live scene - the leave never reloads - so the only key the visit still
-# needs is the one that closes it, and it can land on the reload's first sampled frame: gate13's
-# reopen drew its list 270 of those frames late and every later frame still belonged to the list, so
-# the key repeats its UP while the list draws (never a DOWN, engine-pinned) and its final UP lands
-# the leave the frame it really is up. The bought car is then roaming the zone the raw re-arm placed
-# it in - the root cause of gate10..13 was this pose sitting OUTSIDE the quad ('shop zone none').
-17060:key=Escape           # Back on the lot closes the visit; free roam is live under the bought car
+# needs is the one that closes it. It must not sit ON the gate frame: the buy's own confirm is still
+# up on the reload's first sampled frame, and gate15 measured what an Escape there does - it closes
+# the CONFIRM, and the same frame's event loop sees the lot underneath and asks the retail question
+# early, on a car the player still has to buy ('answered No' at the first ask). One frame later the
+# confirm is shut, the DOWN lands on the list and its release is the leave; the UPs it repeats while
+# the list draws (270 of them on gate13) are the engine-pinned harmless kind. The bought car then
+# roams the zone the raw re-arm placed it in - gate10..13 lost the ask because that pose sat OUTSIDE
+# the quad and printed 'career: shop zone none'.
+17010:key=Escape           # Back on the lot closes the visit; free roam is live under the bought car
 # The Enter press waits 650 more frames because the bought car stands at the zone CENTRE (the raw
 # re-arm), where the roaming traffic spawns and drives: gate14 caught a press at 33 km/h, and the
 # shop zone is only named under CH_ENGAGE_KMH; at 650 gate14 measured the zone line printing
