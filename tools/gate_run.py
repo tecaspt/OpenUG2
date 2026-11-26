@@ -20,7 +20,8 @@ Two rules shape the whole file:
   * Every step's evidence is on disk under --out (log at <out>/<id>.log, shots in <out>/<id>/), and
     summary.tsv / summary.json repeat the verdict in machine form.
 
-Heavy steps (make, game, and cmd by default) are wrapped in `flock $OPENUG2_HEAVY_LOCK nice -n 10` and
+Game steps (and non-make cmd steps) are wrapped in `flock $OPENUG2_HEAVY_LOCK nice -n 10`; make steps
+and `make ...` cmd steps run unlocked under `nice -n 15`. All heavy steps
 wait for memory first, because this runs on a single board that is also someone's desktop.
 """
 import argparse
@@ -415,7 +416,11 @@ class Runner:
         """The environment every step starts from: os.environ unless the caller supplied one."""
         return dict(self.env) if self.env else os.environ.copy()
 
-    def heavy_prefix(self):
+    def heavy_prefix(self, locked=True):
+        """Wrapper for a heavy step. locked=False (builds) is just `nice -n 15`: no flock, so a short
+        build never queues behind a whole gate. Only game runs take the lock."""
+        if not locked:
+            return ["nice", "-n", "15"]
         lock = os.environ.get("OPENUG2_HEAVY_LOCK")
         if lock:
             return ["flock", lock, "nice", "-n", "10"]
@@ -509,7 +514,7 @@ class Runner:
         cwd = self.repo
         log_path = self.log_path(step)
         env = self.step_env(step, missing, base)
-        prefix = self.heavy_prefix()
+        prefix = self.heavy_prefix(locked=False)
         deadline = time.monotonic() + step["timeout"]
         started = time.monotonic()
         touch_reason = None
@@ -530,7 +535,7 @@ class Runner:
             if budget <= 0:
                 problems.append("step timeout %.0f s reached before '%s' started" % (step["timeout"], target))
                 break
-            argv = prefix + ["make", "-j%d" % step["jobs"], target]
+            argv = prefix + ["make", "-j%d" % min(step["jobs"], 2), target]
             timeout = budget
             if step["target_timeout"] is not None:
                 timeout = min(budget, step["target_timeout"])
@@ -682,7 +687,8 @@ class Runner:
         if step.get("xdg"):
             cfg, data = self.xdg_dirs(step)
             env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"] = cfg, data
-        argv = (self.heavy_prefix() if step["heavy"] else []) + [expand(a, missing, base) for a in step["cmd"]]
+        is_make = step["cmd"][0] == "make"
+        argv = ((self.heavy_prefix(locked=not is_make) if step["heavy"] else []) + [expand(a, missing, base) for a in step["cmd"]])
         rc, killed, elapsed = self.spawn(argv, cwd, env, self.log_path(step), step["timeout"])
         if killed:
             return FAIL, "timeout after %.0f s; killed the process group" % step["timeout"], elapsed
