@@ -722,15 +722,20 @@ static uint32_t n2_mesh_texkey_cat(const unsigned char *d, long beg, long end,
                                int cat, const uint32_t *keys, int nkeys) {
     N2Leaf t12[4]; int n12 = 0;
     n2_find_leaves(d, beg, end, 0x00134012u, t12, &n12, 4);
-    uint32_t last = 0, lastres = 0;
+    uint32_t last = 0, lastres = 0, firstres = 0;
     for (int a = 0; a < n12; a++) {
         const unsigned char *p = d + t12[a].off; long ls = t12[a].size;
         for (long b = 0; b + 4 <= ls; b += 4) {
             uint32_t v = n2_u32(p + b); if (!v) continue;
             last = v;
-            for (int c = 0; c < nkeys; c++) if (keys[c] == v) { lastres = v; break; }
+            for (int c = 0; c < nkeys; c++) if (keys[c] == v) {
+                lastres = v; if (!firstres) firstres = v; break; }
         }
     }
+    /* Emitter sheets (XO_BULB*, neon) list their light mask FIRST (BulbA: slot 0
+     * is the 128x128 radial flare 17e5ebd2, slot 1 the wall picture 2ccdad16).
+     * The last-slot rule gave every bulb an opaque wall photo drawn additively. */
+    if (cat == N2_GLOW && firstres) return firstres;
     if (cat == N2_ROAD || cat == N2_TERRAIN) return last;
     return lastres ? lastres : last;
 }

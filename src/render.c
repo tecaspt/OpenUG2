@@ -40,6 +40,7 @@ int render_world_glows(const RProg *r,const N2Batch *batches,int count,
         r->p->uEmissiveTex = b->tex.id?1:0;
         r->p->uVColor = 4.0f;   /* authored vertex colour and alpha tint the sheet; ignoring them drew every neon white and every lamp cone a hard-edged slab */
         ug2_vec3(r->p->uColor, 1, b->tex.id?1:.85f, b->tex.id?1:.5f);
+        if(b->tex.id)render_texture_clamp(b->tex);   /* glow UVs overshoot 0..1: repeat tiled the sheet into stray squares */
         rhi_cmd_bind_texture(0,b->tex);
         render_draw_batch(b);draws++;
     }
@@ -1914,6 +1915,7 @@ static void tex_change_sampler(RhiTexture tex, const RhiSamplerDesc *d) {
 void render_texture_clamp(RhiTexture tex) {
     const RhiSamplerDesc *cur = rhi_sampler_desc(rhi_texture_sampler(tex));
     if (!cur) return;
+    if (cur->wrap_u == RHI_WRAP_CLAMP && cur->wrap_v == RHI_WRAP_CLAMP) return;
     RhiSamplerDesc d = *cur;
     d.wrap_u = d.wrap_v = RHI_WRAP_CLAMP;
     tex_change_sampler(tex, &d);
