@@ -7808,7 +7808,13 @@ int main(int argc, char **argv) {
                     career_enter = 1;   /* Enter Race inside a career event zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
-                         career_shop >= 0) {
+                         career_shop >= 0 && !pause_menu_is_open(pause_menu)) {
+                    /* The edge has to be consumed where it lands, or a press that arrives while the ask's
+                       own dialog is up queues a SECOND ask the instant the first is answered (the YES
+                       branch runs on the answer frame, so the queued press answers its own question
+                       unseen - probe gate14 logged 'answered No' then 'answered Yes' one gate apart).
+                       Free roam has no other dialog to stand in the way: the FE covers it through
+                       career_roam, and the race question keeps its own !ask_live guard by its site. */
                     shop_enter = 1;     /* Enter Race / Shop inside a car lot or crib zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
@@ -8315,6 +8321,12 @@ int main(int argc, char **argv) {
                        this launch runs can take the zone-centre raw pose -- see the placement block. One
                        re-arm per purchase; the placement below consumes it. */
                     if (career_place_raw_rearm) career_place_raw = 1;
+                    /* The buy's reload carries the lot's own name, so a script's wait=LOADING can be
+                       aimed at IT rather than at the menu boot's: the hand-over unscreens both MAIN and
+                       LOADING, so a latch this late in a run can only be the reload this launch starts.
+                       Arming it is nothing the list itself does not already print ('fem: screen
+                       LOADING') and nothing plays over the buy - the reload consumes the whole visit. */
+                    if (career_place_raw_rearm) is_screen(&g_script, "LOADING");
                     career_place = 1;
                     gf_start(&gflow, &gl);
                     career_launch = gl;
