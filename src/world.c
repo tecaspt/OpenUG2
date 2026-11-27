@@ -437,8 +437,10 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     static uint32_t tkeys[16384];
     for (int r = 0; r < nreg; r++) {
         WRegion *g = &w->neighborhood.rgn[r];
-        snprintf(g->name, sizeof g->name, "%s", regs[r]);
-        char trackp[1024]; snprintf(trackp, sizeof trackp, "%s/%s.BUN", troot, regs[r]);
+        snprintf(g->name, sizeof g->name, "%.63s", regs[r]);
+        /* troot is a 1024-byte buffer and res_list_tracks caps every name at 63
+         * characters, so 1024 + '/' + name + ".BUN" is the longest path here. */
+        char trackp[1024 + 63 + 5]; snprintf(trackp, sizeof trackp, "%s/%s.BUN", troot, regs[r]);
         g->data = n2_read_file(trackp, &g->len);
         g->mesh0 = g->mesh1 = w->neighborhood.scene.count;
         if (!g->data) { fprintf(stderr, "cannot read %s\n", trackp); continue; }
