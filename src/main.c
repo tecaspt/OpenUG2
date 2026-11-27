@@ -2920,6 +2920,9 @@ static int m7_next_url(GameFlow *flow, const GameCatalog *cat, const RrUrl *seri
 }
 
 int main(int argc, char **argv) {
+    /* stdout and stderr share one log file in tooling; line-buffer stdout so a block flush can never
+       split a line around stderr writes (it tore "fe: launch ..." in s2). */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     N2_IOS_STARTUP_OR_FAIL(&argc, &argv) collide_walls_selftest();
     phys_selftest();
     world_ground_selftest();
