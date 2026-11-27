@@ -578,6 +578,10 @@ int st_profile_exists(const char *root, const char *name) {
 
 int st_profiles_exist(const char *root) { return root && dir_nonempty(root); }
 
+#ifdef _WIN32
+/* st_profile_delete's Windows branch joins paths to delete each entry, so this
+ * pair exists only there; the POSIX branch unlinks through the directory fd and
+ * needs neither. Guarding them keeps the non-Windows TU free of dead code. */
 typedef struct { const char *dir; int rc; } DelCtx;
 static int del_cb(const char *name, void *ctx) {
     DelCtx *d = (DelCtx *)ctx;
@@ -586,6 +590,7 @@ static int del_cb(const char *name, void *ctx) {
         d->rc = ST_E_IO;
     return 0;
 }
+#endif
 
 int st_profile_delete(const char *root, const char *name) {
     char dir[1024];
