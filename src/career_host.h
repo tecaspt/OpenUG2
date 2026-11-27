@@ -41,6 +41,7 @@ typedef struct CareerHost {
     int  at_shop;         /* shop the player is in (host sets it from ch_shop_zone on entering), -1 unknown */
     int  lot_rc;          /* CR_LOT_* of the last ch_lot_buy */
     int  intro;           /* career start sequence: CH_BEGIN_INTRO while the scripted drive runs, else 0 */
+    int  dev_auto;        /* --career-dev is on: the whole career loop is automated, so the hand-over opens the lot */
     int  intro_lot_open;  /* the developer ended the prologue drive on its own tick (main.c's --career-dev path,
                            * which automates the whole opening). The hand-over then opens the must-buy lot itself,
                            * because that path never steers to the lot. --career-end-drive alone does NOT set this:

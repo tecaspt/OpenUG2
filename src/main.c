@@ -7280,6 +7280,7 @@ int main(int argc, char **argv) {
                 fem_garage_current(fem,carname,&garage_current);}
             fem_set_graphics(fem, &saved_gfx);   /* M2: FE Display starts from the host's startup selection */
             int career_ok = ch_init(&g_career, dataroot, &g_catalog);   /* M6: Career only with career data */
+            g_career.dev_auto = career_dev > 0;   /* --career-dev automates the purchase, so it is owed the lot at the hand-over */
             printf("%s\n", g_career.last);
             career_save_shown = career_has_save(fem);
             fem_set_career(fem, career_ok, career_save_shown);

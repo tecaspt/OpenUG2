@@ -332,18 +332,17 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
      * slot the drive left behind. */
     memcpy(ch->st.pose, ch->spawn, sizeof ch->st.pose);
     ch_save(ch);
-    /* Retail keeps the lot at the hand-over: the player is in a borrowed car and has to buy a starter car
-     * with it (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"). A player who *finishes* the drive
-     * drives there; the two ways a headless run closes the drive early are the developer's word
-     * (--career-dev, armed by main.c through ch->intro_lot_open) and the player's own race-pause
-     * "Return to Explore Mode", which pays nothing either and has no results screen to leave the promise
-     * on. A must-buy Stage-0 career with no car of its own is what both cases test, so the host owes the
-     * lot whenever it hands over into one (ch->lot_pending, consumed by main.c once the free-roam launch
-     * is live). */
-    if (ch->intro_lot_open || ch->st.stage == 0) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
-    /* A step that armed placement while the drive was still running is placed here, once, on top of the pose the
-     * hand-over just derived - the only thing the flag moves is the car. */
-    ch_apply_place_shop(ch);
+    /* The hand-over leaves the player in the loaned car in the airport car park, in free roam, with the car lot
+     * as the objective (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"); the lot screen is not opened
+     * from there - the lot is ~3 km away. It is owed only to a player who is really at a lot: the developer's
+     * word (--career-dev, armed by main.c through ch->intro_lot_open) or a --career-place-shop placement on
+     * top of the hand-over, which moves the car to a shop marker. ch->lot_pending is consumed by main.c once the
+     * free-roam launch is live. A step that armed placement while the drive was still running is placed here,
+     * once, on top of the pose the hand-over just derived - the only thing the flag moves is the car. */
+    {
+        int placed = ch_apply_place_shop(ch);
+        if (ch->intro_lot_open || ch->dev_auto || placed) { ch->intro_lot_open = 0; ch->lot_pending = 1; }
+    }
     /* Names where the player was left, and names the car as lent: it is what the player drives but not what
      * the player owns, and the objective that follows is the car lot where the loan is handed back for a
      * starter car of their own. The scene hook above already logged itself, so the log reads movie, hand-over,

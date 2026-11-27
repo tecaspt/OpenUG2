@@ -34,23 +34,38 @@
 # the shot shows the screen it produced. And `quit` ends the run on the frame after the last thing
 # that has to happen: nothing is scheduled past it, so the step's wall-clock cost is the frame count
 # and nothing else.
+# Task AX: a new career now starts with the scripted prologue drive, so the step reaches free roam the way the
+# s7s step does (tools/gate_inputs/s7s_shop_ask.txt, same keys and gates): close the drive through the race pause,
+# the hand-over places the car at the lot marker (--career-place-shop), buy the must-buy lot car, and only then
+# run the original world-map keys, shifted by 17000 frames.
 10:key=Left
 20:key=Return
 40:key=Return
-100:key=Return
-120:key=Return
-240:tdown=gas
-300:tup=gas
-520:key=M
-1000:shot=wmgps-map.png
-1020:key=Tab
-1040:key=Right
-1060:shot=wmgps-race-selected.png
-1080:key=Return
-1200:shot=wmgps-route.png
-1300:key=F8
-1400:shot=wmgps-arrived.png
-1600:tdown=gas
-1800:tup=gas
-2000:shot=wmgps-reached.png
-2001:quit
+120:hold=kb:throttle
+15000:rel=kb:throttle
+15300:key=Escape
+15301:wait=PAUSE
+15600:key=Right
+15900:key=Right
+16200:key=Return
+16500:key=Left
+16800:key=Return
+16801:wait=CAREER_LOT
+16900:key=Return
+16914:key=Return
+16961:wait=LOADING
+17240:tdown=gas
+17300:tup=gas
+17520:key=M
+18000:shot=wmgps-map.png
+18020:key=Tab
+18040:key=Right
+18060:shot=wmgps-race-selected.png
+18080:key=Return
+18200:shot=wmgps-route.png
+18300:key=F8
+18400:shot=wmgps-arrived.png
+18600:tdown=gas
+18800:tup=gas
+19000:shot=wmgps-reached.png
+19001:quit
