@@ -278,6 +278,15 @@ car-material-test: tools/car_material_test.c src/nfsu2.h src/car_config.h src/ca
 	$(CC) $(CFLAGS) -Isrc tools/car_material_test.c -o build/car_material_test -lm
 	./build/car_material_test
 
+# Read-only reader for a retail NFSU2 PC profile save. Builds the dump tool only: a retail save is
+# user data and is never part of the repo, so run it by hand, e.g.
+#   ./build/retail_save_dump ~/saves/Player.sav --cars "$$OPENUG2_DATA"
+# Layout and the evidence per field: docs/parity/RETAIL-SAVE.md.
+retail-save-dump: tools/retail_save_dump.c src/retail_save.c src/retail_save.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/retail_save_dump.c src/retail_save.c -o build/retail_save_dump
+.PHONY: retail-save-dump
+
 # HUD maths only: no GL calls are executed, but hud.c still references the GL
 # symbols, so the link needs the same libraries as the engine.
 hud-test: tools/hud_test.c src/hud.c src/hud_race.c src/hud_race.h src/ugui/ugui_codec.c src/hud.h src/hud_host.h src/hud_asset.h src/hud_baseline.h src/hud_texture.h src/audio.h src/render.c src/render_params.c src/render.h src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/nfsu2.h src/generated_shaders.h
