@@ -102,6 +102,19 @@ build/vp6_test: tools/vp6_test.c src/vp6.c src/vp6.h src/ea_movie.c src/ea_movie
 vp6-test: build/vp6_test
 	./build/vp6_test scan $(VP6_MOVIES)/*.vp6
 
+# Standalone EA ADPCM R3 movie-audio decoder (task BB). Reads movies from $(VP6_MOVIES),
+# never copies game data; the ffmpeg oracle .raw files live under the reports dir.
+build/ea_adpcm_test: tools/ea_adpcm_test.c src/ea_adpcm.c src/ea_adpcm.h src/ea_movie.c src/ea_movie.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/ea_adpcm_test.c src/ea_adpcm.c src/ea_movie.c -o build/ea_adpcm_test -lm
+
+ea-adpcm-test: build/ea_adpcm_test
+	@for m in $(VP6_MOVIES)/*.vp6; do \
+	    printf 'decode %s\n' "$$m"; \
+	    ./build/ea_adpcm_test decode "$$m" /dev/null || exit 1; \
+	done
+	@echo 'ea-adpcm-test: all movies decoded with no error'
+
 # Pose checks always run; the MARKER_GPS_AID solid check needs $OPENUG2_DATA (exit 77 = SKIP without it).
 gps-marker-test: tools/gps_marker_test.c src/gps_marker.h src/nfsu2.h
 	@mkdir -p build
