@@ -15,9 +15,9 @@ No game data is stored in the repository.
 |---|---|
 | ea_movie: all 32 files parse, frame count == MVhd, sane sizes | PASS (`vp6_test scan`) |
 | intra frames (bool and huffman partitions) | PASS, bit exact (99 dB) vs ffmpeg: ealogo_en, FMVOpening, Scene01_en frame 0; blank.vp6 all 25 frames exact |
-| inter frames | NOT DONE: mode/MV parsing still desyncs on frames that use vectors/golden (see gaps) |
+| inter frames | MOSTLY: first 300 frames avg Y 91 / 86 / 96 dB (ealogo_en 80 fr, FMVOpening, Scene01_en); bit exact until a frame carries a mode-probability delta update (see gaps) |
 | all movies decode all frames without crash/error | PASS (container+decoder run clean, picture content after the first inter frame is wrong) |
-| speed (Pi 5, -O2, 1 thread, 512x512) | 300+ fps on ealogo_en (includes wrong P frames; re-measure when inter is correct) |
+| speed (Pi 5, -O2, 1 thread, 512x512, whole file) | 357 fps Scene01_en, 373 fps FMVOpening |
 | EA ADPCM R3 audio (stretch) | not started |
 
 ## Where the spec is wrong / incomplete (found with the oracle)
@@ -34,10 +34,18 @@ No game data is stored in the repository.
    neither-neighbour -> row 1, nearest-only -> row 2, both -> row 0 (fits blank.vp6; flat-MV streams then consume the partition exactly).
 9. Chroma/luma IDCT: spec IDCT with +8 rounding before the final >>4 reproduces ffmpeg for DC-only blocks.
 
-## Gaps / next steps
-- Inter frames: `src/vp6.c` parse_mb_pred / read_mv_comp. Diagnostic: with `-DDEBUG`-style `over` counter (bytes requested beyond
-  partition 1, field `boolcoder.over`) a correct parse ends at ~0; frames using MVs still show hundreds. Suspects: motion vector
-  decoding order/sign/long form, nearest/near selection (distinct vs not), 4MV chroma vector rounding, MV prediction base.
-  Method that worked: craft 1x1-MB streams with a small python bool encoder and compare with ffmpeg (scripts were scratch, not committed).
-- Advanced profile (loop filter, bicubic) is parsed but the loop filter is not implemented; all retail movies are version 7, simple profile.
-- EA ADPCM R3 audio decoder.
+10. Inter: the MV sign bit exists only for non-zero components; VQ mode vectors (B(174)) are pair-swapped relative to the baseline
+    table; mode-probability delta section has TEN sets (not 20). All verified with crafted 4x4-MB streams vs ffmpeg
+    (modes NO_MV/INTRA with baseline and VQ rows, PLUS_MV full-pel vectors incl. zero components: exact).
+
+## Gaps / evidence for the next pass
+- Mode-probability delta updates: which xmit entries a set adjusts is NOT identified. Frames carrying them desync partition 1
+  (`boolcoder.over` > 0): ealogo_en frame 72 (section k=1: sets i=1 -4, i=4 -16, i=5 -16, i=6 -16, row before
+  `22 187 1 1 17 0 0 0 0 0 6 3 4 0 1 0 4 4 1 0`), FMVOpening frame 257 (k=1: set 0, -16, row `8 229 ...`), later frames follow by drift
+  (golden/prev reference damaged). Currently each set adjusts both entries of mode pair i (fewest failing frames of the mappings tried:
+  set->entry i / i+10 / 2i / 2i+1 / both, sign flipped; hypotheses exhausted). Crafted single-delta streams (k=1, entry 0, +8, entry
+  index 0..19, both signs, scale .5/1/2/3) never reproduced ffmpeg's decode, so the delta is probably not a plain add on one entry
+  (maybe applied to the derived probabilities or magnitudes differ); the delta tree decode itself (171/83/199/140/125/104 + 7 bits) is unverified.
+- Fractional MVs, 4MV chroma rounding and golden refresh are exercised by the passing real frames (4MV/golden MBs occur in them) but were not isolated.
+- Advanced profile (loop filter, bicubic) parsed, loop filter not implemented; retail movies are all version 7 simple profile.
+- EA ADPCM R3 audio decoder not started.

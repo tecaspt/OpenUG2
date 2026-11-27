@@ -902,7 +902,7 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
         if (bc_get(b, 254)) {
             if (0)
                 fprintf(stderr, "mode k=%d updates present\n", k);
-            for (i = 0; i < 20; i++) {
+            for (i = 0; i < 10; i++) {
                 if (bc_get(b, 205)) {
                     int sign = bc_get(b, 128), diff;
                     if (bc_get(b, 171)) {
@@ -920,8 +920,13 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
                         diff = bc_bits(b, 7) * 4;
                     }
                     {
-                        int v = d->xmit[k][i] + (sign ? -diff : diff);
-                        d->xmit[k][i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+                        /* ten sets; each set adjusts both entries of a mode pair (best fit to reference streams,
+                         * not fully verified: see docs/parity/M3-VP6.md) */
+                        int jj;
+                        for (jj = 0; jj < 2; jj++) {
+                            int v = d->xmit[k][2 * i + jj] + (sign ? -diff : diff);
+                            d->xmit[k][2 * i + jj] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+                        }
                     }
                 }
             }
@@ -935,18 +940,18 @@ static void parse_mv_updates(vp6 *d, boolcoder *b)
     int c, i;
     for (c = 0; c < 2; c++) {
         if (bc_get(b, mv_is_short_upd[c]))
-            d->mv_is_short[c] = (uint8_t)prob7(b);
+            { d->mv_is_short[c] = (uint8_t)prob7(b); if (0) fprintf(stderr, "MVU isshort %d=%d\n", c, d->mv_is_short[c]); }
         if (bc_get(b, mv_sign_upd[c]))
-            d->mv_sign[c] = (uint8_t)prob7(b);
+            { d->mv_sign[c] = (uint8_t)prob7(b); if (0) fprintf(stderr, "MVU sign %d=%d\n", c, d->mv_sign[c]); }
     }
     for (c = 0; c < 2; c++)
         for (i = 0; i < 7; i++)
             if (bc_get(b, mv_short_node_upd[c][i]))
-                d->mv_short[c][i] = (uint8_t)prob7(b);
+                { d->mv_short[c][i] = (uint8_t)prob7(b); if (0) fprintf(stderr, "MVU short %d.%d=%d\n", c, i, d->mv_short[c][i]); }
     for (c = 0; c < 2; c++)
         for (i = 0; i < 8; i++)
             if (bc_get(b, mv_long_bit_upd[c][i]))
-                d->mv_size[c][i] = (uint8_t)prob7(b);
+                { d->mv_size[c][i] = (uint8_t)prob7(b); if (0) fprintf(stderr, "MVU size %d.%d=%d\n", c, i, d->mv_size[c][i]); }
 }
 
 static void parse_coeff_updates(vp6 *d, boolcoder *b)
@@ -1536,7 +1541,7 @@ static void parse_mb_pred(vp6 *d, boolcoder *b, int mbx, int mby, int *last)
         break;
     }
     }
-    if (getenv("VP6_DBGMB"))
+    if (0)
         fprintf(stderr, "MB %d,%d k=%d n=%d mode=%d ref=%d mv=%d,%d pos=%ld over=%d\n", mbx, mby, k, n, mode, mb->ref,
                 mb->mvmb.x, mb->mvmb.y, (long)(b->p - b->end), b->over);
 }
@@ -1784,7 +1789,7 @@ int vp6_decode(vp6 *d, const uint8_t *buf, size_t len)
         }
     }
 
-    if (getenv("VP6_DBG"))
+    if (0)
         fprintf(stderr, "end: p1 at %ld/%ld over %d p2 at %ld/%ld\n", (long)(d->bc1.p - buf), (long)(d->bc1.end - buf), d->bc1.over,
                 d->multistream ? (d->use_huffman ? (long)(d->hr.bitpos / 8) + b2off : (long)(d->bc2.p - buf)) : 0L, (long)len);
     /* the decoded frame becomes the previous-frame reference */
