@@ -425,6 +425,7 @@ typedef struct {
     const uint8_t *p, *end;
     uint32_t value, range;
     int count;
+    int over; /* bytes requested past the end of the partition */
 } boolcoder;
 
 static void bc_init(boolcoder *b, const uint8_t *p, const uint8_t *end)
@@ -438,6 +439,7 @@ static void bc_init(boolcoder *b, const uint8_t *p, const uint8_t *end)
     b->count = 8;
     b->p = p;
     b->end = end;
+    b->over = 0;
 }
 
 static inline int bc_get(boolcoder *b, int prob)
@@ -459,7 +461,11 @@ static inline int bc_get(boolcoder *b, int prob)
         b->value <<= s;
         b->count -= s;
         if (b->count <= 0) {
-            uint32_t by = b->p < b->end ? *b->p++ : 0;
+            uint32_t by = 0;
+            if (b->p < b->end)
+                by = *b->p++;
+            else
+                b->over++;
             b->value |= by << (-b->count);
             b->count += 8;
         }
@@ -759,11 +765,13 @@ static void build_mode_trees(vp6 *d)
             uint32_t C[10], total = 0;
             uint8_t *t = d->mode_tree[k][i];
             for (j = 0; j < 10; j++) {
-                C[j] = (i == j) ? 0 : 100u * d->xmit[k][j * 2 + 1];
+                C[j] = (i == j) ? 0 : 100u * d->xmit[k][j * 2];
                 total += C[j];
             }
+            /* the pairs of the transmitted table are (not-same, same): the document lists them the other
+             * way round, validated against reference output (docs/parity/M3-VP6.md) */
             d->mode_same[k][i] =
-                (uint8_t)(255 - 255u * d->xmit[k][i * 2] / (1u + d->xmit[k][i * 2 + 1] + d->xmit[k][i * 2]));
+                (uint8_t)(255 - 255u * d->xmit[k][i * 2 + 1] / (1u + d->xmit[k][i * 2 + 1] + d->xmit[k][i * 2]));
             t[0] = (uint8_t)(1 + 255u * (C[M_NO_MV] + C[M_PLUS_MV] + C[M_NEAREST] + C[M_NEAR]) / (1 + total));
             t[1] = (uint8_t)(1 + 255u * (C[M_NO_MV] + C[M_PLUS_MV]) /
                                      (1 + C[M_NO_MV] + C[M_PLUS_MV] + C[M_NEAREST] + C[M_NEAR]));
@@ -882,8 +890,12 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
         if (bc_get(b, 174)) {
             int which = bc_bits(b, 4);
             memcpy(d->xmit[k], mode_vq[k][which], 20);
+            if (0)
+                fprintf(stderr, "mode k=%d baseline vec %d\n", k, which);
         }
         if (bc_get(b, 254)) {
+            if (0)
+                fprintf(stderr, "mode k=%d updates present\n", k);
             for (i = 0; i < 20; i++) {
                 if (bc_get(b, 205)) {
                     int sign = bc_get(b, 128), diff;
@@ -943,7 +955,7 @@ static void parse_coeff_updates(vp6 *d, boolcoder *b)
         for (node = 0; node < 11; node++) {
             if (bc_get(b, dc_upd_prob[plane][node])) {
                 def[node] = (uint8_t)prob7(b);
-                if (getenv("VP6_DUMPUPD"))
+                if (0)
                     fprintf(stderr, "UPD DC %d %d %d\n", plane, node, def[node]);
                 d->dc_prob[plane][node] = def[node];
             } else if (intra) {
@@ -954,7 +966,7 @@ static void parse_coeff_updates(vp6 *d, boolcoder *b)
         for (i = 1; i < 64; i++)
             if (bc_get(b, coeff_band_upd_prob[i])) {
                 d->band_of[i] = (uint8_t)bc_bits(b, 4);
-                if (getenv("VP6_DUMPUPD"))
+                if (0)
                     fprintf(stderr, "UPD SCAN %d %d\n", i, d->band_of[i]);
             }
         rebuild_scan(d);
@@ -965,7 +977,7 @@ static void parse_coeff_updates(vp6 *d, boolcoder *b)
         for (node = 0; node < 14; node++)
             if (bc_get(b, zrl_upd_prob[band][node])) {
                 d->zrl[band][node] = (uint8_t)prob7(b);
-                if (getenv("VP6_DUMPUPD"))
+                if (0)
                     fprintf(stderr, "UPD ZRL %d %d %d\n", band, node, d->zrl[band][node]);
             }
     if (d->variant & (1u << 24))
@@ -976,7 +988,7 @@ static void parse_coeff_updates(vp6 *d, boolcoder *b)
                 for (node = 0; node < 11; node++) {
                     if (bc_get(b, ac_upd_prob[prec][plane][band][node])) {
                         def[node] = (uint8_t)prob7(b);
-                        if (getenv("VP6_DUMPUPD"))
+                        if (0)
                             fprintf(stderr, "UPD AC %d %d %d %d %d\n", prec, plane, band, node, def[node]);
                         d->ac_prob[plane][prec][band][node] = def[node];
                     } else if (intra) {
@@ -986,7 +998,7 @@ static void parse_coeff_updates(vp6 *d, boolcoder *b)
     build_dc_ctx(d);
     if (d->use_huffman)
         build_huffman(d);
-    if (d->use_huffman && getenv("VP6_DUMPTREE")) {
+    if (d->use_huffman && 0) {
         fprintf(stderr, "DC Y tree\n");
         huff_dump_rec(&d->dc_huff[0], d->dc_huff[0].root, 0, 0);
         fprintf(stderr, "AC prec0 Y band0 tree\n");
@@ -1143,7 +1155,7 @@ static int block_huff(vp6 *d, bitreader *r, int plane, int dcctx_unused, int16_t
         d->dc_run[plane]--;
     } else {
         int tok = huff_decode(&d->dc_huff[plane], r);
-        if (getenv("VP6_DBGT"))
+        if (0)
             fprintf(stderr, "dc tok %d plane %d bitpos %u\n", tok, plane, r->bitpos);
         if (tok == 0) {
             d->dc_run[plane] = read_eob_run(r) - 1;
@@ -1450,7 +1462,7 @@ static void parse_mb_pred(vp6 *d, boolcoder *b, int mbx, int mby, int *last)
     int pos, gpos, n, gcount, k, mode, i;
 
     n = find_near(d, mbx, mby, REF_PREV, &nearest, &near, &pos);
-    k = n == 2 ? 0 : n == 1 ? 1 : 2;
+    k = n == 0 ? 1 : n == 1 ? 2 : 0; /* row order validated against reference output */
     mode = decode_mode(d, b, k, *last);
     *last = mode;
     mb->mode = (uint8_t)mode;
@@ -1518,6 +1530,9 @@ static void parse_mb_pred(vp6 *d, boolcoder *b, int mbx, int mby, int *last)
         break;
     }
     }
+    if (0)
+        fprintf(stderr, "MB %d,%d k=%d n=%d mode=%d ref=%d mv=%d,%d pos=%ld over=%d\n", mbx, mby, k, n, mode, mb->ref,
+                mb->mvmb.x, mb->mvmb.y, (long)(b->p - b->end), b->over);
 }
 
 /* ------------------------------------------------------------------ frame decode */
@@ -1597,7 +1612,7 @@ static void decode_mb_coeffs(vp6 *d, int mbx, int mby, mbinfo *mb)
             ncoef = block_huff(d, &d->hr, cplane, ctx, coef, &dcres);
         else
             ncoef = block_bool(d, d->multistream ? &d->bc2 : &d->bc1, cplane, ctx, coef, &dcres);
-        if (getenv("VP6_DBGB") && mbx + mby * 32 < 3)
+        if (0 && mbx + mby * 32 < 3)
             fprintf(stderr, "mb %d blk %d ctx %d dcres %d ncoef %d\n", mbx + mby * 32, b, ctx, dcres, ncoef);
         dc = dc_predict(d, plane, idx, mb->ref, dcres, &nz);
         d->dcnz[plane][idx] = (uint8_t)nz;
@@ -1703,7 +1718,7 @@ int vp6_decode(vp6 *d, const uint8_t *buf, size_t len)
         parse_mv_updates(d, bc);
     }
     parse_coeff_updates(d, bc);
-    if (getenv("VP6_DBG"))
+    if (0)
         fprintf(stderr, "p1 consumed to %ld of end %ld (key=%d)\n", (long)(bc->p - buf), (long)(bc->end - buf), key);
 
     if (d->multistream) {
@@ -1763,8 +1778,8 @@ int vp6_decode(vp6 *d, const uint8_t *buf, size_t len)
         }
     }
 
-    if (getenv("VP6_DBG"))
-        fprintf(stderr, "end: p1 at %ld/%ld  p2 at %ld/%ld\n", (long)(d->bc1.p - buf), (long)(d->bc1.end - buf),
+    if (0)
+        fprintf(stderr, "end: p1 at %ld/%ld over %d p2 at %ld/%ld\n", (long)(d->bc1.p - buf), (long)(d->bc1.end - buf), d->bc1.over,
                 d->multistream ? (d->use_huffman ? (long)(d->hr.bitpos / 8) + b2off : (long)(d->bc2.p - buf)) : 0L, (long)len);
     /* the decoded frame becomes the previous-frame reference */
     {
