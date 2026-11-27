@@ -41,6 +41,7 @@ import time
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+DEFAULT_HEAVY_LOCK = "/home/nike/openug2-dev/.heavy.lock"   # used when OPENUG2_HEAVY_LOCK is unset
 DEFAULT_TIMEOUT = 900.0
 DEFAULT_JOBS = 2
 # Memory guard for the heavy steps: wait while MemAvailable is under MEM_MIN_MIB, polling every
@@ -272,6 +273,15 @@ def count_shots(directory):
         return 0
     return sum(1 for n in names
                if n.lower().endswith(PNG_SUFFIX) and os.path.isfile(os.path.join(directory, n)))
+
+
+def apply_lock_default(no_lock, environ=None):
+    """Default OPENUG2_HEAVY_LOCK to the shared lock unless --no-lock; returns the lock path or None."""
+    environ = os.environ if environ is None else environ
+    if no_lock:
+        environ.pop("OPENUG2_HEAVY_LOCK", None)
+        return None
+    return environ.setdefault("OPENUG2_HEAVY_LOCK", DEFAULT_HEAVY_LOCK)
 
 
 def mem_available_mib(path="/proc/meminfo"):
@@ -912,6 +922,9 @@ def main(argv=None):
     parser.add_argument("--jobs", metavar="N", type=int, default=1,
                         help="run up to N independent game steps at once, each holding one of "
                              "<lock>, <lock>.1 .. slots (default 1)")
+    parser.add_argument("--no-lock", action="store_true",
+                        help="run game steps without the shared heavy lock (default: lock "
+                             "OPENUG2_HEAVY_LOCK, or %s when unset)" % DEFAULT_HEAVY_LOCK)
     parser.add_argument("--list", action="store_true", help="print step ids and kinds, run nothing")
     parser.add_argument("--keep-going", action="store_true",
                         help="keep running after a step fails (default: stop at the first FAIL)")
@@ -937,6 +950,7 @@ def main(argv=None):
             print("%s  %s" % (step["id"], step["kind"]))
         return EXIT_PASS
 
+    apply_lock_default(args.no_lock)
     base = os.environ.copy()
     for name, value in overlay.items():
         if value is None:
