@@ -5,14 +5,14 @@
 # purchase below - the same key pair on the same frames as tools/gate_inputs/s7s_shop_ask.txt.
 #
 # TASK-AV 1: the map is opened on its own World Map key, the retail binding of controls action
-# 0x1E7E3391 (keyboard default 0x32 = G), not from a pause-menu row. The career free-roam pause is
+# 0x1E7E3391 (keyboard default 0x32 = M, the DirectInput scancode of M, second default F2), not from a pause-menu row. The career free-roam pause is
 # Explore Mode / Options / Replay / Quit; "Return to World Map" belongs to the race pause family
 # (SPEC_GUI_ART 2.2 entry B.1, "Career mode, at most once" in tvg07_pause_entries.json). The key only
 # reads while free roaming in a career with no race in progress, and it consumes its frame, so the
 # map is open from that frame on - no menu navigation, no tween clearance and no OK/Cancel dialog
 # answer before it. The frames that used to walk a pause carousel are gone.
 #
-# Driving is likewise paused while the map screen is up, which is why the gas is released before G is
+# Driving is likewise paused while the map screen is up, which is why the gas is released before M is
 # pressed and the frames after the map closes need no clearance of their own.
 #
 # After that: choose a race icon with TAB (the map's own next-destination key) and Right, read the GPS
@@ -41,7 +41,7 @@
 120:key=Return
 240:tdown=gas
 300:tup=gas
-520:key=G
+520:key=M
 1000:shot=wmgps-map.png
 1020:key=Tab
 1040:key=Right

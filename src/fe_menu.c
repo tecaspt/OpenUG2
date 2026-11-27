@@ -11,6 +11,7 @@
 
 #include "fe_entries.h"
 #include "fe_screen.h"
+#include "fe_backdrop.h"
 #include "fe_garage.h"
 #include "game_catalog.h"
 #include "gui_timing.h"
@@ -1221,6 +1222,13 @@ void fem_draw(FeMenu *m, int w, int h) {
     ug_kit_set_skin((m->screen==FEM_SCR_SMS || (m->screen==FEM_SCR_SPONSOR && m->sponsor.page!=2))?&m->sms_skin:&m->skin);
     UgCanvas *cv = &m->canvas;
     ug_cv_clear(cv);
+    if (m->screen != FEM_SCR_LOADING &&
+             m->screen != FEM_SCR_QR_CAR && m->screen != FEM_SCR_GARAGE && m->screen != FEM_SCR_CAREER_LOT && m->screen != FEM_SCR_CAREER_PAINT &&
+             m->screen != FEM_SCR_CAREER_PERF && m->screen != FEM_SCR_CAREER_VINYL && draw_assets == &m->assets) {
+        /* Task AY: retail plays a district movie here (the .vp6 files under MOVIES, no decoder yet); the closest
+         * authored still is the shipped loading art, dimmed. */
+        febd_draw_cover(cv, ug_assets_texture_for(&m->assets, "PC_load.tga") + 1, w, h, 150, 0.36f);
+    }
     if (m->visual && !gv_screen_draw(&m->scr, &m->ui, cv)) {
         m->visual = 0;
         snprintf(m->status, sizeof m->status, "%s", m->scr.status);
@@ -1229,6 +1237,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         ug_cv_clear(cv);
         cv->visual_status = UG_VIS_UNAVAILABLE;
     }
+    if (m->screen == FEM_SCR_LOADING) febd_zoom_vertices(cv, 0, febd_cover_zoom(w, h), febd_cover_shift_y(w, h));   /* task AY: the loading art fills the window */
     if(m->screen==FEM_SCR_SPONSOR && m->visual)fsp_draw(&m->sponsor,&m->scr,cv);
     if(m->screen==FEM_SCR_SMS && m->visual && fe_sms_showing(&m->sms)) {
         /* Host text uses the retail dialog's body area and retail font. */
