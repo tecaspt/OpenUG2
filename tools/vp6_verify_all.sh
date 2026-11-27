@@ -88,16 +88,27 @@ for movie in "$@"; do
 
     "$VP6_TEST" cmp "$movie" "$REF" $((hdr + 1)) -v >>"$log" 2>&1 || true
     cmp_line=$(grep '^cmp ' "$log" | tail -1)
-    frames=$(printf '%s\n' "$cmp_line" | sed -n 's/.*: \([0-9]*\) frames,.*/\1/p')
-    avg=$(printf '%s\n' "$cmp_line" | sed -n 's/.*avg Y \([0-9.]*\) dB.*/\1/p')
-    min=$(printf '%s\n' "$cmp_line" | sed -n 's/.*min Y \([0-9.]*\) dB.*/\1/p')
+    if [ -z "$cmp_line" ]; then
+        # cmp died before its summary (it died mid-stream): the per-frame lines it did print are still
+        # evidence, so score those and say so in the note instead of recording an empty row.
+        frames=$(grep -c '^frame ' "$log")
+        read -r avg min <<EOF
+$(grep '^frame ' "$log" | awk '{ s = $5; sub(/^Y=/, "", s); sum += s; if (c == 0 || s + 0 < mn) mn = s; c++ }
+    END { if (c) printf "%.2f %.2f", sum / c, mn }')
+EOF
+        [ -n "$frames" ] || frames=0
+        note="cmp died early (OOM?), $frames per-frame samples used"
+    else
+        frames=$(printf '%s\n' "$cmp_line" | sed -n 's/.*: \([0-9]*\) frames,.*/\1/p')
+        avg=$(printf '%s\n' "$cmp_line" | sed -n 's/.*avg Y \([0-9.]*\) dB.*/\1/p')
+        min=$(printf '%s\n' "$cmp_line" | sed -n 's/.*min Y \([0-9.]*\) dB.*/\1/p')
+        note=ok
+    fi
     rm -f "$REF"
 
     first_bad=$(awk_bad "$log" "$THRESH")
     first_err=$(awk_err "$log")
     errs=$(awk_errs "$log")
-    note=ok
-    [ -n "$frames" ] || { frames=0; note='no cmp result'; }
     [ -n "$avg" ] || avg=NA
     [ -n "$min" ] || min=NA
     [ -n "$first_bad" ] || first_bad=none
