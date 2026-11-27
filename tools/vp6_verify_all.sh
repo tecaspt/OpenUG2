@@ -7,7 +7,7 @@
 #   build/vp6_test cmp <movie> <ref> <n> -v
 # and record movie, frames compared, container header frames, ffmpeg frames, avg/min Y dB,
 # the first frame below 60 dB and the first frame with a decode error. The reference dump is
-# deleted before the next movie - one whole movie is up to ~1 GB raw, so only one may exist.
+# deleted before the next movie - one whole movie is over 2 GB raw, so only one may exist.
 #
 # Output (OPENUG2_BC_OUT, default /home/nike/openug2-dev/reports/parity/bc):
 #   results.tsv          the table (TSV, header line included)

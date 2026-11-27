@@ -45,6 +45,85 @@ No game data is stored in the repository.
     Found by crafted streams: a delta placed in an unused context (section 0) followed by a VQ section isolates the consumed bit count;
     a single delta in the used context sweeps the target entry/scale.
 
+## Full-length verification (`tools/vp6_verify_all.sh`, 2026-11-27)
+
+`tools/vp6_verify_all.sh` runs the oracle over **every frame of every retail movie**: for each
+`$(OPENUG2_DATA)/MOVIES/*.vp6` it builds `ffmpeg -v error -i M.vp6 -map 0:v -f rawvideo -pix_fmt
+yuv420p ref.yuv`, compares with `build/vp6_test cmp <movie> <ref> <header_frames+1> -v`, records the
+row, then deletes the reference before the next movie (one movie is up to 2.3 GB raw, so exactly one
+may exist; `df -P` must show >= 5 GB free before each movie). Table below =
+`reports/parity/bc/results.tsv`, per-frame evidence in `reports/parity/bc/logs/`, whole run
+`nice -n 15`, 32 movies in 621 s. `frames` = frames `cmp` actually compared (= what ffmpeg emitted),
+`header` = the container's MVhd frame count.
+
+**Result: all 32 movies are bit exact.** 28 434 of 29 051 frames compared, every single one at
+avg = min = 99.00 dB (the tool's cap for zero SSE, i.e. identical bytes on Y **and** chroma - the
+`all` column is 99.00 too), no frame below the 60 dB threshold, no frame with a decode error, no
+crash. Nothing is left in the "not bit exact" bucket, so step 3 of the brief has an empty list; the
+coverage caveat below is about the *oracle*, not the decoder.
+
+| movie | frames | header | avg Y dB | min Y dB | first <60 dB | decode errors |
+|---|---|---|---|---|---|---|
+| blank | 25 | 25 | 99.00 | 99.00 | none | none |
+| DragTut_en | 1263 | 1263 | 99.00 | 99.00 | none | none |
+| DriftTut_en | 1540 | 1540 | 99.00 | 99.00 | none | none |
+| ealogo_dn | 80 | 80 | 99.00 | 99.00 | none | none |
+| ealogo_du | 80 | 80 | 99.00 | 99.00 | none | none |
+| ealogo_en | 80 | 80 | 99.00 | 99.00 | none | none |
+| ealogo_sw | 80 | 80 | 99.00 | 99.00 | none | none |
+| FMVOpening | 1558 | 1558 | 99.00 | 99.00 | none | none |
+| IndustEast | 597 | 597 | 99.00 | 99.00 | none | none |
+| IndustWest | 628 | 628 | 99.00 | 99.00 | none | none |
+| OrganicsTut_en | 1292 | 1292 | 99.00 | 99.00 | none | none |
+| PSA_en | 594 | 594 | 99.00 | 99.00 | none | none |
+| Scene01_en | 4471 | 4545 | 99.00 | 99.00 | none | none |
+| Scene05_en | 1047 | 1070 | 99.00 | 99.00 | none | none |
+| Scene06_en | 1846 | 1868 | 99.00 | 99.00 | none | none |
+| Scene07_en | 849 | 871 | 99.00 | 99.00 | none | none |
+| Scene08_en | 732 | 737 | 99.00 | 99.00 | none | none |
+| Scene09_en | 826 | 848 | 99.00 | 99.00 | none | none |
+| Scene10_en | 1365 | 1365 | 99.00 | 99.00 | none | none |
+| Scene11_en | 781 | 805 | 99.00 | 99.00 | none | none |
+| Scene12_en | 895 | 918 | 99.00 | 99.00 | none | none |
+| Scene13_en | 1212 | 1268 | 99.00 | 99.00 | none | none |
+| Scene14_en | 1139 | 1161 | 99.00 | 99.00 | none | none |
+| Scene15_en | 790 | 821 | 99.00 | 99.00 | none | none |
+| Scene16_en | 391 | 415 | 99.00 | 99.00 | none | none |
+| Scene17_en | 548 | 571 | 99.00 | 99.00 | none | none |
+| Scene18_en | 826 | 874 | 99.00 | 99.00 | none | none |
+| Scene20_en | 709 | 750 | 99.00 | 99.00 | none | none |
+| StreetXTut_en | 827 | 961 | 99.00 | 99.00 | none | none |
+| Suburban | 620 | 620 | 99.00 | 99.00 | none | none |
+| THX_logo | 127 | 150 | 99.00 | 99.00 | none | none |
+| UpperClass | 616 | 616 | 99.00 | 99.00 | none | none |
+| **total** | **28434** | **29051** | **99.00** | **99.00** | **none** | **none** |
+
+15 of 32 movies (`ok` in `results.tsv`) match the container frame count exactly. In the other 17 ffmpeg
+stops short of the end and emits no warning ([data], `vp6_verify_all.sh` logs, ffmpeg 7.1.3): the
+shortfall tracks the count of frames with no audio packet - `vp6_test scan` shows `hdr_frames`
+exceeding `audio` by 76/25/24/26/58/136/... on exactly those files (Scene01_en 76 vs 74, Scene13_en
+58 vs 56, THX_logo 25 vs 23, StreetXTut_en 136 vs 134), while every movie whose audio count reaches
+its frame count (the four tutorials, FMVOpening, the `ealogo_*`, IndustEast/West, PSA_en, Scene10_en,
+Suburban, UpperClass) is covered in full; ffmpeg's own `nb_frames` agrees with the shorter count. The
+one exception is Scene08_en: audio 730 vs 737 frames predicts a 7-frame gap, ffmpeg produced 5.
+[inferred] ffmpeg's EA demuxer keys its video packet spans off the audio chunks, so frames without an
+audio chunk are dropped with the tail; the fixed 1-2 frame difference suggests the last frame is not
+counted as missing twice.
+
+The frames the oracle *does* emit are exact, so what is genuinely unverified by the oracle is 617
+frames (2.1%) at the tail of those 17 movies, and no `vp6_test hdr` fact distinguishes them from
+frames the oracle does emit: the first uncovered frame of each is an ordinary VP6 delta of the same
+shape as its neighbours - Scene01_en 4471 `P q=60 huff=0 gold=0 size=132`, Scene13_en 1212
+`q=60 size=176`, Scene05_en 1047 `q=60 size=236`, THX_logo 127 `q=60 size=2568`; StreetXTut_en 827
+`P q=49 gold=168 size=9524` (a golden refresh) is the one header-visible oddity and also the largest
+gap. All 32 files are version 7, simple profile, 512x512 (blank 640x480). The decoder consumes the
+uncovered frames too: `vp6_test decode <movie> 0` over all 32 files decodes **29 051 frames with 0
+errors** (`reports/parity/bc/decode_all.log`; e.g. Scene01_en 4545 frames, 372 fps), so the whole
+corpus at least round-trips the bitstream, and the 28 434 compared frames include the corpus' 389
+keyframes and 25 493 golden-referencing frames. Closing the last 2 % needs an oracle that decodes past
+the audio gap (patch ffmpeg's EA demuxer locally, or compare against the shipped player's output),
+which is out of scope for this task and left open.
+
 ## Gaps
 - Loop filter / bicubic (advanced profile) not implemented; retail movies are all version 7 simple profile.
 - EA ADPCM R3 audio decoder not started.
