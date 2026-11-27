@@ -76,6 +76,25 @@
 #include "hud_host_map.h"
 #include "gps_marker.h"
 
+/* Data paths here join a --path root with a car or bundle name, and neither
+ * side had a bound the compiler could see, so a long root overran the 1 KiB
+ * buffers and the engine opened - and printed back - a cut-off name. Each join
+ * below is sized for the longest string it can actually be handed. Where the
+ * other side is an argv string (--car, --track, --transform-audit) there is no
+ * bound to work with, hence N2_ANY_PATH; where the name comes from
+ * res_list_tracks it is already trimmed, and the join is sized for that. A copy
+ * into a fixed-width field uses the field width as a precision ("%.63s"),
+ * which writes the bytes the old buffer kept without the padding a field width
+ * alone would add. */
+#define N2_ROOT 4096                            /* longest --path / data root */
+#define N2_TROOT 1024                           /* root + "/TRACKS", as built below */
+#define N2_TRACK_NAME 63                        /* res_list_tracks name without .BUN */
+#define N2_BUN_PATH (N2_TROOT + N2_TRACK_NAME + 5)          /* <troot>/<name>.BUN */
+#define N2_PATHS_BIN (N2_TROOT + N2_TRACK_NAME + 22)        /* <troot>/ROUTES<name>/PathsNNNN.bin */
+#define N2_CARS_FILE (N2_ROOT + N2_TRACK_NAME + 16)         /* <root>/CARS/<name>/x.BIN */
+#define N2_TPK_SOURCE (128 + 7 + 11 + 1)                    /* --tpk-record "<label> block <n>" */
+#define N2_ANY_PATH (2 * N2_ROOT + 256)                     /* either side unbounded */
+
 static TouchControls g_touch;            /* on-screen touch overlay (touch_controls.h) */
 static InputScript g_script;             /* --input-script events (~100 KB, so static) */
 static GameCatalog g_catalog;            /* retail event/region/car catalogue for the front end */
@@ -1613,7 +1632,7 @@ static int ss_nearest_surface(const N2Scene *s, float seedx, float seedy,
 static int track_authored_focus(const char *troot, const char *track, float xy[2]) {
     if (!troot || !track || !xy) return 0;
     const char *stem = !strncmp(track, "STREAM", 6) ? track + 6 : track;
-    char companion_path[1024], stream_path[1024];
+    char companion_path[N2_ANY_PATH], stream_path[N2_ANY_PATH];
     snprintf(companion_path, sizeof companion_path, "%s/%s.BUN", troot, stem);
     snprintf(stream_path, sizeof stream_path, "%s/%s%s", troot, track,
              strstr(track, ".BUN") ? "" : ".BUN");
@@ -2012,6 +2031,7 @@ static int sl_first_safe(const N2Scene *s, const float (*mbb)[4],
 }
 
 
+
 /* ---- --bundle-census (Milestone 84) --------------------------------------
  * GL-free. Loads every STREAM*.BUN's geometry with the production parser (no
  * dedup, no nav, no textures -- counts are therefore per-bundle raw), then
@@ -2355,8 +2375,8 @@ static GCSample *gc_matrix(BCBundle *bc, int nb, const char *label, int mode,
  * No new chunk schema, no geometry inference, no manifest, no fallback. */
 typedef struct {
     char stem[8];              /* region stem, e.g. "L4RA" */
-    char cat[256];             /* catalog file the loader would open */
-    char cat2[256];            /* next Paths file in the same dir, for cross-check */
+    char cat[N2_ANY_PATH];     /* catalog file the loader would open */
+    char cat2[N2_ANY_PATH];    /* next Paths file in the same dir, for cross-check */
     int  nrec, nrec2;          /* 0x3414c record counts in each */
     int  idmatch;              /* 1 = both files' id lists identical */
     const unsigned char *d; long len;
@@ -2367,13 +2387,13 @@ typedef struct {
 static int er_find_paths(const char *troot, const char *stem, int skip, char *out, int cap) {
     int seen = 0;
     for (int fi = 0; fi < 4000; fi++) {
-        char p[1024];
+        char p[N2_ANY_PATH];
         snprintf(p, sizeof p, "%s/ROUTES%s/Paths%04d.bin", troot, stem, 4000 + fi);
         FILE *f = fopen(p, "rb");
         if (!f) continue;
         fclose(f);
         if (seen++ < skip) continue;
-        snprintf(out, (size_t)cap, "%s", p);
+        snprintf(out, (size_t)cap, "%.*s", cap - 1, p);
         return 4000 + fi;
     }
     out[0] = 0;
@@ -3956,10 +3976,10 @@ int main(int argc, char **argv) {
         static uint32_t nokeys[1];
         printf("MILESTONE: 84  bundle-census  (raw parser output: no dedup, no textures)\n\n");
         for (int r = 0; r < nr; r++) {
-            char rp[1024]; snprintf(rp, sizeof rp, "%s/%s.BUN", troot, regs[r]);
+            char rp[N2_BUN_PATH]; snprintf(rp, sizeof rp, "%s/%.1023s.BUN", troot, regs[r]);
             long rl = 0; unsigned char *rd = n2_read_file(rp, &rl);
             if (!rd) { fprintf(stderr, "bundle-census: cannot read %s\n", rp); continue; }
-            snprintf(bc[nb].name, sizeof bc[nb].name, "%s", regs[r]);
+            snprintf(bc[nb].name, sizeof bc[nb].name, "%.63s", regs[r]);
             n2_load_scene(rd, rl, &bc[nb].sc, nokeys, 0);
             bc_bounds(&bc[nb]);
             free(rd);
@@ -4125,10 +4145,10 @@ int main(int argc, char **argv) {
         static BCBundle bc[WORLD_MAXREG]; int nb = 0;
         static uint32_t nokeys[1];
         for (int r = 0; r < nr; r++) {
-            char rp[1024]; snprintf(rp, sizeof rp, "%s/%s.BUN", troot, regs[r]);
+            char rp[N2_BUN_PATH]; snprintf(rp, sizeof rp, "%s/%.1023s.BUN", troot, regs[r]);
             long rl = 0; unsigned char *rd = n2_read_file(rp, &rl);
             if (!rd) { fprintf(stderr, "ground-conflict: cannot read %s\n", rp); continue; }
-            snprintf(bc[nb].name, sizeof bc[nb].name, "%s", regs[r]);
+            snprintf(bc[nb].name, sizeof bc[nb].name, "%.63s", regs[r]);
             n2_load_scene(rd, rl, &bc[nb].sc, nokeys, 0);
             bc_bounds(&bc[nb]);
             free(rd);
@@ -4154,10 +4174,10 @@ int main(int argc, char **argv) {
         static BCBundle bc[WORLD_MAXREG]; int nb = 0;
         static uint32_t nokeys[1];
         for (int r = 0; r < nr; r++) {
-            char rp[1024]; snprintf(rp, sizeof rp, "%s/%s.BUN", troot, regs[r]);
+            char rp[N2_BUN_PATH]; snprintf(rp, sizeof rp, "%s/%.1023s.BUN", troot, regs[r]);
             long rl = 0; unsigned char *rd = n2_read_file(rp, &rl);
             if (!rd) { fprintf(stderr, "pair-overlap: cannot read %s\n", rp); continue; }
-            snprintf(bc[nb].name, sizeof bc[nb].name, "%s", regs[r]);
+            snprintf(bc[nb].name, sizeof bc[nb].name, "%.63s", regs[r]);
             n2_load_scene(rd, rl, &bc[nb].sc, nokeys, 0);
             bc_bounds(&bc[nb]);
             free(rd);
@@ -4249,7 +4269,7 @@ int main(int argc, char **argv) {
         ew.neighborhood.nreg = nr;
         for (int r = 0; r < nr; r++)
             snprintf(ew.neighborhood.rgn[r].name,
-                     sizeof ew.neighborhood.rgn[r].name, "%s", regs[r]);
+                     sizeof ew.neighborhood.rgn[r].name, "%.63s", regs[r]);
 
         printf("MILESTONE: 87\n\n");
         printf("PARSER PATH:\n");
@@ -4272,7 +4292,7 @@ int main(int argc, char **argv) {
         for (int r = 0; r < nr; r++) {
             const char *rn = regs[r];
             const char *stem = strncmp(rn, "STREAM", 6) ? rn : rn + 6;
-            snprintf(er[r].stem, sizeof er[r].stem, "%s", stem);
+            snprintf(er[r].stem, sizeof er[r].stem, "%.7s", stem);
             er_find_paths(troot, stem, 0, er[r].cat,  sizeof er[r].cat);
             er_find_paths(troot, stem, 1, er[r].cat2, sizeof er[r].cat2);
             er[r].nrec = er[r].nrec2 = 0; er[r].idmatch = -1; er[r].off = -1;
@@ -4343,8 +4363,8 @@ int main(int argc, char **argv) {
             if (b4 < 2 && e->circuit < 2) xtab[b4][e->circuit]++;
             if (r >= 0) { if (e->id < idlo[r]) idlo[r] = e->id;
                           if (e->id > idhi[r]) idhi[r] = e->id; }
-            char pth[1024], bun[128];
-            snprintf(pth, sizeof pth, "%s/ROUTES%s/Paths%04d.bin", troot, e->reg, e->id);
+            char pth[N2_PATHS_BIN], bun[128];
+            snprintf(pth, sizeof pth, "%s/ROUTES%.7s/Paths%04d.bin", troot, e->reg, e->id);
             FILE *f = fopen(pth, "rb"); int ok = f != NULL; if (f) fclose(f);
             ok ? idpaths_ok++ : idpaths_bad++;
             snprintf(bun, sizeof bun, "STREAM%s.BUN", e->reg);
@@ -4360,7 +4380,7 @@ int main(int argc, char **argv) {
         int one = 0, many = 0, none = 0;
         for (int r = 0; r < nr; r++) {
             if (!per_stem[r]) continue;
-            char pth[1024]; snprintf(pth, sizeof pth, "%s/STREAM%s.BUN", troot, er[r].stem);
+            char pth[N2_BUN_PATH]; snprintf(pth, sizeof pth, "%s/STREAM%.7s.BUN", troot, er[r].stem);
             FILE *f = fopen(pth, "rb"); int ex = f != NULL; if (f) fclose(f);
             printf("  {STREAM%s.BUN}  %d event(s)   bundle file %s\n",
                    er[r].stem, per_stem[r], ex ? "exists" : "MISSING");
@@ -4405,7 +4425,7 @@ int main(int argc, char **argv) {
         static char regs[WORLD_MAXREG][64]; int dummy = 0;
         int nr = res_list_tracks(troot, regs, WORLD_MAXREG, "", &dummy);
         for (int r = 0; r < nr; r++) {
-            char rp[1024]; snprintf(rp, sizeof rp, "%s/%s.BUN", troot, regs[r]);
+            char rp[N2_ANY_PATH]; snprintf(rp, sizeof rp, "%s/%s.BUN", troot, regs[r]);
             long rl = 0; unsigned char *rd = n2_read_file(rp, &rl);
             if (!rd) { fprintf(stderr, "vista-census: cannot read %s\n", rp); continue; }
             n2_vista_census(rd, rl, regs[r], vthresh, r == 0);
@@ -4418,7 +4438,7 @@ int main(int argc, char **argv) {
        boundaries and print per-object placement evidence, then exit. GL-free,
        read-only, feeds nothing downstream (Milestone 74). */
     if (xaudit) {
-        char xp[1024]; snprintf(xp, sizeof xp, "%s/%s.BUN", troot, xaudit);
+        char xp[N2_ANY_PATH]; snprintf(xp, sizeof xp, "%s/%s.BUN", troot, xaudit);
         long xlen = 0; unsigned char *xd = n2_read_file(xp, &xlen);
         if (!xd) { fprintf(stderr, "transform-audit: cannot read %s\n", xp); return 1; }
         n2_transform_audit(xd, xlen, xaudit);
@@ -4436,7 +4456,7 @@ int main(int argc, char **argv) {
     const WResidentPolicy resident_policy = {1400.0f, 933.0f, 67.0f, 400.0f};
     if (world2 && !world2_spawn_set) {
         const char *stem = !strncmp(trackname,"STREAM",6) ? trackname+6 : trackname;
-        char companion_path[1024], stream_path[1024];
+        char companion_path[N2_ANY_PATH], stream_path[N2_ANY_PATH];
         snprintf(companion_path,sizeof companion_path,"%s/%s.BUN",troot,stem);
         snprintf(stream_path,sizeof stream_path,"%s/%s%s",troot,trackname,
                  strstr(trackname,".BUN") ? "" : ".BUN");
@@ -5235,7 +5255,7 @@ int main(int argc, char **argv) {
                "key@+0x18 Offset@+0x24 PaletteOffset@+0x28 Size@+0x2c "
                "PaletteSize@+0x30 W@+0x38(u16) H@+0x3a(u16)\n\n");
         int nfound = 0, firstw = 0, firsth = 0, firstdone = 0;
-        char firstsrc[128] = "-"; uint32_t f_off=0, f_pal=0, f_psz=0;
+        char firstsrc[N2_TPK_SOURCE] = "-"; uint32_t f_off=0, f_pal=0, f_psz=0;
         long f_dbase = 0; const unsigned char *f_d = NULL; long f_len = 0;
         N2Tpk firsttpk = {0};
         for (int pass = 0; pass < 4; pass++) {
@@ -6127,7 +6147,7 @@ int main(int argc, char **argv) {
     char traffic_names[MAXCARS][64]={{0}}, racer_names[MAXCARS][64]={{0}};
     int ntraffic_names=0, nracer_names=0;
     for(int i=0;i<ncars;i++) {
-        char path[1024];
+        char path[N2_CARS_FILE];
         snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",dataroot,carlist[i]);
         FILE *f=fopen(path,"rb");
         if(!f)continue;
@@ -6141,7 +6161,7 @@ int main(int argc, char **argv) {
             memcpy(names[at],names[at-1],sizeof names[0]);
             at--;
         }
-        snprintf(names[at],sizeof names[0],"%s",carlist[i]);
+        snprintf(names[at],sizeof names[0],"%.63s",carlist[i]);
     }
     char circlist[MAXCIRC][256]; int selcirc = 0;
     int ncirc = res_list_circuits(troot, trackname, circlist, MAXCIRC);
@@ -6322,7 +6342,7 @@ int main(int argc, char **argv) {
        file, leaf and 48-byte stride race_load_grid walks. Read-only. */
     if (gaudit) {
         const char *stem = strncmp(trackname, "STREAM", 6) ? trackname : trackname + 6;
-        char gp[1024]; snprintf(gp, sizeof gp, "%s/ROUTES%s/TrackPosMarkersAll.bin",
+        char gp[N2_ANY_PATH]; snprintf(gp, sizeof gp, "%s/ROUTES%s/TrackPosMarkersAll.bin",
                                 troot, stem);
         long glen = 0; unsigned char *gd = n2_read_file(gp, &glen);
         printf("\nMILESTONE: 118  start-grid audit  event %d  %s\n", gaudit, gp);
@@ -13524,7 +13544,7 @@ int main(int argc, char **argv) {
             render_draw_gpumesh(&quad);
             g_dbg.drawn++;
         } else if (draw_menu_hud && race_state == 0) {  /* 3-2-1 / GO, big and centred */
-            char b[4]; snprintf(b,sizeof b,"%d", 3 - racetimer/60);
+            char b[16]; snprintf(b,sizeof b,"%d", 3 - racetimer/60);
             ug2_vec3(rp.p->uColor, 0.95f, 0.25f, 0.15f);
             draw_text(&quad, &rp, b, -text_width(b,0.026f)/2, 0.35f, 0.026f, 0.038f);
         } else if(draw_menu_hud && ai_race && race_state==1 && racetimer<24) {
