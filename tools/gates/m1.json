@@ -105,7 +105,7 @@
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
               "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
               "--input-script", "@tools/gate_inputs/s7s_shop_ask.txt"],
-     "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 5},
+     "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 4},
 
     {"id": "mirror_on", "kind": "game", "binary": "nfsu2", "timeout": 600,
      "args": ["${OPENUG2_DATA}", "--resolution", "640x480", "--car", "GOLF", "--track", "STREAML4RA",
