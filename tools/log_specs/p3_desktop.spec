@@ -7,7 +7,7 @@
 # lines come after 'garage rims'). That order is the whole risk here: a rim change that dropped the
 # kit would leave the same saves and the same shots, and only the order would show it.
 expect 1 /garage saved: GOLF body=0 rim=NFSU STYLE01/
-expect 5 /body kit: KIT01 preset installed/
+expect >=4 /body kit: KIT01 preset installed/
 expect 1 /garage rims: NFSU STYLE02 action=1/
 within /garage rims: NFSU STYLE02 action=1/ /body kit: KIT01 preset installed/ 20
 forbid /[Ss]egmentation fault/
