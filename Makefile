@@ -93,6 +93,15 @@ hud-host-map-test: tools/hud_host_map_test.c src/hud_host_map.h src/hud_minimap.
 	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function $(SDL_CFLAGS) -Isrc tools/hud_host_map_test.c -o build/hud_host_map_test -lm
 	./build/hud_host_map_test
 
+# Standalone VP6 / EA movie library test tool (M3-P1). Movies are read from $(VP6_MOVIES), never copied.
+VP6_MOVIES ?= $(OPENUG2_DATA)/MOVIES
+build/vp6_test: tools/vp6_test.c src/vp6.c src/vp6.h src/ea_movie.c src/ea_movie.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/vp6_test.c src/vp6.c src/ea_movie.c -o build/vp6_test -lm
+
+vp6-test: build/vp6_test
+	./build/vp6_test scan $(VP6_MOVIES)/*.vp6
+
 # Pose checks always run; the MARKER_GPS_AID solid check needs $OPENUG2_DATA (exit 77 = SKIP without it).
 gps-marker-test: tools/gps_marker_test.c src/gps_marker.h src/nfsu2.h
 	@mkdir -p build

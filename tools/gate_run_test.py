@@ -51,7 +51,9 @@ class Gate(unittest.TestCase):
         self.out = self.sub("out")
         # A board without OPENUG2_HEAVY_LOCK runs without flock; the tests must not depend on a lock
         # another process happens to hold, and not be slowed by nice either.
-        os.environ.pop("OPENUG2_HEAVY_LOCK", None)
+        # main() defaults the lock to the shared board lock; tests use a private one instead.
+        os.environ["OPENUG2_HEAVY_LOCK"] = os.path.join(self.dir, "default.lock")
+        self.addCleanup(os.environ.pop, "OPENUG2_HEAVY_LOCK", None)
 
     # ------------------------------------------------------------------ helpers
 
@@ -779,6 +781,17 @@ class Gate(unittest.TestCase):
         code, out, steps = self.run_main(self.gate(step))
         self.assertEqual(code, 0)
         self.assertIn("rc=0", self.detail_of(steps, "ok"))
+
+
+class LockDefaultTest(unittest.TestCase):
+    def test_default_and_optout(self):
+        env = {}
+        self.assertEqual(gate_run.apply_lock_default(False, env), gate_run.DEFAULT_HEAVY_LOCK)
+        self.assertEqual(env["OPENUG2_HEAVY_LOCK"], gate_run.DEFAULT_HEAVY_LOCK)
+        env = {"OPENUG2_HEAVY_LOCK": "/x/l"}
+        self.assertEqual(gate_run.apply_lock_default(False, env), "/x/l")
+        self.assertIsNone(gate_run.apply_lock_default(True, env))
+        self.assertNotIn("OPENUG2_HEAVY_LOCK", env)
 
 
 if __name__ == "__main__":
