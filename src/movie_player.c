@@ -19,11 +19,16 @@
  * the one shown while floor(t*fps) == k, so the frame index is visual_frame - 1 and frame
  * k is reached when visual_frame == k + 1.  mp_current_frame() reports that index.
  *
- * Sync model: the audio queue paces the video.  The pump queues audio at most
- * MP_AUDIO_LEAD ahead of what the host has already been given and stops there, so a host
- * that stops draining its sound stops getting new pictures too; the two cursors then walk
- * the file together and cannot drift apart over a 40-minute movie.  Because audio and
- * video gaps are the same frames, the pump walks through a gap on the next call.
+ * Sync model: the host's clock (`now_seconds`) paces the video and nothing else, so
+ * mp_step() always lands on frame floor(t*fps), however far the time jumps ahead.  The
+ * audio queue only ever bounds *memory*: the pump walks the file until the picture is
+ * where the clock says it should be and until the queue holds MP_AUDIO_LEAD seconds of
+ * not-yet-handed-out sound, and if the queue is already full it drops the OLDEST queued
+ * sound rather than refusing to decode.  A drain-starved host therefore degrades to
+ * "the first second of a jump is skipped", never to "the picture stops moving" - and a
+ * host that drains normally never fills the queue (a full second of slack against a
+ * 64 ms callback), so its soundtrack is never touched.  Because audio and video gaps are
+ * the same frames, the pump walks through a gap in the same call.
  *
  * Locking: one mutex guards the decode state *and* the PCM queue, so mp_step() (main
  * thread) and mp_take_audio() (audio callback) may run at the same time.  The callback
@@ -140,7 +145,8 @@ static void push_audioLocked(MoviePlayer *mp, const ea_packet *p)
  * the host has been given (whichever comes first).  `lead` is MP_AUDIO_LEAD during playback
  * and 0 while a gap must be crossed or the tail drained, which makes those cases simply
  * "keep walking".  A movie with no audio stream has nothing to pace on, so it is never
- * held back.  Returns without decoding anything if the queue is already full. */
+ * held back.  A full queue never blocks the video: ring_writeLocked() drops the oldest
+ * sound, so the pump always makes progress toward `frames`. */
 static void pump_locked(MoviePlayer *mp, uint32_t frames, double lead)
 {
     ea_packet p;
@@ -198,14 +204,17 @@ static uint32_t frame_at(const MoviePlayer *mp, double t)
     return want;
 }
 
-/* Prime the first frame: the retail stream puts the first audio packet *after* the first
- * video packet, so frame 0 has to be decoded before its sound exists.  Everything the file
- * leads with is queued, then the first frame is decoded, then the burst that follows it. */
+/* Prime frame 0.  The retail stream puts the first audio packet *after* the first video
+ * packet, so frame 0 has to be decoded before any sound exists - but nothing further is
+ * decoded here.  Decoding eagerly into the next slot would put frame 1 on screen when the
+ * host asks for frame 0 (the decoder keeps only the last picture), which is exactly the
+ * one-frame skew this whole file is about; the queue can simply start one packet short of
+ * MP_AUDIO_LEAD, which the pump makes up on the first step.  The packets between the two
+ * video packets are queued by the second pump_locked() call only when it is reached, and it
+ * is reached on the first mp_step() with a real time, never at open. */
 static void prime_locked(MoviePlayer *mp)
 {
-    pump_locked(mp, 1, 0.0); /* frame 0 (the packet order lets it decode) */
-    if (!mp->error && !mp->eos)
-        pump_locked(mp, 2, 0.0); /* the audio that leads frame 1 */
+    pump_locked(mp, 1, 0.0);
 }
 
 MoviePlayer *mp_open(const char *path)
@@ -385,13 +394,21 @@ int mp_step(MoviePlayer *mp, double now_seconds)
     first = mp->visual_frame ? mp->visual_frame - 1 : 0;
     changed = (int)(want > first);
 
-    /* Catch up at audio speed: the queue may hold at most MP_AUDIO_LEAD beyond what the
-     * host already got, so a host that stops draining its sound stops getting new pictures
-     * and the two streams cannot drift apart over a long movie.  The last frame's audio
-     * packet still sits ahead of it in the file, so the queue is never empty while frames
-     * remain: no special case is needed for the frames that have no packet of their own. */
-    if (want + 1 > mp->visual_frame)
-        pump_locked(mp, want + 1, MP_AUDIO_LEAD);
+    /* The clock is the only gate on the video: decode straight through to the due frame.
+     * Audio rides along, and the queue is the only thing with a size limit - MP_AUDIO_LEAD
+     * of slack normally, or the whole ring when the clock jumped past a silent stretch, so
+     * that the sound *after* the jump still lands in the queue instead of being skipped
+     * (retail has stretches of up to 3.8 s of video with no audio packet, which the 1 s
+     * lead alone cannot walk across).  If even the ring fills, ring_writeLocked() drops the
+     * oldest sound rather than holding the picture back: a host that drains at a normal
+     * rate never gets near either limit, so its soundtrack is never touched. */
+    if (want + 1 > mp->visual_frame) {
+        double lead = MP_AUDIO_LEAD;
+
+        if ((double)(want - first) * mp->fps > lead)
+            lead = (double)MP_RING_FRAMES / MP_SAMPLE_RATE;
+        pump_locked(mp, want + 1, lead);
+    }
     /* Past the last video packet the remaining audio has no frame to ride with, so drain it
      * here; that is also what eventually lets mp_done() fire. */
     if (mp->packets_frames >= mp->hdr_frames)

@@ -20,6 +20,7 @@
 #include <png.h>
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -254,18 +255,52 @@ static int wav_write(const char *movie, const char *path)
     return bad ? 1 : 0;
 }
 
+/* Write the picture currently on screen as one top-down yuv420p frame (the container's
+ * bottom-up rows flipped), which is the byte-exact comparison basis for the oracle check
+ * - an RGB PNG compares only up to YCbCr -> RGB rounding (maxdiff 3). */
+static int save_yuv(MoviePlayer *mp, const char *path)
+{
+    static Uint8 row[4096];
+    int w = mp_width(mp), h = mp_height(mp);
+    int ys = mp_y_stride(mp), cs = mp_c_stride(mp);
+    int plane, y;
+    FILE *f = fopen(path, "ab");
+
+    if (!f)
+        return 1;
+    for (plane = 0; plane < 3; plane++) {
+        const Uint8 *src = mp_frame(mp, plane);
+        int pw = plane ? w / 2 : w, ph = plane ? h / 2 : h;
+        int st = plane ? cs : ys;
+
+        if (!src) {
+            fclose(f);
+            return 1;
+        }
+        for (y = 0; y < ph; y++) {
+            memcpy(row, src + (size_t)(ph - 1 - y) * st, (size_t)pw);
+            if (fwrite(row, 1, (size_t)pw, f) != (size_t)pw) {
+                fclose(f);
+                return 1;
+            }
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
 /* Decode every frame and write every N-th one, headless, for numeric checks. */
 static int dump_frames(const char *movie, const char *dir, int every)
 {
     static char path[1024];
     static int16_t sink[4096 * MP_CHANNELS]; /* drains the queue; this mode has no sound */
     MoviePlayer *mp = mp_open(movie);
-    uint32_t total = mp_frame_count(mp);
+    uint32_t nframes = mp_frame_count(mp);
     Uint8 *rgb;
     int w = mp_width(mp), h = mp_height(mp), saved = 0;
     uint32_t k;
     double fps = mp_fps(mp);
-    int bad = 0;
+    int yuv = 0, bad = 0;
 
     if (!mp) {
         fprintf(stderr, "movie_play: cannot open %s\n", movie);
@@ -278,24 +313,42 @@ static int dump_frames(const char *movie, const char *dir, int every)
         return 1;
     }
     /* mp_step(k/fps) must put frame k on screen (movie_player.h), so frame k is written at
-     * its own index.  The queue is drained because the player paces its decode on the audio
-     * the host has taken; a step that cannot reach frame k is reported instead of quietly
-     * writing the previous picture twice. */
-    for (k = 0; k < total; k++) {
+     * its own index.  Draining the queue is not optional: the player paces its decode on the
+     * audio the host has taken, so a host that never drains stops getting new frames.  A
+     * step that cannot reach frame k is reported rather than quietly writing the previous
+     * picture twice.  A DIR ending in ".yuv" appends yuv420p frames to that one file
+     * (byte-exact against the oracle); anything else gets one PNG/PPM per frame. */
+    fps = mp_fps(mp) > 0.0 ? mp_fps(mp) : 25.0;
+    yuv = (strlen(dir) > 4 && !strcmp(dir + strlen(dir) - 4, ".yuv")) ? 1 : 0;
+    if (yuv && remove(dir) != 0 && errno != ENOENT) {
+        fprintf(stderr, "movie_play: cannot replace %s\n", dir);
+        free(rgb);
+        mp_close(mp);
+        return 1;
+    }
+    for (k = 0; k < nframes; k++) {
         while (mp_take_audio(mp, sink, 4096) > 0)
             ;
-        if (mp_step(mp, fps > 0.0 ? (double)k / fps : 0.0) < 0) {
+        if (mp_step(mp, (double)k / fps) < 0) {
             fprintf(stderr, "movie_play: %s: decode error before frame %u\n", movie, k);
             bad = 1;
             break;
         }
-        if (mp_current_frame(mp) < k + 1) {
+        if (mp_current_frame(mp) < k) {
             fprintf(stderr, "movie_play: %s: frame %u not decoded at t=%.4f (showing %u)\n",
-                    movie, k, fps > 0.0 ? (double)k / fps : 0.0, mp_current_frame(mp));
+                    movie, k, (double)k / fps, mp_current_frame(mp));
             bad = 1;
             break;
         }
-        if ((int)(k % (uint32_t)every) == 0) {
+        if ((int)(k % (uint32_t)every) != 0)
+            continue;
+        if (yuv) {
+            if (save_yuv(mp, dir)) {
+                fprintf(stderr, "movie_play: cannot write %s\n", dir);
+                bad = 1;
+                break;
+            }
+        } else {
 #ifdef MP_NO_PNG
             snprintf(path, sizeof path, "%s/frame%05u.ppm", dir, k);
 #else
@@ -307,12 +360,12 @@ static int dump_frames(const char *movie, const char *dir, int every)
                 bad = 1;
                 break;
             }
-            saved++;
         }
+        saved++;
     }
     fprintf(stderr, "movie_play: dump %s -> %s: %u frames, %d written, %u audio packets "
                     "with no frame slot, %s\n",
-            movie, dir, total, saved, mp_unpaired_audio_packets(mp), bad ? "PROBLEMS" : "ok");
+            movie, dir, nframes, saved, mp_unpaired_audio_packets(mp), bad ? "PROBLEMS" : "ok");
     free(rgb);
     mp_close(mp);
     return bad;

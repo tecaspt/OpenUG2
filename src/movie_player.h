@@ -71,12 +71,11 @@ int mp_c_stride(const MoviePlayer *mp);
  * is the picture for floor(now_seconds * fps)).  Repeated calls with a time inside the
  * current frame's window decode nothing.  Returns 1 when a new frame became visible by
  * this call, 0 when the picture is unchanged, -1 on a container/decoder error.
- * If `now` jumps ahead (a stalled host), frames are decoded and dropped until the due
- * one; if it falls behind, the current frame is kept (audio keeps draining).
- * The decode is paced by the audio the host has actually drained (see the file note in
- * movie_player.c), so a request can be held back: mp_pending_frame() then reports the
- * frame that is still owed, and a host that needs no sound (a WAV writer, a frame dumper)
- * must keep calling mp_take_audio() to let the pump move on. */
+ * If `now` jumps ahead (a stalled host), the frames in between are decoded and dropped so
+ * the due one is on screen after this call; if it falls behind, the current frame is kept
+ * (audio keeps draining).  The host must still drain mp_take_audio() at a normal rate: the
+ * PCM queue is finite, and a jump over a silent stretch can only carry the sound that still
+ * fits in it (see the file note in movie_player.c). */
 int mp_step(MoviePlayer *mp, double now_seconds);
 
 /* Pull up to `max_frames` stereo frames (max_frames * MP_CHANNELS samples) of pending
