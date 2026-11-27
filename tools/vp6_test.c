@@ -81,7 +81,7 @@ static void dump_yuv(FILE *f, vp6 *d)
         int st, pw = plane ? w / 2 : w, ph = plane ? h / 2 : h;
         const uint8_t *p = vp6_plane(d, plane, &st);
         for (y = 0; y < ph; y++)
-            fwrite(p + (size_t)y * st, 1, (size_t)pw, f);
+            fwrite(p + (size_t)(ph - 1 - y) * st, 1, (size_t)pw, f);
     }
 }
 
@@ -186,7 +186,7 @@ static int cmd_cmp(int argc, char **argv)
             for (y = 0; y < ph; y++) {
                 int x;
                 for (x = 0; x < pw; x++) {
-                    double e = (double)q[(size_t)y * st + x] - (double)rb[off + (size_t)y * pw + x];
+                    double e = (double)q[(size_t)(ph - 1 - y) * st + x] - (double)rb[off + (size_t)y * pw + x];
                     sseA += e * e;
                     if (plane == 0)
                         sseY += e * e;

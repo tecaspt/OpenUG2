@@ -521,7 +521,7 @@ static void huff_build(hufftree *t, const int *prob, int n)
     /* stable sort ascending by probability */
     for (i = 1; i < n; i++) {
         int o = order[i], j = i - 1;
-        while (j >= 0 && (p[order[j]] > p[o] || ((g_hvar & 2) && p[order[j]] == p[o]))) {
+        while (j >= 0 && (p[order[j]] > p[o] || p[order[j]] == p[o])) {
             order[j + 1] = order[j];
             j--;
         }
@@ -840,7 +840,7 @@ static void tree_weights(const treenode *t, int nnodes, const uint8_t *prob, int
         sh[0] = a + !a;
         sh[1] = b + !b;
         for (c = 0; c < 2; c++) {
-            int ch = t[i].child[c];
+            int ch = t[i].child[(g_hvar & 32) && t == token_tree && i == 1 ? 1 - c : c];
             if (ch >= 0)
                 w[ch] = sh[c];
             else
@@ -1529,7 +1529,7 @@ static int dc_predict(vp6 *d, int plane, int idx, int ref, int dcres, int *nzfla
     int pred;
     if (la && aa) {
         int s = d->dcv[plane][idx - 1] + d->dcv[plane][idx - stride];
-        pred = (s + (s > 0 ? 1 : s < 0 ? -1 : 0)) / 2;
+        pred = s / 2; /* average truncated towards zero */
     } else if (la) {
         pred = d->dcv[plane][idx - 1];
     } else if (aa) {
