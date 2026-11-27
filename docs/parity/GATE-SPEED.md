@@ -1,4 +1,4 @@
-# Gate speed (task GS) - status: steps 1 and 3 and the 2-slot code done; steps 2/4/5/6 measurements NOT finished
+# Gate speed (task GS) - status: pass 2 done; 2-slot test and full gate not run
 
 ## Done
 - Builds off the lock: tools/gate_run.py `heavy_prefix(locked=False)`; make steps and `make ...` cmd steps run under
@@ -8,22 +8,19 @@
 - `gate_run.py --jobs N` (default 1): consecutive game steps run on N threads, each holding a non-blocking flock on
   `<lock>` or `<lock>.k`; start-up is serialised with a memory check. Untested on real games (RAM was too tight).
 
-## Findings so far
-- Only frame-pacing code in the game: vsync (off already for --shot / ai-drive-audit) and the 60 Hz sleep that exists
-  only for `--resident-drive-audit/--ai-drive-audit --resident-realtime`. Gate script steps (--input-script) run one
-  fixed sim step per frame (`deterministic_sim`), with no limiter. So the expected gain from --uncapped on script steps
-  is small; s6c (400 frames) took 112 s capped, about 3.6 frames/s including ~5.6 s load: the cost looks CPU-bound
-  rendering on the software GL path, not sleeping. Not yet confirmed by an uncapped run.
-- Wall-clock UI timers (SDL_GetTicks: shop loading 1200 ms, outrun notices, loading pump) are NOT simulated time; a
-  faster run could change when those fire relative to frames. Equivalence must be checked per step before use.
-
-## Proposed RULES-COMMON text
-- Builds (`make`) run unlocked: `nice -n 15 make -j2 <target>`. No flock for builds.
-- Only game runs take the lock: `flock /home/nike/openug2-dev/.heavy.lock nice -n 10 <game cmd>`; one game at a time.
-  gate_run.py takes the lock itself for game steps; run it bare with OPENUG2_HEAVY_LOCK set, never inside flock.
-- Check >= 2500 MB available before a game run.
-
-## Open
-Capped vs fast comparison (s6c, s7, p3-desktop), 2-slot RAM test, full gate timing. Runs were aborted at the
-orchestrator's request because available RAM fell to ~460 MB with several agents' games running. My measure script
-wrongly wrapped runs in an outer flock; use `OPENUG2_HEAVY_LOCK=... python3 -I tools/gate_run.py ... --fast` instead.
+## Findings (pass 2, lock-held runs via OPENUG2_HEAVY_LOCK, bare)
+- Renderer: V3D 7.1.10.2, Mesa 25.0.7 (hardware, not llvpipe); now logged at startup ("gl: renderer=...", src/rhi_gl.c).
+- The earlier 3.6 fps (s6c 112 s) was CPU contention from other agents (load 14), plus step timeouts that
+  counted lock-queue time. Uncontended: s6c 400 frames 35.5 s, s7 5600 frames 378 s (~15 fps), p3-desktop 21 s.
+- Fast mode gives no speedup on script steps: s6c 35.5 -> 35.8 s, s7 377.8 -> 385.1 s, p3-desktop 21.4 -> 21.2 s.
+  There is no limiter on those steps; they are GPU/CPU-render bound.
+- Sampling (gdb, no perf installed): main thread time is in Mesa/drm ioctl waits during frames and in
+  n2_tpk_open/world load during the 6 s load. No single game hot spot.
+- Skipping or shrinking draws on non-screenshot frames is NOT provably logic-neutral: draw calls interleave with
+  streaming/resident uploads, HUD layout and g_dbg counters, and the only readback is capture (render.c:736). Not done.
+- Equivalence capped vs fast: spec rules identical PASS (s6c 6/6, s7 11/11, p3-desktop 5/5). s6c: log identical,
+  screenshot identical. s7 and p3-desktop: screenshots differ in a few percent of pixels, but a capped-vs-capped
+  control shows the same (s7_end 1.89% both, p3 2.5% both, same images identical), so that is run-to-run noise
+  (wall-time loading pumps, resident prepare counters), not fast mode.
+- gate_run: lock default /home/nike/openug2-dev/.heavy.lock (--no-lock to opt out); game steps hold the lock in
+  the runner so the step timeout starts after the lock is acquired.
