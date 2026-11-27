@@ -16,16 +16,17 @@
 
 enum {
     RI_OK = 0,
-    RI_ERR_ARG,           /* null payload or null destination */
-    RI_ERR_NO_NAME,       /* the payload's name field holds nothing */
-    RI_ERR_NAME_TOO_LONG, /* a name, but longer than an OpenUG2 profile name can be */
-    RI_ERR_BAD_NAME       /* a name, but not one OpenUG2 accepts as a profile name */
+    RI_ERR_ARG,        /* null payload or null destination */
+    RI_ERR_NO_NAME,    /* the payload's name field holds nothing */
+    RI_ERR_BAD_NAME    /* a name, but not one OpenUG2 accepts — which covers "too long", since
+                        * st_profile_name_valid enforces ST_NAME_MAX itself */
 };
 
 /* Unpack payload into out, then adopt its name field as the profile name (which is also the
  * profile's directory name), so that packing the state again reproduces the payload byte for byte
- * instead of replacing the typed fields with fresh-profile defaults. Returns RI_OK, or an RI_ERR_*
- * code with out untouched; on failure the caller keeps its own name. */
+ * instead of replacing the typed fields with fresh-profile defaults. A name that is empty or that
+ * OpenUG2 would not accept as a profile name is reported, never shortened or sanitised. Returns
+ * RI_OK, or an RI_ERR_* code with out untouched; on failure the caller keeps its own name. */
 int ri_stage(StProfile *out, const uint8_t payload[ST_PAYLOAD_SIZE]);
 
 /* Name the code from ri_stage(). */

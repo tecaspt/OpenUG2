@@ -206,18 +206,16 @@ int main(int argc, char **argv) {
         return RI_EXIT_REJECTED;
     }
     char name[ST_NAME_MAX + 1];
-    /* ri_stage has already refused any name that does not fit the state's field, which is
-     * ST_NAME_MAX + 1 bytes, so this copy cannot truncate. The bound is written out to say so. */
+    /* ri_stage only accepts a name st_profile_name_valid approved, and that bound is ST_NAME_MAX, so
+     * this copy cannot truncate. The bound is written out to say so. */
     snprintf(name, sizeof name, "%.*s", ST_NAME_MAX, prof.name);
     if (want) {
-        size_t wl = strlen(want);
-        if (wl > ST_NAME_MAX) {
-            fprintf(stderr, "profile name \"%s\" is longer than %d bytes\n", want, ST_NAME_MAX);
-            free(d);
-            return RI_EXIT_USAGE;
-        }
+        /* One gate, the game's own: st_profile_name_valid bounds the length at ST_NAME_MAX and
+         * rejects characters a file name cannot hold. A separate length check here would shadow it
+         * and print a less specific message than the tool is otherwise capable of. */
         if (!st_profile_name_valid(want)) {
-            fprintf(stderr, "profile name \"%s\" is not one OpenUG2 accepts\n", want);
+            fprintf(stderr, "profile name \"%s\" is not one OpenUG2 accepts (over %d bytes, empty,"
+                            " or holding a character a file name cannot)\n", want, ST_NAME_MAX);
             free(d);
             return RI_EXIT_USAGE;
         }
