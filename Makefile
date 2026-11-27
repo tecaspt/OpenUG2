@@ -307,7 +307,9 @@ retail-import-check: build/retail_import_check
 	@test -n "$(SAV)" || { echo "retail-import-check: pass SAV=/path/to/Player.sav" >&2; exit 2; }
 	@test -r "$(SAV)" || { echo "retail-import-check: cannot read $(SAV)" >&2; exit 2; }
 	@mkdir -p build/retail-import-check
-	./build/retail_import_check "$(SAV)" "$$(mktemp -d build/retail-import-check/run.XXXXXX)"
+	RUN=$$(mktemp -d build/retail-import-check/run.XXXXXX) && \
+	  ./build/retail_import_check "$(SAV)" "$$RUN/scratch"; RC=$$?; \
+	  rm -rf "$$RUN"; exit $$RC
 build/retail_import_check: tools/retail_import_check.c src/retail_save.c src/retail_import.c src/fe_profile.c src/settings.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/retail_import_check.c src/retail_save.c src/retail_import.c \
