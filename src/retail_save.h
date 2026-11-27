@@ -45,14 +45,21 @@ typedef struct RsEvent {
     uint16_t flag;
 } RsEvent;
 
-/* A car record slot: the identity dword and the display float that sits beside it. The identity
- * resolves to a car folder name only through the caller's table (see rs_resolve_cars); an
+/* Which of the three car-record tables a slot came from. All three share one 0x20-byte record
+ * header (serial at +0x04, ug_hash identity at +0x1C, rating float at +0x08); they differ in what
+ * they hold. GARAGE is the owned-car list, SAVED and SPECIAL are configurations. */
+enum { RS_TABLE_SAVED = 1, RS_TABLE_GARAGE = 2, RS_TABLE_SPECIAL = 3 };
+
+/* A car record slot: the identity dword, the display float beside it, and the record's serial. The
+ * identity resolves to a car folder name only through the caller's table (see rs_resolve_cars); an
  * unresolved slot stays anonymous. */
 typedef struct RsCarSlot {
     uint32_t record; /* file offset of the record this slot belongs to */
     uint32_t slot;   /* file offset the identity dword itself was read from */
     uint32_t hash;
-    float value;     /* the f32 that follows the identity in the record header */
+    uint32_t serial; /* record +0x04: consecutive across slots, see the header comment */
+    float value;     /* the f32 at record +0x08 */
+    uint8_t table;   /* RS_TABLE_* */
     const char *name; /* NULL when the hash matches no installed car */
 } RsCarSlot;
 
@@ -78,9 +85,10 @@ typedef struct RetailSave {
     RsEvent events[RS_EVENT_CAPACITY];
     uint32_t event_records;  /* records kept in events[] (capped) */
 
-    /* car identity inventory (low confidence: a car record exists, not that it is "owned") */
+    /* car identity inventory, grouped by source table (see RsCarSlot.table) */
     RsCarSlot car_slots[RS_HASH_LIST_MAX];
     uint32_t car_slot_count;
+    uint32_t garage_count;   /* slots that came from the owned-car (garage) table */
     uint32_t car_named;      /* slots whose hash resolved to an installed car */
 } RetailSave;
 

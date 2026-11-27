@@ -14,11 +14,15 @@
  * at 0x1C and block B starts at 0x24, so the tag and the catalogue share an offset by design: the
  * tag is the last thing the header holds, the catalogue the first thing the body holds.
  *
- * The three car-record regions are fixed-size tables whose capacity fills their span exactly:
+ * The three car-record regions all start with the same 0x20-byte header, carrying a serial at +0x04
+ * and the ug_hash of a car folder name at +0x1C, and the first two are tables whose capacity fills
+ * their span exactly:
  *   0x4A8 + 20*0x430 = 0x5868   saved car configurations
- *   0x8026 + 6*0x434 = 0x995E   special configurations
- * Each record carries the ug_hash of a car folder name at +0x1C. The career garage region between
- * them (0x5868..0x8022) holds records whose identity position we could not pin, so it stays unread. */
+ *   0x8026 +  6*0x434 = 0x995E   special configurations
+ * The garage table between them is 0x5868 + 5*0x7F2 = 0x8022, four bytes short of the next table,
+ * so its capacity is pinned by the serial run at +0x04 (consecutive, one per slot, continuing past
+ * the empty slots) rather than by the span. Two empty slots at the end are what make that table
+ * provably a fixed-capacity array rather than three back-to-back records. */
 enum {
     RS_OFF_MAGIC = 0x00, RS_OFF_TOTAL = 0x04, RS_OFF_SIZE_A = 0x08, RS_OFF_SIZE_B = 0x0C,
     RS_OFF_CRC_A = 0x10, RS_OFF_CRC_B = 0x14, RS_OFF_CRC_H = 0x18,
@@ -26,8 +30,9 @@ enum {
     RS_OFF_CATALOGUE = 0x24, RS_CATALOGUE_REC = 0x18, RS_CATALOGUE_CAP = 32u,
     RS_OFF_STOCK_COUNT = 0x4A4,
     RS_OFF_SAVED_CARS = 0x4A8, RS_SAVED_CARS_SIZE = 0x430, RS_SAVED_CARS_CAP = 20u,
+    RS_OFF_GARAGE_CARS = 0x5868, RS_GARAGE_CARS_SIZE = 0x7F2, RS_GARAGE_CARS_CAP = 5u,
     RS_OFF_SPECIAL_CARS = 0x8026, RS_SPECIAL_CARS_SIZE = 0x434, RS_SPECIAL_CARS_CAP = 6u,
-    RS_CAR_ID = 0x1C, RS_CAR_F32 = 0x08,
+    RS_CAR_ID = 0x1C, RS_CAR_F32 = 0x08, RS_CAR_SERIAL = 0x04,
     RS_OFF_BANK = 0xA16A, RS_OFF_STAGE = 0xA175, RS_OFF_EVENT_COUNT = 0xA179,
     RS_OFF_EVENTS = 0xA17D, RS_EVENT_REC = 8,
     RS_NAME_FILE_OFF = 0xD225
@@ -276,14 +281,18 @@ int rs_load(const char *path, RetailSave *out) {
         }
     }
 
-    /* Car records: two fixed-stride tables. A slot with no identity is an unused slot, not a car,
-     * so it is skipped; the stride itself is never inferred from the data. */
+    /* Car records: three fixed-stride tables that share one 0x20-byte record header. A slot with no
+     * identity is an unused slot rather than a car, so it is skipped; the stride is never inferred
+     * from the data. The garage table is the owned-car list, the other two hold saved and special
+     * configurations of cars - a distinction the byte layout supports but this reader records only
+     * as `table`, because the semantics of "owned" versus "configured" are not proven. */
     {
-        struct { uint32_t base, stride, cap; } regions[2] = {
-            { RS_OFF_SAVED_CARS,   RS_SAVED_CARS_SIZE,   RS_SAVED_CARS_CAP   },
-            { RS_OFF_SPECIAL_CARS, RS_SPECIAL_CARS_SIZE, RS_SPECIAL_CARS_CAP }
+        struct { uint32_t base, stride, cap; uint8_t table; } regions[3] = {
+            { RS_OFF_SAVED_CARS,   RS_SAVED_CARS_SIZE,   RS_SAVED_CARS_CAP,   RS_TABLE_SAVED   },
+            { RS_OFF_GARAGE_CARS,  RS_GARAGE_CARS_SIZE,  RS_GARAGE_CARS_CAP,  RS_TABLE_GARAGE  },
+            { RS_OFF_SPECIAL_CARS, RS_SPECIAL_CARS_SIZE, RS_SPECIAL_CARS_CAP, RS_TABLE_SPECIAL }
         };
-        for (int r = 0; r < 2; r++) {
+        for (int r = 0; r < 3; r++) {
             for (uint32_t i = 0; i < regions[r].cap; i++) {
                 uint32_t rec = regions[r].base + i * regions[r].stride;
                 uint32_t id = 0;
@@ -293,9 +302,13 @@ int rs_load(const char *path, RetailSave *out) {
                 RsCarSlot *s = &out->car_slots[out->car_slot_count++];
                 s->record = rec;
                 s->slot = rec + RS_CAR_ID;
+                s->table = regions[r].table;
                 s->hash = id;
                 s->value = rs_f32(d, n, rec + RS_CAR_F32);
+                s->serial = 0;
+                rs_u32(d, n, rec + RS_CAR_SERIAL, &s->serial);
                 s->name = NULL;
+                if (regions[r].table == RS_TABLE_GARAGE) out->garage_count++;
             }
         }
     }

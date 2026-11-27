@@ -104,10 +104,12 @@ OpenUG2's own payload code addresses (`payload = file offset − 0x24`).
 | Career stage index | `0xA175` | 4 (unaligned) | 6 | 0xA151 | **medium-high** `[measured]` | One byte past a 4-byte field, so the *offset* is the interesting part: a 0..5 value with 6 stages in the retail career DB (`tools/career_dump.py` reports 6 stages, 224 races) reads as "the last stage". `[upstream]` lists a dword at 0xA175, and its editor's stage field is 0-based. |
 | Event entry count | `0xA179` | 2 (unaligned) | 297 | 0xA155 | **high** `[recomputed]` | Self-checking: counting non-empty records in the event table below independently gives 297. A stored count agreeing with a scan is the strongest confirmation available without a second save. |
 | Event table | `0xA17D` | 384 slots × 8 bytes | 297 used | 0xA159 | **high** `[measured]` | Fixed-stride array; 297 records then 87 empty slots; the table plus the count field ends well inside the file. Record layout: `u32 id @+0`, `u8 state @+4`, `u16 flag @+6`. States observed: 0 (85), 1 (182), 2 (30). Flags observed: 1, 5. |
+| Car record serial | record `+0x04` | 4 | 832212129, 832212130, … | — | **high** `[measured]` | Consecutive across the slots of a table and continuing into the *empty* slots, so it counts allocated slots, not cars. In the garage table it is what proves the table has spare capacity. In the other two tables the values are large and non-consecutive between tables, so `[inferred]` they are per-table slot counters rather than global ids. |
 | Car configuration table (saved) | `0x4A8` | 20 slots × 0x430 | 10 used | 0x484 | **high** for the geometry, **medium** for meaning `[measured]` | The span closes exactly: 0x4A8 + 20×0x430 = 0x5868, with zero slack before the next region. A fixed-capacity table whose capacity fills its span is the structural signature of "N configurable slots". |
+| **Owned-car (garage) table** | `0x5868` | 5 slots × 0x7F2 | 3 used | 0x5844 | **high** `[measured]` | See §6b. Same record header as the other two tables; three cars then two empty slots. |
 | Car configuration table (special) | `0x8026` | 6 slots × 0x434 | 6 used | 0x8002 | **high** for the geometry `[measured]` | Same proof: 0x8026 + 6×0x434 = 0x995E, no slack. Slot 0 and slot 5 name the same car, so these are configurations, not a set of distinct cars. |
-| Car identity | record `+0x1C` | 4 | e.g. 0x04FD0522 | — | **high** `[recomputed]` | Resolves to a car folder name for 15 of 16 slots; see §5. |
-| Car rating | record `+0x08` | float | 144.1 … 333.7 | — | **medium** `[measured]` | A float in a tight, plausible band per car; the same 15 values appear in the statistics table at `0x24`, so the two regions agree about each car. `[inferred]` that this is the performance rating rather than a price. |
+| Car identity | record `+0x1C` | 4 | e.g. 0x04FD0522 | — | **high** `[recomputed]` | Resolves to a car folder name for all 19 populated slots across the three tables (18 to an installed car folder); see §5. |
+| Car rating | record `+0x08` | float | 144.1 … 333.7 | — | **medium** `[measured]` | A float in a tight, plausible band per car; the same values appear in the statistics table at `0x24` for every resolvable car, so the two regions agree about each car. `[inferred]` that this is the performance rating rather than a price. |
 | Statistics table | `0x24` | 32 slots × 0x18, count at `0x4A4` | 31 used | 0x00 | **high** for geometry, **low** for meaning `[measured]` | Count 31 with slot 31 left as the sentinel (`0xFFFFFFFF` index, everything else zero). Slot index `+0x14` is 0,1,2,…30 — a monotonic index. The float at `+8` equals a car record's rating for all 15 resolvable cars. The dword at `+4` is *not* a car-name hash (0/31 hits) `[measured]`, so its identity is unknown. |
 
 `[measured]` 63% of the file is zero bytes, and the name is readable ASCII in the clear. There is no
@@ -163,16 +165,48 @@ An early probe in this task claimed "224/224 race names matched". That was a pro
 keyed by hash silently overwriting collisions, intersected with an over-broad regex capture — and it
 is recorded here so the same story is not re-derived. The correction is the point of §6.
 
+## 6b. The owned-car (garage) table — how it was pinned
+
+The region between the two configuration tables, `0x5868..0x8022`, was the last big unknown in this
+file: 10 174 bytes, obviously record-shaped, no stride that fit it exactly. It is the **owned-car
+list**, and the reason no span arithmetic worked is that the table is *not* full.
+
+The route in was to stop guessing strides and look for the identity dword instead. Scanning the whole
+region for dwords that hash to a known car folder name found exactly three hits, at `0x5884`,
+`0x6076` and `0x6868`. Their differences are equal — 0x7F2 — and all three sit at +0x1C inside their
+record, the same identity position the other two tables use. That gives base `0x5868` and stride
+`0x7F2` from the data itself rather than from a fit.
+
+Two independent checks then turn that from a fit into a fact:
+
+- **The serial run continues past the cars.** Record `+0x04` holds 832212129, 832212130, 832212131
+  for the three cars — and then 832212132 and 832212133 at the same offset in two further slots that
+  are otherwise zero. A real fixed-capacity array with two unused slots at the end, not three
+  back-to-back records.
+- **The table stops just short of the next region.** 0x5868 + 5×0x7F2 = 0x8022, and the special
+  configuration table begins at 0x8026. Five slots exactly fill the gap, leaving four bytes of
+  alignment slack, and there is no room for a sixth slot.
+
+`[measured]` All of the above. The sample's garage holds three cars — two of them the same model,
+differently set up — so "owned cars" is a count of *slots*, not of distinct models.
+
+`[inferred]` That this table is the ownership list and the other two are configurations. The layout
+supports it (the garage records are twice the size, 0x7F2 against 0x430, which fits them carrying
+per-car state the configurations do not) and the naming is a reasonable reading of it, but the
+semantics of each record body remain unread, so a caller should treat `table` as a label on where a
+record came from, not as a proven claim about ownership.
+
 ## 7. What is still unknown
 
 | Unknown | State |
 | --- | --- |
-| Career garage records, `0x5868..0x8022` | A region between the two configuration tables that is clearly record-shaped, but no stride fits it exactly and no identity position was found. Left unread rather than guessed. This is where the owned-car list most likely lives, distinct from the saved *configurations*. |
+| Record bodies past the shared `+0x00..0x1F` header | All three car tables share a 0x20-byte header that is now decoded (serial, identity, rating). Everything after it — up to 0x7D2 bytes in a garage record — is unlabelled. This is where visual parts and per-car career state must live, and it is the main remaining gap. |
 | Event `state` and `flag` semantics | Three states and two flag values observed on one save. "Races won" is therefore **not** reported; the tool prints the histogram and the entry count instead. `[inferred]` at best. |
-| Visual parts (body kits, spoilers, windows, hood) | Car-record payload `+0x24..+0x430` is high-entropy. XOR of two records leaves 700 of 1072 bytes zero but with no periodic keystream, so it is not a simple stream cipher; no parts decoding was attempted. This is the honest gap: the brief asked "if feasible" and it was not feasible from one sample. |
+| Visual parts (body kits, spoilers, windows, hood) | Car-record payloads are high-entropy. XOR of two records leaves 700 of 1072 bytes zero but with no periodic keystream, so it is not a simple stream cipher; no parts decoding was attempted. The brief asked "if feasible" and it was not feasible from one sample. |
+| Garage table capacity beyond 5 | The serial run and the next table's start both stop at 5 slots on this save. Whether 5 is the real capacity or merely what this profile allocated is not distinguishable from one file — a fuller save would settle it, and the reader caps the walk at the measured 5 rather than extrapolating. |
 | Statistics table identity (`+0x04`) | 31 distinct dwords, 0/31 matching a car-name hash. Identity unknown. |
 | Block A compatibility tag 0x10D | One tag on one save. Whether other retail versions use other tags is unknown, which is why the reader rejects an unknown tag rather than mis-decoding it. |
-| Whether these tables are the same capacity in a fresh save | Only one populated save was available; capacities (20, 6, 32, 384) are measured, minima are not. |
+| Whether these capacities are minima | Capacities (20, 5, 32, 6, 384) are measured on one populated save; nothing here proves them for a fresh one. |
 
 ## 8. Importing a retail save into OpenUG2's career save (design only, no code)
 

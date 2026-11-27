@@ -130,12 +130,14 @@ static void print_file(const char *path, const CarEntry *cars, size_t ncar) {
         printf("  WARNING    stored event count %u != %u non-empty records\n",
                s.event_count, s.event_slots);
 
-    printf("  cars       %u record slots\n", s.car_slot_count);
+    static const char *tbl[4] = { "?", "saved", "garage", "special" };
+    printf("  cars       %u record slots (%u in the owned-car table)\n", s.car_slot_count,
+           s.garage_count);
     for (uint32_t i = 0; i < s.car_slot_count; i++) {
         const RsCarSlot *c = &s.car_slots[i];
         const char *nm = ncar ? car_lookup(cars, ncar, c->hash) : NULL;
-        printf("    slot %2u  record 0x%X  identity %08X  rating %.1f  %s\n",
-               i, c->record, c->hash, c->value,
+        printf("    slot %2u  %-7s  record 0x%X  serial %u  identity %08X  rating %.1f  %s\n",
+               i, tbl[c->table & 3], c->record, c->serial, c->hash, c->value,
                nm ? nm : (ncar ? "(no installed car matches)" : "(no --cars given)"));
     }
 
