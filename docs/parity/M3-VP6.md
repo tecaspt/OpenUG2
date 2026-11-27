@@ -15,7 +15,7 @@ No game data is stored in the repository.
 |---|---|
 | ea_movie: all 32 files parse, frame count == MVhd, sane sizes | PASS (`vp6_test scan`) |
 | intra frames (bool and huffman partitions) | PASS, bit exact (99 dB) vs ffmpeg: ealogo_en, FMVOpening, Scene01_en frame 0; blank.vp6 all 25 frames exact |
-| inter frames | MOSTLY: first 300 frames avg Y 91 / 86 / 96 dB (ealogo_en 80 fr, FMVOpening, Scene01_en); bit exact until a frame carries a mode-probability delta update (see gaps) |
+| inter frames | PASS: first 300 frames bit exact (99 dB, Y and chroma) on ealogo_en (80 fr), FMVOpening, Scene01_en |
 | all movies decode all frames without crash/error | PASS (container+decoder run clean, picture content after the first inter frame is wrong) |
 | speed (Pi 5, -O2, 1 thread, 512x512, whole file) | 357 fps Scene01_en, 373 fps FMVOpening |
 | EA ADPCM R3 audio (stretch) | not started |
@@ -38,14 +38,13 @@ No game data is stored in the repository.
     table; mode-probability delta section has TEN sets (not 20). All verified with crafted 4x4-MB streams vs ffmpeg
     (modes NO_MV/INTRA with baseline and VQ rows, PLUS_MV full-pel vectors incl. zero components: exact).
 
-## Gaps / evidence for the next pass
-- Mode-probability delta updates: which xmit entries a set adjusts is NOT identified. Frames carrying them desync partition 1
-  (`boolcoder.over` > 0): ealogo_en frame 72 (section k=1: sets i=1 -4, i=4 -16, i=5 -16, i=6 -16, row before
-  `22 187 1 1 17 0 0 0 0 0 6 3 4 0 1 0 4 4 1 0`), FMVOpening frame 257 (k=1: set 0, -16, row `8 229 ...`), later frames follow by drift
-  (golden/prev reference damaged). Currently each set adjusts both entries of mode pair i (fewest failing frames of the mappings tried:
-  set->entry i / i+10 / 2i / 2i+1 / both, sign flipped; hypotheses exhausted). Crafted single-delta streams (k=1, entry 0, +8, entry
-  index 0..19, both signs, scale .5/1/2/3) never reproduced ffmpeg's decode, so the delta is probably not a plain add on one entry
-  (maybe applied to the derived probabilities or magnitudes differ); the delta tree decode itself (171/83/199/140/125/104 + 7 bits) is unverified.
-- Fractional MVs, 4MV chroma rounding and golden refresh are exercised by the passing real frames (4MV/golden MBs occur in them) but were not isolated.
-- Advanced profile (loop filter, bicubic) parsed, loop filter not implemented; retail movies are all version 7 simple profile.
+11. Mode-probability delta section (spec section 10, Table 9 / Figure 9, pp. 30-35): 20 sets per context (the "Ten Sets" in Table 9 is
+    wrong); per set B(205) flag, sign B(128) (1 = negative), magnitude tree. The tree in the pseudo-code has the first two decisions
+    inverted: B(171)=0 -> small {B(83)=0: 8, B(83)=1: 4}; B(171)=1 -> B(199)=0 -> chain (B(140)=1:12, B(125)=1:16, B(104)=1:20 else 24),
+    B(199)=1 -> 7 bits * 4. Set i adjusts xmit entry i^1 (internal order is the swapped baseline order); clamp 0..255.
+    Found by crafted streams: a delta placed in an unused context (section 0) followed by a VQ section isolates the consumed bit count;
+    a single delta in the used context sweeps the target entry/scale.
+
+## Gaps
+- Loop filter / bicubic (advanced profile) not implemented; retail movies are all version 7 simple profile.
 - EA ADPCM R3 audio decoder not started.

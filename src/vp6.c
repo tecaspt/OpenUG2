@@ -902,11 +902,11 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
         if (bc_get(b, 254)) {
             if (0)
                 fprintf(stderr, "mode k=%d updates present\n", k);
-            for (i = 0; i < 10; i++) {
+            for (i = 0; i < 20; i++) {
                 if (bc_get(b, 205)) {
-                    int sign = bc_get(b, 128), diff;
-                    if (bc_get(b, 171)) {
-                        diff = 4 * (1 + bc_get(b, 83));
+                    int sign = bc_get(b, 128), diff, v;
+                    if (!bc_get(b, 171)) {
+                        diff = bc_get(b, 83) ? 4 : 8;
                     } else if (!bc_get(b, 199)) {
                         if (bc_get(b, 140))
                             diff = 12;
@@ -919,15 +919,9 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
                     } else {
                         diff = bc_bits(b, 7) * 4;
                     }
-                    {
-                        /* ten sets; each set adjusts both entries of a mode pair (best fit to reference streams,
-                         * not fully verified: see docs/parity/M3-VP6.md) */
-                        int jj;
-                        for (jj = 0; jj < 2; jj++) {
-                            int v = d->xmit[k][2 * i + jj] + (sign ? -diff : diff);
-                            d->xmit[k][2 * i + jj] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
-                        }
-                    }
+                    /* set i adjusts the entry of the baseline pair order that is stored at i ^ 1 */
+                    v = d->xmit[k][i ^ 1] + (sign ? -diff : diff);
+                    d->xmit[k][i ^ 1] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
                 }
             }
         }
