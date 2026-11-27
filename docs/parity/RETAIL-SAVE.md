@@ -224,7 +224,10 @@ record came from, not as a proven claim about ownership.
 | Block A compatibility tag 0x10D | One tag on one save. Whether other retail versions use other tags is unknown, which is why the reader rejects an unknown tag rather than mis-decoding it. |
 | Whether these capacities are minima | Capacities (20, 5, 32, 6, 384) are measured on one populated save; nothing here proves them for a fresh one. |
 
-## 8. Importing a retail save into OpenUG2's career save (design only, no code)
+## 8. Importing a retail save into OpenUG2's career save
+
+Implemented in `tools/retail_save_import.c` (§9); the notes below are the design the implementation
+follows, kept because they record *why* each decision is the shape it is.
 
 The precondition is already true: block B is byte-identical in shape to the payload OpenUG2 writes
 (`ST_PAYLOAD_SIZE` = block B length = 54 930), so this is a *field copy inside one structure*, not a
@@ -279,3 +282,68 @@ Each fact above carries its own tag; these are the links.
 - Standard CRC background (polynomial, bit order, complementing):
   <https://en.wikipedia.org/wiki/Cyclic_redundancy_check>.
 - Upstream interest in this capability: <https://github.com/whoismept/OpenUG2/issues/12>.
+
+## 10. Import: what the tool does `[measured]`
+
+    build/retail_save_import RETAIL.SAV OUT-DIR [PROFILE-NAME] [--no-verify]
+
+`OUT-DIR` is an OpenUG2 profile root — the directory the profile layer is pointed at, one
+sub-directory per profile — and the result is written where the game's own writer puts it,
+`OUT-DIR/NAME/NAME` (`st_profile_path`). Built by `make retail-save-import`. A retail save is user
+data: it is never copied into this repository, and the tool opens it read-only.
+
+**What it does.** `rs_load` validates the file; block B is unpacked into an `StProfile`; the state is
+written by `st_profile_save`, which rebuilds block A and recomputes the stored total and all three
+checksums from the bytes it is given. The container is rebuilt rather than spliced — a hand-edited
+copy leaves checksums that disagree with their own ranges, and `st_container_parse` then refuses the
+file. Because the header CRC covers only the first 24 bytes while block B's covers the payload, a
+partial edit can disagree with itself and still look locally fine.
+
+**The trap in staging, and it is the one that loses data silently.** `st_profile_pack_payload` writes
+`p->raw` out and *then* overwrites every region a typed field covers. So a state whose raw bytes were
+patched in while its typed fields still held fresh-profile defaults would ship defaults for audio,
+gameplay, player, TRAX, difficulty, autosave, online and input — keeping only the regions no typed
+field covers, which is most of the career block. `ri_stage` (`src/retail_import.c`) therefore unpacks
+the payload first and adopts its name field afterwards, which makes that overwrite a copy of the same
+bytes. Confirmed by measurement, not argument: on the sample the profile the game reads back is
+byte-identical to the retail file, whole file included.
+
+**What carries over.** All 54 930 payload bytes. The proof is not a three-field spot check: after the
+front end loads the profile and saves it again, the payload must still equal the retail block B byte
+for byte, and it does (`tools/retail_import_check.c`, 22 checks). That is the check that would fail if
+the profile layer rewrote a field it does not understand — and bank and stage live in exactly that
+region, which is why they survive a front-end save untouched.
+
+**What it does not carry over.** Nothing is dropped, but nothing new is *interpreted* either. The
+career event log (`0xA17D`, 297 stored entries on the sample) travels as opaque payload bytes:
+OpenUG2 models one single-player career where retail records two, and the record body past its 8-byte
+header is undocumented (§7). Same for the car tables and the statistics table. So the imported profile
+preserves a player's data faithfully without translating it into OpenUG2's own career vocabulary —
+OpenUG2 has no bank or stage field to put 170275 and stage 6 into, which is why those two travel as
+payload bytes at the retail offsets rather than as engine state. Making the engine *read* them is a
+game-code change and out of scope here.
+
+**Refusals.** Anything the tool would have to guess at is refused with a non-zero exit and nothing
+written: any container defect (bad magic, lying sizes, any of the three checksums), an unknown block A
+tag (a real save from a layout this reader does not decode), an empty name, a name the game's own
+`st_profile_name_valid` would not accept as a profile directory name, and any collision — a profile
+already at that name is never overwritten; pass a different `PROFILE-NAME`. Refusing a 16+ byte
+driver name rather than truncating it is deliberate: the profile name is also its directory name, and
+a shortened one would appear in the game's list as a different driver with nothing to mark it as such.
+
+**Re-read guard.** The payload is read a second time after validation and checked against the header
+and checksums the validation published, so a file replaced between the two reads cannot be imported.
+
+**Exit statuses.** 0 verified import, 2 usage, 3 rejected input, 4 profile already exists, 5 written
+but did not read back as written. The last is the one that would otherwise pass unnoticed.
+
+**Checks run.** `make retail-import-check SAV=/path/to/Player.sav` — imports, drives
+`fep_create`/`fep_refresh`/`fep_load`/`fep_save` and `st_profile_load` over the result, prints
+`name "Player" bank 170275 stage 6` from the loaders and from `rs_load`, and requires the byte-for-byte
+equality above. Robustness: 89 malformed inputs (truncations at the boundary lengths plus 60 random
+ones, random-byte files including a NUL-free variant, single flipped bytes in header and body, a zeroed
+checksum field, a lying total, an unknown block A tag, and the two name-field cases) — all 89 refused
+non-zero with nothing written, 8 of them also asserting *which* reason is reported. Truncations and
+random files can legitimately be refused by more than one check, so only the refusal and the silence
+are asserted there; the crafted cases assert the reason, because a case refused for some unrelated
+true reason passes the exit-code rule while testing nothing.
