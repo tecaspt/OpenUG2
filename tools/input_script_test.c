@@ -157,6 +157,79 @@ int main(int argc, char **argv) {
     CHECK(bad("1:tap=kb:fly"));
     CHECK(bad("1:rel=kb:Throttle"));
     CHECK(bad("1:hold="));
+
+    /* wait=NAME: the script clock sticks on the gate's frame until the named screen is seen.
+       A gate exists because a screen transition costs a variable number of GAME frames (a reload
+       is wall-fast but frame-slow under a contended GPU); the checks below pin what the engine
+       owes a script: nothing before the screen fires, spacing survives the wait, a screen that
+       never appears never fires anything after it. */
+    CHECK(is_parse(&s, "5:key=A,8:wait=CAREER_LOT,10:key=B,11:key=C,30:quit", err, sizeof err) == 1);
+    CHECK(s.n == 5);
+    CHECK(is_script_frame(&s, 4) == 4);
+    is_screen(&s, "MAIN");                       /* a different screen is not the waited one */
+    CHECK(is_script_frame(&s, 5) == 5);
+    CHECK(is_events(&s, 5, ev, 8, 10, 10) == 1); /* the pre-gate key still fires */
+    CHECK(is_script_frame(&s, 9) == 8);          /* 8 <= 9 but CAREER_LOT is unseen: the clock sticks ON the gate frame */
+    CHECK(is_events(&s, 9, ev, 8, 10, 10) == 0); /* nothing leaks out while the gate holds */
+    CHECK(is_shot(&s, 9) == NULL);
+    CHECK(!is_quit(&s, 30));
+    is_screen(&s, "CAREER_LOT");                 /* the screen appears at real frame 200 */
+    CHECK(is_script_frame(&s, 200) == 8);        /* the release frame itself still reads the gate frame */
+    CHECK(is_script_frame(&s, 201) == 9);        /* the tail resumes right behind it... */
+    CHECK(is_events(&s, 202, ev, 8, 10, 10) == 1 && ev[0].key.keysym.sym == SDLK_b);  /* ...key=B two frames on */
+    CHECK(is_events(&s, 203, ev, 8, 10, 10) == 2);   /* B up + C down: the written spacing survived */
+    CHECK(is_quit(&s, 222) && !is_quit(&s, 221));    /* quit shifts with everything else */
+
+    /* The gate-release idiom for a transition no screen token names (a city reload shows NONE): a
+       key one frame before the gate. While the gate holds, the clock sticks ON the gate frame -
+       the frame right after the key - so the key's tap replays as an UP every stuck frame; the
+       frame the screen appears lands the final UP and the clock moves on. A key ON the gate frame
+       instead fires its DOWN once, before the wait, and repeats nothing. */
+    CHECK(is_parse(&s, "8:key=Return,9:wait=MAIN", err, sizeof err) == 1);
+    CHECK(is_events(&s, 8, ev, 8, 10, 10) == 1 && ev[0].type == SDL_KEYDOWN);  /* down at the key frame */
+    CHECK(is_events(&s, 9, ev, 8, 10, 10) == 1 && ev[0].type == SDL_KEYUP);    /* stuck on 9: the up repeats */
+    CHECK(is_events(&s, 500, ev, 8, 10, 10) == 1 && ev[0].type == SDL_KEYUP);  /* still unseen: still stuck */
+    is_screen(&s, "MAIN");
+    CHECK(is_events(&s, 501, ev, 8, 10, 10) == 1 && ev[0].type == SDL_KEYUP);  /* release frame: one last up */
+    CHECK(is_events(&s, 502, ev, 8, 10, 10) == 0); /* the clock moved past: never again */
+
+    /* a closed gate never releases: everything after it is unreachable, and the run hangs
+       visibly instead of firing keys at the wrong screen. The gate must therefore sit AFTER every
+       command the run needs - quit: takes no screen, so it belongs last. */
+    CHECK(is_parse(&s, "5:key=A,8:wait=MAGAZINE,10:key=Z", err, sizeof err) == 1);
+    is_screen(&s, "CAREER_LOT");
+    CHECK(is_events(&s, 5, ev, 8, 10, 10) == 1);                    /* before the gate: fires */
+    CHECK(is_script_frame(&s, 10000) == 8);                          /* stuck on the gate frame forever */
+    CHECK(is_events(&s, 10000, ev, 8, 10, 10) == 0);                 /* the key after it never arrives */
+
+    /* unscreen clears a latch: a gate that waits on a screen the host can only name again after
+       a transition (free roam prints NONE, so MAIN can only be the menu boot) must not release
+       off the stale early latch. */
+    CHECK(is_parse(&s, "5:key=A,8:wait=MAIN,10:key=B", err, sizeof err) == 1);
+    is_screen(&s, "MAIN");                       /* the menu boot latched MAIN long ago */
+    unscreen(&s, "MAIN");                        /* the host disarms it when arming its reload watch */
+    CHECK(!is_screen_seen(&s, "MAIN"));
+    CHECK(is_script_frame(&s, 8) == 8 && is_script_frame(&s, 500) == 8);  /* stuck on the gate frame: the reload is not over */
+    CHECK(is_events(&s, 500, ev, 8, 10, 10) == 0);
+    is_screen(&s, "MAIN");                       /* free roam relaunched: MAIN is real again */
+    CHECK(is_script_frame(&s, 501) == 8);        /* the latch frame itself still reads the gate */
+    CHECK(is_events(&s, 502, ev, 8, 10, 10) == 0);
+    CHECK(is_events(&s, 503, ev, 8, 10, 10) == 1 && ev[0].key.keysym.sym == SDLK_b);
+    {
+        /* the engine's screen list is main.c's SCRIPT screen= table verbatim (the tokens a script
+           plans against); main.c keeps the matching IS_SCREEN_NAMES indices as FEM_SCR_* values */
+        static const char *const want[] = { "MAIN", "QR_MODE", "QR_TRACK", "QR_OPTIONS", "QR_CAR",
+            "LOADING", "OPTIONS", "PROFILE", "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP",
+            "SMS", "STATUS", "MAGAZINE", "PAUSE" };
+        unsigned k;
+        CHECK(IS_SCREEN_COUNT == 16);
+        for (k = 0; k < IS_SCREEN_COUNT; k++)
+            CHECK(strcmp(IS_SCREEN_NAMES[k], want[k]) == 0);
+    }
+    CHECK(bad("1:wait=RESULTS"));   /* not a screen token */
+    CHECK(bad("1:wait"));           /* = required, like every other command */
+    CHECK(bad("1:wait="));
+
     printf("input_script_test: %d checks, %d failed\n", checks, fails);
     printf(fails ? "FAIL\n" : "PASS\n");
     return fails ? 1 : 0;

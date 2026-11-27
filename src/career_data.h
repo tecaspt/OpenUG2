@@ -128,6 +128,15 @@ enum { CD_PAINT_GLOSS = 0, CD_PAINT_METAL, CD_PAINT_PEARL, CD_PAINT_RIM, CD_PAIN
 typedef struct CdPaint { uint32_t key; uint8_t group, level, rgb[3], gloss; char name[32]; } CdPaint;
 typedef struct CdZone   { uint32_t hash; float cx, cy, poly[4][2]; } CdZone;           /* hash = locator hash */
 typedef struct CdMarker { uint32_t hash; float x, y, z, heading; } CdMarker;
+/* Scripted race cars (GLOBALB chunk 0x80030220, 824-byte records): a race's preset_hash names one of these and
+ * the record carries the car that race must be driven in. Each record is {u32, u32, char[32] car folder at
+ * +0x08, char[32] preset name at +0x28, stock-car record}. [data] the DDAY intro rows: DDAY_PLAYER_CAR = 350Z,
+ * DDAY_PLAYER_CAR_OLD = LANCEREVO8, DDAY_PLAYER_CAR_OLD_RX8 = RX8 (docs/parity/M6-CAREER.md). */
+#define CD_MAX_PRESET 40
+#define CD_PRESET_BYTES 824
+#define CD_PRESET_CAR  0x08
+#define CD_PRESET_NAME 0x28
+typedef struct CdPreset { char car[32], name[32]; uint32_t car_hash, name_hash; } CdPreset;
 typedef struct CareerData {
     CdSponsor sponsor[CD_MAX_SPONSORS]; int nsponsor;
     CdRace   race[CD_MAX_RACES];   int nrace;
@@ -142,10 +151,12 @@ typedef struct CareerData {
     CdBrand    brand[CD_MAX_BRANDS]; int nbrand;
     CdUnlock   ulk[CD_MAX_ULK];      int nulk;
     CdPaint    paint[CD_MAX_PAINT];  int npaint;           /* 0 when the parts database is missing */
+    CdPreset   preset[CD_MAX_PRESET]; int npreset;         /* 0 when the table is missing */
     char     error[96];
 } CareerData;
 int cd_find_ulk(const CareerData *cd, uint32_t id);   /* index into ulk[] or -1 */
 int cd_find_paint(const CareerData *cd, uint32_t key); /* index into paint[] or -1 */
+int cd_find_preset(const CareerData *cd, uint32_t name_hash); /* index into preset[] or -1 */
 
 /* Each returns the number of records parsed (>0), or 0 with cd->error set. cd_parse_globalb also reads the shop,
  * car-unlock and SMS tables when present (missing or malformed -> nshop / nunlock / nsms 0, not an error).

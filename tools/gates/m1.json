@@ -52,12 +52,18 @@
               "--input-script", "10:key=Left,20:key=Return,40:key=Return,400:shot=s6c.png,401:quit"],
      "spec": "tools/log_specs/s6c_career.spec", "shots_min": 1},
 
+    {"id": "career-intro", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "ax",
+     "env": {"SDL_AUDIODRIVER": "dummy"},
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--input-script", "@tools/gate_inputs/ax_intro.txt"],
+     "spec": "tools/log_specs/ax_intro.spec", "shots_min": 3},
+
     {"id": "ios-host", "kind": "make", "targets": ["ios-host"], "jobs": 2, "timeout": 5400},
 
     {"id": "s13", "kind": "game", "binary": "nfsu2", "timeout": 900,
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-dev", "2",
               "--career-ask",
-              "--input-script", "10:key=Left,20:key=Return,40:key=Return,600:shot=s13-600.png,700:shot=s13-700.png,800:shot=s13-800.png,900:shot=s13-900.png,1000:key=Left,1010:key=Return,1300:shot=s13-1300.png,1301:quit"],
+              "--input-script", "10:key=Left,20:key=Return,40:key=Return,600:shot=s13-600.png,700:shot=s13-700.png,800:shot=s13-800.png,900:shot=s13-900.png,1400:key=Left,1410:key=Return,1600:shot=s13-1300.png,1601:quit"],
      "spec": "tools/log_specs/s13_ask.spec", "shots_min": 5},
 
     {"id": "garage-check", "kind": "cmd", "cmd": ["make", "-s", "garage-check"],
@@ -90,23 +96,25 @@
     {"id": "s7m", "kind": "game", "binary": "nfsu2", "timeout": 900, "xdg": "s7m",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
-              "--input-script", "10:key=Left,20:key=Return,40:key=Return,100:key=Right,120:key=Return,130:shot=s7m_confirm.png,140:key=Return,300:shot=s7m_roam.png,301:quit"],
+              "--career-place-shop", "CC_CAR_LOT_1",
+              "--input-script", "@tools/gate_inputs/s7m_lot.txt"],
      "spec": "tools/log_specs/s7m_lot.spec", "shots_min": 2},
 
     {"id": "s7s_shop_ask", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7s",
      "env": {"SDL_AUDIODRIVER": "dummy"},
-     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-place-raw",
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
               "--input-script", "@tools/gate_inputs/s7s_shop_ask.txt"],
-     "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 5},
+     "spec": "tools/log_specs/s7s_shop_ask.spec", "shots_min": 4},
 
     {"id": "mirror_on", "kind": "game", "binary": "nfsu2", "timeout": 600,
      "args": ["${OPENUG2_DATA}", "--resolution", "640x480", "--car", "GOLF", "--track", "STREAML4RA",
               "--rear-mirror", "on", "--shot", "mirror-on-STREAML4RA.png", "--frames", "120"],
      "spec": "tools/log_specs/mirror_on.spec", "shots_min": 1},
 
-    {"id": "worldmap_gps", "kind": "game", "binary": "nfsu2", "timeout": 2400, "xdg": "wmgps",
+    {"id": "worldmap_gps", "kind": "game", "binary": "nfsu2", "timeout": 3600, "xdg": "wmgps",
      "env": {"SDL_AUDIODRIVER": "dummy"},
-     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "640x480", "--world-map-dev",
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "640x480", "--world-map-dev", "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
               "--input-script", "@tools/gate_inputs/worldmap_gps.txt"],
      "spec": "tools/log_specs/worldmap_gps.spec", "shots_min": 3}
   ]

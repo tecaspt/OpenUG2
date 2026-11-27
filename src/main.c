@@ -2887,7 +2887,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3156,6 +3156,33 @@ int main(int argc, char **argv) {
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
+    int career_place_raw_rearm = 0;   /* --career-place-raw-rearm: dev/test only, re-aimed by a completed purchase
+                                   (see the FEM_REQ_LOT_BUY consumer) and consumed by the next placement, which is
+                                   the buy's own - so the bought car is placed at the lot zone centre verbatim
+                                   instead of road-snapped onto a road outside the zone (markers sit on zone
+                                   edges). Without this the answer to the retail shop ask could never come,
+                                   because a snapped lot pose prints 'career: shop zone none'. */
+    int career_airport_survey = 0;  /* --career-airport-survey: dev/test only, census the airport meshes
+                                   in world space. Read-only. */
+    const char *career_report_pose = NULL; /* --career-report-pose <file>: dev/test only. Reads a list of
+                                   "x y [heading]" poses and prints, for each, the area code the engine fused
+                                   onto its nearest nav node plus the route distance to the car lot - the only
+                                   airport-area evidence the shipped data binds to coordinates. Read-only: it
+                                   consumes no spawn and changes no pose, objective or flow. */
+    /* --career-place-shop <HASH-NAME>: dev/test only, and it moves the car and nothing else. After the scripted
+       opening hands the player over, the next free-roam placement happens at that shop's marker instead of at the
+       opening's spot. It buys nothing, answers no dialog, and skips no state: a step that uses it still has to
+       reach a shop, drive onto the lot and make the purchase itself, which is exactly what the manual-lot steps
+       test and could not reach since the opening put the player a measured 2976 m of nav route from the lot. */
+    const char *career_place_shop = NULL;
+    /* --career-end-drive: dev/test only. Ends the scripted opening drive as a did-not-finish on the drive's own
+       tick, so the results page opens without anyone steering a two-lap circuit headlessly. It rewards nothing;
+       what it replaces is only the steering. A key script that wants free roam instead uses the race pause
+       (Escape, two Rights to "Return to Explore Mode", Return, Left, Return) exactly as a player does - a bare
+       key on the results page restarts the race - so the gate steps do not need this flag. */
+    int career_end_drive = 0;
+    int script_verbose = 0;            /* --input-script-verbose: one line per frame: screen, open gates, deferral */
+    const char *script_screen = NULL;  /* the SCRIPT screen= token of this frame, fed to the wait= gates */
     int career_status_open = 0;      /* --career-status-open: screenshot aid for the Status
                                         family / Magazine browser. Forces the front end on, drives
                                         Main -> Career -> Continue with pushed keys (the save must
@@ -3203,10 +3230,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--touch")) { touch_opt = 1; SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"); }
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
         else if (!strcmp(argv[i], "--input-script") && i+1 < argc) script_spec = argv[++i];
+        else if (!strcmp(argv[i], "--input-script-verbose")) script_verbose = 1;
         else if (!strcmp(argv[i], "--career-dev") && i+1 < argc) career_dev = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
+        else if (!strcmp(argv[i], "--career-place-raw-rearm")) career_place_raw_rearm = 1;   /* tests: the buy's placement keeps the zone-centre pose */
+        else if (!strcmp(argv[i], "--career-report-pose") && i + 1 < argc) career_report_pose = argv[++i];
+        else if (!strcmp(argv[i], "--career-airport-survey")) career_airport_survey = 1;
+        else if (!strcmp(argv[i], "--career-place-shop") && i+1 < argc) career_place_shop = argv[++i];
+        else if (!strcmp(argv[i], "--career-end-drive")) career_end_drive = 1;   /* tests: end the scripted drive on its own tick */
         else if (!strcmp(argv[i], "--career-status-open")) career_status_open = 1;  /* Task AS: open status/magazines after career load */
         else if (!strcmp(argv[i], "--career-bank") && i+1 < argc) career_bank = atoll(argv[++i]);   /* tests: bank after a career load/new */
         else if (!strcmp(argv[i], "--debug-sink") && i+1 < argc) debug_sink = atol(argv[++i]);
@@ -7252,6 +7285,7 @@ int main(int argc, char **argv) {
                 fem_garage_current(fem,carname,&garage_current);}
             fem_set_graphics(fem, &saved_gfx);   /* M2: FE Display starts from the host's startup selection */
             int career_ok = ch_init(&g_career, dataroot, &g_catalog);   /* M6: Career only with career data */
+            g_career.dev_auto = career_dev > 0;   /* --career-dev automates the purchase, so it is owed the lot at the hand-over */
             printf("%s\n", g_career.last);
             career_save_shown = career_has_save(fem);
             fem_set_career(fem, career_ok, career_save_shown);
@@ -7481,6 +7515,8 @@ int main(int argc, char **argv) {
             ch_sms_tick(&g_career,carpos[0],carpos[1],deterministic_sim?1.0/PHYS_TICKRATE:fmin(frame_seconds,.1));
         int pause_frame = pause_menu_is_open(pause_menu) || (fem && fem_is_open(fem)) || pr_is_open(post);
         static long script_frame = 0; const long sf = script_frame++;
+        static long sf_script = 0; sf_script = sf;   /* the frame the script answers in (gates shift it) */
+        static long script_frame_sampled = -1;       /* which frame fed the gates its screen token last */
         /* --frames is a hard run bound, not only the length of a --shot drive. A diagnostic
            mode that never arms --shot had no bound at all (the --race-held-probe runs sat for
            hours on this). Every shot path stops at the same budget, so this only bounds a run
@@ -7489,7 +7525,37 @@ int main(int argc, char **argv) {
             fprintf(stderr, "--frames %d: run bound reached with no capture mode armed, exiting\n", shotframes);
             running = 0;
         }
-        if (script_spec && is_quit(&g_script, sf)) running = 0;
+        script_screen = "NONE";
+        if (pause_menu_is_open(pause_menu)) script_screen = "PAUSE";
+        else if (fem && fem_is_open(fem)) {
+            /* One table for both the SCRIPT line and the wait= gates; the indices are the FEM_SCR_*
+               values, and it stays in sync with IS_SCREEN_NAMES by the input-script-test check that
+               compares the two lists. */
+            static const char *const scr_names[] = {"NONE","MAIN","QR_MODE","QR_TRACK","QR_OPTIONS","QR_CAR",
+                                                    "LOADING","OPTIONS","PROFILE","CAREER","GARAGE","CAREER_LOT",
+                                                    "WORLD_MAP","SMS","STATUS","MAGAZINE"};
+            int scr = (int)fem_screen(fem);
+            script_screen = (scr >= 0 && scr < (int)(sizeof scr_names / sizeof *scr_names) && scr_names[scr])
+                            ? scr_names[scr] : "NONE";
+        }
+        /* A host confirmation shown over the running scene (the shop-ask dialog) draws as the pause
+           menu does but the fem stays shut, so the loop head would name it NONE. Name it PAUSE: a
+           script gate on PAUSE then releases on the frame the dialog is really up, which is the
+           only in-game way to time a key to a Yes/No question - s7s answers the retail shop ask. */
+        else if (pause_menu_confirm_only(pause_menu)) script_screen = "PAUSE";
+        if (script_spec) {
+            sf_script = is_script_frame(&g_script, sf);
+            if (script_verbose && sf % 30 == 0) {
+                /* stdout is block-buffered into the gate runner's pipe, so the clock lines
+                   have to leave on their own - gate11's s7s forensics read the log only after
+                   the 64 KB block filled. The loop-end SCRIPT line below flushes on every
+                   10th print, so the live tail of a run is never more than 300 frames old. */
+                printf("script-clock f=%ld script=%ld screen=%s gates=%d shift=%ld\n", sf, sf_script,
+                       script_screen, is_script_gates_open(&g_script), (long)(sf - sf_script));
+                fflush(stdout);
+            }
+            if (is_quit(&g_script, sf)) running = 0;
+        }
         if (retired_resident) {
             uint32_t begin = SDL_GetTicks();
             /* ponytail: work quota, not a hard millisecond deadline. Keep GL
@@ -7540,7 +7606,7 @@ int main(int argc, char **argv) {
             tc_set_frame(&g_touch, pause_frame, tctx, th > 0 ? (float)tw / (float)th : 1.0f);
             if (script_spec) {
                 SDL_Event sev[32];
-                int sn = is_events(&g_script, sf, sev, 32, ww0, wh0);
+                int sn = is_events(&g_script, sf_script, sev, 32, ww0, wh0);
                 for (int si = 0; si < sn; si++) {
                     if (sev[si].type == SDL_USEREVENT &&
                         (sev[si].user.code == CX_EV_SYNTH_DOWN || sev[si].user.code == CX_EV_SYNTH_UP)) {
@@ -7798,7 +7864,20 @@ int main(int argc, char **argv) {
                     career_enter = 1;   /* Enter Race inside a career event zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
-                         career_shop >= 0) {
+                         career_shop >= 0 && !pause_menu_is_open(pause_menu) &&
+                         !(fem && fem_is_open(fem) && fem_input_locked(fem))) {
+                    /* The edge has to be consumed where it lands, or a press that arrives while the ask's
+                       own dialog is up queues a SECOND ask the instant the first is answered (the YES
+                       branch runs on the answer frame, so the queued press answers its own question
+                       unseen - probe gate14 logged 'answered No' then 'answered Yes' one gate apart).
+                       The front end covers free roam through career_roam while it is read live, and the
+                       race question keeps its own !ask_live guard by its site.
+                       Task AS (gate14/17): the fourth guard is the frame a visit has already posted its
+                       request on. fem_event returns at its head while the menu is locked, so on that
+                       frame a key reaches here instead of the menu - and here it is free roam's Enter
+                       Race, arming an ask that answers itself the moment the visit closes (gate17 read
+                       it as 'answered No' then 'asking to enter' again). `locked` is fem_event's own
+                       "not listening" state, so nothing reaches the scene while it is set. */
                     shop_enter = 1;     /* Enter Race / Shop inside a car lot or crib zone (M6) */
                 }
                 else if (cx_key_is(&g_cx, (int)e.key.keysym.scancode, CB_ACT_ENTER_RACE) && !e.key.repeat &&
@@ -8007,6 +8086,73 @@ int main(int argc, char **argv) {
             }
         }
         int gf_handled = pause_action != FE_ACTION_NONE ? gf_pause_action(&gflow, pause_action) : 0;
+        /* Task AX: "Return to Explore Mode" from a race pause. The retail race pause offers the entry
+           and the pause screen confirms it, so leaving a drive this way is a player action, not a
+           developer one; until now the entry existed and did nothing here (the branch below logged an
+           unsupported action and dropped the player back into the still-armed race). A career race goes
+           back through the career host - the same call the results page makes - so the drive is
+           resolved, the career stays alive, and the player is placed where the host says the city
+           should open: after the scripted prologue that is the hand-over spot in the hand-over car. */
+        if (pause_action == FE_ACTION_EXPLORE && world.city.race.active && g_career.active) {
+            GfLaunch expl_gl;
+            int back = ch_intro_pending(&g_career) ? ch_intro_finish(&g_career, &expl_gl)
+                                                   : ch_return(&g_career, carname, &expl_gl);
+            if (back) {
+                char post[32];
+                printf("%s\n", g_career.last); fflush(stdout);   /* the reload that follows buffers
+                   stdout for minutes of wall clock - gate11 forensics read a 64 KB block only */
+                /* The hand-over queues the must-buy lot (lot_pending; the loop opens it as soon as the
+                   reload has free roam running), and the pause-exit reload holds the loop in this
+                   branch, so the loop head would first name that screen only after the whole reload.
+                   Arm the screen watch now instead: the gate clock latches screens at its own call
+                   site, so a wait=CAREER_LOT releases on the first scripted frame the clock reads
+                   after the hand-over - wherever the reload's last real frame happened to be. */
+                /* Arm the watch only while the lot is genuinely owed: the buy clears lot_pending, so a
+                   later wait=CAREER_LOT in the same run must not latch off a stale arm and release on a
+                   screen the script is still waiting to leave.
+                   The unscreen/`script_frame_sampled` pair keeps the arming honest: a frame can only
+                   stand on one screen, so the arm replaces that frame's sample instead of adding a
+                   second reading beside it (an earlier LOADING latch that was already the same frame's
+                   reading would otherwise survive and release a later wait=LOADING early). */
+                if (g_career.lot_pending || lot_pending) {
+                    if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                    is_screen(&g_script, "CAREER_LOT");
+                    script_frame_sampled = sf;
+                }
+                /* MAIN and LOADING are disarmed with the watch, not just MAIN: free roam samples as
+                   NONE, so a MAIN latch can only be the menu boot, and a LOADING latch this early can
+                   only be an earlier window - the hand-over reload itself streams while this branch
+                   holds the loop, where nothing samples. A later wait=MAIN or wait=LOADING must wait
+                   for the reload it is actually aimed at, so both stale latches clear here. */
+                if (g_career.lot_pending || lot_pending) {
+                    unscreen(&g_script, "MAIN"); unscreen(&g_script, "LOADING");
+                }
+                /* The first thing after the hand-over is the instruction where to drive (ch_post_intro). */
+                printf("career: first message after the hand-over: %s\n",
+                       ch_post_intro(&g_career, post) ? post : "none");
+                printf("pause: race left for explore mode (%s)\n", expl_gl.track);
+                lot_dev_frames = 0; career_dev_frames = 0;
+                /* Must-buy follows the state, as everywhere else (the consumer sets it from nowned == 0):
+                   the hand-over leaves a borrowed car, so the lot the host just queued is a must-buy lot -
+                   clearing it here would sell the list as if the purchase were optional. */
+                /* ch_intro_finish re-derives the hand-over pose into ch->spawn (and the host may have
+                   armed a --career-place-shop placement on top of it), so the pending raw pose written
+                   by the career start is stale from here on; clearing the flag lets the block below
+                   take the fresh spawn instead of the drive's grid slot. */
+                career_heading_set = 0; career_place_raw = 0;
+                /* career_place_shop survives, as it does on the results-page path: it is one placement of this
+                   hand-over, consumed by the placement block, and never a shortcut through a purchase. */
+                /* Task AS: the front-end update further down runs again on THIS frame, once the
+                   hand-over reload below returns - and a frame can only stand on one screen, so the
+                   reload's own screen would overwrite the CAREER_LOT the hand-over just armed, leaving
+                   a wait=CAREER_LOT shut forever (the list only ever opens on the next frame, and
+                   nothing re-arms it then). Claiming the frame here keeps the hand-over's arming the
+                   last word, which is what that call site was written to be. */
+                script_frame_sampled = sf;
+                career_place = 1; career_launch = expl_gl; gf_start(&gflow, &expl_gl);
+                gf_handled = 1;
+            }
+        }
         if (pause_action == FE_ACTION_QUIT && !gf_handled) running = 0;
         else if (pause_action != FE_ACTION_NONE) {
             /* The adapter returns RESUME when the screen's exit script has finished (SPEC_GUI_ART 2.4:
@@ -8090,6 +8236,16 @@ int main(int argc, char **argv) {
                 garage_current.rim_style=wheel_style;
                 fem_garage_current(fem,carname,&garage_current);}
             FemRequest frq = fem_update(fem, ui_frame_seconds);
+            if (script_spec && script_frame_sampled != sf) {
+                /* The frame's one sample of the screen table for the wait= gates: what the loop head
+                   named above is what the gates see, so a visit owns a frame while it still owns the
+                   input. `script_frame_sampled` keeps the sample single-valued per frame - a frame can
+                   only stand on one screen - and lets the host's own arming (the hand-over, the Yes
+                   answer, a request this frame hands to the host) be the last word on it, which is what
+                   those call sites were written to be. */
+                is_screen(&g_script, script_screen);
+                script_frame_sampled = sf;
+            }
             if(sms_open && fem_screen(fem)==FEM_SCR_SMS && frq.kind==FEM_REQ_CAREER_ROAM) {
                 sms_open=0;fem_close(fem);frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
@@ -8167,6 +8323,43 @@ int main(int argc, char **argv) {
                 fem_show_error(fem, "Garage configuration is not ready. Select a profile or retry the car.");
                 frq.kind = FEM_REQ_NONE;
             }
+            /* Task AS (gate16/17): a scripted Enter-Race edge that lands while the front end owns the
+             * input never reaches the block that consumes it - fem_event takes the key and the loop
+             * `continue`s - so it sits armed and fires on the first frame free roam is back. The buy is
+             * the case that exposes it: its reload closes the lot through the game flow's GF_CLOSE, and
+             * the armed edge then opened a SECOND lot visit on that first free-roam frame - which is
+             * what the probes read as a stray answer ('answered No', then a second 'asking to enter'):
+             * the ask's own dialog swallows the script's next key (gate14's guard), the answer comes
+             * back No, and the block below re-asks a frame later. A key that landed on the menu belongs
+             * to the visit that is closing, and the keys that closed it are already spent. Only the
+             * requests that end a visit drop it; the World Map's destination row is the one request the
+             * screen keeps standing on (its own consumer below leaves the map open and re-arms it). */
+            if (frq.kind != FEM_REQ_NONE && frq.kind != FEM_REQ_SET_DESTINATION) shop_enter = 0;
+            /* Task AS: a wait= gate is only usable across a front-end transition if the frame that hands
+             * the scene to the host already names where the script stands by the time the frame is done.
+             * gf_step does not reach GF_CLOSE until a later frame (and the streaming below finishes
+             * inside THIS one), so the loop-head sample of such a frame can only ever name the visit
+             * that is closing - and a gate would park on it until the transition had long since ended,
+             * delivering every key written behind it hundreds of frames late, onto whatever opened in
+             * the meantime (gate14..20: the leave Escape arriving on the ask's own dialog). The names
+             * below are the state this frame actually ends in, read the way the loop head reads it: the
+             * reload in flight, or the visit the host is about to put up. */
+            {
+                const char *after = NULL;
+                if (frq.kind == FEM_REQ_LOT_BUY || frq.kind == FEM_REQ_PERF_BUY ||
+                    frq.kind == FEM_REQ_PAINT_BUY || frq.kind == FEM_REQ_VINYL_BUY ||
+                    frq.kind == FEM_REQ_SPONSOR_SIGN)
+                    after = "LOADING";   /* a launch, or a refused purchase re-opened on this frame */
+                else if (frq.kind == FEM_REQ_CAREER)
+                    after = fem_screen(fem) == FEM_SCR_PROFILE ? "PROFILE" : "MAIN";   /* refused: the menu kept it */
+                else if (frq.kind == FEM_REQ_CAREER_ROAM)
+                    after = "NONE";      /* the leave is answered here; free roam is live under it */
+                if (after) {
+                    if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                    is_screen(&g_script, after);
+                    script_frame_sampled = sf;   /* the arm replaces this frame's reading */
+                }
+            }
             if (frq.kind == FEM_REQ_QUICK_RACE) {   /* M7 P5: explicit Quick Race options */
                 if (!rr_options_valid(&frq.rules)) {
                     fem_show_error(fem, "Invalid race options");
@@ -8177,6 +8370,21 @@ int main(int argc, char **argv) {
                 }
             }
             if (frq.kind == FEM_REQ_QUIT) running = 0;
+            else if (frq.kind == FEM_REQ_CAREER_ROAM && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT &&
+                     !lot_must_buy) {
+                /* The host mirrors the lot's own rule: fel_input refuses Back while the visit is a
+                   must-buy one (fe_lot's FEL_MSG_MUST_BUY - Rachel wants her 350Z back before anything
+                   else), so a request that still arrives with the must-buy flag set is not a leave
+                   either way, and running it would hand free roam to a career that owns no car. (fe_lot
+                   sets that caption itself, at line 48 of fel_input; this only catches a request that
+                   was posted while its state and the host's disagreed - and fem locks the row after
+                   posting, so nothing else is in flight.) No caption is repeated from here: fe_lot
+                   latches FelMsg until the next input or fel_open and fel_sync repaints it every frame,
+                   so a message set at this point - after the lot already posted LEAVE, so the visit is
+                   over - would stay on screen across the reload this request starts. The refusal is
+                   fe_lot's; the host only refuses to run what fe_lot never agreed to. */
+                frq.kind = FEM_REQ_NONE;
+            }
             else if (frq.kind == FEM_REQ_QUICK_RACE || frq.kind == FEM_REQ_FREE_RUN) {
                 GfLaunch gl; memset(&gl, 0, sizeof gl);
                 gl.free_run = frq.kind == FEM_REQ_FREE_RUN;
@@ -8214,15 +8422,30 @@ int main(int argc, char **argv) {
                     fem_open(fem, FEM_SCR_PROFILE);
                 } else {
                     printf("%s\n", g_career.last);
+                    fflush(stdout);   /* the spec asserts against this line while a piped stdout still blocks */
                     if (career_bank >= 0) { g_career.st.bank = career_bank; printf("career: bank set to %lld (--career-bank)\n", career_bank); }
                     career_save_shown = 1; fem_set_career(fem, 1, 1);
                     garage_reload_pending = 1; garage_load_failed = 0;
                     career_place = 1;
+                    /* --career-place-shop is armed before the career runs, so it survives the scripted drive and
+                       lands at the hand-over: it moves the car to that shop's marker and nothing else - no buy,
+                       no objective, no dialog answered - and the host spends it there, once. */
+                    if (career_place_shop) {
+                        int want = ch_shop_by_name(&g_career, career_place_shop);
+                        if (want < 0) fprintf(stderr, "career-dev: --career-place-shop %s is not a shop in this data\n",
+                                              career_place_shop);
+                        else if (!ch_place_at_shop(&g_career, want))
+                            fprintf(stderr, "career-dev: --career-place-shop %s has no usable marker\n",
+                                    career_place_shop);
+                        career_place_shop = NULL;
+                    }
                     gf_start(&gflow, &gl);
                     career_launch = gl;
                     crib_garage = 0; lot_pending = 0;
-                    /* M6: a new career (or a Stage 0 career without a car) opens the car lot at once, must buy.
-                       The lot opens when the free-roam launch runs (the launch's loading screen would replace it). */
+                    /* M6: a career that still has no car opens the car lot at once, must buy. The lot opens when
+                       the free-roam launch runs (the launch's loading screen would replace it).
+                       Task AX: a brand new career does not - it runs the retail scripted drive first (the
+                       CH_BEGIN_INTRO launch above) and ends owning the 350Z, so no lot is forced after it. */
                     if (begin == CH_BEGIN_LOT) { lot_pending = 1; lot_must_buy = 1; }
                 }
             }
@@ -8235,6 +8458,28 @@ int main(int argc, char **argv) {
                 if (ok) {   /* free roam in the bought car at the lot marker */
                     garage_reload_pending = 1; garage_load_failed = 0;
                     lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
+                    /* ch_lot_buy above set at_shop to the lot and armed its marker spawn, so the placement
+                       this launch runs can take the zone-centre raw pose -- see the placement block. One
+                       re-arm per purchase; the placement below consumes it. */
+                    if (career_place_raw_rearm) career_place_raw = 1;
+                    /* Task AS (gate14..20): the reload this launch starts has no frame of its own to
+                       name, so a script's wait=LOADING would never see it. gf_step only leaves
+                       GF_LOADING on the next iteration, and the streaming below runs inside THIS one, so
+                       while the city loaded the front end kept standing on its own LOADING screen and
+                       the one sample of the frame named that visit; the reload then ends on the frame
+                       the game flow closes the menu, and free roam - NONE - never latches either. Keys
+                       written behind such a gate arrive hundreds of frames late, onto whatever opened in
+                       the meantime (gate14..20: the leave Escape landing on the ask's own dialog, which
+                       the spec read as 'answered No' then a second ask). So the host names the frame the
+                       way the script has to read it: LOADING for the reload in flight. The screen is not
+                       invented - fem_set_loading put it up, fe_menu.c prints 'fem: screen LOADING' for
+                       it, and the hand-over disarmed the latch on its way out, so this late in a run it
+                       can only be this launch. A wait= that wants the other end waits for PAUSE/NONE. */
+                    if (career_place_raw_rearm) {
+                        if (script_frame_sampled == sf) unscreen(&g_script, script_screen);
+                        is_screen(&g_script, "LOADING");
+                        script_frame_sampled = sf;   /* the arm replaces this frame's reading */
+                    }
                     career_place = 1;
                     gf_start(&gflow, &gl);
                     career_launch = gl;
@@ -8347,7 +8592,14 @@ int main(int argc, char **argv) {
                     printf("career: back to free roam\n");
                 }
             }
-            /* M6: the must-buy lot of a new career opens once its free-roam launch is running. */
+            /* M6: the must-buy lot of a new career opens once its free-roam launch is running. A hand-over that
+               ended the drive on the developer's word asks for the same thing through the host (ch->lot_pending),
+               because the hand-over leaves the player in a borrowed car and the lot is where that ends. */
+            if (g_career.lot_pending && g_career.active && !lot_pending &&
+                gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
+                g_career.lot_pending = 0;
+                lot_pending = 1; lot_must_buy = 1;
+            }
             if (lot_pending && g_career.active && gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
                 lot_pending = 0; lot_dev_frames = 0;
                 career_open_lot(fem, lot_must_buy);
@@ -8396,7 +8648,12 @@ int main(int argc, char **argv) {
                 }
             }
             float ce_x = carpos[0], ce_y = carpos[1], ce_kmh = PHYS_KMH(speed);
-            if (career_dev > 0 && career_roam && g_career.st.stage == 0 && !lot_pending && g_career.st.nowned > 0 &&
+            /* --career-dev Stage 0 stops while the career still has no car of its own: that pause is the
+               purchase. The loaned prologue car is deliberately not in owned[], so `intro_done` (the hand-over
+               happened) is what tells this apart from a brand-new career waiting at the lot - the same condition
+               the lot screen uses for "must buy" (main.c: must_buy = nowned == 0), stated once here. */
+            if (career_dev > 0 && career_roam && g_career.st.stage == 0 && !lot_pending &&
+                (g_career.st.nowned > 0 || g_career.st.intro_done) &&
                 ++career_dev_frames > 90) {
                 /* --career-dev Stage 0: the drive to the crib is skipped; leave the crib Garage at once (stage 0 -> 1). */
                 GfLaunch gl;
@@ -8490,6 +8747,8 @@ int main(int argc, char **argv) {
             if (career_place) {
                 career_place = 0;
                 float sp[4];
+                /* --career-place-shop was armed at the career start and applied by the host at the hand-over, so
+                   the spawn taken below is already the shop marker's when that flag was given. */
                 if (ch_take_spawn(&g_career, sp)) {
                     g_focus_override[0] = sp[0]; g_focus_override[1] = sp[1]; g_focus_override_set = 1;
                     career_heading = sp[3]; career_heading_set = 1;
@@ -8531,6 +8790,29 @@ int main(int argc, char **argv) {
                 gf_pause_action(&gflow, FE_ACTION_RESTART); break;
             case PR_ACT_QUIT_MAIN: url_live = knockout_live = 0; gf_pause_action(&gflow, FE_ACTION_QUIT); break;
             case PR_ACT_CONTINUE:
+                if (g_career.active && ch_intro_pending(&g_career)) {   /* task AX: the scripted drive ended */
+                    GfLaunch gl;
+                    char post[32];
+                    if (ch_intro_finish(&g_career, &gl)) {
+                        /* The reload that follows holds the loop inside this branch for as long as the city
+                           streams, and the loop head samples no screen while it does (gate11's s7s log ends
+                           mid-reload at the 64 KB block's end). A wait=CAREER_LOT would stick through the
+                           hand-over's own lot opening if the loop head had not armed the watch first, so the
+                           hand-over arms the screen watch here, where the reload's destination is known. */
+                        if (g_career.lot_pending || lot_pending) is_screen(&g_script, "CAREER_LOT");
+                        printf("%s\n", g_career.last);
+                        printf("career: first message after the hand-over: %s\n",
+                               ch_post_intro(&g_career, post) ? post : "none");
+                        /* Retail hands the player a lent car, so nothing is bought yet and the lot stays a lot the
+                           player has to reach and buy in. --career-place-shop, if given, is honoured by the
+                           placement below rather than cleared here: the flag has already earned its keep by getting
+                           the drive ended, and it moves the car and nothing else. */
+                        lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
+                        career_place_raw = 0;   /* the hand-over pose is placed on the road like any other */
+                        career_place = 1; career_launch = gl; gf_start(&gflow, &gl);
+                        break;
+                    }
+                }
                 if (g_career.active) {   /* M6: back to the career city at the pre-race pose */
                     GfLaunch gl;
                     if (ch_return(&g_career, carname, &gl)) {
@@ -8969,6 +9251,72 @@ int main(int argc, char **argv) {
                     /* The HUD borrows this city's nav graph for race-map bakes;
                        the previous one was freed with old_city above. */
                     if (hud) city_map_apply(hud, &scene, &world.city, trackname, city_map_size);
+                if (career_airport_survey) {
+                    /* Read-only census of the airport complex, in the world frame the renderer draws and the
+                     * collision pass sees. The shipped data names no airport zone or marker
+                     * (docs/parity/M6-CAREER.md), so the terminal and the apron in front of it have to be read
+                     * off the geometry before any hand-over pose can be picked: every mesh of this region
+                     * whose asset name says AIRPORT is printed with the world box the loader computed for it.
+                     * Runs here rather than in the menu block because the city scene is only assembled after
+                     * the track switch. It changes nothing, and it is spent on this load. */
+                    int seen = 0, drawn = 0;
+                    float mn[3] = {1e30f,1e30f,1e30f}, mx[3] = {-1e30f,-1e30f,-1e30f};
+                    for (int i = 0; i < scene.count; i++) {
+                        const N2Mesh *m = &scene.meshes[i];
+                        const char *anm = m->sname;   /* the name the loader read from the mesh's own
+                                                        0x134011 chunk - what the district table keys off */
+                        float b[6];
+                        if (!strstr(anm, "AIRPORT")) continue;
+                        seen++;
+                        if (!m->verts || m->nverts <= 0) continue;
+                        n2_mesh_bbox(m, b);
+                        drawn++;
+                        for (int c = 0; c < 2; c++) {
+                            mn[c] = fminf(mn[c], b[2*c]);
+                            mx[c] = fmaxf(mx[c], b[2*c+1]);
+                        }
+                        mn[2] = fminf(mn[2], b[4]); mx[2] = fmaxf(mx[2], b[5]);
+                        printf("airport-mesh: %-32s X[%8.1f..%8.1f] Y[%8.1f..%8.1f] Z[%6.1f..%6.1f] "
+                               "verts %5d tris %5d\n",
+                               anm, b[0], b[1], b[2], b[3], b[4], b[5], m->nverts, m->nidx / 3);
+                    }
+                    printf("airport-survey: %d named, %d with geometry%s X[%.1f..%.1f] Y[%.1f..%.1f] Z[%.1f..%.1f]\n",
+                           seen, drawn, drawn ? ", complex" : "", mn[0], mx[0], mn[1], mx[1], mn[2], mx[2]);
+                    career_airport_survey = 0;
+                }
+                if (career_report_pose) {
+                    /* Read-only survey of the airport hand-over area (task AX): for each
+                     * "x y" line of the file, print the area code the engine fused onto the nearest
+                     * nav node and the A* route a GPS arrow would show towards the car-lot objective.
+                     * The shipped data binds the airport to no coordinates (docs/parity/M6-CAREER.md),
+                     * so the district table and the road network are the only in-data way to say
+                     * "this pose is in the airport area, and the lot is N metres of road away".
+                     * Consumes nothing: no spawn, no pose, no objective, no flow. One-shot. */
+                    char lnp[128];
+                    FILE *pf = fopen(career_report_pose, "r");
+                    if (!pf) fprintf(stderr, "career-dev: --career-report-pose cannot open %s\n", career_report_pose);
+                    else {
+                        int ob = cr_objective(&g_career.st, &g_career.cd);
+                        int lot = ob >= 0 ? cd_find_shop(&g_career.cd, g_career.cd.race[ob].shop_hash) : -1;
+                        int gz = lot >= 0 ? cd_find_zone(&g_career.cd, g_career.cd.shop[lot].zone_hash) : -1;
+                        int g0 = gz >= 0 ? world_nav_nearest(&world, world.city.race.active ? 0 : g_career.cd.zone[gz].cx,
+                                                             g_career.cd.zone[gz].cy) : -1;
+                        static int rpath[8192];
+                        while (fgets(lnp, sizeof lnp, pf)) {
+                            float px = 0, py = 0;
+                            if (lnp[0] == '#' || sscanf(lnp, "%f %f", &px, &py) != 2) continue;
+                            int d = world_district_at(&world, px, py, 1e30f);
+                            int s0 = world_nav_nearest(&world, px, py);
+                            float rd = 0;
+                            int rn = s0 >= 0 && g0 >= 0 ? world_route(&world, s0, g0, rpath, 8192, &rd) : 0;
+                            printf("pose-report: (%.1f %.1f) area %s nav %d lot %s route %d nodes %.0f m\n",
+                                   px, py, d >= 0 ? world.city.dist[d].tok : "none", s0,
+                                   lot >= 0 ? g_career.cd.shop[lot].name : "none", rn, rd);
+                        }
+                        fclose(pf);
+                    }
+                    career_report_pose = NULL;
+                }
                     resident_args.scenery_event=resident_scenery_applied=scenery_preview_set?scenery_event:-1;
                     if (career_heading_set && career_place_raw) {   /* --career-place-raw: tests park inside a shop zone */
                         next_spawn[0] = career_raw_pose[0]; next_spawn[1] = career_raw_pose[1]; next_spawn[2] = career_raw_pose[2];
@@ -10907,6 +11255,26 @@ int main(int argc, char **argv) {
                     if (race_drivers[k].progress.finished) ++finish_place;
             }
             race_state=2;
+        }
+        /* Task AX: end the scripted prologue drive as a did-not-finish so the purse is not paid - a Stage-0 career
+           that has not earned the 400 dollars must not be able to buy the lot car it should not own yet, and the
+           buying steps test that flow. Doing it on the drive's own tick is what makes the line print once - the
+           first version pushed a key from the results-page branch, which fired on every page and left the race to
+           be won by the finish below, paying the purse it meant to deny. Two ways in, both developer ones:
+           --career-dev 1 (which is what the automation flag has always meant) or an explicit --career-end-drive,
+           which is what a step that must not use --career-dev still needs to get out of a two-lap circuit it has no
+           steering for. --career-dev 2 or --career-ask keeps the sequence manual, which is what career-intro runs. */
+        if (((career_dev > 0 && career_dev < 2 && !career_ask) || career_end_drive) &&
+            ch_intro_pending(&g_career) && race_state == 1 && world.city.race.active) {
+            world.city.race.failed = RR_FAIL_DNF;
+            world.city.race.finished = 1;
+            finish_place = 0;
+            race_state = 2;
+            career_dev_frames = 0;
+            /* Only the --career-dev family automates the purchase, so only it is owed the auto-opened lot. A step
+               that just ends the drive with --career-end-drive keeps its own manual lot keys. */
+            if (career_dev > 0 && career_dev < 2 && !career_ask) g_career.intro_lot_open = 1;
+            printf("career-dev: prologue ended, no rewards\n");
         }
         if (career_dev > 0 && g_career.active && g_career.race >= 0 && race_state == 1 && world.city.race.active &&
             ++career_dev_frames > 120) {   /* --career-dev: finish the career race in the requested place */
@@ -14427,7 +14795,7 @@ int main(int argc, char **argv) {
             pause_menu_draw(pause_menu, pw, ph);
         }
         if (script_spec) {
-            const char *sp = is_shot(&g_script, sf);
+            const char *sp = is_shot(&g_script, sf_script);
             if (sp) {
                 if (capture_frame_png(sp, W, H)) printf("script: wrote %s (%dx%d)\n", sp, W, H);
                 else fprintf(stderr, "script: capture of %s failed\n", sp);
@@ -14436,22 +14804,18 @@ int main(int argc, char **argv) {
                 if (world_map_dev) printf("WM f=%ld active=%d kind=%d id=%08x route=%d marker=%d pos=(%.3f %.3f)\n",
                     sf,wm_destination_valid,wm_destination.kind,wm_destination.id,g_dbg.gps_n,
                     hud_active && wm_destination_valid,carpos[0],carpos[1]);
-                const char *scr_names[] = {"NONE","MAIN","QR_MODE","QR_TRACK","QR_OPTIONS","QR_CAR","LOADING",
-                                           "OPTIONS","PROFILE","CAREER","GARAGE","CAREER_LOT","WORLD_MAP",
-                                           [FEM_SCR_SMS]="SMS",
-                                           [FEM_SCR_CAREER_STATUS]="STATUS", [FEM_SCR_MAGAZINE]="MAGAZINE"};
-                int scr = fem && fem_is_open(fem) ? (int)fem_screen(fem) : 0;
-                if (scr < 0 || scr > FEM_SCR_MAGAZINE || !scr_names[scr]) scr = 0;
                 /* vinyl=binds/paints: cumulative body+misc meshes that took the shared career
                    decal over the meshes that were painted at all. The bind is a fallback for
                    panels with no texture of their own, so these two numbers say whether a
                    decal can physically appear on this car -- pixel diffs cannot. */
                 printf("SCRIPT f=%ld screen=%s rs=%d ract=%d ev=%d trk=%s car=%s spd=%.1f held=0x%x"
                        " vinyl=%llu/%llu\n", sf,
-                       pause_menu_is_open(pause_menu) ? "PAUSE" : scr_names[scr], race_state, world.city.race.active,
+                       script_screen, race_state, world.city.race.active,
                        world.city.race.active && world.city.race.ev >= 0 ? world.city.ev[world.city.race.ev].id : 0,
                        trackname, carname, PHYS_KMH(speed), (unsigned)tc_held(&g_touch),
                        g_dbg.vinyl_binds, g_dbg.vinyl_paints);
+                if (sf % 300 == 0) fflush(stdout);   /* the live tail never lags more than 300 frames
+                   into the pipe's 64 KB block - a polling human or a stuck run reads in real time */
             }
         }
         pf_mark(PF_POST_DRAW); pf_gpu(pf_frame,-1);

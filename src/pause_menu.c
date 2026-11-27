@@ -314,6 +314,7 @@ void pause_menu_open(PauseMenu *p) {
     pause_views_update(p, 0);                                /* builds UI_pause.fng */
 }
 int pause_menu_is_open(const PauseMenu *p) { return p && p->open; }
+int pause_menu_confirm_only(const PauseMenu *p) { return p && p->open && p->confirm_only; }
 void pause_menu_set_options(PauseMenu *p, StGraphics *gfx, const StGfxCaps *caps, StRegStore *store) {
     if (!p) return;
     p->opt_gfx = gfx; p->opt_caps = caps; p->opt_store = store;

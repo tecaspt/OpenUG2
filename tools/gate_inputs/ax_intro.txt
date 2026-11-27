@@ -1,0 +1,41 @@
+# ax_intro (task AX): the retail career start sequence, driven only by player keys - no developer
+# automation. 10 Left / 20 Return / 40 Return walks Main -> Career -> Start New Career (the third
+# press is what s6c sends too; with a save present the second one is only the restart confirmation),
+# which logs the movie hook and launches the scripted prologue drive in the car the data names. The
+# throttle is held from frame 120 so the car really leaves the grid (shots at 300 on the grid, 3000
+# and 9000 mid-drive).
+# The drive is then ended by the retail race pause, with the keys that screen itself wants. Escape at
+# 15120 opens it; the list opens on entry 1 (Resume Race), so two Rights reach "Return to Explore
+# Mode" and the Return after them activates it. That opens a confirmation dialog which opens focused
+# on Cancel (gui_dialog.c gives every two-button dialog initial_focus 1), so Left moves focus onto the
+# confirm button before the final Return presses it; a Return without that Left cancels instead (seen
+# in a real run, which resumed the race).
+# The gaps between those presses are in frames, and the pause screen consumes game frames, not seconds:
+# main.c advances it by fmin(frame_seconds,.1) per frame, so a carousel hop needs 3 frames of a
+# 0.1-second step (GC_TWEEN_S is 0.3 s) and its exit transition 30. The gaps below are 150 frames per
+# press, which still works when a shared GPU drops the sim to a few frames a second - a 15-frame gap
+# looked right on paper and left the highlight moving under the keys while activate() never fired.
+# A headless script cannot steer two laps of circuit 4011, and the prologue's role here is the car
+# hand-over, not the 400-dollar purse: leaving the drive resolves it as not-finished, which pays
+# nothing and feeds the same hand-over a finished drive does (the career-test and host-check cases
+# cover the win side). The hand-over state is shot after the confirm - its placement, position and car
+# name are what the log asserts - and 1200 frames later the run quits, which is inside the step's
+# timeout even when a shared GPU starves the sim. The frames after the hand-over show free roam, which
+# the log already proves with 'career: placed at'; the pause exit itself is documented to take ~320 ms
+# to finish, so quitting any earlier would race it.
+10:key=Left
+20:key=Return
+40:key=Return
+120:hold=kb:throttle
+300:shot=ax-0300-prologue-grid.png
+3000:shot=ax-3000-prologue-drive.png
+9000:shot=ax-9000-prologue-drive.png
+15000:rel=kb:throttle
+15120:key=Escape
+15420:key=Right
+15720:key=Right
+16020:key=Return
+16320:key=Left
+16620:key=Return
+17400:shot=ax-17400-handover.png
+18600:quit

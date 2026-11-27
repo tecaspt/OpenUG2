@@ -559,6 +559,7 @@ void fem_close(FeMenu *m) {
     fprintf(stderr, "fem: closed\n");
 }
 int fem_is_open(const FeMenu *m) { return m && m->open; }
+int fem_input_locked(const FeMenu *m) { return m && m->locked; }
 FemScreen fem_screen(const FeMenu *m) { return m && m->open ? m->screen : FEM_SCR_NONE; }
 
 void fem_set_current(FeMenu *m, const char *car, const char *track) {

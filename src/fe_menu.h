@@ -173,6 +173,10 @@ int fem_garage_current(FeMenu *,const char *car,const GarageConfig *);
 int fem_garage_take(FeMenu *,GarageRequest *);
 void fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
 int fem_garage_page(const FeMenu *);
+/* Whether the front end owns the input this frame: the profile-delete question, or a screen request
+ * fem_update has posted and the host has not answered yet. fem_event returns while this is set, so a
+ * host-side key reader has to stay off the scene too - otherwise it reads a key the menu also took. */
+int fem_input_locked(const FeMenu *);
 
 
 typedef struct FeChoice {

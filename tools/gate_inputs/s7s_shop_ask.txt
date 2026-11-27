@@ -1,21 +1,118 @@
-# s7s_shop_ask: a new career buys a car by hand, then drives onto the car lot and answers the
-# retail "enter the car lot?" question Yes. No --career-dev: every key here is the player's.
-# Ported frame for frame from reports/parity/m6lot-gate/s7s-shop-ask.sh.
+# s7s_shop_ask: the retail shop-ask, driven only by player keys - a new career reaches the car lot on
+# its own wheels, buys there through the must-buy lot, and is then asked the retail "enter the car
+# lot?" question a second time at the same zone, answers Yes, and the lot reopens starred.
+#   python3 -I tools/log_assert.py tools/log_specs/s7s_shop_ask.spec <gate>/s7s_shop_ask.log
+# No --career-dev: every key that closes the drive, opens a screen, answers a dialog is the player's.
+# Ported key for key from reports/parity/m6lot-gate/s7s-shop-ask.sh, then re-based onto the retail
+# opening, which changed when the keys can land rather than what they do.
+#
+# What the step proves is the ask itself: 'asking to enter' can only come from the player's own Enter
+# Race press at a shop zone (s7 automates the lot and s7m never drives onto a shop, so neither prints
+# it), and the Yes is a keypress into the two-button dialog. This run DOES buy first, because the
+# hand-over leaves a stage-0 career with only the loaned car and its must-buy lot follows the state
+# (gate11 proved the purchase at this exact cadence); the spec's order rule pins the new sequence
+# new stage -> prologue done -> bought -> zone -> asking -> Yes, and the starred lot line the Yes
+# reopens now carries the OWNED car - retail's round trip: drive to the lot, buy, and stand on the
+# same zone with a car of your own. The ~3 km drive from the airport to the lot is a
+# real route no key script can steer, so the one developer taxi is the placement:
+#   --career-place-shop CC_CAR_LOT_1  moves the car to the lot marker at the hand-over and nothing
+#                           else - it does not enter the shop (at_shop stays -1), so the prompt below
+#                           can still only come from the player's Enter Race, and the Yes is a key.
+#   --career-place-raw    keeps a placement verbatim instead of road-snapped, and at a shop takes the
+#                           zone CENTRE (markers sit on zone EDGES, and a snapped marker pose prints
+#                           'career: shop zone none'). It arms nothing up front - both hand-over paths
+#                           clear it, and the hand-over's own at_shop is -1 by design (being parked
+#                           near a lot is not standing in it), so that branch can only ever serve a
+#                           placement made while a shop is actually under the car;
+#   --career-place-raw-rearm re-arms it for the BUY's own placement, which is exactly such a moment
+#                           (ch_lot_buy sets at_shop to the lot before arming the buy's spawn). The
+#                           bought car is therefore placed inside the lot's zone - the root cause of
+#                           probes gate10..gate13 was that the snapped marker pose sat outside the
+#                           quad, so the Enter press below could never fire the ask. The flag places
+#                           the bought car; it enters no shop and answers nothing.
+#
+# The opening's scripted drive is closed exactly as ax_intro.txt closes it - the race pause: Escape
+# opens it, two Rights reach "Return to Explore Mode", Return picks it, and the confirmation dialog
+# opens focused on Cancel so Left moves onto the confirm button before the final Return presses it. A
+# bare key on the post-race results page would restart the race instead, so the pause is the only way
+# out that a player also has. After that last Return the hand-over runs and the pause exit reloads the
+# city region - about half a second of wall clock but a variable count of GAME frames (~2 blocks on a
+# quiet GPU, minutes under contention, measured across probes s7m5/s7s4/s7m3), so everything after the
+# pause keys rides on wait= gates: the pause keys wait for the PAUSE list to actually be up, and the
+# lot visit waits for the lot itself (the hand-over arms that watch at the hand-over frame, where the
+# loop head's own sample would be a whole reload late). The answer of the ask rides the same trick the
+# engine test pins: a key one frame BEFORE a gate repeats its tap every stuck frame (harmless while no
+# dialog exists - the UPs land on nothing), and the gate on the NEXT frame releases the moment the
+# dialog is really up, landing the key's final UP. The linter wants frames ascending, and NONE is not
+# a screen name a wait may use, so every gate below names a screen that actually latches.
 10:key=Left
 20:key=Return
 40:key=Return
-100:key=Return
-120:key=Return
-130:shot=s7s_confirm.png
-330:shot=s7s_roam.png
-340:tdown=enter_race
-344:tup=enter_race
-# The prompt shot is on 345 rather than the shell's frame 300: the linter wants the frames
-# ascending, and the parser matches frames exactly in any order, so what carries the meaning is only
-# that the frame falls between the ask appearing and the answer - which the spec's order rule proves.
-345:shot=s7s_prompt.png
-400:shot=s7s_ask.png
-420:key=Left
-430:key=Return
-520:shot=s7s_lot.png
-521:quit
+120:hold=kb:throttle
+15000:rel=kb:throttle
+# ax_intro presses Escape 120 frames after releasing the throttle and 150 after the previous key; a
+# contended GPU runs the whole drive slower, so the first pause key waits a full 300 here.
+15300:key=Escape
+15301:wait=PAUSE          # the pause list is really up (a contended GPU draws it hundreds of real
+                         # frames late; a second Escape near the late list would close it again -
+                         # measured on probe gate8). One gate serves the whole pause visit: a screen
+                         # latches once and frees its gate forever, so all five keys below run on
+                         # confirmed PAUSE state, spaced exactly as listed.
+15600:key=Right
+15900:key=Right
+16200:key=Return
+16500:key=Left
+16800:key=Return           # confirm 'yes, leave the race'
+16801:wait=CAREER_LOT      # the hand-over owes a must-buy lot to a stage-0 career with no car, so the
+                           # pause-exit reload lands INSIDE the lot; main.c names that screen to the
+                           # gate clock at the hand-over (the loop head would only sample it after the
+                           # whole reload), so this releases on the first frame after it - wherever the
+                           # reload actually ended. No key sits on the gate frame: the engine replays a
+                           # gate-frame key's DOWN every held frame (pinned by the engine test), and a
+                           # stuck Return bought a car straight out of the lot on probe gate7.
+                           # gate11 measured the wait itself: the PAUSE list was already latched long
+                           # before, so the gate fell at the hand-over frame and everything after it is
+                           # the reload's own frames - the lot's first drawn frame and the Return below
+                           # land ~100 frames later whatever the GPU, so 16900 needs no slack.
+16900:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
+16910:shot=s7s_roam.png    # the purchase prompt over the lot - the s7m confirm shot's twin
+16914:key=Return           # confirm the purchase - the must-buy lot doing its job, the s7m cadence that
+                           # bought the 240SX through gates 11, 12 and 13.
+# (removed: the buy closes the front end itself, a Return here is an Enter Race press in free roam) 16960:key=Return           # close the confirm prompt; the buy's reload is already streaming under it
+16961:wait=LOADING         # the buy's reload - the run's one remaining reload. It streams with the
+                           # front end shut and the loop head sampling nothing, so the consumer that
+                           # starts it names the screen to the gate clock itself (main.c, beside the
+                           # hand-over's CAREER_LOT arm - the only way a gate can ever see a reload
+                           # that consumes every sample). A latch this late cannot be the menu boot's:
+                           # the hand-over unscreens LOADING on its way out. Every frame below counts
+                           # from the reload's first sampled frame.
+# Back on the lot RESUMES the live scene - the leave never reloads - so the only key the visit still
+# needs is the one that closes it. It must not sit ON the gate frame: the buy's own confirm is still
+# up on the reload's first sampled frame, and gate15 measured what an Escape there does - it closes
+# the CONFIRM, and the same frame's event loop sees the lot underneath and asks the retail question
+# early, on a car the player still has to buy ('answered No' at the first ask). One frame later the
+# confirm is shut, the DOWN lands on the list and its release is the leave; the UPs it repeats while
+# the list draws (270 of them on gate13) are the engine-pinned harmless kind. The bought car then
+# roams the zone the raw re-arm placed it in - gate10..13 lost the ask because that pose sat OUTSIDE
+# the quad and printed 'career: shop zone none'.
+# (removed: no lot visit is open after the buy, Escape would open the pause menu) 17010:key=Escape           # Back on the lot closes the visit; free roam is live under the bought car
+# The Enter press waits 650 more frames because the bought car stands at the zone CENTRE (the raw
+# re-arm), where the roaming traffic spawns and drives: gate14 caught a press at 33 km/h, and the
+# shop zone is only named under CH_ENGAGE_KMH; at 650 gate14 measured the zone line printing
+# 'CC_CAR_LOT_1' with spd 0.0. The answer keys then follow the old passing probe's cadence
+# (press 340, ask by 346) from a press that has a world under it.
+17710:tdown=enter_race     # with the list shut, the Enter Race edge lands on the free roam under the
+17714:tup=enter_race       # car, inside the lot's zone - the only source the 'asking to enter' line has
+17715:shot=s7s_prompt.png  # the ask lands within a frame of a press that has a world under it
+17760:shot=s7s_ask.png
+# The dialog itself is a screen the gates can name: main.c reports a lone host confirmation (the
+# confirm_only dialog the shop ask shows over the running scene) as PAUSE, and every two-button
+# dialog opens focused on the second button - Cancel (gui_dialog.c initial_focus 1) - so Left steps
+# onto Yes and Return presses it, the same shape as the race-return confirm. The key one frame before
+# the gate replays its UP while the gate holds, which a dialog that is not up yet never sees.
+17764:key=Left             # one frame before the gate: stuck frames replay this key's UP only
+17765:wait=PAUSE           # the frame the ask's dialog is really up
+17766:key=Left             # focus onto Yes - the authored response: Left is absolute, focus = 0
+17776:key=Return           # press Yes; the answer line prints on the frame the dialog closes
+17900:shot=s7s_lot.png       # the lot the Yes reopens, with the owned 240SX starred on its list
+18600:quit

@@ -16,7 +16,9 @@ extern "C" {
 #define RR_SHIFT_FEEDBACK_SECONDS 1.0f
 #define RR_DRAG_WALL_FAILURE_IMPULSE 8.0f
 #define RR_DRAG_VEHICLE_FAILURE_IMPULSE 0.0f
-enum { RR_FAIL_NONE, RR_FAIL_ENGINE, RR_FAIL_CRASH, RR_FAIL_KNOCKOUT, RR_FAIL_INVALID_RULES };
+enum { RR_FAIL_NONE, RR_FAIL_ENGINE, RR_FAIL_CRASH, RR_FAIL_KNOCKOUT, RR_FAIL_INVALID_RULES,
+       RR_FAIL_DNF };   /* left the race before finishing: the race pause's Return to Explore Mode,
+                          or a scripted drive a test shortcut shortens (task AX) */
 enum { RR_SHIFT_NONE, RR_SHIFT_EARLY, RR_SHIFT_GOOD, RR_SHIFT_PERFECT, RR_SHIFT_LATE };
 /* [inferred] Inline primitives retain physics-only test/link compatibility.
  * External wrappers below use these same canonical policies. */

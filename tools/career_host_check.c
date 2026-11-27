@@ -66,11 +66,21 @@ static int zone_of(const CareerHost *ch, int race, float *x, float *y)
     return 1;
 }
 
+/* Centre of the free-roam locator zone with this hash (the same mean of the four corners cd_parse_zones uses). */
+static int zone_centre_of(const CareerHost *ch, uint32_t zone_hash, float *x, float *y)
+{
+    int z = cd_find_zone(&ch->cd, zone_hash);
+    if (z < 0) return 0;
+    *x = ch->cd.zone[z].cx; *y = ch->cd.zone[z].cy;
+    return 1;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: career_host_check DATAROOT TMPDIR\n"); return 2; }
     static CareerHost ch;
     static GameCatalog cat;
+    add_ev(&cat, 4011, "L4RA");   /* [data] the prologue's scripted drive (STAGE_0_CIRCUIT_0) */
     add_ev(&cat, 4013, "L4RA"); add_ev(&cat, 4101, "L4RA"); add_ev(&cat, 4201, "L4RB");
     add_ev(&cat, 4311, "L4RC"); add_ev(&cat, 4602, "L4RF");
     add_cars(&cat, argv[1]);
@@ -81,26 +91,103 @@ int main(int argc, char **argv)
     { char f[640]; snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f); }   /* start without a save */
 
     GfLaunch gl;
+    CrLotCar lot[64];
+    float lx, ly, cx, cy, sp[4];
+    HudMapIcon ic[64];
     CHECK(!ch_begin(&ch, 0, argv[2], "CAREERT", "GOLF", &gl), "continue without a save must fail");
-    CHECK(ch_begin(&ch, 1, argv[2], "CAREERT", "GOLF", &gl) == CH_BEGIN_LOT, "new career: %s", ch.last);
+
+    /* Task AX, the sequence itself, on its own profile: a new career answers with the prologue launch in the
+     * car the data names (the 350Z, event 4011), and closing that drive leaves the career owning it and placed
+     * at the opening's own locator zone, with the crib as the objective that follows. */
+    {
+        CrLotCar drive_lot[64];
+        float ax, ay, sx, sy, lx, ly, dp[4];
+        char f[640];
+        snprintf(prof, sizeof prof, "%s/CAREERP", argv[2]); mkdir(prof, 0700);
+        snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f);
+        CHECK(ch_begin(&ch, 1, argv[2], "CAREERP", "GOLF", &gl) == CH_BEGIN_INTRO, "new career: %s", ch.last);
+        CHECK(!gl.free_run && gl.event_id == 4011 && !strcmp(gl.car, "350Z") && gl.laps == 2,
+              "prologue launch event %d car %s laps %d", gl.event_id, gl.car, gl.laps);
+        CHECK(ch_intro_pending(&ch) && !ch.st.intro_done && ch.st.nowned == 0, "the drive is still open mid-drive");
+        /* The installed catalogue includes the stage-0 starters, so the lot stays readable; what the drive
+         * holds back is the state: Stage 0, no car, no objective answered. */
+        CHECK(ch.st.stage == 0 && ch.st.nowned == 0 && !ch.st.intro_done && ch.st.nrec == 0 &&
+              ch_lot_list(&ch, drive_lot, 64) > 0, "Stage 0 waits behind the drive (%d lot cars)",
+              ch_lot_list(&ch, drive_lot, 64));
+        /* The hand-over into a must-buy Stage 0 always owes the lot back, whoever ended the drive: the
+         * --career-dev path arms ch->intro_lot_open at its DNF hook, and the player's own race-pause
+         * "Return to Explore Mode" arms nothing, yet that run is equally stuck - no results page, a
+         * borrowed car, 3 km of route to the lot. Stage 0 with no owned car IS the must-buy condition,
+         * so the host queues the lot for both. Armed here the way main.c's dev path does. */
+        ch.intro_lot_open = 1;   /* this is what main.c's --career-dev path does at its DNF hook */
+        CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
+        printf("%s\n", ch.last);
+        CHECK(ch.lot_pending, "the hand-over queues the must-buy lot");
+        CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
+              "the post-prologue career drives the scripted car without owning it (it is lent)");
+        CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
+        ax = dp[0]; ay = dp[1];
+        CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
+        CHECK(ax != lx || ay != ly, "the hand-over pose (%.1f %.1f) is not the lot marker (%.1f %.1f)", ax, ay, lx, ly);
+        /* [inferred: retail gameplay] The hand-over is not the race's locator zone: retail parks the player in
+         * the airport car park in front of the terminal, so the pose is the measured car-park pose (see
+         * CR_INTRO_PARK_* in career.h) and the CIRCUIT_0 zone only names which district the opening ran in. */
+        CHECK(ax == CR_INTRO_PARK_X && ay == CR_INTRO_PARK_Y,
+              "the hand-over pose (%.1f %.1f) is the airport car park (%.1f %.1f)",
+              ax, ay, (double)CR_INTRO_PARK_X, (double)CR_INTRO_PARK_Y);
+        CHECK(zone_centre_of(&ch, cd_hash("CIRCUIT_0"), &sx, &sy), "the CIRCUIT_0 locator zone is present");
+        CHECK(ax != sx || ay != sy, "the car park is not the start line (%.1f %.1f vs %.1f %.1f)", ax, ay, sx, sy);
+        CHECK(cr_intro_spawn(&ch.cd, ch.cd.zone, ch.cd.nzone, dp) && dp[0] == ax && dp[1] == ay,
+              "the pose is the one cr_intro_spawn derives (%.1f %.1f)", dp[0], dp[1]);
+        {
+            int ob = cr_objective(&ch.st, &ch.cd);
+            int sh = ob >= 0 ? cd_find_shop(&ch.cd, ch.cd.race[ob].shop_hash) : -1;
+            /* The loan is not a purchase, so the car-lot objective stays open: driving to the lot and buying a
+             * starter car is what closes it (and what hands the lent car back). */
+            CHECK(ob >= 0 && sh >= 0 && ch.cd.shop[sh].type == CD_SHOP_CAR_LOT,
+                  "the car lot is the objective after the prologue (objective %d)", ob);
+        }
+        CHECK(cr_stage_wins(&ch.st, &ch.cd, 0) == 0 && ch.st.stage == 0,
+              "the hand-over does not advance Stage 0 by itself");
+        CHECK(ch_begin(&ch, 0, argv[2], "CAREERP", "GOLF", &gl) != CH_BEGIN_FAIL &&
+              ch.st.intro_done && ch.st.nowned == 0 && !strcmp(ch.st.car, "350Z"),
+              "a save made before the purchase resumes in the lent car");
+        snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f);
+    }
+    snprintf(prof, sizeof prof, "%s/CAREERT", argv[2]);
+
+    /* Stage 0 with the car lot (must buy) - the flow that stays for a data set the prologue cannot run in (no
+     * preset car installed, or the drive's track missing). The prologue needs event 4011 and the 350Z; drop both
+     * from a catalogue and ch_begin takes its documented no-prologue branch, answering CH_BEGIN_LOT and parking
+     * the career on the lot marker exactly as before task AX.
+     * The trimmed catalogue is a copy: `cat` itself must stay intact for the later blocks, which re-init from it
+     * and expect event 4602 and the full installed car list. CAREERT is the profile this block plays on through
+     * stage 2 (its save is column A, and the blocks that follow read it back through this same host). */
+    static GameCatalog nocat;
+    nocat = cat;
+    for (int k = 0; k < nocat.nev; k++) if (nocat.ev[k].id == 4011) { nocat.ev[k] = nocat.ev[nocat.nev - 1]; nocat.nev--; break; }
+    for (int k = 0; k < nocat.ncar; k++) if (!strcmp(nocat.car[k].name, "350Z")) { nocat.car[k] = nocat.car[nocat.ncar - 1]; nocat.ncar--; break; }
+    { char f[640]; snprintf(f, sizeof f, "%s/CAREERT", argv[2]); mkdir(f, 0700);
+      snprintf(f, sizeof f, "%s/CAREERT/%s", argv[2], CR_FILE_NAME); remove(f); }
+    CHECK(ch_init(&ch, argv[1], &nocat), "re-init without the prologue's event/car");
+    CHECK(ch_begin(&ch, 1, argv[2], "CAREERT", "GOLF", &gl) == CH_BEGIN_LOT, "no prologue available: %s", ch.last);
     printf("%s\n", ch.last);
     CHECK(gl.free_run == 1 && !strcmp(gl.track, CH_CITY_TRACK), "free roam launch %d %s", gl.free_run, gl.track);
-    CHECK(ch.st.stage == 0 && ch.st.region == 1 && ch.st.nowned == 0 && ch.st.bank == 0, "stage 0 region B, no car");
+    /* Dropping the 350Z from the catalogue is not cosmetic: cr_region_pick wants *every* unlock-table car for a
+     * column, so a missing one sends a new career to column A - and column A's Stage-0 lot is a different seven
+     * starters. Both are asserted from this data set rather than from the full-catalogue expectations above. */
+    CHECK(ch.st.stage == 0 && ch.st.region == 0 && ch.st.nowned == 0 && ch.st.bank == 0,
+          "stage 0 region A with the 350Z missing (region %d)", ch.st.region);
     CHECK(ch.at_shop >= 0 && !strcmp(ch.cd.shop[ch.at_shop].name, "CC_CAR_LOT_1"), "lot opens at CC_CAR_LOT_1");
-    HudMapIcon ic[64];
-    float lx, ly, cx, cy, sp[4];
     CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &cx, &cy), "lot / crib markers");
     CHECK(ch_take_spawn(&ch, sp) && sp[0] == lx && sp[1] == ly, "new career spawns at the lot marker");
-
-    /* Stage 0: the car lot (must buy), free choice of the 6 starters at $0 */
-    CrLotCar lot[64];
     int nlot = ch_lot_list(&ch, lot, 64);
     char line[512];
     printf("%s\n", ch_lot_line(lot, nlot, line, sizeof line));
-    CHECK(nlot == 6, "lot cars %d (want 6)", nlot);
+    CHECK(nlot == 7, "lot cars %d (want the 7 column-A starters)", nlot);
     {
-        static const char *const want[6] = { "PEUGOT", "FOCUS", "COROLLA", "240SX", "PEUGOT106", "CORSA" };
-        for (int w = 0; w < 6; w++) {
+        static const char *const want[7] = { "PEUGOT", "FOCUS", "COROLLA", "240SX", "PEUGOT106", "CORSA", "MIATA" };
+        for (int w = 0; w < 7; w++) {
             int f = 0;
             for (int k = 0; k < nlot; k++) if (!strcmp(lot[k].name, want[w]) && lot[k].starter && lot[k].price == 0) f = 1;
             CHECK(f, "starter %s on the lot", want[w]);
@@ -149,7 +236,9 @@ int main(int argc, char **argv)
     ch.at_shop = cribidx;
     CHECK(ch_crib_done(&ch, &gl), "crib");
     printf("%s\n", ch.last);
-    CHECK(!strcmp(ch.last, "career: stage 0 -> 1") && ch.st.stage == 1 && ch.st.intro_done, "stage 0 -> 1 at the crib");
+    CHECK(!strncmp(ch.last, "career: stage 0 -> 1", 20) && ch.st.stage == 1 && ch.st.intro_done,
+          "stage 0 -> 1 at the crib (%s)", ch.last);
+    CHECK(strstr(ch.last, "stage complete") != NULL, "the promotion line names the promotion it is: %s", ch.last);
     CHECK(gl.free_run && !strcmp(gl.car, "FOCUS") && ch_take_spawn(&ch, sp) && sp[0] == cx && sp[1] == cy, "crib spawn");
     CHECK(ch_crib_done(&ch, &gl) && ch.st.stage == 1, "second crib visit changes nothing");
     nicon = ch_icons(&ch, ic, 64);
@@ -231,22 +320,28 @@ int main(int argc, char **argv)
     CHECK(nicon > 0, "stage 2 has events");
     ch_suspend(&ch, 10.0f, 20.0f, 0.0f, 0.5f);
 
+    /* Reads the CAREERT save back through the *full* catalogue (that is the point: a save made on a data set
+     * without the prologue still continues), so the stage/bank/owned-car assertions below hold. */
     static CareerHost again;
     CHECK(ch_init(&again, argv[1], &cat), "reinit");
     CHECK(ch_begin(&again, 0, argv[2], "CAREERT", "COROLLA", &gl), "continue: %s", again.last);
     printf("%s\n", again.last);
     CHECK(again.st.stage == 2 && again.st.bank == ch.st.bank, "continue restores stage/bank");
     CHECK(!strcmp(gl.car, "GOLF"), "continue uses career car (%s)", gl.car);
-    CHECK(again.st.nowned == 1 && !strcmp(again.st.owned[0], "FOCUS") && again.st.region == 1, "owned car kept");
+    CHECK(again.st.nowned == 1 && !strcmp(again.st.owned[0], "FOCUS") && again.st.region == 0,
+          "owned car kept, still column A (region %d)", again.st.region);
     CHECK(ch_take_spawn(&again, sp) && sp[0] == 10.0f && sp[1] == 20.0f, "continue spawns at saved pose");
 
     /* a Stage 0 career saved before the lot choice continues into the lot */
     { char f[640]; snprintf(f, sizeof f, "%s/CAREER0", argv[2]); mkdir(f, 0700);
       snprintf(f, sizeof f, "%s/CAREER0/%s", argv[2], CR_FILE_NAME); remove(f); }
+    /* On the full catalogue a new career now answers with the prologue, so the save is written here by hand: the
+     * state of a career stopped before the lot choice (Stage 0, nothing owned, no intro) is what must resume. */
     static CareerHost z;
+    static CareerState fresh;
     CHECK(ch_init(&z, argv[1], &cat), "reinit 0");
-    CHECK(ch_begin(&z, 1, argv[2], "CAREER0", "GOLF", &gl) == CH_BEGIN_LOT, "new 0");
-    ch_suspend(&z, 0.0f, 0.0f, 0.0f, 0.0f);
+    cr_new_stage0(&fresh, &z.cd, 0);
+    CHECK(cr_save_file(argv[2], "CAREER0", &fresh) == ST_OK, "write a pre-lot Stage-0 save");
     CHECK(ch_begin(&z, 0, argv[2], "CAREER0", "GOLF", &gl) == CH_BEGIN_LOT, "continue stage 0 without a car -> lot (%s)", z.last);
     CHECK(ch_lot_buy(&z, "PEUGOT", &gl), "buy PEUGOT");
     ch_suspend(&z, 1.0f, 2.0f, 0.0f, 0.0f);

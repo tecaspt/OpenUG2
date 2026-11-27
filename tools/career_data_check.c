@@ -300,6 +300,24 @@ int main(int argc, char **argv) {
             EXPECT(cd.race[a].type == CD_TYPE_SCRIPTED && cd.race[bb].type == CD_TYPE_SCRIPTED, "DDAY types");
             EXPECT(cd.race[a].preset_hash == hs("DDAY_PLAYER_CAR"), "DDAY_A preset");
             EXPECT(cd.race[bb].unlock_arg == cd.race[a].name_hash, "DDAY_B unlock arg");
+            /* task AX: the preset table names the car the scripted drive is driven in [data] */
+            {
+                int p = cd_find_preset(&cd, cd.race[a].preset_hash);
+                int c0 = cd_find(&cd, hs("STAGE_0_CIRCUIT_0"));
+                EXPECT(cd.npreset == 32, "npreset %d != 32", cd.npreset);
+                EXPECT(p == 0, "DDAY_PLAYER_CAR preset index %d", p);
+                printf("preset table %d rows; DDAY_PLAYER_CAR -> row %d car %s\n", cd.npreset, p,
+                       p >= 0 ? cd.preset[p].car : "?");
+                EXPECT(p >= 0 && !strcmp(cd.preset[p].car, "350Z"), "prologue car %s != 350Z",
+                       p >= 0 ? cd.preset[p].car : "?");
+                EXPECT(c0 >= 0 && cd.race[c0].hidden && cd.race[c0].unlock_mode == CD_UNLOCK_SCRIPTED &&
+                       !cd.race[c0].unlock_arg && cd.race[c0].type != CD_TYPE_SCRIPTED &&
+                       cd.race[c0].stage == 0, "STAGE_0_CIRCUIT_0 is not the scripted drive");
+                if (c0 >= 0)
+                    printf("prologue race %s event %d laps %d purse %u rep %u locator %s\n", cd.race[c0].name,
+                           cd.race[c0].heat[0].track, cd.race[c0].heat[0].laps, cd.race[c0].purse,
+                           cd.race[c0].rep_base, cd.race[c0].locator);
+            }
         }
         check_lot(&cd, argv[1]);
     }

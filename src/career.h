@@ -70,6 +70,35 @@ void cr_new(CareerState *s, const CareerData *cd, const char *car);
 /* New career at Stage 0 (story start): started=1, stage=0, no car owned, bank 0 (Defaults: starting cash 0). region is
  * the car-unlock column (0 A, 1 B; anything else stores CR_REGION_UNKNOWN). */
 void cr_new_stage0(CareerState *s, const CareerData *cd, int region);
+/* ---- retail career start sequence (docs/parity/M6-CAREER.md) ---- */
+/* [inferred] The scripted drive of the opening is the current stage's first playable (non-scripted), hidden,
+ * scripted-unlocked race with no unlock argument ([data] Stage 0: STAGE_0_CIRCUIT_0, event 4011, 2 laps).
+ * Race index, or -1 when the stage has none. */
+int  cr_intro_race(const CareerState *s, const CareerData *cd);
+/* [data] The stage's scripted opening: the car-lot objective row - a scripted objective with no unlock argument
+ * that opens a car lot (retail DDAY_EVENT_A, which opens CC_CAR_LOT_1). Race index, or -1 when the stage has
+ * none. Retail rides the opening's story car on this row, not on the drive row cr_intro_race finds. */
+int  cr_intro_lot(const CareerState *s, const CareerData *cd);
+/* [data] The car the scripted drive must be driven in: the opening's preset_hash names a GLOBALB 0x80030220 row
+ * (cd->preset[]), and that row carries the car folder (DDAY_PLAYER_CAR = 350Z). Retail names it on the car-lot
+ * objective rather than on the drive row, so the preset is the race's when it carries one, else the lot row's
+ * (lot, a cr_intro_lot index). Writes the car into out when it is installed (inst, car folder names); 0 (out
+ * emptied) when neither row has a preset, the table is missing, or the car is not installed. */
+int  cr_intro_car(const CareerData *cd, int lot, const CdRace *race, const char *const *inst, int n, char out[32]);
+/* Retail state after the prologue: Stage 0 with intro_done=1, bank 0, the scripted car *lent* - driven as s->car but
+ * NOT in owned[], so it cannot be stored, upgraded or sold and the player still has to buy a starter car - and the
+ * car-lot objective left open for that purchase to close (cr_lot_buy resolves an objective whose shop is a car lot). */
+void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int region);
+/* [data] Post-prologue spawn: the opening's own locator zone ([data] Stage 0: CIRCUIT_0, the zone the drive race
+ * is parked on) at its centre; data without that locator falls back to the corner of the zone grid. out =
+ * {x, y, 0, 0} (the host picks the nearest road and its heading). 0 when no zone names a spot. */
+/* The hand-over pose cr_intro_spawn writes for a retail-shaped opening, exposed so the host can name it in
+ * its log line instead of restating numbers that belong to the rule. See career.c for the measurement. */
+#define CR_INTRO_PARK_X  1690.0f
+#define CR_INTRO_PARK_Y  -940.0f
+#define CR_INTRO_PARK_Z    24.4f
+#define CR_INTRO_PARK_H 1.5707963f
+int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4]);
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */
 int  cr_region_pick(const CareerData *cd, const char *const *inst, int n);

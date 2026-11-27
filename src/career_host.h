@@ -14,10 +14,15 @@
 
 #define CH_CITY_TRACK   "STREAML4RA"   /* [data] career free roam city (race locators live in ROUTESL4RA) */
 #define CH_ENGAGE_KMH   30.0f          /* [inferred] race engagement speed limit; shops have no speed gate */
+#define CH_INTRO_MOVIE  "Scene01"      /* [inferred] career start cinematic = MOVIES/Scene01_en.vp6 (see career_intro_movie) */
+#define CH_HANDOVER_MOVIE "Scene05"      /* [data] the movie list (GLOBALB chunk 0x39020) runs Scene01, Scene05,
+                                            Scene06... with no Scene02-04 shipped; [inferred: retail order] the
+                                            second of them is Rachel at the airport, the scene that ends the
+                                            prologue and starts the car-lot errand. MOVIES/Scene05_en.vp6. */
 #define CH_MAX_INST     64
 
 /* ch_begin results */
-enum { CH_BEGIN_FAIL = 0, CH_BEGIN_ROAM = 1, CH_BEGIN_LOT = 2 };
+enum { CH_BEGIN_FAIL = 0, CH_BEGIN_ROAM = 1, CH_BEGIN_LOT = 2, CH_BEGIN_INTRO = 3 };
 
 typedef struct CareerHost {
     CareerData cd;
@@ -35,10 +40,58 @@ typedef struct CareerHost {
     CrOutcome outcome;    /* outcome of the last applied result / lot buy / crib visit */
     int  at_shop;         /* shop the player is in (host sets it from ch_shop_zone on entering), -1 unknown */
     int  lot_rc;          /* CR_LOT_* of the last ch_lot_buy */
+    int  intro;           /* career start sequence: CH_BEGIN_INTRO while the scripted drive runs, else 0 */
+    int  dev_auto;        /* --career-dev is on: the whole career loop is automated, so the hand-over opens the lot */
+    int  intro_lot_open;  /* the developer ended the prologue drive on its own tick (main.c's --career-dev path,
+                           * which automates the whole opening). The hand-over then opens the must-buy lot itself,
+                           * because that path never steers to the lot. --career-end-drive alone does NOT set this:
+                           * it ends the drive cleanly and leaves the lot to the player's own keys. See the flag's
+                           * entry in main.c and docs/parity/M6-CAREER.md. */
+    int  lot_pending;     /* ch_intro_finish set: the hand-over left the player in a borrowed car and the lot
+                           * still has to open - the host opens it once the free-roam launch is actually live */
+    int  post_intro_shown;/* the hand-over's first instruction (ch_post_intro) has been announced for this
+                           * career start, by whichever path got there - ch_begin's resume or ch_intro_finish */
+    int  place_shop;      /* shop index armed by ch_place_at_shop, waiting for the next hand-over to apply it;
+                           * -1 when nothing is armed. Placement only: never a purchase, objective or answer. */
 } CareerHost;
 
 /* Loads the career data. 1 ok, 0 (host keeps Career disabled; ch->last says why). */
 int  ch_init(CareerHost *ch, const char *dataroot, const GameCatalog *cat);
+/* [inferred] The opening cinematic of a new career is the first story scene, MOVIES/Scene01_en.vp6
+ * (docs/parity/M6-CAREER.md "Career start sequence"). VP6 playback is milestone M3, so this hook only reports the
+ * movie retail plays here; it logs "career: intro movie <name> (not played)". NULL/"" reports the default. */
+void career_intro_movie(const char *name);
+/* Starts the retail career start sequence: logs the movie hook, then fills the launch of the scripted prologue
+ * drive in its [data] preset car (DDAY_PLAYER_CAR = 350Z). CH_BEGIN_INTRO when the prologue runs (out is its race
+ * launch, car_out - optional - gets the car); CH_BEGIN_LOT when the data offers no prologue, and ch_begin then
+ * hands the career to the car lot at its marker. */
+int  ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out, char car_out[32]);
+/* Ends the prologue after its race result: the retail post-prologue state (Stage 0, intro done, the preset car
+ * lent - driven, not owned) and a free-roam launch at the opening's own locator zone; logs the spawn position.
+ * When the drive came back without a place (the developer ended it rather than racing it, see ch->intro_lot_open)
+ * ch->lot_pending is left set, because the hand-over leaves the player in a borrowed car and the lot is where
+ * that ends - retail never strands a borrower with no way to a car of their own. 1 when applied. */
+int  ch_intro_finish(CareerHost *ch, GfLaunch *out);
+/* 1 while the career start sequence still waits for its scripted drive to end (ch->race is that race). */
+int  ch_intro_pending(const CareerHost *ch);
+/* Developer/test placement aid, and placement only: ch_shop_by_name resolves a shop the way the data spells its
+ * hash-name ("CC_CAR_LOT_1") and -1 when the name is empty, unknown, or a shop type this host does not open;
+ * ch_place_at_shop then points the pending spawn and the saved pose at that shop's marker. Neither buys a car,
+ * completes an objective, nor answers a dialog - a caller that uses them still has to do all of that itself. */
+int  ch_shop_by_name(const CareerHost *ch, const char *name);
+/* ch_place_at_shop arms a placement for the next hand-over instead of moving the car out from under a race that
+ * is still running (ch->place_shop): a step that ends the scripted drive and then walks onto the lot gets the car
+ * parked at the marker exactly once, at that hand-over. Like ch_shop_by_name it buys nothing, completes nothing
+ * and answers nothing - ch->at_shop stays -1, so the caller still has to drive onto the zone and answer the
+ * retail question itself. 1 when the shop has a usable marker. */
+int  ch_place_at_shop(CareerHost *ch, int shop);
+/* Applies (and consumes) that armed placement, if any. Called by ch_intro_finish, and by the host after any
+ * other career launch, so a data set with no prologue is placed the same way. 1 when a placement was applied. */
+int  ch_apply_place_shop(CareerHost *ch);
+/* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set).
+ * The prologue drive is the exception - the hand-over spot is not the pre-race pose, so ch_begin/
+ * ch_intro_finish have already queued that spawn and it is used as-is. */
+int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
 /* Starts a new career (new_career=1) or continues the saved one for profile under root. Fills a free-roam launch
  * into the career city. CH_BEGIN_FAIL (0) when there is no saved career to continue or the save fails/refuses.
  * New career: Stage 0, region picked from the installed cars, no car -> CH_BEGIN_LOT (open the car lot at once,
@@ -84,4 +137,13 @@ int ch_sms_tick(CareerHost *, float x, float y, double seconds);
 int ch_sms_read(CareerHost *, uint32_t hash);
 /* Takes a pending spawn (1) and clears it. */
 int  ch_take_spawn(CareerHost *ch, float spawn[4]);
+/* Read-only view of the same pending pose, which consumes nothing (an operator surveying a hand-over
+ * spot still wants the ordinary spawn to happen afterwards). Returns 0 when none is pending. */
+int  ch_peek_spawn(const CareerHost *ch, float spawn[4]);
+/* The first message the hand-over sends - in the retail order it arrives AFTER the player is left at the
+ * airport, not during it. The SMS queue itself is a later slice, so this names the objective the message has
+ * to announce (the car-lot shop, e.g. "CC_CAR_LOT_1") and writes it into `to`, which must hold CD_NAME_NAME
+ * bytes. Returns 1 when it wrote one and 0 when the career has nothing to announce (a career that is not
+ * past its prologue, or one whose objective names no shop). */
+int  ch_post_intro(CareerHost *ch, char to[32]);
 #endif

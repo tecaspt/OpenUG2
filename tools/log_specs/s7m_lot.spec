@@ -2,12 +2,25 @@
 # proves the confirm prompt is up, and the purchase is made.
 #   python3 -I tools/log_assert.py tools/log_specs/s7m_lot.spec <gate>/s7m.log
 # gate.sh grepped '^career: (lot |bought)'. The purchase alone would also be printed by career-dev,
-# so the shot taken between the lot and the bought line is what pins this run to the manual path.
+# so the confirm shot around the bought line is what pins this run to the manual path: the shot item sits
+# one key after the purchase confirm, so 'bought' lands first and the picture of the prompt right after.
+#
+# Task AX put the retail opening in front of this step, and the review made the opening car a loan, so the run
+# now reads: movie hook, scripted drive, hand-over in the airport car park, then the must-buy lot that leaving
+# the drive leaves the host owing. One documented flag carries the one obstacle a key script cannot drive
+# around: --career-place-shop CC_CAR_LOT_1 (the car park is a measured 2976 m from the lot marker). It moves
+# the car and nothing else - the drive is closed with the race pause and player keys (Escape, two Rights,
+# Return, Left, Return), the lot screen, the confirm shot and the purchase are still player keys, so relaxing
+# the count or the buy is still not the fix, and pointing the step at --career-dev is still out (that flag is
+# the auto-buy this step exists to exclude).
 capture LOT /career: lot (\d+) cars:/
 equal LOT 6
-expect 1 /career: bought [A-Z][A-Z0-9]+/
+expect 1 /career: bought \S+ for/
 expect 1 /script: wrote s7m_confirm\.png/
-order /career: new stage/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
+# The order anchor is 'new stage 0', not 'new stage': the promotion line 'career: stage 0 -> 1' also
+# contains 'stage' and would match first on an 'earliest occurrence' read. This step quits before any
+# promotion, but anchoring the stage number costs nothing and cannot be stolen by a later line.
+order /career: new stage 0/ /career: prologue done/ /career: lot {LOT} cars:/ /career: bought/ /script: wrote s7m_confirm\.png/
 forbid /[Ss]egmentation fault/
 
 # Why 'bought <CAR>' and not 'bought <CAR> for $0 at <SHOP>': the purchase line is written to stdout

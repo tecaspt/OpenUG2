@@ -110,6 +110,11 @@ TOUCH_CONTROLS = ("steer_l", "steer_r", "gas", "brake", "nos", "handbrake", "cam
                   "shift_up", "shift_down", "enter_race")
 
 # ACT_NAMES, src/input_script.c: the CB_ACT_* values (src/controls_bind.h) and the menu actions.
+# main.c's SCRIPT screen= tokens; the wait= gate names are strcmp'ed against the engine's copy of
+# this list (input_script.c IS_SCREEN_NAMES), so an unknown name fails at parse in both tools.
+_SCREEN_NAMES = ["MAIN", "QR_MODE", "QR_TRACK", "QR_OPTIONS", "QR_CAR", "LOADING", "OPTIONS",
+                 "PROFILE", "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP", "SMS", "STATUS",
+                 "MAGAZINE", "PAUSE"]
 HOLD_ACTIONS = ("throttle", "brake", "steer_left", "steer_right", "handbrake", "nitrous", "nos", "shift_up",
                 "shift_down", "look_back", "camera", "hud", "pause", "reset_car", "enter_race", "world_map",
                 "read_sms", "career_stats", "start", "accept", "back")
@@ -408,6 +413,13 @@ def _parse_token(token, count):
         if len(value.encode("utf-8", "surrogateescape")) >= PATH_MAX:
             raise ParseError("shot path too long: '%s'" % value)
         return Event(frame, "shot", value, body)
+
+    if command == "wait":
+        # The gate name must be a screen token the ENGINE knows (input_script.c IS_SCREEN_NAMES);
+        # an unknown one fails at parse there too, so the linter lists the same names.
+        if value not in _SCREEN_NAMES:
+            raise ParseError("unknown screen '%s' (wait= expects %s)" % (value, "|".join(_SCREEN_NAMES)))
+        return Event(frame, "wait", value, body)
 
     raise ParseError("unknown command '%s'" % command)
 
