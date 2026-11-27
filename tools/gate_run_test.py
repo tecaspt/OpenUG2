@@ -51,7 +51,9 @@ class Gate(unittest.TestCase):
         self.out = self.sub("out")
         # A board without OPENUG2_HEAVY_LOCK runs without flock; the tests must not depend on a lock
         # another process happens to hold, and not be slowed by nice either.
-        os.environ.pop("OPENUG2_HEAVY_LOCK", None)
+        # main() defaults the lock to the shared board lock; tests use a private one instead.
+        os.environ["OPENUG2_HEAVY_LOCK"] = os.path.join(self.dir, "default.lock")
+        self.addCleanup(os.environ.pop, "OPENUG2_HEAVY_LOCK", None)
 
     # ------------------------------------------------------------------ helpers
 

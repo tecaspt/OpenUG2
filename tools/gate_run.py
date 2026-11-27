@@ -452,12 +452,19 @@ class Runner:
         """Hold one game slot while a game runs. jobs == 1: yield the classic `flock lock nice` prefix
         (the single .heavy.lock every agent shares). jobs > 1: slot k is `<lock>` (k=0) or `<lock>.k`,
         taken try-each with a non-blocking flock held by this process for the length of the run."""
-        if self.jobs == 1:
-            yield self.heavy_prefix()
-            return
         lock = os.environ.get("OPENUG2_HEAVY_LOCK")
         if not lock:
             yield self.heavy_prefix()
+            return
+        if self.jobs == 1:
+            # Blocking flock held by this process (same lock file the shell `flock` uses), so the
+            # step timeout starts when the game starts, not while it waits in the lock queue.
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield ["nice", "-n", "10"]
+            finally:
+                os.close(fd)
             return
         paths = [lock] + ["%s.%d" % (lock, k) for k in range(1, self.jobs)]
         fd = None
