@@ -11265,14 +11265,19 @@ int main(int argc, char **argv) {
                     if(cs->meshes[i].car_mount!=N2_MOUNT_BODY || c==N2_CAR_GLASS)continue;
                     RhiTexture tex={0};int hasalpha=0,texmode=N2_DRAW_OPAQUE;
                     for(int j=0;j<nmap;j++)if(mkey[j]==gpu[i].texkey){tex=mtexs[j];hasalpha=malpha[j];texmode=mmode[j];break;}
-                    (void)hasalpha;
                     uint32_t material=gpu[i].car_material;
                     int dark=n2_car_dark_trim(material),metal=n2_car_metal_trim(material);
                     rp.p->uVColor=cs->meshes[i].vcol?2.0f:0.0f;
                     ug2_copy(rp.p->uColor,render_ais[k].col,3);
-                    if((dark||metal)&&(c==N2_CAR_BODY||c==N2_CAR_MISC||c==N2_CAR_LIGHT||c==N2_CAR_BRAKELIGHT))
+                    /* uSpec>0 selects the car lighting term (ambient*.35 + diffuse*.8*N.L) in the shader; with
+                     * uSpec==0 cars take the world's full-ambient term and read flat and pale at night. */
+                    rp.p->uSpec=g_dbg.body_spec;rp.p->uGloss=20.0f;
+                    if((dark||metal)&&(c==N2_CAR_BODY||c==N2_CAR_MISC||c==N2_CAR_LIGHT||c==N2_CAR_BRAKELIGHT)){
                         ug2_vec3(rp.p->uColor,dark?.030f:.38f,dark?.032f:.40f,dark?.035f:.42f);
-                    else if(!tex.id)ug2_vec3(rp.p->uColor,.055f,.055f,.058f);
+                        rp.p->uSpec=dark?.06f:.35f;rp.p->uGloss=dark?12.0f:25.0f;
+                    }else if(!tex.id)ug2_vec3(rp.p->uColor,.055f,.055f,.058f);
+                    /* Alpha-masked body textures are decals over the paint colour, as in the main view. */
+                    rp.p->uDecal=((c==N2_CAR_BODY||c==N2_CAR_MISC)&&!(dark||metal)&&tex.id&&hasalpha&&material!=N2_MAT_DECAL)?1.0f:0.0f;
                     rp.p->uUseTex=tex.id?1.0f:0.0f;if(tex.id)rhi_cmd_bind_texture(0,tex);
                     rp.p->uAlphaTest=tex.id&&n2_car_cutout(c,texmode,material)?1.0f:0.0f;
                     render_draw_gpumesh(&gpu[i]);mirror_draws++;
