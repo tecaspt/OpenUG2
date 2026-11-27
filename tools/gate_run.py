@@ -20,10 +20,14 @@ Two rules shape the whole file:
   * Every step's evidence is on disk under --out (log at <out>/<id>.log, shots in <out>/<id>/), and
     summary.tsv / summary.json repeat the verdict in machine form.
 
-Heavy steps (make, game, and cmd by default) are wrapped in `flock $OPENUG2_HEAVY_LOCK nice -n 10` and
+Game steps (and non-make cmd steps) are wrapped in `flock $OPENUG2_HEAVY_LOCK nice -n 10`; make steps
+and `make ...` cmd steps run unlocked under `nice -n 15`. All heavy steps
 wait for memory first, because this runs on a single board that is also someone's desktop.
 """
 import argparse
+import contextlib
+import fcntl
+import threading
 import glob
 import json
 import os
@@ -37,6 +41,7 @@ import time
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 HERE = os.path.dirname(os.path.abspath(__file__))
 
+DEFAULT_HEAVY_LOCK = "/home/nike/openug2-dev/.heavy.lock"   # used when OPENUG2_HEAVY_LOCK is unset
 DEFAULT_TIMEOUT = 900.0
 DEFAULT_JOBS = 2
 # Memory guard for the heavy steps: wait while MemAvailable is under MEM_MIN_MIB, polling every
@@ -270,6 +275,15 @@ def count_shots(directory):
                if n.lower().endswith(PNG_SUFFIX) and os.path.isfile(os.path.join(directory, n)))
 
 
+def apply_lock_default(no_lock, environ=None):
+    """Default OPENUG2_HEAVY_LOCK to the shared lock unless --no-lock; returns the lock path or None."""
+    environ = os.environ if environ is None else environ
+    if no_lock:
+        environ.pop("OPENUG2_HEAVY_LOCK", None)
+        return None
+    return environ.setdefault("OPENUG2_HEAVY_LOCK", DEFAULT_HEAVY_LOCK)
+
+
 def mem_available_mib(path="/proc/meminfo"):
     """MemAvailable in MiB, or None when the kernel does not say.
 
@@ -351,7 +365,8 @@ class Proc:
 # ---------------------------------------------------------------- the runner
 
 class Runner:
-    def __init__(self, gate, repo, out, only=None, keep_going=False, env=None, sleep=time.sleep):
+    def __init__(self, gate, repo, out, only=None, keep_going=False, env=None, sleep=time.sleep,
+                 fast=False, jobs=1):
         self.gate = gate
         self.repo = repo
         self.out = out
@@ -362,6 +377,9 @@ class Runner:
         self.xdg_used = set()
         self.lock_note = False       # 'no OPENUG2_HEAVY_LOCK' is said once per run, not per step
         self.results = []
+        self.fast = fast             # game steps get OPENUG2_UNCAPPED=1 (no vsync / 60 Hz pacing)
+        self.jobs = max(1, jobs)     # concurrent game steps; each holds one lock slot
+        self.mutex = threading.Lock()  # guards results/printing and slot start-up
 
     # ------------------------------------------------------------------ output
 
@@ -373,7 +391,8 @@ class Runner:
     def report(self, step, status, detail, seconds=None):
         record = {"id": step["id"], "kind": step["kind"], "status": status,
                   "detail": detail, "seconds": seconds}
-        self.results.append(record)
+        with self.mutex:
+            self.results.append(record)
         self.say("%s  %s  %s" % (step["id"], status, detail))
         return record   # printed as `id  STATUS  detail`, the one line per step the CLI promises
 
@@ -415,7 +434,11 @@ class Runner:
         """The environment every step starts from: os.environ unless the caller supplied one."""
         return dict(self.env) if self.env else os.environ.copy()
 
-    def heavy_prefix(self):
+    def heavy_prefix(self, locked=True):
+        """Wrapper for a heavy step. locked=False (builds) is just `nice -n 15`: no flock, so a short
+        build never queues behind a whole gate. Only game runs take the lock."""
+        if not locked:
+            return ["nice", "-n", "15"]
         lock = os.environ.get("OPENUG2_HEAVY_LOCK")
         if lock:
             return ["flock", lock, "nice", "-n", "10"]
@@ -423,6 +446,48 @@ class Runner:
             self.say("note: OPENUG2_HEAVY_LOCK unset - heavy steps run without flock")
             self.lock_note = True
         return ["nice", "-n", "10"]
+
+    @contextlib.contextmanager
+    def game_slot(self):
+        """Hold one game slot while a game runs. jobs == 1: yield the classic `flock lock nice` prefix
+        (the single .heavy.lock every agent shares). jobs > 1: slot k is `<lock>` (k=0) or `<lock>.k`,
+        taken try-each with a non-blocking flock held by this process for the length of the run."""
+        lock = os.environ.get("OPENUG2_HEAVY_LOCK")
+        if not lock:
+            yield self.heavy_prefix()
+            return
+        if self.jobs == 1:
+            # Blocking flock held by this process (same lock file the shell `flock` uses), so the
+            # step timeout starts when the game starts, not while it waits in the lock queue.
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o666)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX)
+                yield ["nice", "-n", "10"]
+            finally:
+                os.close(fd)
+            return
+        paths = [lock] + ["%s.%d" % (lock, k) for k in range(1, self.jobs)]
+        fd = None
+        while fd is None:
+            for path in paths:
+                cand = os.open(path, os.O_RDWR | os.O_CREAT, 0o666)
+                try:
+                    fcntl.flock(cand, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fd = cand
+                    break
+                except OSError:
+                    os.close(cand)
+            if fd is None:
+                time.sleep(2.0)
+        try:
+            # start-up is serialised: the memory floor is checked and the game's RAM is allowed to
+            # land before the next slot's step looks at MemAvailable
+            with self.mutex:
+                self.wait_for_memory()
+                time.sleep(6.0)   # let the previous slot's game finish loading before the next check
+            yield ["nice", "-n", "10"]
+        finally:
+            os.close(fd)
 
     def wait_for_memory(self):
         """Wait for headroom before a heavy step; returns None to go ahead, or a failure reason.
@@ -509,7 +574,7 @@ class Runner:
         cwd = self.repo
         log_path = self.log_path(step)
         env = self.step_env(step, missing, base)
-        prefix = self.heavy_prefix()
+        prefix = self.heavy_prefix(locked=False)
         deadline = time.monotonic() + step["timeout"]
         started = time.monotonic()
         touch_reason = None
@@ -530,7 +595,7 @@ class Runner:
             if budget <= 0:
                 problems.append("step timeout %.0f s reached before '%s' started" % (step["timeout"], target))
                 break
-            argv = prefix + ["make", "-j%d" % step["jobs"], target]
+            argv = prefix + ["make", "-j%d" % min(step["jobs"], 2), target]
             timeout = budget
             if step["target_timeout"] is not None:
                 timeout = min(budget, step["target_timeout"])
@@ -647,8 +712,11 @@ class Runner:
         env = self.step_env(step, missing, base)
         env["SDL_VIDEODRIVER"] = "offscreen"
         env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"] = cfg, data
-        argv = self.heavy_prefix() + self.game_argv(step, cwd, missing, base)
-        rc, killed, elapsed = self.spawn(argv, cwd, env, self.log_path(step), step["timeout"])
+        if self.fast:
+            env["OPENUG2_UNCAPPED"] = "1"
+        with self.game_slot() as prefix:
+            argv = prefix + self.game_argv(step, cwd, missing, base)
+            rc, killed, elapsed = self.spawn(argv, cwd, env, self.log_path(step), step["timeout"])
         log_text = self.read_log(self.log_path(step))
         if killed:
             return FAIL, "timeout after %.0f s; killed the process group" % step["timeout"], elapsed
@@ -682,7 +750,8 @@ class Runner:
         if step.get("xdg"):
             cfg, data = self.xdg_dirs(step)
             env["XDG_CONFIG_HOME"], env["XDG_DATA_HOME"] = cfg, data
-        argv = (self.heavy_prefix() if step["heavy"] else []) + [expand(a, missing, base) for a in step["cmd"]]
+        is_make = step["cmd"][0] == "make"
+        argv = ((self.heavy_prefix(locked=not is_make) if step["heavy"] else []) + [expand(a, missing, base) for a in step["cmd"]])
         rc, killed, elapsed = self.spawn(argv, cwd, env, self.log_path(step), step["timeout"])
         if killed:
             return FAIL, "timeout after %.0f s; killed the process group" % step["timeout"], elapsed
@@ -729,24 +798,49 @@ class Runner:
             status = FAIL
         return report_of(status, detail, seconds)
 
+    def run_parallel(self, batch):
+        """Run independent game steps on up to self.jobs threads; outcomes come back in step order
+        (reported after the batch, so the log order is the gate order)."""
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=self.jobs) as pool:
+            return list(pool.map(self.run_step, batch))
+
     def run(self):
         os.makedirs(self.out, exist_ok=True)
         stopped = False
         selected = None
         if self.only is not None:
             selected = set(self.only)
-        for step in self.gate["steps"]:
+        steps = self.gate["steps"]
+        index = 0
+        while index < len(steps):
+            step = steps[index]
             if selected is not None and step["id"] not in selected:
                 self.report(step, SKIP, "not selected by --only")
+                index += 1
                 continue
             if stopped:
                 self.report(step, NOT_RUN, "earlier step failed; re-run with --keep-going")
+                index += 1
                 continue
-            outcome = self.run_step(step)
-            seconds = outcome.pop("seconds", None)
-            self.report(step, outcome["status"], outcome["detail"], seconds)
-            if outcome["status"] != PASS and not self.keep_going:
-                stopped = True
+            batch = [step]
+            if self.jobs > 1 and step["kind"] == "game":
+                # a run of consecutive selected game steps is independent (own cwd, own XDG dirs)
+                look = index + 1
+                while look < len(steps) and steps[look]["kind"] == "game" and \
+                        (selected is None or steps[look]["id"] in selected):
+                    batch.append(steps[look])
+                    look += 1
+            if len(batch) == 1:
+                outcomes = [self.run_step(step)]
+            else:
+                outcomes = self.run_parallel(batch)
+            index += len(batch)
+            for one, outcome in zip(batch, outcomes):
+                seconds = outcome.pop("seconds", None)
+                self.report(one, outcome["status"], outcome["detail"], seconds)
+                if outcome["status"] != PASS and not self.keep_going:
+                    stopped = True
         return self.verdict()
 
     def verdict(self):
@@ -829,6 +923,15 @@ def main(argv=None):
     parser.add_argument("--env", metavar="NAME=VAL", action="append", default=[],
                         help="add NAME=VAL to the child environment (repeatable); a bare NAME "
                              "removes it, which is how a gate can be shown to fail on an unset variable")
+    parser.add_argument("--fast", action="store_true",
+                        help="pass OPENUG2_UNCAPPED=1 to game steps: no vsync, no real-time pacing; "
+                             "the simulation stays fixed-step (see docs/parity/GATE-SPEED.md)")
+    parser.add_argument("--jobs", metavar="N", type=int, default=1,
+                        help="run up to N independent game steps at once, each holding one of "
+                             "<lock>, <lock>.1 .. slots (default 1)")
+    parser.add_argument("--no-lock", action="store_true",
+                        help="run game steps without the shared heavy lock (default: lock "
+                             "OPENUG2_HEAVY_LOCK, or %s when unset)" % DEFAULT_HEAVY_LOCK)
     parser.add_argument("--list", action="store_true", help="print step ids and kinds, run nothing")
     parser.add_argument("--keep-going", action="store_true",
                         help="keep running after a step fails (default: stop at the first FAIL)")
@@ -854,6 +957,7 @@ def main(argv=None):
             print("%s  %s" % (step["id"], step["kind"]))
         return EXIT_PASS
 
+    apply_lock_default(args.no_lock)
     base = os.environ.copy()
     for name, value in overlay.items():
         if value is None:
@@ -861,7 +965,7 @@ def main(argv=None):
         else:
             base[name] = value
     runner = Runner(gate, repo, out, only=only, keep_going=args.keep_going,
-                    env=base, sleep=time.sleep)
+                    env=base, sleep=time.sleep, fast=args.fast, jobs=args.jobs)
     started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     verdict = runner.run()
     finished = time.strftime("%Y-%m-%dT%H:%M:%S%z")
