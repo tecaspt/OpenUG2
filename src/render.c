@@ -258,7 +258,9 @@ int render_road_reflections(const RProg *r,RoadReflections *s,
     if(s->failed)return -1;
 #ifdef N2_GLES
     /* ES2 does not guarantee depth-buffer copies; keep the wet sky/lamp
-       fallback. Add an offscreen depth-texture target for a GLES backend. */
+       fallback. Add an offscreen depth-texture target for a GLES backend.
+       The GL-only inputs below are therefore unread on this target. */
+    (void)r;(void)batches;(void)cam;(void)mvp;(void)projection;
     s->failed=1;return -1;
 #else
     int nearby=0;
