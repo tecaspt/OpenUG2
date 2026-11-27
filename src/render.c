@@ -40,8 +40,20 @@ int render_world_glows(const RProg *r,const N2Batch *batches,int count,
         r->p->uEmissiveTex = b->tex.id?1:0;
         r->p->uVColor = 4.0f;   /* authored vertex colour and alpha tint the sheet; ignoring them drew every neon white and every lamp cone a hard-edged slab */
         ug2_vec3(r->p->uColor, 1, b->tex.id?1:.85f, b->tex.id?1:.5f);
+        /* Glow UVs overshoot 0..1: repeat tiled the sheet into stray squares. Clamp for this
+           draw only; the texture's sampler is restored so non-glow users of the key are unchanged. */
+        RhiSampler keep={0};
+        if(b->tex.id){
+            const RhiSamplerDesc *cur=rhi_sampler_desc(rhi_texture_sampler(b->tex));
+            if(cur && (cur->wrap_u!=RHI_WRAP_CLAMP || cur->wrap_v!=RHI_WRAP_CLAMP)){
+                RhiSamplerDesc d=*cur; d.wrap_u=d.wrap_v=RHI_WRAP_CLAMP;
+                keep=rhi_texture_sampler(b->tex);
+                rhi_texture_set_sampler(b->tex,rhi_sampler_create(&d));
+            }
+        }
         rhi_cmd_bind_texture(0,b->tex);
         render_draw_batch(b);draws++;
+        if(keep.id)rhi_texture_set_sampler(b->tex,keep);
     }
     ug2_copy(r->p->uFogColor, fog, 3);
     r->p->uEmissiveTex = 0;r->p->uUnlit = 0;r->p->uVColor = saved_vcolor;
