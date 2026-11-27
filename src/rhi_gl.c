@@ -207,6 +207,7 @@ RhiResult rhi_device_create(const RhiDeviceDesc *desc) {
     /* Readbacks are tightly packed rows, including odd widths. */
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     query_caps(&g_rhi.caps);
+    printf("gl: renderer=%s version=%s\n", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
 #ifdef N2_GLES
     if (g_rhi.caps.scene_target) {
         RhiSceneTarget probe = {0};
