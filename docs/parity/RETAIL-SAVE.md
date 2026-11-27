@@ -46,6 +46,20 @@ This is the *same* container OpenUG2 already reads and writes: `ST_CONTAINER_HEA
 fields. In other words the retail PC save and OpenUG2's own profile payload are one and the same
 structure, which is the single most useful fact on this page.
 
+The mapping between the two address spaces is one subtraction, and it holds at four independent
+offsets, not just one:
+
+| OpenUG2 payload offset (`src/settings.c`) | Retail file offset | Check |
+| --- | --- | --- |
+| `OFF_NAME = 53761` | `0xD225` | the string `Player`, readable, in a 32-byte slot |
+| `OFF_ONLINE = 53793` | `0xD245` | two zero dwords then `01 01 00`, matching the three byte flags OpenUG2 writes there |
+| `OFF_INPUT = 53844` | `0xD278` | a Windows-style 16-byte device identifier where OpenUG2 writes a device GUID |
+| `file offset = payload offset + 36` | — | 36 = 28-byte header + 8-byte block A |
+
+`[measured]` The setting fields are a different part of the payload from the name, so these are not
+four views of one lucky hit. Whatever else is unknown about this format, the retail save and the
+payload OpenUG2 already writes share byte-for-byte offsets in the tail region.
+
 Public sources describe the same shape — "SPEED2.EXE saves, 54,966-byte 20CM files"
 `[upstream] <https://github.com/hackch/NFSU2-Savegame-Editor>` — which is corroborating context, not
 the basis for any offset here.
@@ -100,6 +114,8 @@ OpenUG2's own payload code addresses (`payload = file offset − 0x24`).
 | Field | File offset | Size | Sample | Payload | Confidence | How we know |
 | --- | --- | --- | --- | --- | --- | --- |
 | Driver name | `0xD225` | 32 bytes, ASCII, NUL-padded | `Player` | 53761 | **high** `[measured]` | Plain readable text, zero-padded in a fixed 32-byte slot. OpenUG2's `OFF_NAME = 53761` (`src/settings.c`) is the same field: 0xD225 − 0x24 = 53761. Two independent readers land on it. |
+| Online / privacy block | `0xD245` | 32+ `[measured]` | `00 00 00 00 00 00 00 00 01 01 00 …` | 53793 | **high** `[measured]` | A second independent confirmation of the offset mapping, from a different part of the file than the name. OpenUG2 writes this record at `OFF_ONLINE` (`src/settings.c`): two zero dwords, then `show_player_names`, `bad_connection_warning`, `unk10` as single bytes. The retail save has exactly two zero dwords followed by `01 01 00` — names shown, warnings on, third byte off. Two adjacent fields at three separate offsets all line up, so the payload layouts are not merely similar. |
+| Input device records | `0xD278` | records of 52+ bytes | GUID-like 16 bytes then `DES` `00`… | 53844 | **high** `[measured]` | OpenUG2's `OFF_INPUT` record starts with a 16-byte device GUID. At the mapped offset the retail save holds `61 2B 1D 6F A0 D5 CF 11 BF C7 44 45 53 54 00 00` — the trailing `DES` + NULs is a classic Windows `GUID_DEVINTERFACE_*`-style string, i.e. a device identifier in the place one belongs. |
 | Bank / cash | `0xA16A` | 4 (unaligned) | 170275 | 0xA146 | **high** `[measured]` | Sits at the head of the career block; magnitude and locality fit a cash total. `[upstream]` also lists a dword here. Unaligned on purpose — see §4. |
 | Career stage index | `0xA175` | 4 (unaligned) | 6 | 0xA151 | **medium-high** `[measured]` | One byte past a 4-byte field, so the *offset* is the interesting part: a 0..5 value with 6 stages in the retail career DB (`tools/career_dump.py` reports 6 stages, 224 races) reads as "the last stage". `[upstream]` lists a dword at 0xA175, and its editor's stage field is 0-based. |
 | Event entry count | `0xA179` | 2 (unaligned) | 297 | 0xA155 | **high** `[recomputed]` | Self-checking: counting non-empty records in the event table below independently gives 297. A stored count agreeing with a scan is the strongest confirmation available without a second save. |
