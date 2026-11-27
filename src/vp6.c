@@ -765,13 +765,15 @@ static void build_mode_trees(vp6 *d)
             uint32_t C[10], total = 0;
             uint8_t *t = d->mode_tree[k][i];
             for (j = 0; j < 10; j++) {
-                C[j] = (i == j) ? 0 : 100u * d->xmit[k][j * 2];
+                C[j] = (i == j) ? 0 : 100u * d->xmit[k][(d->variant & 32) ? j * 2 + 1 : j * 2];
                 total += C[j];
             }
             /* the pairs of the transmitted table are (not-same, same): the document lists them the other
              * way round, validated against reference output (docs/parity/M3-VP6.md) */
-            d->mode_same[k][i] =
-                (uint8_t)(255 - 255u * d->xmit[k][i * 2 + 1] / (1u + d->xmit[k][i * 2 + 1] + d->xmit[k][i * 2]));
+            {
+                unsigned sa = d->xmit[k][(d->variant & 16) ? i * 2 : i * 2 + 1], sb = d->xmit[k][(d->variant & 16) ? i * 2 + 1 : i * 2];
+                d->mode_same[k][i] = (uint8_t)(255 - 255u * sa / (1u + sa + sb));
+            }
             t[0] = (uint8_t)(1 + 255u * (C[M_NO_MV] + C[M_PLUS_MV] + C[M_NEAREST] + C[M_NEAR]) / (1 + total));
             t[1] = (uint8_t)(1 + 255u * (C[M_NO_MV] + C[M_PLUS_MV]) /
                                      (1 + C[M_NO_MV] + C[M_PLUS_MV] + C[M_NEAREST] + C[M_NEAR]));
@@ -889,7 +891,11 @@ static void parse_mode_updates(vp6 *d, boolcoder *b)
     for (k = 0; k < 3; k++) {
         if (bc_get(b, 174)) {
             int which = bc_bits(b, 4);
-            memcpy(d->xmit[k], mode_vq[k][which], 20);
+            {
+                int jj;
+                for (jj = 0; jj < 20; jj++) /* vq pairs are stored the other way round than the baseline table */
+                    d->xmit[k][jj] = mode_vq[k][which][jj ^ 1];
+            }
             if (0)
                 fprintf(stderr, "mode k=%d baseline vec %d\n", k, which);
         }
@@ -1393,10 +1399,8 @@ static int read_mv_comp(vp6 *d, boolcoder *b, int c)
         else
             v += 8;
     }
-    if (!(d->variant & 2) || v) {
-        if (bc_get(b, d->mv_sign[c]))
-            v = -v;
-    }
+    if (v && bc_get(b, d->mv_sign[c])) /* the sign bit is only present for non-zero components */
+        v = -v;
     return v;
 }
 
@@ -1463,6 +1467,8 @@ static void parse_mb_pred(vp6 *d, boolcoder *b, int mbx, int mby, int *last)
 
     n = find_near(d, mbx, mby, REF_PREV, &nearest, &near, &pos);
     k = n == 0 ? 1 : n == 1 ? 2 : 0; /* row order validated against reference output */
+    if (d->variant & 64)
+        k = (d->variant >> (n == 0 ? 7 : n == 1 ? 9 : 11)) & 3;
     mode = decode_mode(d, b, k, *last);
     *last = mode;
     mb->mode = (uint8_t)mode;
@@ -1530,7 +1536,7 @@ static void parse_mb_pred(vp6 *d, boolcoder *b, int mbx, int mby, int *last)
         break;
     }
     }
-    if (0)
+    if (getenv("VP6_DBGMB"))
         fprintf(stderr, "MB %d,%d k=%d n=%d mode=%d ref=%d mv=%d,%d pos=%ld over=%d\n", mbx, mby, k, n, mode, mb->ref,
                 mb->mvmb.x, mb->mvmb.y, (long)(b->p - b->end), b->over);
 }
@@ -1778,7 +1784,7 @@ int vp6_decode(vp6 *d, const uint8_t *buf, size_t len)
         }
     }
 
-    if (0)
+    if (getenv("VP6_DBG"))
         fprintf(stderr, "end: p1 at %ld/%ld over %d p2 at %ld/%ld\n", (long)(d->bc1.p - buf), (long)(d->bc1.end - buf), d->bc1.over,
                 d->multistream ? (d->use_huffman ? (long)(d->hr.bitpos / 8) + b2off : (long)(d->bc2.p - buf)) : 0L, (long)len);
     /* the decoded frame becomes the previous-frame reference */
