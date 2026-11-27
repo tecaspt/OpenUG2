@@ -73,6 +73,11 @@ static int u16_at(const uint8_t *d, size_t n, size_t off, uint16_t *out) {
     return 0;
 }
 
+static int is_dir(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
 /* Non-recursive: only used to clear the importer's own empty scratch directory. */
 static int rmdir_if_own(const char *path) {
     DIR *d = opendir(path);
@@ -222,15 +227,18 @@ int main(int argc, char **argv) {
         snprintf(name, sizeof name, "%s", want);
     }
 
-    char path[1024];
-    if (st_profile_path(root, name, path, sizeof path) != ST_OK) {
+    char path[1024], dir[1024];
+    if (st_profile_path(root, name, path, sizeof path) != ST_OK ||
+        snprintf(dir, sizeof dir, "%s/%s", root, name) >= (int)sizeof dir) {
         fprintf(stderr, "cannot name the output path for \"%s\" under %s\n", name, root);
         free(d);
         return RI_EXIT_USAGE;
     }
-    /* Never overwrite a profile: ST_OK from st_profile_status means the name is occupied, and a
-     * career is not worth a typo in the output directory. */
-    if (st_profile_status(root, name) == ST_OK) {
+    /* Never overwrite a profile. Two checks, because one is not enough: st_profile_status reports an
+     * EMPTY profile directory as absent — that is its contract, "occupied" means it holds a save — so
+     * a directory the user made by hand would otherwise be written into and taken over. A career is
+     * not worth a typo in an output directory. */
+    if (st_profile_status(root, name) == ST_OK || is_dir(dir)) {
         fprintf(stderr, "%s already holds a profile named \"%s\"; choose another PROFILE-NAME\n",
                 root, name);
         free(d);
