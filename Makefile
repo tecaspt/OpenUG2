@@ -287,6 +287,32 @@ retail-save-dump: tools/retail_save_dump.c src/retail_save.c src/retail_save.h
 	$(CC) $(CFLAGS) -Isrc tools/retail_save_dump.c src/retail_save.c -o build/retail_save_dump
 .PHONY: retail-save-dump
 
+# Regression for the dumper's exit status: a rejected file must not look like a successful read, or a
+# script that pipes the dump somewhere starts believing the save was parsed. The bad inputs are
+# synthesized — all zeros, a 20CM container whose stored total (0) contradicts its size, and 512
+# random bytes with no NUL among them, which is the case the container scan cannot stop on early.
+# None needs a save, so this could join a gate. Both the single-file and multi-file forms are checked,
+# because the bug lived in the loop that accumulated results across arguments.
+retail-save-dump-check: retail-save-dump
+	@rm -rf build/retail-save-dump-check
+	@mkdir -p build/retail-save-dump-check
+	@cd build/retail-save-dump-check && \
+	  head -c 4096 /dev/zero > zeros.sav && \
+	  printf '20CM' > notcont.sav && head -c 4092 /dev/zero >> notcont.sav && \
+	  head -c 8192 /dev/urandom | tr -d '\0' | head -c 512 > junk.sav && \
+	  rc=0; \
+	  for f in zeros.sav notcont.sav junk.sav; do \
+	    if ../../build/retail_save_dump $$f >/dev/null 2>&1; then \
+	      echo "retail-save-dump-check: $$f rejected yet exit status was 0" >&2; rc=1; \
+	    fi; \
+	  done; \
+	  if ../../build/retail_save_dump zeros.sav junk.sav >/dev/null 2>&1; then \
+	    echo "retail-save-dump-check: two bad files, exit 0" >&2; rc=1; \
+	  fi; \
+	  test $$rc -eq 0 && echo "retail-save-dump-check: PASS — rejected files exit non-zero"
+	@rm -rf build/retail-save-dump-check
+.PHONY: retail-save-dump-check
+
 # Imports a retail save as an OpenUG2 profile. Build-only for the same reason as above; run by hand:
 #   ./build/retail_save_import ~/saves/Player.sav "$$HOME/.local/share/OpenUG2/NFS Underground 2"
 # The retail file is opened read-only, an existing profile is never overwritten, and the result is
