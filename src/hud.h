@@ -121,6 +121,17 @@ typedef struct {
        geometric marker, NOT recovered retail art. Zero = not drawn. */
     unsigned char route_diag;
     float route_diag_angle;   /* screen rotation vs the camera, CCW+, 0 = up */
+
+    /* --- M11 2-player split screen. Every field is zero with one player, so no
+       1P code path reads them. Unused by 1P by construction. --- */
+    int   have_player2;       /* a second local player exists */
+    float player2_x, player2_y;    /* P2 world position, for the shared Top-package
+                                      PLAYERCARINDICATOR_2 (host-supplied, borrowed) */
+    float player2_heading;    /* radians, world +X = 0, CCW, as car_heading */
+    /* Host caption for the shared banner node (0xa7806ddb, "Race Over Message
+       Goes Here"): the retail per-half end-of-race text. NULL or empty leaves the
+       authored HR_BANNER logic in charge. */
+    const char *race_over_text;
 } HudState;
 
 /* Named HUD settings from the capture amendments. Gear and shift colours
@@ -166,6 +177,30 @@ typedef struct Hud Hud;
  * missing container or texture is NOT fatal — the affected element is skipped
  * and named by hud_missing(). */
 Hud *hud_init(const char *dataroot);
+/* M11 2-player split screen. `hud_split_package` gives the retail 2P layout name for
+ * a race kind (N2_RACE_*), an outrun flag and a slot (0 = the top half, anything
+ * else = the bottom half): 2PHudTop/2PHudBot, plus _DRAG, _DRIFT and _OUTRUN. There
+ * is no 2P short-track layout, so Street X names the base pair, and _OUTRUN wins
+ * over the kind. A never-null pointer to static text; the `.fng` suffix is included.
+ * `hud_set_split` makes the layout loader pick that pair instead of the 1P package
+ * (slot 0 top, 1 bottom; any other value returns to the 1P layouts) and drops the
+ * loaded layout so the change takes effect on the next frame. `hud_init_view` returns
+ * a second Hud that borrows every resource the owner loaded (packs, fonts, atlases,
+ * shader, pipelines, buffers, baseline) and owns only its own layout, so the two
+ * halves can show 2PHudTop and 2PHudBot at once. Borrowed GL objects are shared, which
+ * is only sound while draws stay sequential on the GL thread; free the view before the
+ * owner, and drive map baking through the owner only. NULL on allocation failure. */
+const char *hud_split_package(int kind, int outrun, int slot);
+void hud_set_split(Hud *h, int slot);
+#ifdef HUD_TEST_HOOKS
+/* Test only (compiled with -DHUD_TEST_HOOKS, see hud.h): selects the _OUTRUN pair on
+ * top of hud_set_split. There is no host flag for a 2P Outrun event yet (the outrun
+ * rule is still open, ROADMAP M11), so the game cannot ask for it; the flag exists so
+ * tools/hud_split_test.c can still prove the two _OUTRUN packages load and resolve
+ * through the real loader. */
+void hud_set_split_outrun(Hud *h, int on);
+#endif
+Hud *hud_init_view(Hud *owner);
 /* Sharp minimaps. The size follows the detail setting; 0 keeps the retail
  * images. The HUD reads the world only when a map must be baked and is not in the
  * cache. Everything else runs on a worker thread, and a
@@ -207,8 +242,9 @@ int  hud_preview(const Hud *h);
 /* Space-separated names of art that failed to load, "" when all present. */
 const char *hud_missing(const Hud *h);
 
-/* Independent verification report contains counts and resource status only. */
-typedef struct { unsigned nodes,images,texts,groups,resources,fonts,original_atlases; int gauge_targets,map_targets,track_metadata; unsigned resource_resolved,resource_drawn; } HudAudit;
+/* Independent verification report contains counts and resource status only.
+ * The hud2_* fields (M11) describe the layout of a split view: 0 in a 1P layout. */
+typedef struct { unsigned nodes,images,texts,groups,resources,fonts,original_atlases; int gauge_targets,map_targets,track_metadata; unsigned resource_resolved,resource_drawn; int hud2_speed,hud2_gear,hud2_player1,hud2_player2,hud2_ring,hud2_getaway,hud2_map; } HudAudit;
 int hud_pick(Hud *h,float ndc_x,float ndc_y,float *world_x,float *world_y);
 void hud_audit(const Hud *h,HudAudit *out);
 /* M9: the minimap frame of the last hud_draw (output pixels, as consumed by

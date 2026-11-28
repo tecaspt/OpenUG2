@@ -160,6 +160,15 @@ hud-race-test: tools/hud_race_test.c src/hud_race.c src/hud_race.h src/hud.h src
 	./build/hud_race_test
 .PHONY: hud-race-test
 
+# M11 2-player HUD layouts (task BO). The loader under test is hud.c's own, so this
+# links the same way hud-test does and needs a GL context; it skips (exit 77, never a
+# pass) without $OPENUG2_DATA, which the game path cannot do without either.
+hud-split-test: tools/hud_split_test.c src/hud.c src/hud_race.c src/hud_race.h src/ugui/ugui_codec.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c $(HDRS) src/generated_world_debug_shaders.h src/generated_shaders.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DHUD_TEST_HOOKS -Isrc tools/hud_split_test.c src/hud.c src/hud_race.c src/ugui/ugui_codec.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c -o build/hud_split_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	OPENUG2_DATA="$${OPENUG2_DATA:-$(DATA)}" ./build/hud_split_test
+.PHONY: hud-split-test
+
 .DEFAULT_GOAL := $(GAME)   # keep `make` building the binary, not the generated header
 
 # Renderer-boundary gate (issue #14, P10): fail if any src/ file outside the GL

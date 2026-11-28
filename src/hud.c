@@ -80,6 +80,11 @@ struct Hud {
  Texture city_map;   /* baked, optional; replaces TRACKMAP4000 */
  double race_map_origin[3];
  double origin[3]; int track_ok,preview,skin; char missing[1024]; unsigned reported,resolved,drawn;
+ /* M11 split screen: -1 keeps every 1P path. See hud_split_package / hud_set_split /
+    hud_init_view. `borrows` marks a view whose resources belong to `borrowed_from`. */
+ int split_slot,split_outrun;
+ int player2,split_map;
+ Hud *borrowed_from; unsigned char borrows;
  /* Capture-amendment targets resolved by the C3-8 key rule, and settings. */
  HudSettings settings;
  int bank_value,bank_label,bank_backing,bank_ok;
@@ -448,6 +453,29 @@ static void init_shader(Hud*h){
  if(strip){for(int i=0;i<HA_LIMIT;i++){strip[2*i]=(uint16_t)i;strip[2*i+1]=(uint16_t)(i+1);}
   h->line_ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,(size_t)HA_LIMIT*2*sizeof *strip,strip});free(strip);}
  if(!h->tri_pipe.id||!h->line_pipe.id||!h->vbo.id||!h->ibo.id||!h->line_ibo.id)diagnostic(h,"HUD pipeline setup failed");}
+/* M11: a split view borrows everything hud_init loads and owns only its layout, so the
+   bottom half never re-reads a bundle nor re-uploads a texture. hud_free has the
+   matching guard; the owner outlives the view. */
+Hud *hud_init_view(Hud *owner){
+ if(!owner)return NULL;
+ Hud *v=malloc(sizeof *v);
+ if(!v){diagnostic(owner,"split HUD view allocation failed");return NULL;}
+ memset(v,0,sizeof *v);
+ *v=*owner;
+ v->borrowed_from=owner;v->borrows=1;
+ v->data_root=NULL;                 /* owner->data_root belongs to the owner */
+ v->split_slot=-1;v->split_outrun=0;
+ v->package=(HaPackage){0};v->textures=NULL;v->group_cx=NULL;
+ v->mask_alpha=NULL;v->mask_width=v->mask_height=0;v->skin_cache_count=0;
+ v->race_map=(Texture){0};v->race_map_event=0;v->city_map=(Texture){0};
+ v->job=(MapJob){0};v->pending=(MapJob){0};v->city_pending=(MapJob){0};v->job_busy=0;
+ v->layers=(MbLayers){0};           /* the bake layers belong to the owner */
+ v->bake_scene=NULL;v->bake_nav=NULL;v->bake_start=NULL;v->bake_list=NULL;
+ v->bake_nnav=0;v->bake_size=0;v->want_city=0;
+ v->missing[0]=0;v->reported=v->resolved=v->drawn=0;
+ v->layout_mode=-1;v->layout_ready=0;
+ return v;
+}
 /* C3-8 lookup keys (whitelisted capture set 3 data keys). Stored name ids are
  * opaque data values; lookup names use the case-folded name hash. */
 static int amend_key(Hud*h,uint32_t name,uint32_t kind,int root,uint32_t parent,const char*alias){HaKey k={name,kind,root,parent,alias};return ha_lookup(&h->package,&k);}
@@ -501,15 +529,62 @@ static int layout_mode(const HudState*s){
  if(!s->racing)return 0;
  return s->race_kind==N2_RACE_DRAG?2:s->race_kind==N2_RACE_DRIFT?3:s->race_kind==N2_RACE_STREETX?4:1;
 }
+/* M11 [data]: the retail 2P layouts are 2PHudTop/2PHudBot plus _DRAG (InGameDrag.bun),
+ * _DRIFT (InGameDrift.bun) and _OUTRUN (InGameCommon.lzc) variants; there is no 2P
+ * short-track layout, so Street X uses the base pair. The Outrun pair replaces the
+ * kind suffix — its packages carry no laps or position text at all, only the banner,
+ * the clock and the shift grade, plus Getaway_Distance_* in both halves. */
+const char *hud_split_package(int kind,int outrun,int slot){
+ int bottom=slot!=0;
+ if(outrun)return bottom?"2PHudBot_OUTRUN.fng":"2PHudTop_OUTRUN.fng";
+ if(kind==N2_RACE_DRAG)return bottom?"2PHudBot_DRAG.fng":"2PHudTop_DRAG.fng";
+ if(kind==N2_RACE_DRIFT)return bottom?"2PHudBot_DRIFT.fng":"2PHudTop_DRIFT.fng";
+ return bottom?"2PHudBot.fng":"2PHudTop.fng";
+}
+/* The bundle that holds a 2P layout: the suffix decides, not the race kind, so
+   Street X lands on InGameCommon.lzc together with the base and Outrun pairs. */
+static int split_package_pack(const char *name){
+ return strstr(name,"_DRAG")?20:strstr(name,"_DRIFT")?21:22;
+}
+void hud_set_split(Hud *h,int slot){
+ if(!h)return;
+ slot=slot==0||slot==1?slot:-1;
+ if(h->split_slot==slot)return;
+ h->split_slot=slot;
+ h->layout_mode=-1;   /* forces load_layout to resolve the new package */
+ release_layout(h);
+}
+#ifdef HUD_TEST_HOOKS
+void hud_set_split_outrun(Hud *h,int on){
+ if(!h)return;
+ on=!!on;
+ if(h->split_outrun==on)return;
+ h->split_outrun=on;
+ if(h->split_slot>=0){h->layout_mode=-1;release_layout(h);}
+}
+#endif
+/* One line per half, so the pair reads
+   `hud split: 2PHudTop.fng ok` then `hud split: 2PHudBot.fng ok`: both halves print
+   it, so no cross-view state is needed and the renderer only has to load the top
+   half first (it draws top-down anyway). The 1P path never reaches here. */
+static void split_report(Hud*h,const char *name,int ok){
+ char line[128];
+ snprintf(line,sizeof line,"hud split: %s%s",name,ok?" ok":" unavailable");
+ diagnostic(h,line);
+}
 static int load_layout(Hud*h,int mode){
  if(h->layout_mode==mode)return h->layout_ready;
- int pack=mode==5?22:mode==2?20:mode==3?21:mode?19:0;
+ /* M11: a split view loads the retail 2P pair of the same mode instead of the 1P
+    package. The world-loading pseudo-mode (5) has no 2P variant and stays 1P. */
+ int split=h->split_slot>=0&&mode>=0&&mode<=4;
+ const char *split_name=split?hud_split_package(mode==2?N2_RACE_DRAG:mode==3?N2_RACE_DRIFT:mode==4?N2_RACE_STREETX:N2_RACE_CIRCUIT,h->split_outrun,h->split_slot):NULL;
+ int pack=split?split_package_pack(split_name):mode==5?22:mode==2?20:mode==3?21:mode?19:0;
  int kind=mode==2?N2_RACE_DRAG:mode==3?N2_RACE_DRIFT:mode==4?N2_RACE_STREETX:N2_RACE_CIRCUIT;
  HaPackage next={0};Pack*p=h->packs+pack;
- int ok=p->data&&hud_race_package_read(p->data,p->len,mode==5?"HUD_World_Loading.fng":hud_race_package(kind),&next);
+ int ok=p->data&&hud_race_package_read(p->data,p->len,mode==5?"HUD_World_Loading.fng":split?split_name:hud_race_package(kind),&next);
  Texture*textures=ok?calloc(next.resource_count?next.resource_count:1,sizeof *textures):NULL;
  release_layout(h);h->layout_mode=mode;
- if(!textures){ha_free(&next);diagnostic(h,"requested driving HUD package unavailable");return 0;}
+ if(!textures){ha_free(&next);diagnostic(h,split?"requested 2P HUD package unavailable":"requested driving HUD package unavailable");if(split)split_report(h,split_name,0);return 0;}
  h->package=next;h->textures=textures;
  if(h->package.diagnostics)diagnostic(h,"rejected package objects or references");
  for(size_t i=0;i<h->package.resource_count;i++){HaResource*r=h->package.resources+i;
@@ -550,10 +625,20 @@ static int load_layout(Hud*h,int mode){
  h->getaway_meters=node_key(h,0xbcea10ceu,HA_KIND_TEXT);
  h->getaway_value=node_key(h,0x92cdc512u,HA_KIND_TEXT);
  {int t=node_resource(h,"Tach_NOS.tga");h->tach_nos=t>=0&&descendant(h,t,h->gauge_root)?t:-1;}
+ /* M11 [data]: the 2P halves. Appended so a shared lookup can never overwrite a 1P
+    resolution. Only the three Top variants have a minimap, and the second player car
+    marker is resolved but not drawn yet — the host fields that place it arrive with
+    the render half of T3. `split_map` records that this package does have the map
+    trio, which the audit reports separately from the 1P `map_targets`. */
+ if(split){
+  h->player2=node_named(h,"PLAYERCARINDICATOR_2");
+  h->split_map=h->mapnode>=0&&h->masknode>=0&&h->north>=0&&h->player>=0&&h->player2>=0&&h->border>=0;
+  split_report(h,split_name,1);
+ }
  fit_classify(h);h->layout_ready=1;return 1;
 }
 Hud *hud_init(const char*root){
- Hud*h=calloc(1,sizeof *h);if(!h)return NULL;hud_default_settings(&h->settings);h->layout_mode=-1;
+ Hud*h=calloc(1,sizeof *h);if(!h)return NULL;hud_default_settings(&h->settings);h->layout_mode=-1;h->split_slot=-1;
  if(!root){root=".";}h->auxiliary=hud_baseline_init(root);
  h->data_root=strdup(root);
  const char*paths[]={"GLOBAL/InGameFreeRoam.bun","LANGUAGES/English.bin","LANGUAGES/LanguageTextures.bin","GLOBAL/GLOBALA.BUN","GLOBAL/HUD_CustomTextures_ALL.bin","GLOBAL/GLOBALB.BUN","TRACKS/TRACKMAP4000.BIN"};
@@ -609,6 +694,11 @@ void hud_free(Hud**hp){
  if(!hp||!*hp){return;}Hud*h=*hp;
  h->want_city=0;map_job_drop(&h->pending);map_job_drop(&h->city_pending);
  if(h->job_busy)map_job_finish(h);
+ /* A split view borrowed every resource below (and its map layers, whose worker the
+    owner waits for): drop its layout and the handle only. */
+ if(h->borrows){
+  release_layout(h);free(h);*hp=NULL;return;
+ }
  map_bake_layers_free(&h->layers);
  release_layout(h);
  rhi_texture_destroy(h->race_map.id);rhi_texture_destroy(h->city_map.id);free(h->data_root);
@@ -1078,7 +1168,13 @@ void hud_place(float aspect, float anchor_x, float anchor_y,
 }
 
 
-void hud_audit(const Hud*h,HudAudit*out){memset(out,0,sizeof *out);if(!h)return;out->nodes=(unsigned)h->package.count;out->resources=(unsigned)h->package.resource_count;for(size_t i=0;i<h->package.count;i++){switch(h->package.nodes[i].kind){case 1:out->images++;break;case 2:out->texts++;break;case 5:out->groups++;break;}}out->fonts=(unsigned)h->font_count;for(size_t i=0;i<h->font_count;i++)if(h->fonts[i].atlas.id.id)out->original_atlases++;out->gauge_targets=h->speed>=0&&h->gear>=0&&h->needle>=0&&h->unit>=0;out->map_targets=h->mapnode>=0&&h->masknode>=0&&h->north>=0&&h->player>=0&&h->border>=0;out->track_metadata=h->track_ok;out->resource_resolved=h->resolved;out->resource_drawn=h->drawn;}
+void hud_audit(const Hud*h,HudAudit*out){memset(out,0,sizeof *out);if(!h)return;out->nodes=(unsigned)h->package.count;out->resources=(unsigned)h->package.resource_count;for(size_t i=0;i<h->package.count;i++){switch(h->package.nodes[i].kind){case 1:out->images++;break;case 2:out->texts++;break;case 5:out->groups++;break;}}out->fonts=(unsigned)h->font_count;for(size_t i=0;i<h->font_count;i++)if(h->fonts[i].atlas.id.id)out->original_atlases++;out->gauge_targets=h->speed>=0&&h->gear>=0&&h->needle>=0&&h->unit>=0;out->map_targets=h->mapnode>=0&&h->masknode>=0&&h->north>=0&&h->player>=0&&h->border>=0;out->track_metadata=h->track_ok;out->resource_resolved=h->resolved;out->resource_drawn=h->drawn;
+ /* M11: the 2P halves have no needle and (except the Top variants) no minimap, so
+    the 1P gauge/map verdicts do not describe them. */
+ if(h->split_slot>=0){out->hud2_speed=h->speed>=0;out->hud2_gear=h->gear>=0;
+  out->hud2_player1=h->player>=0;out->hud2_player2=h->player2>=0;out->hud2_ring=h->border>=0;
+  out->hud2_getaway=h->getaway_backing>=0&&h->getaway_lines>=0&&h->getaway_bar>=0;
+  out->hud2_map=h->split_map;}}
 
 int hud_map_pick(float x,float y,int w,int h,const HudState*s,float*wx,float*wy){return hud_baseline_map_pick(x,y,w,h,s,wx,wy);}
 
