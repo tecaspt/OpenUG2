@@ -1341,6 +1341,17 @@ career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/career_host_check "$$OPENUG2_DATA" build/career_host_tmp
 .PHONY: career-data-test career-test career-data-check career-host-check
 
+# Retail preset cars (GLOBALB 0x00030220): decoder, dump and check. Exit 77 = SKIP (no data).
+preset-car-dump: tools/preset_car_dump.c src/preset_car.c src/preset_car.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/preset_car_dump.c src/preset_car.c -o build/preset_car_dump
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/preset_car_dump "$$OPENUG2_DATA"
+preset-car-check: tools/preset_car_check.c src/preset_car.c src/preset_car.h src/career_data.c
+	@mkdir -p build
+	$(CC) -O1 -g -std=gnu99 -Wall -Wextra -D_DEFAULT_SOURCE -fsanitize=address,undefined -Isrc tools/preset_car_check.c src/preset_car.c src/career_data.c -o build/preset_car_check -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/preset_car_check "$$OPENUG2_DATA"
+.PHONY: preset-car-dump preset-car-check
+
 # M7 race rules (task F): synthetic unit tests and data checks. Recipes from docs/parity/M7-RACE-RULES-INTEGRATION.md.
 M7_TFLAGS := -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-function
 drag-physics-test:
