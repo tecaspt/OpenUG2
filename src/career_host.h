@@ -11,6 +11,7 @@
 #include "game_catalog.h"
 #include "game_flow.h"
 #include "hud_minimap.h"
+#include "preset_car.h"
 
 #define CH_CITY_TRACK   "STREAML4RA"   /* [data] career free roam city (race locators live in ROUTESL4RA) */
 #define CH_ENGAGE_KMH   30.0f          /* [inferred] race engagement speed limit; shops have no speed gate */
@@ -35,7 +36,8 @@ typedef struct CareerHost {
     int  resolved;        /* ch_on_result already applied for the engaged event */
     int  spawn_valid;     /* ch_return/ch_begin set a spawn the host should use */
     float spawn[4];       /* x, y, z, heading (z/heading 0 = host picks nearest road) */
-    char root[256], profile[32];
+    char root[256], profile[32];   /* root = the save root */
+    char dataroot[256];            /* the game data root ch_init loaded the career data from */
     char last[128];       /* last human-readable status line (also printed by the host) */
     CrOutcome outcome;    /* outcome of the last applied result / lot buy / crib visit */
     int  at_shop;         /* shop the player is in (host sets it from ch_shop_zone on entering), -1 unknown */
@@ -146,4 +148,11 @@ int  ch_peek_spawn(const CareerHost *ch, float spawn[4]);
  * bytes. Returns 1 when it wrote one and 0 when the career has nothing to announce (a career that is not
  * past its prologue, or one whose objective names no shop). */
 int  ch_post_intro(CareerHost *ch, char to[32]);
+/* [data] The loaned car of the opening is the preset GLOBALB DDAY_PLAYER_CAR (Rachel's custom 350Z). Returns its
+ * decoded look, already converted to OpenUG2's encodings (cfg.body_kit = raw kit number, spoiler = library value,
+ * cfg.widebody), while the prologue drive runs and while the car is lent (intro done, nothing owned yet) and `car`
+ * is that preset's car folder; NULL for owned cars, quick race and every other car. */
+const PresetCar *ch_loan_look(const CareerHost *ch, const char *car);
+/* The one-line log of the loan look (no newline). */
+const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap);
 #endif

@@ -17,6 +17,7 @@ static const char *const n2_part_labels[N2_PART_COUNT] = {
 typedef struct {
     int body_kit, hood_style, spoiler_style, wheel_style_id;
     int parts[N2_PART_COUNT];
+    int widebody;   /* KITWnn widebody body/doors/panels/sills as 1+nn, 0 = the KIT00 ones (not stored in saves) */
 } N2CarConfig;
 
 typedef struct { int value; char label[48]; } N2PartOption;

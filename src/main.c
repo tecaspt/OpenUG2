@@ -1757,10 +1757,12 @@ static int career_save_parts(void *user,const char *car,const GarageConfig *cfg)
 }
 /* Resolve a saved paint only for the active career car; zero preserves stock. */
 static const CdPaint *career_car_paint(const char *car, int slot) {
-    if (!g_career.active || !car || !g_career.st.nowned ||
+    const PresetCar *loan = g_career.active && car && slot >= 0 && slot < CR_PAINT_SLOTS
+                          ? ch_loan_look(&g_career, car) : NULL;
+    if (!loan && (!g_career.active || !car || !g_career.st.nowned ||
         g_career.st.active >= g_career.st.nowned ||
-        strcmp(g_career.st.owned[g_career.st.active], car)) return NULL;
-    uint32_t key = cr_paint_installed(&g_career.st, slot);
+        strcmp(g_career.st.owned[g_career.st.active], car))) return NULL;
+    uint32_t key = loan ? loan->paint[slot] : cr_paint_installed(&g_career.st, slot);
     if (!key) return NULL;
     for (int i = 0; i < g_career.cd.npaint; i++)
         if (g_career.cd.paint[i].key == key) return &g_career.cd.paint[i];
@@ -2674,8 +2676,9 @@ static int career_car_vinyl_want(const char *root, const char *car, FeMenu *fem)
     if (root && car) load_vinyl_catalog(root, car);   /* returns at once unless the car changed */
     if (g_vinyl_data) {
         const CareerState *st = &g_career.st;
-        if (st->nowned && st->active < st->nowned && !strcmp(st->owned[st->active], car)) {
-            const CrVinyl *v = cr_vinyl_layer(st, 0);
+        const PresetCar *loan = car ? ch_loan_look(&g_career, car) : NULL;
+        if (loan || (st->nowned && st->active < st->nowned && !strcmp(st->owned[st->active], car))) {
+            const CrVinyl *v = loan ? &loan->vinyl[0] : cr_vinyl_layer(st, 0);
             if (v && v->design)
                 for (int i = 0; i < g_dbg.vinyl_count; i++)
                     if (g_vinyl_hash[i] == v->design) {
@@ -9066,6 +9069,17 @@ int main(int argc, char **argv) {
                         saved_rc=career_cfg&&!strcmp(next_car,g_career.st.car)?ST_OK:ST_E_NOTFOUND;
                         if(saved_rc==ST_OK)saved=*career_cfg;
                     } else saved_rc=fem ? fem_garage_saved(fem,next_car,&saved) : ST_E_NOTFOUND;
+                    if(g_career.active && saved_rc!=ST_OK) {
+                        /* The lent opening car wears Rachel's retail look (preset DDAY_PLAYER_CAR). */
+                        const PresetCar *loan=ch_loan_look(&g_career,next_car);
+                        if(loan) {
+                            char line[256];
+                            memset(&saved,0,sizeof saved);
+                            saved.car=loan->cfg;
+                            saved_rc=ST_OK;
+                            printf("%s\n",ch_loan_line(loan,line,sizeof line));
+                        }
+                    }
                     if (saved_rc == ST_E_NOTFOUND) {
                         memset(&saved,0,sizeof saved);
                         snprintf(saved.rim_brand,sizeof saved.rim_brand,"NFSU"); saved.rim_style=1;
