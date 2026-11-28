@@ -39,17 +39,23 @@ void audio_menu_only(SDL_AudioDeviceID adev, int on) {
 }
 
 /* A movie (task BL) owns the callback output while it is attached: the engine/road/menu mix
- * is skipped entirely and the sink's own source fills the buffer. */
+ * is skipped entirely and the sink's own source fills the buffer.  The publish order matters:
+ * g_audio_sink.fill is the only pointer the callback tests, and it is written while the audio
+ * lock is held, so the callback sees either the old sink or the new one -- never a new fill
+ * with a stale user pointer (which is why the two fields are not assigned as one struct). */
 static AudioSink g_audio_sink;
 void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink) {
     if (!adev) return;
     SDL_LockAudioDevice(adev);
-    if (sink) g_audio_sink = *sink; else memset(&g_audio_sink, 0, sizeof g_audio_sink);
+    if (sink) { g_audio_sink.user = sink->user; g_audio_sink.fill = sink->fill; }
+    else g_audio_sink.fill = NULL;
     SDL_UnlockAudioDevice(adev);
 }
 
-/* Frames the callback last produced, so a host that must key its clock to the device (a
- * movie whose queued sound just ran dry) can ask from its own thread. */
+/* Frames the callback has produced since the device opened. The movie host paces its last
+ * pictures against the device position, so it is the one number the callback has to publish
+ * for somebody else; a plain volatile counter is enough (a 64-bit load/store is single on the
+ * targets here, and the reader tolerates being a few hundred frames stale). */
 static volatile Sint64 g_audio_produced;
 Sint64 audio_produced_frames(void) { return g_audio_produced; }
 

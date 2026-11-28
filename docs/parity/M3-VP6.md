@@ -166,3 +166,43 @@ FMVOpening (2003484) and Scene01_en (5720260); all 32 movies decode with no erro
 
 ## Gaps
 - Loop filter / bicubic (advanced profile) not implemented; retail movies are all version 7 simple profile.
+
+## In-game playback (task BL)
+
+The player above is a library; `src/movie_screen.[ch]` is the host that puts it inside the game.
+`nfsu2 --boot-movie NAME` (e.g. `THX_logo`, `Scene05_en`) opens `MOVIES/NAME.vp6` under the data
+root (case-insensitive; `MOVIES/` is tried first, then the root itself), plays it full-screen with
+its soundtrack before the front end appears, and then starts the ordinary launch. Any key, mouse
+button, gamepad button, touch press or scripted key skips it. Without the flag none of the code
+runs: the movie block sits before the front end is created and the default path never enters it.
+
+The two lines a run is checked for, on stdout:
+
+```
+movie: start THX_logo 512x512 25fps
+movie: end THX_logo frames=150 skipped=0
+```
+
+- `frames=` counts the distinct pictures that reached the screen, which for a movie that runs to
+  its end equals the container's `hdr_frames` (THX_logo 150, ealogo_en 80). The `frames` column of
+  the table above is the oracle's emission count instead - 127 for THX_logo - because ffmpeg's EA
+  demuxer stops at the last frame that still carries an audio packet (see "Coverage" above). The
+  player decodes every frame the header announces, so 150 here is not a disagreement with 127.
+- `skipped=1` means the reel was cut short by input, not that anything failed.
+- The movie is a pre-init splash, so the menu's frame numbering is untouched: a scripted run's
+  early keys simply skip the movie and still land on the screens they name.
+
+Picture: the bottom-up Y/U/V planes (note 7) are converted on the CPU with the BT.601 full-range
+matrix into one RGBA8 texture and drawn as a single letterboxed quad. `rhi.h` exposes no single- or
+two-channel texture format and RGBA8 is the one upload GLES2 guarantees, so this is the same path on
+desktop GL, GLES and iOS; a 512x512 reel costs ~3.5 MPixel/s of conversion and one 1 MB upload per
+new picture. Retail reels are square, so 16:9 gets real bars rather than a cropped or stretched
+logo - unless the bars would be under 12 % of the window, where the fit grows to cover instead.
+
+Sound: the game opens one mono 44.1 kHz SDL device, so a second one is out of the question. The
+movie attaches a sink to the existing callback (`audio_attach_sink()` in src/audio.c), which
+replaces the engine/menu mix while attached: 32 kHz stereo is down-mixed to mono and resampled by
+linear interpolation in fixed point on the audio thread, which only ever drains a 128 ms ring the
+main thread fills. The picture then follows the device's own position rather than the wall clock,
+so the two cannot drift; the last picture holds 0.25 s past the end of the soundtrack, as the
+standalone player does.

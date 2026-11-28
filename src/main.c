@@ -7303,7 +7303,13 @@ int main(int argc, char **argv) {
      * on its own small loop: the window, GL context and audio device are up, nothing of the menu
      * is built yet, so the loop needs none of the frame machinery below and the default launch
      * (no flag) never enters it. It ends with the movie, a skip, or a scripted quit, then falls
-     * through to the ordinary front-end start. */
+     * through to the ordinary front-end start.
+     *
+     * A pre-init splash rather than the first act of the game loop on purpose: the front end and
+     * its sound bank do not exist yet, so nothing has to be unwound to reach the untouched
+     * default path, and the menu's first frame stays exactly as old as the gate expects it (s2's
+     * scripted keys are frame numbers measured from that frame; a movie played inside the loop
+     * would consume them and land every press on the wrong screen). */
     if (boot_movie) {
         MovieScreen *ms = ms_open(dataroot, boot_movie);
         if (!ms) fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
@@ -7321,11 +7327,13 @@ int main(int argc, char **argv) {
                 SDL_GetWindowSize(win, &ww0, &wh0);
                 if (ww0 > 0 && wh0 > 0) { ww = ww0; wh = wh0; }
             }
-            if (script_spec) {   /* an automated run must reach its quit: verb, and a scripted
-                                  * key or pad press skips the movie just like a player's. The
-                                  * script's own frame counter is a `static long` further down
-                                  * that this loop never reaches, so it starts from 0 here too -
-                                  * with no movie the first frame of the run is still frame 0. */
+            if (script_spec) {   /* an automated run must still reach its quit: verb, and a
+                                  * scripted key or pad press skips the movie like a player's.
+                                  * A script that begins within the movie's own length is not a
+                                  * supported combination: its early presses skip the movie and
+                                  * the menu then sees frame 0 as if no movie had played, which
+                                  * is exactly the s2 case below (its frame-10 Return skips the
+                                  * reel and still lands on Main). */
                 SDL_Event sev[32];
                 int sn = is_events(&g_script, boot_frame, sev, 32, ww, wh);
                 if (is_quit(&g_script, boot_frame)) boot_quit = 1;
