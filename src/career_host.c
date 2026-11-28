@@ -151,7 +151,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     snprintf(ch->profile, sizeof ch->profile, "%s", profile);
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
-    ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0;
+    ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0; ch->airport_start = 0;
     ch->place_shop = -1;   /* a fresh career starts with no armed placement (0 would be a real shop) */
     int ret = CH_BEGIN_ROAM;
     char intro_car[32];
@@ -162,9 +162,15 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         const char *inst[CH_MAX_INST];
         int n = inst_list(ch, inst);
         cr_new_stage0(&ch->st, &ch->cd, cr_region_pick(&ch->cd, inst, n));
-        career_intro_movie(CH_INTRO_MOVIE);
+        if (!ch->no_prologue) career_intro_movie(CH_INTRO_MOVIE);   /* the default path plays the real movies (main.c) */
         intro_car[0] = 0;
         ret = ch_intro_start(ch, inst, n, out, intro_car);
+        if (ret == CH_BEGIN_INTRO && ch->no_prologue) {
+            /* Owner order: movie, then straight to the airport in the loaned car; the scripted drive is not played. */
+            ch->intro = 0; ch->race = -1; ch->resolved = 1;
+            ret = CH_BEGIN_LOT;
+            ch->airport_start = intro_car[0] != 0;
+        }
         if (ret != CH_BEGIN_INTRO) {   /* no prologue in this data set: the retail post-prologue spawn, lot still to buy from */
             ret = CH_BEGIN_LOT;
             if (intro_car[0]) {
@@ -176,7 +182,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
                 memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
                 ch->spawn_valid = 1;
             }
-            free_roam_launch(car, out);
+            free_roam_launch(ch->airport_start ? intro_car : car, out);   /* the loaned car, as the hand-over launches it */
             if (!ch_save(ch)) return CH_BEGIN_FAIL;
         } else if (!ch_save(ch)) {
             /* The prologue launch is live but the Stage-0 save failed: keep playing the sequence; the save is
@@ -246,7 +252,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     if (sponsor >= 0) printf("career: sponsor restored %s stage %d bank %lld\n",
         ch->cd.sponsor[sponsor].name, ch->st.stage, (long long)ch->st.bank);
     ch->active = 1;
-    if (ret != CH_BEGIN_INTRO) free_roam_launch(car, out);
+    if (ret != CH_BEGIN_INTRO) free_roam_launch(ch->airport_start ? intro_car : car, out);
     /* The prologue fallback already placed the career at the hand-over spot; only a career with no spawn at all
      * is parked on the lot marker (that is the pre-task-AX behaviour the tests still check). */
     if (ret == CH_BEGIN_LOT && !ch->spawn_valid) {

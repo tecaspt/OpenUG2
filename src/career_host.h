@@ -44,6 +44,8 @@ typedef struct CareerHost {
     int  lot_rc;          /* CR_LOT_* of the last ch_lot_buy */
     int  intro;           /* career start sequence: CH_BEGIN_INTRO while the scripted drive runs, else 0 */
     int  dev_auto;        /* --career-dev is on: the whole career loop is automated, so the hand-over opens the lot */
+    int  no_prologue;     /* main.c sets it unless --career-prologue-race: a new career skips the scripted drive and starts at the hand-over */
+    int  airport_start;   /* ch_begin put a new career straight at the hand-over (no prologue drive): main.c plays the two movies */
     int  intro_lot_open;  /* the developer ended the prologue drive on its own tick (main.c's --career-dev path,
                            * which automates the whole opening). The hand-over then opens the must-buy lot itself,
                            * because that path never steers to the lot. --career-end-drive alone does NOT set this:
