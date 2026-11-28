@@ -48,10 +48,83 @@ static int ios_event_watch(void *ud, SDL_Event *e) {
 #include <objc/message.h>
 #include <objc/runtime.h>
 typedef struct { double x, y, w, h; } N2Rect;   /* CGRect on arm64 (CGFloat = double) */
+/* UIScene lifecycle: iOS 27 aborts apps that never adopt scenes. The plist declares
+ * N2SceneDelegate; SDL2 2.32 makes its UIWindow with initWithFrame: (no scene), so
+ * we attach the window to the scene ourselves, whichever of the two appears first. */
+static id g_scene;      /* UIWindowScene remembered by scene:willConnectToSession:options: */
+static id g_uiwindow;   /* SDL's UIWindow, remembered by n2_ios_attach_scene */
+
+static int n2_responds(id o, const char *sel) {
+    return o && ((BOOL (*)(id, SEL, SEL))objc_msgSend)(o, sel_registerName("respondsToSelector:"), sel_registerName(sel));
+}
+
+static void n2_attach_window(id win, id scene) {
+    if (!win || !scene) return;
+    if (n2_responds(win, "windowScene") && n2_responds(win, "setWindowScene:")) {
+        id cur = ((id (*)(id, SEL))objc_msgSend)(win, sel_registerName("windowScene"));
+        if (!cur) ((void (*)(id, SEL, id))objc_msgSend)(win, sel_registerName("setWindowScene:"), scene);
+    }
+    if (n2_responds(win, "makeKeyAndVisible"))
+        ((void (*)(id, SEL))objc_msgSend)(win, sel_registerName("makeKeyAndVisible"));
+}
+
+static void n2_scene_will_connect(id self, SEL cmd, id scene, id session, id options) {
+    (void)self; (void)cmd; (void)session; (void)options;
+    Class wsc = objc_getClass("UIWindowScene");
+    if (!scene || !wsc || !((BOOL (*)(id, SEL, Class))objc_msgSend)(scene, sel_registerName("isKindOfClass:"), wsc)) return;
+    g_scene = scene;
+    n2_attach_window(g_uiwindow, scene);
+    id app = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("UIApplication"), sel_registerName("sharedApplication"));
+    if (n2_responds(app, "windows")) {
+        id wins = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("windows"));
+        if (n2_responds(wins, "count") && n2_responds(wins, "objectAtIndex:")) {
+            unsigned long n = ((unsigned long (*)(id, SEL))objc_msgSend)(wins, sel_registerName("count"));
+            for (unsigned long i = 0; i < n; i++)
+                n2_attach_window(((id (*)(id, SEL, unsigned long))objc_msgSend)(wins, sel_registerName("objectAtIndex:"), i), scene);
+        }
+    }
+}
+
+__attribute__((constructor)) static void n2_register_scene_delegate(void) {
+    Class sup = objc_getClass("UIResponder");
+    if (!sup || objc_getClass("N2SceneDelegate")) return;
+    Class c = objc_allocateClassPair(sup, "N2SceneDelegate", 0);
+    if (!c) return;
+    class_addMethod(c, sel_registerName("scene:willConnectToSession:options:"), (IMP)n2_scene_will_connect, "v@:@@@");
+    Protocol *pr = objc_getProtocol("UIWindowSceneDelegate");
+    if (pr) class_addProtocol(c, pr);
+    objc_registerClassPair(c);
+}
+
+/* Called right after the SDL window exists: give its UIWindow a scene (the remembered one,
+ * else the first connected UIWindowScene) and make it key and visible. No-op without scenes. */
+static void n2_ios_attach_scene(id uiwin) {
+    if (!uiwin) return;
+    g_uiwindow = uiwin;
+    if (!n2_responds(uiwin, "windowScene")) return;
+    if (((id (*)(id, SEL))objc_msgSend)(uiwin, sel_registerName("windowScene"))) return;
+    id scene = g_scene;
+    if (!scene) {
+        id app = ((id (*)(Class, SEL))objc_msgSend)(objc_getClass("UIApplication"), sel_registerName("sharedApplication"));
+        if (n2_responds(app, "connectedScenes")) {
+            id set = ((id (*)(id, SEL))objc_msgSend)(app, sel_registerName("connectedScenes"));
+            id arr = n2_responds(set, "allObjects") ? ((id (*)(id, SEL))objc_msgSend)(set, sel_registerName("allObjects")) : NULL;
+            Class wsc = objc_getClass("UIWindowScene");
+            unsigned long n = n2_responds(arr, "count") ? ((unsigned long (*)(id, SEL))objc_msgSend)(arr, sel_registerName("count")) : 0;
+            for (unsigned long i = 0; wsc && i < n && !scene; i++) {
+                id o = ((id (*)(id, SEL, unsigned long))objc_msgSend)(arr, sel_registerName("objectAtIndex:"), i);
+                if (o && ((BOOL (*)(id, SEL, Class))objc_msgSend)(o, sel_registerName("isKindOfClass:"), wsc)) scene = o;
+            }
+        }
+    }
+    if (scene) n2_attach_window(uiwin, scene);   /* else: the scene delegate attaches it on connect */
+}
+
 void n2_ios_apply_render_scale(SDL_Window *win) {
     SDL_SysWMinfo info; SDL_VERSION(&info.version);
     if (!win || !SDL_GetWindowWMInfo(win, &info) || info.subsystem != SDL_SYSWM_UIKIT) return;
     id uiwin = (id)info.info.uikit.window;
+    n2_ios_attach_scene(uiwin);
     id vc = uiwin ? ((id (*)(id, SEL))objc_msgSend)(uiwin, sel_registerName("rootViewController")) : NULL;
     id view = vc ? ((id (*)(id, SEL))objc_msgSend)(vc, sel_registerName("view")) : NULL;
     if (!view) { fprintf(stderr, "render scale: no SDL view\n"); return; }
