@@ -1728,7 +1728,16 @@ static int n2_car_is_variant(const unsigned char *d, long beg, long end,
     if (out_fam)  *out_fam  = 0;
     char name[64];n2_car_mesh_name(d,beg,end,name);
     const unsigned char *n=(const unsigned char *)name;long L=strlen(name);
-    if(strstr(name,"KITW") || strstr(name,"WIDE") || strstr(name,"DECAL"))return 1;
+    if(strstr(name,"WIDE") || strstr(name,"DECAL"))return 1;
+    if(strstr(name,"KITW")) {
+        /* A look that asks for widebody KITWnn swaps in that kit's body, doors, door panels and sills as
+         * base-level parts (the KIT00 ones are skipped below); every other KITW mesh stays out. */
+        char tok[32];
+        if(cfg->widebody<=0)return 1;
+        snprintf(tok,sizeof tok,"_KITW%02d_",(cfg->widebody-1)%100);
+        return strstr(name,tok)==NULL;
+    }
+    if(cfg->widebody>0 && (strstr(name,"_KIT00_BODY") || strstr(name,"_KIT00_DOOR_")))return 1;
     int num=0;long ta=0,tl=0;
     int kind=n2_name_variant(n,L,&num,&ta,&tl);
     int part=n2_car_part(name),choice=part>=0?cfg->parts[part]:0;
@@ -2527,13 +2536,17 @@ static void n2_walk_car(const unsigned char *d, long beg, long end, N2Scene *sce
  * copies may repeat it; disagreeing transforms reject the attachment. */
 static int n2_car_socket_frame(const unsigned char *d,long len,const N2Scene *s,
                                uint32_t key,float out[16],int scaled) {
-    int found=0;
+    int found=0,from_wide=0;
     for(int i=0;i<s->count;i++) {
         long off=s->meshes[i].car_source;
         if(off<8 || off>len)continue;
         int seen=0;for(int j=0;j<i;j++)if(s->meshes[j].car_source==off)seen=1;
         if(seen)continue;
         uint32_t size=n2_u32(d+off-4);if((long)size>len-off)return -1;
+        /* A selected widebody part (KITWnn) carries the mount of its own, wider body: where it disagrees with
+         * another object's socket, the widebody's wins instead of the whole lookup being ambiguous. */
+        char objname[64];n2_car_mesh_name(d,off,off+size,objname);
+        int wide=strstr(objname,"_KITW")!=NULL;
         N2Leaf leaf[4];int nl=0;n2_find_leaves(d,off,off+size,0x0013401au,leaf,&nl,4);
         for(int l=0;l<nl;l++) {
             const unsigned char *p=d+leaf[l].off;long bytes=leaf[l].size;
@@ -2553,8 +2566,13 @@ static int n2_car_socket_frame(const unsigned char *d,long len,const N2Scene *s,
                     float dot=0;for(int k=0;k<3;k++)dot+=basis[a*4+k]*basis[b*4+k];
                     if(fabsf(dot-(a==b?1.f:0.f))>.002f)return -1;
                 }
-                if(found) {for(int a=0;a<16;a++)if(fabsf(out[a]-m[a])>1e-5f)return -1;}
-                else {memcpy(out,m,sizeof m);found=1;}
+                if(found) {
+                    int same=1;for(int a=0;a<16;a++)if(fabsf(out[a]-m[a])>1e-5f)same=0;
+                    if(same)continue;
+                    if(wide)memcpy(out,m,sizeof m),from_wide=1;
+                    else if(!from_wide)return -1;
+                }
+                else {memcpy(out,m,sizeof m);found=1;from_wide=wide;}
             }
         }
     }

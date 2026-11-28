@@ -64,7 +64,7 @@ HDRS += src/postrace_stats.h
 SRC += src/fe_sms.c
 SRC += src/fe_status.c src/fe_magazine.c   # Task AS: career Status family + magazine covers
 SRC += src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c
-SRC += src/career_data.c src/career.c src/career_host.c   # M6 career
+SRC += src/career_data.c src/career.c src/career_host.c src/preset_car.c   # M6 career
 SRC += src/race_rules.c   # M7 race rules (task F)
 SRC += src/garage.c src/fe_garage.c   # Garage: Customize hub, kits, rims, saves (task J)
 SRC += src/fe_worldmap.c
@@ -1340,11 +1340,22 @@ career-data-check: tools/career_data_check.c src/career_data.c src/career_data.h
 	@mkdir -p build
 	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/career_data_check.c src/career_data.c -o build/career_data_check -lm
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/career_data_check "$$OPENUG2_DATA"
-career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h $(CAREER_CORE)
+career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h src/preset_car.c $(CAREER_CORE)
 	@mkdir -p build/career_host_tmp
-	$(CC) -O1 -g -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -fsanitize=address,undefined $(SDL_CFLAGS) -Isrc tools/career_host_check.c src/career_host.c $(CAREER_CORE) -o build/career_host_check -lm
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -fsanitize=address,undefined $(SDL_CFLAGS) -Isrc tools/career_host_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) -o build/career_host_check -lm
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/career_host_check "$$OPENUG2_DATA" build/career_host_tmp
 .PHONY: career-data-test career-test career-data-check career-host-check
+
+# Retail preset cars (GLOBALB 0x00030220): decoder, dump and check. Exit 77 = SKIP (no data).
+preset-car-dump: tools/preset_car_dump.c src/preset_car.c src/preset_car.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/preset_car_dump.c src/preset_car.c -o build/preset_car_dump
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/preset_car_dump "$$OPENUG2_DATA"
+preset-car-check: tools/preset_car_check.c src/preset_car.c src/preset_car.h src/career_data.c
+	@mkdir -p build
+	$(CC) -O1 -g -std=gnu99 -Wall -Wextra -D_DEFAULT_SOURCE -fsanitize=address,undefined -Isrc tools/preset_car_check.c src/preset_car.c src/career_data.c -o build/preset_car_check -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/preset_car_check "$$OPENUG2_DATA"
+.PHONY: preset-car-dump preset-car-check
 
 # M7 race rules (task F): synthetic unit tests and data checks. Recipes from docs/parity/M7-RACE-RULES-INTEGRATION.md.
 M7_TFLAGS := -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-function
@@ -1523,9 +1534,9 @@ at-row-probe: tools/at_row_probe.c $(PROBE_SRC) $(HDRS)
 	SDL_VIDEODRIVER=offscreen ./build/at_row_probe "$(OPENUG2_DATA)" "$(or $(AT_PROBE_DIR),build/at-probe)"
 
 .PHONY: sponsor-check
-sponsor-check: tools/sponsor_check.c src/career_host.c $(CAREER_CORE) $(HDRS)
+sponsor-check: tools/sponsor_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sponsor_check.c src/career_host.c $(CAREER_CORE) -o build/sponsor_check -lm
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sponsor_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) -o build/sponsor_check -lm
 	./build/sponsor_check "$(OPENUG2_DATA)"
 
 .PHONY: sponsor-render-check

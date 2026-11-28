@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 /* Same legend mapping as hud_host_event_variant (hud_host_map.h). race.h is not included because its static
  * helpers trip -Wunused-function here; the kind values are N2_RACE_* (race.h): CIRCUIT 1, SPRINT 2, DRAG 3, DRIFT 4,
@@ -57,6 +58,7 @@ int ch_init(CareerHost *ch, const char *dataroot, const GameCatalog *cat)
     /* Every shop-index field's empty value is -1, not the 0 memset leaves: 0 is a real shop (index 0 would be a
      * valid lot/crib), so leaving place_shop at 0 would arm a placement on the very first hand-over. */
     ch->race = -1; ch->cat = cat; ch->at_shop = -1; ch->place_shop = -1;
+    if (dataroot) snprintf(ch->dataroot, sizeof ch->dataroot, "%s", dataroot);
     if (!dataroot || !cd_load(&ch->cd, dataroot)) {
         snprintf(ch->last, sizeof ch->last, "career data unavailable: %s", ch->cd.error[0] ? ch->cd.error : "no data root");
         return 0;
@@ -683,4 +685,38 @@ int ch_sponsor_choose(CareerHost *ch, int sponsor)
              ch->cd.sponsor[sponsor].name, ch->cd.sponsor[sponsor].signing, (long long)ch->st.bank, ch->st.stage);
     printf("%s\n", ch->last);
     return 1;
+}
+
+/* ---- the loaned car's retail look (preset DDAY_PLAYER_CAR) ---- */
+static const char *loan_slot(const PresetCar *pc, int off) {
+    for (int i = 0; i < pc->nslot; i++) if (pc->slot[i].off == off) return pc->slot[i].name;
+    return "";
+}
+const PresetCar *ch_loan_look(const CareerHost *ch, const char *car)
+{
+    static PresetCar pc;
+    static char root[256];
+    static int state;   /* 0 not tried, 1 loaded, -1 failed */
+    if (!ch || !ch->loaded || !ch->active || !car) return NULL;
+    if (!(ch_intro_pending(ch) || (ch->st.intro_done && ch->st.nowned == 0 && ch->st.car[0]))) return NULL;
+    if (state == 0 || strcmp(root, ch->dataroot)) {
+        snprintf(root, sizeof root, "%s", ch->dataroot);
+        state = pc_load(ch->dataroot, "DDAY_PLAYER_CAR", &pc) ? 1 : -1;
+        if (state > 0) {
+            int sp = pc.cfg.spoiler_style;   /* decoder: 101+nn; the spoiler library entry is 1000+nn (car_mod.h) */
+            if (pc.cfg.body_kit > 0) pc.cfg.body_kit -= 1;   /* decoder: 1+nn; the engine's kit number is nn */
+            pc.cfg.spoiler_style = 0;
+            if (sp >= 101) pc.cfg.parts[N2_PART_SPOILER] = 1000 + (sp - 101);
+            pc.cfg.widebody = pc.widebody >= 0 ? pc.widebody + 1 : 0;
+        }
+    }
+    if (state < 0 || strcasecmp(car, pc.car)) return NULL;
+    return &pc;
+}
+const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap)
+{
+    snprintf(buf, cap, "career: loan car %s kit=KIT%02d widebody=KITW%02d paint=%s vinyl=%s spoiler=STYLE%02d",
+             pc->preset, pc->cfg.body_kit, pc->widebody, loan_slot(pc, 328), loan_slot(pc, 332),
+             pc->cfg.spoiler_style ? pc->cfg.spoiler_style - 101 : pc->cfg.parts[N2_PART_SPOILER] - 1000);
+    return buf;
 }
