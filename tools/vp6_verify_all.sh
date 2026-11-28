@@ -9,7 +9,7 @@
 # the first frame below 60 dB and the first frame with a decode error. The reference dump is
 # deleted before the next movie - one whole movie is over 2 GB raw, so only one may exist.
 #
-# Output (OPENUG2_BC_OUT, default /home/nike/openug2-dev/reports/parity/bc):
+# Output (OPENUG2_BC_OUT, default $REPO/build/vp6-verify):
 #   results.tsv          the table (TSV, header line included)
 #   logs/<movie>.log     ffmpeg output + the full cmp -v log for that movie
 #   logs/verbose.log     every per-frame line of every movie, prefixed with the movie name
@@ -23,8 +23,8 @@ set -eu
 
 REPO=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 VP6_TEST=$REPO/build/vp6_test
-DATA=${OPENUG2_DATA:-/home/nike/nfsu2}
-OUT=${OPENUG2_BC_OUT:-/home/nike/openug2-dev/reports/parity/bc}
+DATA=${OPENUG2_DATA:?set OPENUG2_DATA to the game data root}
+OUT=${OPENUG2_BC_OUT:-$REPO/build/vp6-verify}
 MIN_FREE_KB=5242880
 THRESH=60
 EXACT=99

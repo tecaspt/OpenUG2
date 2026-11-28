@@ -41,7 +41,8 @@ import time
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE = 0, 1, 2
 HERE = os.path.dirname(os.path.abspath(__file__))
 
-DEFAULT_HEAVY_LOCK = "/home/nike/openug2-dev/.heavy.lock"   # used when OPENUG2_HEAVY_LOCK is unset
+# Used when OPENUG2_HEAVY_LOCK is unset: one lock file beside the checkout, shared by sibling worktrees.
+DEFAULT_HEAVY_LOCK = os.path.join(os.path.dirname(os.path.dirname(HERE)), ".heavy.lock")
 DEFAULT_TIMEOUT = 900.0
 DEFAULT_JOBS = 2
 # Memory guard for the heavy steps: wait while MemAvailable is under MEM_MIN_MIB, polling every
