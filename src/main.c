@@ -2903,7 +2903,7 @@ static PauseMenu *pause_menu_build(const char *dataroot, StGraphics *gfx, StGfxC
    "--", so scanning for "--" tokens is enough. */
 static int direct_launch_requested(int argc, char **argv) {
     static const char *const settings[] = {
-        "--path", "--resolution", "--menu", "--no-menu", "--boot-movie", "--touch", "--no-touch", "--input-script", "--laps",
+        "--path", "--resolution", "--menu", "--no-menu", "--boot-movie", "--career-prologue-race", "--touch", "--no-touch", "--input-script", "--laps",
         "--rendermode", "--vinyl", "--texture-detail", "--vehicle-quality", "--no-paint-shine", "--world-cull-off",
         "--road-reflections", "--no-road-reflections", "--weather-quality", "--rain", "--wetness", "--daylight", "--sky",
         "--camera", "--projection", "--chase", "--devui", "--collision-walls", "--collision-source", "--tier",
@@ -2941,6 +2941,59 @@ static int m7_next_url(GameFlow *flow, const GameCatalog *cat, const RrUrl *seri
             }
     }
     return -1;
+}
+
+/* Plays one retail movie full-screen on its own small loop (rhi frame begin/end, events, the audio device) and
+ * returns when it ends, is skipped (any key/button/touch, or a scripted press) or the window closes (*quit = 1).
+ * Returns the frames shown, or -1 when the movie cannot be opened. frame0 is the script frame the call starts at:
+ * scripted input due while the movie plays reaches it, converted from elapsed time at 60 frames per second.
+ * Must be called outside rhi_frame_begin/end. *skipped_out (optional) gets the skip flag. */
+static long play_movie_blocking(SDL_Window *win, SDL_AudioDeviceID adev, const char *dataroot, const char *name,
+                                int scripted, long frame0, int *quit, int *skipped_out)
+{
+    int skipped = 0;
+    long frames = -1;
+    MovieScreen *ms = ms_open(dataroot, name);
+    if (skipped_out) *skipped_out = 0;
+    if (!ms) return -1;
+    /* Task BP: without this the reel stays silent, its audio ring is never drained, and mp_done() never fires. */
+    ms_audio(ms, adev);
+    const Uint64 t0 = SDL_GetPerformanceCounter();
+    const Uint64 freq = SDL_GetPerformanceFrequency();
+    while (!ms_finished(ms) && !*quit) {
+        int ww = 1, wh = 1;
+        const long mframe = frame0 + (long)((SDL_GetPerformanceCounter() - t0) * 60.0 / (double)freq);
+        SDL_PumpEvents();
+        {
+            SDL_Event e;
+            while (SDL_PollEvent(&e)) {
+                if (e.type == SDL_QUIT) *quit = 1;    /* never a skip: see ms_pump_event */
+                else if (ms_pump_event(ms, &e)) skipped = 1;
+            }
+            int ww0 = 1, wh0 = 1;
+            SDL_GetWindowSize(win, &ww0, &wh0);
+            if (ww0 > 0 && wh0 > 0) { ww = ww0; wh = wh0; }
+        }
+        if (scripted) {   /* a scripted key or pad press skips the reel like a player's; `quit:` ends the run */
+            SDL_Event sev[32];
+            int sn = is_events(&g_script, mframe, sev, 32, ww, wh);
+            if (is_quit(&g_script, mframe)) *quit = 1;
+            for (int si = 0; !*quit && si < sn; si++) if (ms_pump_event(ms, &sev[si])) skipped = 1;
+        }
+        if (!ms_step(ms)) break;
+        RhiFrameInfo bframe;
+        RhiResult bres = rhi_frame_begin(&bframe);
+        if (bres == RHI_ERR_SKIP_FRAME) { SDL_Delay(20); continue; }   /* minimised window */
+        if (bres != RHI_OK) break;
+        ms_draw(ms);
+        rhi_frame_end();
+        N2_IOS_FRAME_GATE();
+        SDL_Delay(4);
+    }
+    frames = ms_frames_shown(ms);
+    ms_close(ms);
+    if (skipped_out) *skipped_out = skipped;
+    return frames;
 }
 
 int main(int argc, char **argv) {
@@ -3178,6 +3231,7 @@ int main(int argc, char **argv) {
     int tex_override_off = 0, tex_override_budget = 0;
     int want_laps = 2;       /* --laps N: race distance for --event */
     int force_menu = 0, no_menu = 0, car_explicit = 0, track_explicit = 0;   /* retail front end (M1) */
+    int career_prologue_race = 0;        /* --career-prologue-race: dev flag, a new career plays the scripted prologue drive instead of the movies + airport start */
     const char *boot_movie = NULL;   /* --boot-movie NAME: task BL, one retail reel before the front end */
     int touch_opt = -1;                  /* --touch 1 / --no-touch 0 / auto -1 */
     const char *script_spec = NULL;      /* --input-script SPEC */
@@ -3265,6 +3319,7 @@ int main(int argc, char **argv) {
             }
             boot_movie = argv[++i];
         }
+        else if (!strcmp(argv[i], "--career-prologue-race")) career_prologue_race = 1;
         else if (!strcmp(argv[i], "--touch")) { touch_opt = 1; SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"); }
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
         else if (!strcmp(argv[i], "--input-script") && i+1 < argc) script_spec = argv[++i];
@@ -7315,53 +7370,8 @@ int main(int argc, char **argv) {
      * scripted keys are frame numbers measured from that frame; a movie played inside the loop
      * would consume them and land every press on the wrong screen). */
     if (boot_movie) {
-        MovieScreen *ms = ms_open(dataroot, boot_movie);
-        if (!ms) fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
-        /* Task BP: without this the reel stays silent, its audio ring is never drained, and
-         * mp_done() never fires: the movie only ever ended on the script's quit frame. */
-        if (ms) ms_audio(ms, adev);
-        const Uint64 boot_t0 = SDL_GetPerformanceCounter();
-        const Uint64 boot_freq = SDL_GetPerformanceFrequency();
-        while (ms && !ms_finished(ms) && !boot_quit) {
-            int ww = 1, wh = 1;
-            /* The script is written in loop frames, and the loop's clock starts after the movie;
-               so the elapsed movie time is converted to frame numbers here. A press scripted at
-               frame N then fires when the menu would have reached frame N, with or without a reel
-               in front of it, and a `quit:` at the end of a script stays reachable instead of
-               landing inside the first second of a two-minute movie. */
-            const long boot_frame = (long)((SDL_GetPerformanceCounter() - boot_t0) * 60.0 /
-                                           (double)boot_freq);
-            SDL_PumpEvents();
-            {   /* this loop is the only consumer for the duration, so the whole queue is its own */
-                SDL_Event e;
-                while (SDL_PollEvent(&e)) {
-                    if (e.type == SDL_QUIT) boot_quit = 1;    /* never a skip: see ms_pump_event */
-                    else ms_pump_event(ms, &e);
-                }
-                int ww0 = 1, wh0 = 1;
-                SDL_GetWindowSize(win, &ww0, &wh0);
-                if (ww0 > 0 && wh0 > 0) { ww = ww0; wh = wh0; }
-            }
-            if (script_spec) {   /* scripted input reaches the movie too: a key or pad press
-                                  * skips the reel like a player's, and `quit:` ends the run */
-                SDL_Event sev[32];
-                int sn = is_events(&g_script, boot_frame, sev, 32, ww, wh);
-                if (is_quit(&g_script, boot_frame)) boot_quit = 1;
-                for (int si = 0; !boot_quit && si < sn; si++) ms_pump_event(ms, &sev[si]);
-            }
-            if (!ms_step(ms)) break;
-            RhiFrameInfo bframe;
-            RhiResult bres = rhi_frame_begin(&bframe);
-            if (bres == RHI_ERR_SKIP_FRAME) { SDL_Delay(20); continue; }   /* minimised window */
-            if (bres != RHI_OK) break;    /* no target to draw into: the movie cannot be shown */
-            ms_draw(ms);
-            rhi_frame_end();
-            N2_IOS_FRAME_GATE();
-            /* The player paces itself off its own clock; this only keeps the loop from
-             * spinning the CPU between pictures (a vsync-less offscreen window has no limiter). */
-            SDL_Delay(4);
-        }
-        if (ms) ms_close(ms);
+        if (play_movie_blocking(win, adev, dataroot, boot_movie, script_spec != NULL, 0, &boot_quit, NULL) < 0)
+            fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
         /* SDL_QUIT or a scripted quit during the movie ends the run: nothing was built yet
          * beyond the window, the context and the audio device, so the teardown below the frame
          * loop would have nothing of ours to free. ms_close() already printed the end line. */
@@ -7390,6 +7400,7 @@ int main(int argc, char **argv) {
                 fem_garage_current(fem,carname,&garage_current);}
             fem_set_graphics(fem, &saved_gfx);   /* M2: FE Display starts from the host's startup selection */
             int career_ok = ch_init(&g_career, dataroot, &g_catalog);   /* M6: Career only with career data */
+            g_career.no_prologue = !career_prologue_race;
             g_career.dev_auto = career_dev > 0;   /* --career-dev automates the purchase, so it is owed the lot at the hand-over */
             printf("%s\n", g_career.last);
             career_save_shown = career_has_save(fem);
@@ -8534,6 +8545,23 @@ int main(int argc, char **argv) {
                     career_save_shown = 1; fem_set_career(fem, 1, 1);
                     garage_reload_pending = 1; garage_load_failed = 0;
                     career_place = 1;
+                    if (g_career.airport_start) {
+                        /* Retail order: story movie, Rachel at the airport, then the player is placed at the airport in
+                           the loaned car (ch_begin already derived that state). The movies run before the world load,
+                           outside any rhi frame; scripted input (frame sf onwards) skips them. */
+                        static const char *const career_movies[2] = { CH_INTRO_MOVIE "_en", CH_HANDOVER_MOVIE "_en" };
+                        char post[32];
+                        int mq = 0;
+                        for (int mi = 0; mi < 2 && !mq; mi++) {
+                            int msk = 0;
+                            long mf = play_movie_blocking(win, adev, dataroot, career_movies[mi], script_spec != NULL, sf, &mq, &msk);
+                            printf("career: movie %s frames=%ld skipped=%d\n", career_movies[mi], mf < 0 ? 0L : mf, msk);
+                        }
+                        if (mq) running = 0;
+                        printf("career: first message after the hand-over: %s\n", ch_post_intro(&g_career, post) ? post : "none");
+                        career_handover = 1;   /* the data pose is kept exactly (no road snap), GPS to the objective follows */
+                        fflush(stdout);
+                    }
                     /* --career-place-shop is armed before the career runs, so it survives the scripted drive and
                        lands at the hand-over: it moves the car to that shop's marker and nothing else - no buy,
                        no objective, no dialog answered - and the host spends it there, once. */

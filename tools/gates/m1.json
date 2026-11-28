@@ -55,7 +55,7 @@
     {"id": "career-intro", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "ax",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
-              "--input-script", "@tools/gate_inputs/ax_intro.txt"],
+              "--career-prologue-race", "--input-script", "@tools/gate_inputs/ax_intro.txt"],
      "spec": "tools/log_specs/ax_intro.spec", "shots_min": 3},
 
     {"id": "ios-host", "kind": "make", "targets": ["ios-host"], "jobs": 2, "timeout": 5400},
@@ -84,7 +84,7 @@
     {"id": "s7", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-dev", "1",
-              "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_lot.png,175:shot=s7_roam.png,5600:shot=s7_end.png,5601:quit"],
+              "--career-prologue-race", "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_lot.png,175:shot=s7_roam.png,5600:shot=s7_end.png,5601:quit"],
      "spec": "tools/log_specs/s7_carlot.spec", "shots_min": 3},
 
     {"id": "s7b", "kind": "game", "binary": "nfsu2", "timeout": 900, "xdg": "s7",
@@ -96,7 +96,7 @@
     {"id": "s7m", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7m",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
-              "--career-place-shop", "CC_CAR_LOT_1",
+              "--career-prologue-race", "--career-place-shop", "CC_CAR_LOT_1",
               "--input-script", "@tools/gate_inputs/s7m_lot.txt"],
      "spec": "tools/log_specs/s7m_lot.spec", "shots_min": 2},
 
