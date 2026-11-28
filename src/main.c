@@ -7313,9 +7313,17 @@ int main(int argc, char **argv) {
     if (boot_movie) {
         MovieScreen *ms = ms_open(dataroot, boot_movie);
         if (!ms) fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
-        long boot_frame = 0;
+        const Uint64 boot_t0 = SDL_GetPerformanceCounter();
+        const Uint64 boot_freq = SDL_GetPerformanceFrequency();
         while (ms && !ms_finished(ms) && !boot_quit) {
             int ww = 1, wh = 1;
+            /* The script is written in loop frames, and the loop's clock starts after the movie;
+               so the elapsed movie time is converted to frame numbers here. A press scripted at
+               frame N then fires when the menu would have reached frame N, with or without a reel
+               in front of it, and a `quit:` at the end of a script stays reachable instead of
+               landing inside the first second of a two-minute movie. */
+            const long boot_frame = (long)((SDL_GetPerformanceCounter() - boot_t0) * 60.0 /
+                                           (double)boot_freq);
             SDL_PumpEvents();
             {   /* this loop is the only consumer for the duration, so the whole queue is its own */
                 SDL_Event e;
@@ -7327,13 +7335,8 @@ int main(int argc, char **argv) {
                 SDL_GetWindowSize(win, &ww0, &wh0);
                 if (ww0 > 0 && wh0 > 0) { ww = ww0; wh = wh0; }
             }
-            if (script_spec) {   /* an automated run must still reach its quit: verb, and a
-                                  * scripted key or pad press skips the movie like a player's.
-                                  * A script that begins within the movie's own length is not a
-                                  * supported combination: its early presses skip the movie and
-                                  * the menu then sees frame 0 as if no movie had played, which
-                                  * is exactly the s2 case below (its frame-10 Return skips the
-                                  * reel and still lands on Main). */
+            if (script_spec) {   /* scripted input reaches the movie too: a key or pad press
+                                  * skips the reel like a player's, and `quit:` ends the run */
                 SDL_Event sev[32];
                 int sn = is_events(&g_script, boot_frame, sev, 32, ww, wh);
                 if (is_quit(&g_script, boot_frame)) boot_quit = 1;
@@ -7347,7 +7350,6 @@ int main(int argc, char **argv) {
             ms_draw(ms);
             rhi_frame_end();
             N2_IOS_FRAME_GATE();
-            boot_frame++;
             /* The player paces itself off its own clock; this only keeps the loop from
              * spinning the CPU between pictures (a vsync-less offscreen window has no limiter). */
             SDL_Delay(4);
