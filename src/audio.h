@@ -119,6 +119,20 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname);
 SDL_AudioDeviceID audio_init(void);
 /* Menu-only mode: game audio silent, menu sounds still play (device stays running). */
 void audio_menu_only(SDL_AudioDeviceID adev, int on);
+
+/* A host that must own the device's whole output — the movie player (task BL) plays a
+ * 32 kHz stereo soundtrack through the game's one mono 44.1 kHz device. `fill` runs on the
+ * audio thread and must not decode or allocate: it writes `frames` mono S16 samples and
+ * returns. Pass NULL to hand the device back to the game's mix. */
+typedef struct {
+    void (*fill)(void *user, int16_t *out, int frames);
+    void *user;
+} AudioSink;
+void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink);
+/* Mono S16 frames the callback has produced since the device opened (audio-thread
+ * bookkeeping a movie host paces its last frames against). */
+Sint64 audio_produced_frames(void);
+
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 
 #endif

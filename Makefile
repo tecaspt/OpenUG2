@@ -73,6 +73,11 @@ SRC += src/render_target.c   # Task L scene target and upscale
 HDRS += src/render_target.h
 SRC += src/rear_mirror.c
 HDRS += src/rear_mirror.h
+# Task BL: `--boot-movie NAME` plays a retail .vp6 before the front end (opt-in; the default
+# launch never touches it).  The VP6/EA modules are the same sources the standalone player
+# target uses, compiled into the game here so nfsu2 needs no separate movie binary.
+SRC += src/movie_screen.c src/movie_player.c src/vp6.c src/ea_adpcm.c src/ea_movie.c
+HDRS += src/movie_screen.h src/movie_player.h src/vp6.h src/ea_adpcm.h src/ea_movie.h
 HDRS += src/hud_race.h src/dir_scan.h
 HDRS += src/game_catalog.h src/game_flow.h src/input_script.h src/touch_controls.h src/ui_flat.h src/fe_entries.h src/fe_screen.h src/fe_menu.h
 HDRS += src/fe_lot.h src/fe_perf.h src/fe_paint.h src/fe_vinyl.h
