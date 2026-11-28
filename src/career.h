@@ -98,6 +98,9 @@ void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int reg
 #define CR_INTRO_PARK_Y  -940.0f
 #define CR_INTRO_PARK_Z    24.4f
 #define CR_INTRO_PARK_H 1.5707963f
+/* The hand-over pose: [data] the ForwardStartingPosition marker's slot 0 (TrackPosMarkersFreeRoam), heading in
+ * radians as every other marker; CR_INTRO_PARK_* only when the data has no such marker. Returns 1 for the marker. */
+int  cr_intro_park(const CareerData *cd, float out[4]);
 int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4]);
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */

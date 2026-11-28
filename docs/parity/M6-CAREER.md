@@ -102,6 +102,7 @@ Bayview with that car. What the data says about each step:
   table, i.e. the discriminator `cr_intro_spawn` uses to tell a retail-shaped opening from data that has no
   prologue at all), and for data with no such locator `cr_intro_spawn` still falls back to the grid-corner
   derivation.
+- **[data] Superseded 2026-11-28: the hand-over pose comes from the retail data.** TRACKS/ROUTESL4RA/TrackPosMarkersFreeRoam.bin (chunk 0x34146) holds exactly one start grid, `ForwardStartingPosition` (name hash 0x8e55c895, 8 slots), on the deck in front of the airport terminal; slot 0 is (1695.2, -883.6, 53.5). `cr_intro_park()` (src/career.c) places the loaned car there with the marker heading, without the road snap, and keeps `CR_INTRO_PARK_*` below only as the fallback for data without the marker. Right after the hand-over the GPS is pointed at the first objective (CC_CAR_LOT_1). The paragraph below records the earlier inferred pose.
 - **[inferred: retail gameplay] The measured hand-over pose.** `--career-airport-survey` walks the live city scene
   and prints the world box of every mesh whose short name contains `AIRPORT`; the airport complex spans
   **X[1618.9 .. 1829.7] Y[−1063.3 .. −546.8] Z[23.8 .. 46.1]**, the terminal (`XB_AIRPORTENTB_1A_GH_00`) stands at
