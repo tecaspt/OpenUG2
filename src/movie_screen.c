@@ -370,7 +370,10 @@ static void ms_audio_fill(void *user, int16_t *out, int frames) {
 static void ms_audio_pump(MovieScreen *ms) {
     static int16_t buf[512 * MP_CHANNELS];
     int got;
-    if (ms->silent) return;
+    if (ms->silent) {   /* nobody plays the sound: drain it, or mp_done() never sees the ring empty */
+        while (mp_take_audio(ms->mp, buf, 512) > 0) {}
+        return;
+    }
     while ((got = mp_take_audio(ms->mp, buf, 512)) > 0) {
         int i;
         if (ms->pulled + got > ms->pcm_tail + MS_RING_FRAMES) {

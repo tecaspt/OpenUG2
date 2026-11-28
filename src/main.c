@@ -7313,6 +7313,9 @@ int main(int argc, char **argv) {
     if (boot_movie) {
         MovieScreen *ms = ms_open(dataroot, boot_movie);
         if (!ms) fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
+        /* Task BP: without this the reel stays silent, its audio ring is never drained, and
+         * mp_done() never fires: the movie only ever ended on the script's quit frame. */
+        if (ms) ms_audio(ms, adev);
         const Uint64 boot_t0 = SDL_GetPerformanceCounter();
         const Uint64 boot_freq = SDL_GetPerformanceFrequency();
         while (ms && !ms_finished(ms) && !boot_quit) {
