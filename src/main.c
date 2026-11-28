@@ -9463,9 +9463,15 @@ int main(int argc, char **argv) {
                             int sh = ob >= 0 ? cd_find_shop(&g_career.cd, g_career.cd.race[ob].shop_hash) : -1;
                             int mk = sh >= 0 ? cd_find_marker(&g_career.cd, g_career.cd.shop[sh].hash) : -1;
                             int zn = sh >= 0 ? cd_find_zone(&g_career.cd, g_career.cd.shop[sh].zone_hash) : -1;
+                            float gx = 0.0f, gy = 0.0f;
                             if (mk >= 0 || zn >= 0) {
-                                float gx = mk >= 0 ? g_career.cd.marker[mk].x : g_career.cd.zone[zn].cx;
-                                float gy = mk >= 0 ? g_career.cd.marker[mk].y : g_career.cd.zone[zn].cy;
+                                gx = mk >= 0 ? g_career.cd.marker[mk].x : g_career.cd.zone[zn].cx;
+                                gy = mk >= 0 ? g_career.cd.marker[mk].y : g_career.cd.zone[zn].cy;
+                            }
+                            /* Placed at (or next to) the objective itself, e.g. a dev placement at the lot: there is
+                               no route to show, so leave the guidance alone. */
+                            float odx = gx - next_spawn[0], ody = gy - next_spawn[1];
+                            if ((mk >= 0 || zn >= 0) && odx*odx + ody*ody > 60.0f * 60.0f) {
                                 wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
                                 g_dbg.gps_want_x = gx; g_dbg.gps_want_y = gy; g_dbg.gps_request = 1;
                                 printf("career: gps to %s (%.1f %.1f)\n", g_career.cd.shop[sh].name, gx, gy);
