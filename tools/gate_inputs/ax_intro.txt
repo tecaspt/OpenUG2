@@ -51,16 +51,17 @@
 # while f=4230-5400 is the parked tail the change exists to stop paying for. The shot names carry no
 # frame number, so the renames (9000 -> 3600, the hand-over 17400 -> 6930 -> 6990) stay inside what the
 # spec checks; shots_min is 3.
-# The hand-over state is shot 80 frames after the confirm that produces it - its placement, position
-# and car name are what the log asserts. The confirm's own frame runs the 320 ms exit script, the
-# hand-over and the whole reload - BM's run printed 'career: prologue done' and 'career: placed at
-# (1653.3 -997.1 23.8) heading 2.69' off the same scripted frame that the Return was written on - so 90
-# frames is that exit script plus BK's 60-frame margin over it, not the 780 frames BM paid. The run
-# then quits one frame later: tools/gates/README.md asks for exactly that
-# ('end the input script with quit on the frame right after the last thing that has to happen'), and
-# the 1200 frames BM left there waited on a 320 ms exit script - ~19 frames - that the confirm had
-# already run by then. The frames between the hand-over and its shot show free roam, which the log
-# already proves with 'career: placed at'.
+# The hand-over state is shot 80 frames after the confirm that produces it - its placement, position and
+# car name are what the log asserts. That confirm's own frame is what runs the 320 ms exit script, the
+# hand-over and the whole reload: BM's run printed 'pause: race left for explore mode',
+# 'career: prologue done' and 'career: placed at (1653.3 -997.1 23.8) heading 2.69' off the same scripted
+# frame the Return was written on, and the frame after it already read screen=NONE with ract=0 - free
+# roam, which is what BM's own shot at 7680 pictured. So 80 frames is that exit script plus BK's 60-frame
+# margin over it, not
+# the 780 BM paid to sit behind a proof the log had already printed. The run quits on the very next frame
+# (see the quit line below): the 1200 frames BM left there waited on the same ~19-frame exit script that
+# the confirm had long since run. What sits between the hand-over and its shot is free roam, which the
+# log already proves with 'career: placed at'.
 10:key=Left
 20:key=Return
 40:key=Return
@@ -92,4 +93,5 @@
 5760:key=Left
 5850:key=Return
 6930:shot=ax-6930-handover.png
-6931:quit
+6931:quit                # the frame right after the last thing that has to happen, which is what
+                           # tools/gates/README.md asks for; nothing may sit behind a quit, shots included
