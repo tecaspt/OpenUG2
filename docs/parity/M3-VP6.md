@@ -203,6 +203,8 @@ Sound: the game opens one mono 44.1 kHz SDL device, so a second one is out of th
 movie attaches a sink to the existing callback (`audio_attach_sink()` in src/audio.c), which
 replaces the engine/menu mix while attached: 32 kHz stereo is down-mixed to mono and resampled by
 linear interpolation in fixed point on the audio thread, which only ever drains a 128 ms ring the
-main thread fills. The picture then follows the device's own position rather than the wall clock,
-so the two cannot drift; the last picture holds 0.25 s past the end of the soundtrack, as the
-standalone player does.
+main thread fills. The picture is paced by the wall clock, like the standalone player: the player's own queue is
+what ties the two together (`mp_step()` decodes audio with the video and will not run past its
+ring), and pacing the picture off the device's position instead cannot work, because a mono
+44.1 kHz device consumes a stereo 32 kHz reel at 0.73x and the picture would crawl. The last
+picture holds 0.25 s past the end of the reel.

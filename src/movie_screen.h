@@ -15,8 +15,11 @@
  *    anyway, so no texture-filtering or NPOT questions arise).
  *  - Audio: the game opens one mono 44.1 kHz SDL device (src/audio.c), so a second device is
  *    out of the question.  The movie's 32 kHz stereo stream is down-mixed to mono and
- *    resampled by linear interpolation inside the game's existing audio callback, after the
- *    movie is attached with audio_ms_attach().
+ *    resampled by linear interpolation inside the game's existing audio callback, which the
+ *    movie owns through audio_attach_sink() until ms_close()/ms_skip() hand it back.  The
+ *    picture is paced by the wall clock, as tools/movie_play.c paces it: the player's audio
+ *    queue is what ties picture and sound together, not the device's position (a mono 44.1 kHz
+ *    device drains a stereo 32 kHz reel at 0.73x, so pacing off it would crawl the picture).
  *  - Everything except the audio callback runs on the main thread between rhi_frame_begin()
  *    and rhi_frame_end().
  *
