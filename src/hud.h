@@ -189,10 +189,15 @@ Hud *hud_init(const char *dataroot);
  * shader, pipelines, buffers, baseline) and owns only its own layout, so the two
  * halves can show 2PHudTop and 2PHudBot at once. Borrowed GL objects are shared, which
  * is only sound while draws stay sequential on the GL thread; free the view before the
- * owner, and drive map baking through the owner only. NULL on allocation failure. */
+ * owner, and drive map baking through the owner only. NULL on allocation failure.
+ * `hud_split_report` logs the pair the host now drives ("hud split: 2PHudTop.fng ok,
+ * 2PHudBot.fng ok"); call it once both halves loaded, since neither handle knows about
+ * the other. It never claims a pair that did not load: a half that failed logs
+ * "requested 2P HUD package unavailable" from its own loader instead. */
 const char *hud_split_package(int kind, int outrun, int slot);
 void hud_set_split(Hud *h, int slot);
 Hud *hud_init_view(Hud *owner);
+void hud_split_report(Hud *top, Hud *bot);
 #ifdef HUD_TEST_HOOKS
 /* Test only (compiled with -DHUD_TEST_HOOKS, see hud.h): selects the _OUTRUN pair on
  * top of hud_set_split. No host asks for a 2P Outrun event yet (the lead rule is still

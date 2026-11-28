@@ -85,6 +85,9 @@ static void layouts(Hud *owner, Hud *view) {
         s.speed_kmh = 137; s.gear = 4;
         hud_draw(h, NULL, NULL, &s, 640, 240);
         HudAudit a; hud_audit(h, &a);
+        /* Both halves of this variant are loaded here (top on the owner, bottom on the
+         * view), so this is where the host would report the pair. */
+        if (!e->slot) hud_split_report(owner, view);
         snprintf(what, sizeof what, "%s loads (%u nodes)", e->pkg, a.nodes);
         check(a.nodes == e->nodes, what);
         snprintf(what, sizeof what, "%s speed node", e->pkg);      check(a.hud2_speed == e->speed, what);

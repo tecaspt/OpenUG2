@@ -565,14 +565,17 @@ void hud_set_split_outrun(Hud *h,int on){
  if(h->split_slot>=0){h->layout_mode=-1;release_layout(h);}
 }
 #endif
-/* One line per half, so the pair reads
-   `hud split: 2PHudTop.fng ok` then `hud split: 2PHudBot.fng ok`: both halves print
-   it, so no cross-view state is needed and the renderer only has to load the top
-   half first (it draws top-down anyway). The 1P path never reaches here. */
-static void split_report(Hud*h,const char *name,int ok){
- char line[128];
- snprintf(line,sizeof line,"hud split: %s%s",name,ok?" ok":" unavailable");
- diagnostic(h,line);
+/* The pair is announced once, by the host, through hud_split_report: each handle only
+   knows its own slot, so neither half can know the other resolved. The variant follows
+   the top handle, which is the one that also carries the outrun flag. The 1P path never
+   reaches here. */
+void hud_split_report(Hud *top,Hud *bot){
+ if(!top||!bot)return;
+ char line[160];
+ snprintf(line,sizeof line,"hud split: %s ok, %s ok",
+  hud_split_package(N2_RACE_CIRCUIT,top->split_outrun,0),
+  hud_split_package(N2_RACE_CIRCUIT,top->split_outrun,1));
+ diagnostic(top,line);
 }
 static int load_layout(Hud*h,int mode){
  if(h->layout_mode==mode)return h->layout_ready;
@@ -586,7 +589,7 @@ static int load_layout(Hud*h,int mode){
  int ok=p->data&&hud_race_package_read(p->data,p->len,mode==5?"HUD_World_Loading.fng":split?split_name:hud_race_package(kind),&next);
  Texture*textures=ok?calloc(next.resource_count?next.resource_count:1,sizeof *textures):NULL;
  release_layout(h);h->layout_mode=mode;
- if(!textures){ha_free(&next);diagnostic(h,split?"requested 2P HUD package unavailable":"requested driving HUD package unavailable");if(split)split_report(h,split_name,0);return 0;}
+ if(!textures){ha_free(&next);diagnostic(h,split?"requested 2P HUD package unavailable":"requested driving HUD package unavailable");return 0;}
  h->package=next;h->textures=textures;
  if(h->package.diagnostics)diagnostic(h,"rejected package objects or references");
  for(size_t i=0;i<h->package.resource_count;i++){HaResource*r=h->package.resources+i;
@@ -635,7 +638,6 @@ static int load_layout(Hud*h,int mode){
  if(split){
   h->player2=node_named(h,"PLAYERCARINDICATOR_2");
   h->split_map=h->mapnode>=0&&h->masknode>=0&&h->north>=0&&h->player>=0&&h->player2>=0&&h->border>=0;
-  split_report(h,split_name,1);
  }
  fit_classify(h);h->layout_ready=1;return 1;
 }
