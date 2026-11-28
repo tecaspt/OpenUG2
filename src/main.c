@@ -8116,7 +8116,8 @@ int main(int argc, char **argv) {
            should open: after the scripted prologue that is the hand-over spot in the hand-over car. */
         if (pause_action == FE_ACTION_EXPLORE && world.city.race.active && g_career.active) {
             GfLaunch expl_gl;
-            int back = ch_intro_pending(&g_career) ? ch_intro_finish(&g_career, &expl_gl)
+            int was_intro = ch_intro_pending(&g_career);
+            int back = was_intro ? ch_intro_finish(&g_career, &expl_gl)
                                                    : ch_return(&g_career, carname, &expl_gl);
             if (back) {
                 char post[32];
@@ -8161,6 +8162,7 @@ int main(int argc, char **argv) {
                    by the career start is stale from here on; clearing the flag lets the block below
                    take the fresh spawn instead of the drive's grid slot. */
                 career_heading_set = 0; career_place_raw = 0;
+                career_handover = was_intro;   /* hand-over done: exact data pose + GPS */
                 /* career_place_shop survives, as it does on the results-page path: it is one placement of this
                    hand-over, consumed by the placement block, and never a shortcut through a purchase. */
                 /* Task AS: the front-end update further down runs again on THIS frame, once the
