@@ -3,7 +3,7 @@
   "env_required": ["OPENUG2_DATA"],
   "steps": [
     {"id": "build", "kind": "make", "targets": ["nfsu2"], "jobs": 2, "touch": "src/*.c",
-     "timeout": 5400, "max_warnings": 24},
+     "timeout": 5400, "max_warnings": 0},
 
     {"id": "tests", "kind": "make",
      "targets": ["hud-race-test", "hud-minimap-test", "hud-host-map-test", "gps-marker-test",
