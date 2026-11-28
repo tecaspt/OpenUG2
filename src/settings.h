@@ -55,6 +55,16 @@ size_t st_container_build(uint8_t *out, size_t cap, const uint8_t *a, uint32_t s
 #define ST_INPUT_RECORD_SIZE 181
 #define ST_NAME_MAX          15     /* profile name bytes (5.9 / 3.1) */
 
+/* Payload offsets of the typed regions below, exported because a caller that works on raw payload
+ * bytes — an importer, an inspector — has to address the same fields the unpacker reads. This is the
+ * one list: src/settings.c builds its internal OFF_* table from these values, so the two cannot
+ * drift apart. */
+enum {
+    ST_OFF_TRAX = 50211, ST_OFF_AUDIO = 50427, ST_OFF_GAMEPLAY = 50487, ST_OFF_PLAYER = 50503,
+    ST_OFF_UNKBLK = 50583, ST_OFF_DIFFICULTY = 50979, ST_OFF_AUTOSAVE = 50987,
+    ST_OFF_PROMPT = 50988, ST_OFF_NAME = 53761, ST_OFF_ONLINE = 53793, ST_OFF_INPUT = 53844
+};
+
 typedef struct StTraxEntry {        /* 5.6: one playlist slot */
     uint32_t track;                 /* 0..26 */
     uint8_t mode;                   /* 0 off, 1 front end, 2 in game, 3 both */

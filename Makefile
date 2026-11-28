@@ -320,6 +320,61 @@ retail-save-dump: tools/retail_save_dump.c src/retail_save.c src/retail_save.h
 	$(CC) $(CFLAGS) -Isrc tools/retail_save_dump.c src/retail_save.c -o build/retail_save_dump
 .PHONY: retail-save-dump
 
+# Regression for the dumper's exit status: a rejected file must not look like a successful read, or a
+# script that pipes the dump somewhere starts believing the save was parsed. The bad inputs are
+# synthesized — all zeros, a 20CM container whose stored total (0) contradicts its size, and 512
+# random bytes with no NUL among them, which is the case the container scan cannot stop on early.
+# None needs a save, so this could join a gate. Both the single-file and multi-file forms are checked,
+# because the bug lived in the loop that accumulated results across arguments.
+retail-save-dump-check: retail-save-dump
+	@rm -rf build/retail-save-dump-check
+	@mkdir -p build/retail-save-dump-check
+	@cd build/retail-save-dump-check && \
+	  head -c 4096 /dev/zero > zeros.sav && \
+	  printf '20CM' > notcont.sav && head -c 4092 /dev/zero >> notcont.sav && \
+	  head -c 8192 /dev/urandom | tr -d '\0' | head -c 512 > junk.sav && \
+	  rc=0; \
+	  for f in zeros.sav notcont.sav junk.sav; do \
+	    if ../../build/retail_save_dump $$f >/dev/null 2>&1; then \
+	      echo "retail-save-dump-check: $$f rejected yet exit status was 0" >&2; rc=1; \
+	    fi; \
+	  done; \
+	  if ../../build/retail_save_dump zeros.sav junk.sav >/dev/null 2>&1; then \
+	    echo "retail-save-dump-check: two bad files, exit 0" >&2; rc=1; \
+	  fi; \
+	  test $$rc -eq 0 && echo "retail-save-dump-check: PASS — rejected files exit non-zero"
+	@rm -rf build/retail-save-dump-check
+.PHONY: retail-save-dump-check
+
+# Imports a retail save as an OpenUG2 profile. Build-only for the same reason as above; run by hand:
+#   ./build/retail_save_import ~/saves/Player.sav "$$HOME/.local/share/OpenUG2/NFS Underground 2"
+# The retail file is opened read-only, an existing profile is never overwritten, and the result is
+# re-read through the game's own loader before the tool exits 0.
+retail-save-import: tools/retail_save_import.c src/retail_save.c src/retail_save.h \
+                    src/retail_import.c src/retail_import.h src/fe_profile.c src/fe_profile.h \
+                    src/settings.c src/settings.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/retail_save_import.c src/retail_save.c src/retail_import.c \
+	  src/fe_profile.c src/settings.c -o build/retail_save_import $(SETTINGS_LIBS) -lm
+.PHONY: retail-save-import
+
+# Proof that the result survives the front end's own profile layer: imports a save, drives
+# fep_load/fep_save/st_profile_load over it and checks the three proven scalars against the retail
+# reader. Needs a save, which is user data and not in the repo:
+#   make retail-import-check SAV=/path/to/Player.sav
+retail-import-check: build/retail_import_check
+	@test -n "$(SAV)" || { echo "retail-import-check: pass SAV=/path/to/Player.sav" >&2; exit 2; }
+	@test -r "$(SAV)" || { echo "retail-import-check: cannot read $(SAV)" >&2; exit 2; }
+	@mkdir -p build/retail-import-check
+	RUN=$$(mktemp -d build/retail-import-check/run.XXXXXX) && \
+	  ./build/retail_import_check "$(SAV)" "$$RUN/scratch"; RC=$$?; \
+	  rm -rf "$$RUN"; exit $$RC
+build/retail_import_check: tools/retail_import_check.c src/retail_save.c src/retail_import.c src/fe_profile.c src/settings.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/retail_import_check.c src/retail_save.c src/retail_import.c \
+	  src/fe_profile.c src/settings.c -o $@ $(SETTINGS_LIBS) -lm
+.PHONY: retail-import-check
+
 # HUD maths only: no GL calls are executed, but hud.c still references the GL
 # symbols, so the link needs the same libraries as the engine.
 hud-test: tools/hud_test.c src/hud.c src/hud_race.c src/hud_race.h src/ugui/ugui_codec.c src/hud.h src/hud_host.h src/hud_asset.h src/hud_baseline.h src/hud_texture.h src/audio.h src/render.c src/render_params.c src/render.h src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/nfsu2.h src/generated_shaders.h

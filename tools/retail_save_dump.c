@@ -4,7 +4,8 @@
  *
  * FILE is a retail "20CM" profile save. --cars DIR points at an installed CARS folder; when given,
  * car identities are matched against those folder names so the output says which car each record
- * belongs to. The save itself is never written to.
+ * belongs to. The save itself is never written to. Every file argument gets its own verdict; the
+ * exit status is 0 only when every one of them loaded, and the number of rejections otherwise.
  */
 #include "retail_save.h"
 
@@ -89,7 +90,9 @@ static size_t load_cars(const char *data, CarEntry *tab, size_t cap) {
 
 static int verbose;
 
-static void print_file(const char *path, const CarEntry *cars, size_t ncar) {
+/* Prints the verdict for one file and returns 0 when the file loaded, 1 when it was rejected, so
+ * main can turn "some file in this folder is corrupt" into a non-zero exit status. */
+static int print_file(const char *path, const CarEntry *cars, size_t ncar) {
     RetailSave s;
     int rc = rs_load(path, &s);
     printf("%s\n", path);
@@ -108,7 +111,7 @@ static void print_file(const char *path, const CarEntry *cars, size_t ncar) {
             printf("             container verified; block A framing 0x%X is not decoded\n",
                    s.body_tag);
         printf("\n");
-        return;
+        return 1;
     }
 
     printf("  container  \"20CM\"  size %u = header %u + block A %u + block B %u\n",
@@ -163,13 +166,14 @@ static void print_file(const char *path, const CarEntry *cars, size_t ncar) {
         }
     }
     printf("\n");
+    return 0;
 }
 
 int main(int argc, char **argv) {
     const char *data = NULL;
     CarEntry *cars = calloc(MAX_CARS, sizeof *cars);
     size_t ncar = 0;
-    int shown = 0;
+    int shown = 0, rejected = 0;
 
     if (argc < 2) {
         fprintf(stderr, "usage: %s FILE [FILE ...] [--cars DIR] [--verbose]\n", argv[0]);
@@ -186,10 +190,14 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--cars") == 0) { i++; continue; }
         if (strcmp(argv[i], "--verbose") == 0) continue;
-        print_file(argv[i], cars, ncar);
+        rejected += print_file(argv[i], cars, ncar);
         shown++;
     }
     for (size_t i = 0; i < ncar; i++) free(cars[i].name);
     free(cars);
-    return shown ? 0 : 1;
+    /* A rejected file is still reported in full and does not abort the other arguments, but it does
+     * make the run fail: exit 0 while printing REJECTED made the tool useless in a script. The
+     * count is capped so a folder full of corrupt saves cannot exit as a signal-looking number. */
+    if (!shown) return 1;
+    return rejected ? (rejected > 125 ? 125 : rejected) : 0;
 }

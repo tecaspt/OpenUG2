@@ -86,10 +86,14 @@ size_t st_container_build(uint8_t *out, size_t cap, const uint8_t *a, uint32_t s
 }
 
 /* ============================================================== 5 profile payload */
+/* The canonical values are the ST_OFF_* enum in settings.h, which tools and the importer also use
+ * to address raw payloads; aliasing them keeps the byte code below reading as it always did and
+ * leaves one list to keep correct. PLAYER_SIZE and TRAX_SIZE are packing details of this module. */
 enum {
-    OFF_TRAX = 50211, OFF_AUDIO = 50427, OFF_GAMEPLAY = 50487, OFF_PLAYER = 50503,
-    OFF_UNKBLK = 50583, OFF_DIFFICULTY = 50979, OFF_AUTOSAVE = 50987, OFF_PROMPT = 50988,
-    OFF_NAME = 53761, OFF_ONLINE = 53793, OFF_INPUT = 53844,
+    OFF_TRAX = ST_OFF_TRAX, OFF_AUDIO = ST_OFF_AUDIO, OFF_GAMEPLAY = ST_OFF_GAMEPLAY,
+    OFF_PLAYER = ST_OFF_PLAYER, OFF_UNKBLK = ST_OFF_UNKBLK, OFF_DIFFICULTY = ST_OFF_DIFFICULTY,
+    OFF_AUTOSAVE = ST_OFF_AUTOSAVE, OFF_PROMPT = ST_OFF_PROMPT, OFF_NAME = ST_OFF_NAME,
+    OFF_ONLINE = ST_OFF_ONLINE, OFF_INPUT = ST_OFF_INPUT,
     PLAYER_SIZE = 40, TRAX_SIZE = 8
 };
 
