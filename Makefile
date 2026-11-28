@@ -115,6 +115,39 @@ ea-adpcm-test: build/ea_adpcm_test
 	done
 	@echo 'ea-adpcm-test: all movies decoded with no error'
 
+# Standalone movie player (task BE): src/movie_player.[ch] (pure C: video clock + audio
+# queue) with an SDL2 host.  `make movie-play MOVIE=<file.vp6>` watches a movie with
+# sound; the tool's --dump-frames/--wav modes run headless for numeric checks.  Movies are
+# read from the path given, never copied.
+MOVIE ?= $(VP6_MOVIES)/ealogo_en.vp6
+build/movie_play: tools/movie_play.c src/movie_player.c src/movie_player.h \
+                  src/vp6.c src/vp6.h src/ea_adpcm.c src/ea_adpcm.h src/ea_movie.c src/ea_movie.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE $(SDL_CFLAGS) $(UGUI_CFLAGS) -Isrc \
+	    tools/movie_play.c src/movie_player.c src/vp6.c src/ea_adpcm.c src/ea_movie.c \
+	    -o build/movie_play $(SDL_LIBS) $(UGUI_IMAGE_LIBS) -lm -lpthread
+
+movie-play: build/movie_play
+	./build/movie_play "$(MOVIE)"
+.PHONY: movie-play
+
+# Movie-player unit checks (task BE): mp_step(t) must show frame floor(t*fps), every frame
+# slot must be reachable in order, and the soundtrack must drain before mp_done().
+build/movie_player_test: tools/movie_player_test.c src/movie_player.c src/movie_player.h \
+                         src/vp6.c src/vp6.h src/ea_adpcm.c src/ea_adpcm.h src/ea_movie.c src/ea_movie.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc \
+	    tools/movie_player_test.c src/movie_player.c src/vp6.c src/ea_adpcm.c src/ea_movie.c \
+	    -o build/movie_player_test -lm -lpthread
+
+movie-player-test: build/movie_player_test
+	./build/movie_player_test sync $(VP6_MOVIES)/ealogo_en.vp6
+	./build/movie_player_test sync $(VP6_MOVIES)/Scene05_en.vp6
+	./build/movie_player_test frames $(VP6_MOVIES)/ealogo_en.vp6
+	./build/movie_player_test frames $(VP6_MOVIES)/blank.vp6
+	./build/movie_player_test audio $(VP6_MOVIES)/ealogo_en.vp6
+.PHONY: movie-player-test
+
 # Pose checks always run; the MARKER_GPS_AID solid check needs $OPENUG2_DATA (exit 77 = SKIP without it).
 gps-marker-test: tools/gps_marker_test.c src/gps_marker.h src/nfsu2.h
 	@mkdir -p build
