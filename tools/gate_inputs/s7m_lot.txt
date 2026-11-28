@@ -51,18 +51,43 @@
                            # whole pause visit: a screen latches once and releases its gate forever, so
                            # every key from here to the last Return runs on confirmed PAUSE state, and
                            # there is exactly one Escape, so the list cannot toggle shut (gate8)
-5880:key=Right
-6180:key=Right
-6480:key=Return
-6780:key=Left
-7080:key=Return
+5670:key=Right           # task BN: 300-frame gaps between the pause keys became 90 - BK's 60-frame margin
+6150:key=Right           # over the longest window the pause menu blocks input in, the 320 ms authored exit
+6240:key=Return          # script that ps_input returns early for the whole of its length (pause_screen.c,
+6330:key=Left            # gui_timing.c) = 19 frames at the fixed 1/60 s a scripted frame costs (main.c). A
+6420:key=Return          # carousel hop is only a GC_TWEEN_S 0.3 s tween that gc_step retargets instead of
+                           # dropping, and the confirm dialog is open on the same frame that exit script
+                           # ends with - so a Return needs one frame behind the Return that opened it, not
+                           # 300. ax_intro.txt walks the same five keys through the same menu on the same
+                           # 90-frame cadence in task BN's run, so the value is not one script's guess; the
+                           # failure an earlier task logged at 15 frames was a key landing inside that
+                           # 320 ms window, which is why the margin sits on the window and not on the hop
 7081:wait=CAREER_LOT      # the hand-over queues the must-buy lot; main.c names that screen to the
                            # gate clock, so this releases on the first frame after the reload
 7180:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt
 7200:key=Return           # confirm the purchase
-7210:shot=s7m_confirm.png
-7240:key=Return           # close the prompt; the lot stays open (must-buy: no plain exit before owning)
+7210:shot=s7m_confirm.png   # task BN: BM had this 30 frames behind the purchase and BK counted those
+                           # frames as dead. The purchase reloads synchronously inside the buy key's own frame
+                           # ('loading: sync STREAML4RA load, 3400 ms total', on the same scripted frame as
+                           # 'career: bought', BM's run), so by the tenth frame after it the prompt is
+                           # drawn and settled - and that is what BM's own pass shot, unchanged but 30
+                           # frames earlier. The spec's order rule pairs this picture with 'career:
+                           # bought', and a shot fires on the frame written while the buy's printf happens
+                           # inside fem_update earlier in that same iteration (main.c), so the pair still
+                           # reads bought-then-picture.
+7240:key=Return           # close the prompt; the lot stays open (must-buy: no plain exit before owning).
+                           # The lot cadence behind it (40/40/60 frames) is NOT trimmed: this screen is a
+                           # front-end carousel with authored enter/exit scripts of its own (fe_screen.c,
+                           # gui_timing.c) that this task's probe run did not measure, and BK's sink list
+                           # does not count these 260 frames as a sink worth the risk
 7280:key=Right            # onto 'Leave the lot' - only real once the owned list is non-empty (U3)
 7340:key=Return           # leave closes the lot and hands free roam back in the bought car
-8280:shot=s7m_roam.png
-8880:quit
+7440:shot=s7m_roam.png    # task BN: was 940 dead frames after the leave, 1540 counting the quit behind
+                           # it, for a picture of a free roam the log had already proven. 100 frames is
+                           # BK's 60-frame margin over the 30-frame window the front end swallows input in
+                           # (tools/gates/README.md); the leave opens no dialog and starts no reload of
+                           # its own (the buy's synchronous load is the only one on this path), and BN's
+                           # run landed this shot on a settled free-roam scene, the step's second PNG and
+                           # shots_min still met
+7441:quit                # the frame right after the last thing that has to happen, which is what
+                           # tools/gates/README.md asks for; nothing may sit behind it, including shots

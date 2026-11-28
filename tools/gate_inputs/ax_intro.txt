@@ -10,43 +10,58 @@
 # on Cancel (gui_dialog.c gives every two-button dialog initial_focus 1), so Left moves focus onto the
 # confirm button before the final Return presses it; a Return without that Left cancels instead (seen
 # in a real run, which resumed the race).
-# The gaps between those presses are in frames, and the pause screen consumes game frames, not seconds:
-# main.c advances it by fmin(frame_seconds,.1) per frame, so a carousel hop needs 3 frames of a
-# 0.1-second step (GC_TWEEN_S is 0.3 s) and its exit transition 30. The gaps below are 150 frames per
-# press, which still works when a shared GPU drops the sim to a few frames a second - a 15-frame gap
-# looked right on paper and left the highlight moving under the keys while activate() never fired.
+# What the gaps between those presses have to cover, from the code that consumes them. A frame of a
+# scripted run costs ui_frame_seconds = a fixed 1/60 s (main.c), so these are menu frames, not seconds:
+#   - the first frame a pause screen is up sets ps fresh, and ps_input drops ACCEPT and BACK while it
+#     is set (pause_screen.c), so the first Return or Escape of a visit has to land a frame later;
+#   - a carousel hop starts a GC_TWEEN_S 0.3 s tween (gui_carousel.h) and gc_step retargets it from
+#     wherever it is rather than dropping the key (gui_carousel.c), so a hop needs ~3 frames to settle
+#     but two Rights in quick succession are not lost;
+#   - activating an entry starts the authored exit script, exit_left_ms = 320 ms (pause_screen.c,
+#     gui_timing.c), and ps_input returns early for the whole of it. A scripted frame is a fixed 1/60 s,
+#     so that is 19 frames - but a frame spent inside the hand-over's reload costs real time instead
+#     (BM measured the load behind this key at 3011 ms), which is what the 60-frame margin is for;
+#   - that exit script ends in PS_EV_RESUME and the host opens the confirm dialog on that frame
+#     (main.c: pause_menu_key returns PS_EV_EXPLORE -> FE_ACTION_EXPLORE -> gf_pause_action), whose
+#     ps_open clears fresh again - so the Left that steps off Cancel needs no 320 ms of waiting, only
+#     the one frame that clears it.
+# Task BK (reports/parity/bk/BK-ANALYSIS.md) measured what those gaps used to buy: 300 frames per press,
+# ~10x the thing they wait for, 57 s of this step. Task BN's probe run then measured what the code says
+# it costs: 30 frames between the two keys that open and press the confirm dialog were enough to leave
+# the race. The gaps below are 90 frames - BK's 60-frame margin over the longest window the menu blocks
+# input in (the 320 ms exit script), 3x the probe's working gap, and still enough that a shared GPU
+# dropping the sim to a few frames a second cannot push a key inside a blocked window. The 15-frame gap
+# an earlier task recorded is a different failure - it landed inside
+# that 320 ms window - which is why the margin is taken off the window, not off the hop.
 # A headless script cannot steer a lap of circuit 4011, and the prologue's role here is the car
 # hand-over, not the 400-dollar purse: leaving the drive resolves it as not-finished, which pays
 # nothing and feeds the same hand-over a finished drive does (the career-test and host-check cases
 # cover the win side). The drive is therefore closed as soon as it has visibly been a drive. Task BK
-# rebuilt both steps' wall clock from the shot mtimes plus the runner's own step seconds
-# (reports/parity/bk/BK-ANALYSIS.md): SCRIPT f= is main.c's script_frame, one per rendered frame, so a
-# fixed frame budget costs seconds - and the old pause block waited behind 10 620 frames of throttle
-# held on a stopped car (peak 109.8 km/h at f=3630, |spd| <= 1.2 from f=4230 to the 15120 Escape),
-# 358.8 s measured / ~346 s of this step's 886.7 s, for frames no rule reads: ax_intro.spec quotes the
-# car the data names, the pause position, the hand-over pose and 4 shots, never the drive past f=3000.
-# Escape now lands at 5400, still after the f=3000 shot with the race live and the hand-over path
-# unchanged; rel stays 120 frames ahead of it and every key/wait/shot/quit line below moved by the same
-# 9720, so all the relative spacing is exactly as it was.
-# The third drive shot had to move with them, because it sat at 9000, inside the span the shift
-# removes. It goes to 3600, not to a shifted frame: the fast straight is f=3360-3810 (109.8 at 3630,
-# 105.3 at 3600, 100.8 at 3570), while f=4230-5400 is the parked tail the change exists to stop paying
-# for, so 3600 keeps the shot showing the car driven at speed. ax_intro.spec counts the shots as
-# 'expect 4 /script: wrote ax-/' and the names carry no frame number, so the two renames below
-# (9000 -> 3600, the hand-over 17400 -> 7680) stay inside what it checks; shots_min is 3.
-# Frame numbers do not steer the pause, which is what makes a single constant shift safe. Escape opens
-# the list on whatever frame it lands on. The pause carousel and its exit script advance on
-# ui_frame_seconds, a fixed 1/60 s per frame while a script makes the run deterministic (main.c), so the
-# 300-frame gaps below buy the same ~5 s of menu time wherever they start. And each state change after
-# the pause is gated with wait=, whose release re-anchors the whole tail on the real frame the screen
-# appeared (see s7m_lot.txt). The pause also opens on a still-live race here exactly as before, so the
-# post-race results page - where a bare key re-arms the race instead of continuing (TASK-AX) - is never
-# reached.
-# The hand-over state is shot after the confirm - its placement, position and car
-# name are what the log asserts - and 1200 frames later the run quits, which is inside the step's
-# timeout even when a shared GPU starves the sim. The frames after the hand-over show free roam, which
-# the log already proves with 'career: placed at'; the pause exit itself is documented to take ~320 ms
-# to finish, so quitting any earlier would race it.
+# rebuilt both steps' wall clock from the shot mtimes plus the runner's own step seconds: SCRIPT f= is
+# main.c's script_frame, one per rendered frame, so a fixed frame budget costs seconds - and the old
+# pause block waited behind 10 620 frames of throttle held on a stopped car (peak 109.8 km/h at f=3630,
+# |spd| <= 1.2 from f=4230 to the 15120 Escape), 358.8 s measured / ~346 s of that step's 886.7 s, for
+# frames no rule reads: ax_intro.spec quotes the car the data names, the pause position, the hand-over
+# pose and 4 shots, never the drive past f=3000. Task BM moved Escape to 5400 - still after the f=3000
+# shot with the race live, so the hand-over path is unchanged - and shifted everything below it by one
+# constant, which is what makes the spacing above the only thing left to trim.
+# The third drive shot moved to 3600 rather than to a shifted frame, because it sat at 9000, inside the
+# span the shift removes, and ax_intro.spec counts the shots as 'expect 4 /script: wrote ax-' so it
+# could not simply go: the fast straight is f=3360-3810 (109.8 at 3630, 105.3 at 3600, 100.8 at 3570),
+# while f=4230-5400 is the parked tail the change exists to stop paying for. The shot names carry no
+# frame number, so the renames (9000 -> 3600, the hand-over 17400 -> 6930 -> 6990) stay inside what the
+# spec checks; shots_min is 3.
+# The hand-over state is shot 80 frames after the confirm that produces it - its placement, position and
+# car name are what the log asserts. That confirm's own frame is what runs the 320 ms exit script, the
+# hand-over and the whole reload: BM's run printed 'pause: race left for explore mode',
+# 'career: prologue done' and 'career: placed at (1653.3 -997.1 23.8) heading 2.69' off the same scripted
+# frame the Return was written on, and the frame after it already read screen=NONE with ract=0 - free
+# roam, which is what BM's own shot at 7680 pictured. So 80 frames is that exit script plus BK's 60-frame
+# margin over it, not
+# the 780 BM paid to sit behind a proof the log had already printed. The run quits on the very next frame
+# (see the quit line below): the 1200 frames BM left there waited on the same ~19-frame exit script that
+# the confirm had long since run. What sits between the hand-over and its shot is free roam, which the
+# log already proves with 'career: placed at'.
 10:key=Left
 20:key=Return
 40:key=Return
@@ -56,10 +71,27 @@
 3600:shot=ax-3600-prologue-drive.png
 5280:rel=kb:throttle
 5400:key=Escape
-5700:key=Right
-6000:key=Right
-6300:key=Return
-6600:key=Left
-6900:key=Return
-7680:shot=ax-7680-handover.png
-8880:quit
+5401:wait=PAUSE           # task BN: this was the only pause block in the gate with no gate on it, so its
+                           # 300 frames behind the Escape were blind over-provisioning for a starved GPU
+                           # (BK measured 13.7 s of idle here, sink #4) and bought nothing on a fast board,
+                           # where the list is up the frame after the key. One frame behind the Escape,
+                           # exactly as s7m_lot.txt keeps them: main.c samples the screen at the loop head
+                           # and pause_menu_open() runs later in the same iteration, so PAUSE is only
+                           # nameable on the frame after the key that opened it; and a key written ON a
+                           # gate's anchor frame rides the wait and fires once more on the release frame
+                           # (input_script.c), which for Escape means toggling the fresh list shut (gate8).
+                           # This is the one gate the visit can have: PAUSE is a sticky latch and nothing
+                           # clears it until the hand-over (main.c calls unscreen only at the reload and
+                           # launch arming sites), so a second wait=PAUSE would release on the spot - and
+                           # every state between the keys (the carousel hop, the confirm dialog) is named
+                           # PAUSE too, pause_menu_confirm_only(), so none of them is gateable either.
+                           # The 89 frames behind this gate cover the frame ps fresh blocks plus the
+                           # carousel settling, at 90 frames total from the key that opened the list.
+5490:key=Right
+5580:key=Right
+5670:key=Return
+5760:key=Left
+5850:key=Return
+6930:shot=ax-6930-handover.png
+6931:quit                # the frame right after the last thing that has to happen, which is what
+                           # tools/gates/README.md asks for; nothing may sit behind a quit, shots included
