@@ -107,6 +107,14 @@ static int lot_shop(const CareerHost *ch)
     return -1;
 }
 
+/* The pending spawn is the hand-over pose cr_intro_park names (marker or fallback). */
+static int is_park_pose(const CareerHost *ch)
+{
+    float p[4];
+    cr_intro_park(&ch->cd, p);
+    return ch->spawn[0] == p[0] && ch->spawn[1] == p[1];
+}
+
 static int crib_shop(const CareerHost *ch)
 {
     const CareerData *cd = &ch->cd;
@@ -190,7 +198,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
             if (!cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->spawn)) {
                 ch->spawn[0] = ch->spawn[1] = ch->spawn[2] = ch->spawn[3] = 0.0f;
                 snprintf(pose_name, sizeof pose_name, "unknown");
-            } else if (ch->spawn[0] == CR_INTRO_PARK_X && ch->spawn[1] == CR_INTRO_PARK_Y) {
+            } else if (is_park_pose(ch)) {
                 snprintf(pose_name, sizeof pose_name, "airport car park");
             }
             ch->spawn_valid = 1;
@@ -351,7 +359,7 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
         const char *where = "derived corner";
         int ob = cr_objective(&ch->st, &ch->cd), shop = ob >= 0 ? cd_find_shop(&ch->cd, ch->cd.race[ob].shop_hash) : -1;
 
-        if (ch->spawn[0] == CR_INTRO_PARK_X && ch->spawn[1] == CR_INTRO_PARK_Y) where = "airport car park";
+        if (is_park_pose(ch)) where = "airport car park";
         /* Built in place, at ch->last's own size: every variable piece is short (a car folder, a place name, a
          * shop name) but the line names three of them, so it is composed once and its length is checked rather
          * than trusted - a cut tail would hide the objective the player is meant to drive to. */

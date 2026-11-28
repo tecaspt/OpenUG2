@@ -241,6 +241,20 @@ void cr_new_intro(CareerState *s, const CareerData *cd, const char *car, int reg
  * Data without the airport at all cannot be detected from here, so this is the one hand-over pose for every
  * catalogue - if a data set's airport is elsewhere, this constant is where the change goes.
  */
+/* [data] case-sensitive 33-hash of "ForwardStartingPosition" (cd_hash upcases, so it cannot name this marker). */
+#define CR_HASH_FWD_START 0x8e55c895u
+
+int cr_intro_park(const CareerData *cd, float out[4])
+{
+    int m = cd ? cd_find_marker(cd, CR_HASH_FWD_START) : -1;
+    if (m >= 0) {
+        out[0] = cd->marker[m].x; out[1] = cd->marker[m].y; out[2] = cd->marker[m].z; out[3] = cd->marker[m].heading;
+        return 1;
+    }
+    out[0] = CR_INTRO_PARK_X; out[1] = CR_INTRO_PARK_Y; out[2] = CR_INTRO_PARK_Z; out[3] = CR_INTRO_PARK_H;
+    return 0;
+}
+
 int cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float out[4])
 {
     uint32_t want = cd_hash("CIRCUIT_0");
@@ -263,8 +277,7 @@ int cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float ou
         /* The drive exists in this data, so this is a retail-shaped opening and the player is parked at the
          * airport. The zone the drive names is deliberately NOT used as the spot: it is a 8x8 m locator for
          * the race, on the track the drive just ran, and the retail hand-over is a car park, not a start line. */
-        out[0] = CR_INTRO_PARK_X; out[1] = CR_INTRO_PARK_Y;
-        out[2] = CR_INTRO_PARK_Z; out[3] = CR_INTRO_PARK_H;
+        cr_intro_park(cd, out);
         return 1;
     }
     for (i = 0; i < nzone; i++) {

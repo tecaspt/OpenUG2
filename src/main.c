@@ -7275,6 +7275,7 @@ int main(int argc, char **argv) {
     int crib_garage=0;                        /* M6: the FE Garage was opened at the crib */
     int career_reload=0,career_heading_set=0,career_dev_frames=0,career_save_shown=-1;
     float career_heading=0.0f;
+    int career_handover=0;   /* set by the prologue hand-over: exact data pose + GPS to the objective at placement */
     int career_place=0; GfLaunch career_launch; memset(&career_launch,0,sizeof career_launch);
     const char *outrun_notice=NULL;Uint32 outrun_notice_until=0;
     /* Retail front end (M1 Phase 3): catalogue, menu, launch state machine, touch overlay. */
@@ -8115,7 +8116,8 @@ int main(int argc, char **argv) {
            should open: after the scripted prologue that is the hand-over spot in the hand-over car. */
         if (pause_action == FE_ACTION_EXPLORE && world.city.race.active && g_career.active) {
             GfLaunch expl_gl;
-            int back = ch_intro_pending(&g_career) ? ch_intro_finish(&g_career, &expl_gl)
+            int was_intro = ch_intro_pending(&g_career);
+            int back = was_intro ? ch_intro_finish(&g_career, &expl_gl)
                                                    : ch_return(&g_career, carname, &expl_gl);
             if (back) {
                 char post[32];
@@ -8160,6 +8162,7 @@ int main(int argc, char **argv) {
                    by the career start is stale from here on; clearing the flag lets the block below
                    take the fresh spawn instead of the drive's grid slot. */
                 career_heading_set = 0; career_place_raw = 0;
+                career_handover = was_intro;   /* hand-over done: exact data pose + GPS */
                 /* career_place_shop survives, as it does on the results-page path: it is one placement of this
                    hand-over, consumed by the placement block, and never a shortcut through a purchase. */
                 /* Task AS: the front-end update further down runs again on THIS frame, once the
@@ -8828,7 +8831,8 @@ int main(int argc, char **argv) {
                            placement below rather than cleared here: the flag has already earned its keep by getting
                            the drive ended, and it moves the car and nothing else. */
                         lot_must_buy = 0; lot_dev_frames = 0; career_dev_frames = 0;
-                        career_place_raw = 0;   /* the hand-over pose is placed on the road like any other */
+                        career_place_raw = 0;
+                        career_handover = 1;   /* the data pose is kept exactly (no road snap), GPS to the objective follows */
                         career_place = 1; career_launch = gl; gf_start(&gflow, &gl);
                         break;
                     }
@@ -9342,6 +9346,10 @@ int main(int argc, char **argv) {
                         next_spawn[0] = career_raw_pose[0]; next_spawn[1] = career_raw_pose[1]; next_spawn[2] = career_raw_pose[2];
                         printf("career: raw placement (%.1f %.1f %.1f)\n", next_spawn[0], next_spawn[1], next_spawn[2]);
                     }
+                    if (career_heading_set && career_handover) {   /* retail-data pose: kept as given, not road-snapped */
+                        next_spawn[0] = career_raw_pose[0]; next_spawn[1] = career_raw_pose[1]; next_spawn[2] = career_raw_pose[2];
+                        next_heading = career_heading;
+                    }
                     memcpy(spawn, next_spawn, sizeof spawn);
                     memcpy(carpos, next_spawn, sizeof carpos);
                     world2_spawn_xy[0] = next_spawn[0];
@@ -9355,6 +9363,20 @@ int main(int argc, char **argv) {
                         if (cosf(career_heading - rh) < 0.0f) rh += 3.14159265f;
                         heading0 = heading = atan2f(sinf(rh), cosf(rh));
                         printf("career: placed at (%.1f %.1f %.1f) heading %.2f\n", next_spawn[0], next_spawn[1], next_spawn[2], heading);
+                        if (career_handover) {   /* the arrow to the first objective, as a map pick would ask for it */
+                            int ob = cr_objective(&g_career.st, &g_career.cd);
+                            int sh = ob >= 0 ? cd_find_shop(&g_career.cd, g_career.cd.race[ob].shop_hash) : -1;
+                            int mk = sh >= 0 ? cd_find_marker(&g_career.cd, g_career.cd.shop[sh].hash) : -1;
+                            int zn = sh >= 0 ? cd_find_zone(&g_career.cd, g_career.cd.shop[sh].zone_hash) : -1;
+                            if (mk >= 0 || zn >= 0) {
+                                float gx = mk >= 0 ? g_career.cd.marker[mk].x : g_career.cd.zone[zn].cx;
+                                float gy = mk >= 0 ? g_career.cd.marker[mk].y : g_career.cd.zone[zn].cy;
+                                wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
+                                g_dbg.gps_want_x = gx; g_dbg.gps_want_y = gy; g_dbg.gps_request = 1;
+                                printf("career: gps to %s (%.1f %.1f)\n", g_career.cd.shop[sh].name, gx, gy);
+                            }
+                            career_handover = 0;
+                        }
                     }
                     vel[0] = vel[1] = 0.0f; speed = 0.0f;
                     stage1_drive_reset(&g_stage1,vel,heading);
