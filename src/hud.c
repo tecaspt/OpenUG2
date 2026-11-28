@@ -58,7 +58,12 @@ static const RhiParamLayout hud_param_layout = {
 };
 struct Hud {
  HudBaseline *auxiliary;
- HaPackage package; Pack packs[PACK_COUNT]; Font fonts[FONT_COUNT]; size_t font_count;
+ HaPackage package;
+ /* hud_init fills own_packs and points `packs` at it; a split view points `packs` at
+    the owner's array instead, because reading a bundle is const. Everything in a
+    borrowed array belongs to the owner, which owns only its own_packs. */
+ Pack own_packs[PACK_COUNT], *packs;
+ Font fonts[FONT_COUNT]; size_t font_count;
  Texture *textures;
  RhiShader hud_shader; HudParams *hud_params;   /* the shader + its parameter block */
  RhiPipeline tri_pipe, line_pipe;               /* quads/markers; map route lines (width 2) */
@@ -453,27 +458,24 @@ static void init_shader(Hud*h){
  if(strip){for(int i=0;i<HA_LIMIT;i++){strip[2*i]=(uint16_t)i;strip[2*i+1]=(uint16_t)(i+1);}
   h->line_ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,(size_t)HA_LIMIT*2*sizeof *strip,strip});free(strip);}
  if(!h->tri_pipe.id||!h->line_pipe.id||!h->vbo.id||!h->ibo.id||!h->line_ibo.id)diagnostic(h,"HUD pipeline setup failed");}
-/* M11: a split view borrows everything hud_init loads and owns only its layout, so the
-   bottom half never re-reads a bundle nor re-uploads a texture. hud_free has the
-   matching guard; the owner outlives the view. */
+ /* M11: a split view borrows every resource hud_init loaded (packs, fonts, atlases,
+   shader, pipelines, buffers, the baseline renderer, the engage and centre art) and
+   owns only its layout, so the bottom half re-reads no bundle and re-uploads no
+   texture. `packs` is shared because reading a bundle is const; `borrowed_from` stands
+   for everything else and is what hud_free keeps, freeing only the view's layout and
+   handle. The owner must outlive the view, and shared GL objects are sound only because
+   draws stay sequential on the GL thread. */
 Hud *hud_init_view(Hud *owner){
  if(!owner)return NULL;
  Hud *v=malloc(sizeof *v);
  if(!v){diagnostic(owner,"split HUD view allocation failed");return NULL;}
  memset(v,0,sizeof *v);
- *v=*owner;
  v->borrowed_from=owner;v->borrows=1;
- v->data_root=NULL;                 /* owner->data_root belongs to the owner */
+ v->packs=owner->packs;
+ v->settings=owner->settings;
+ v->track_ok=owner->track_ok;
  v->split_slot=-1;v->split_outrun=0;
- v->package=(HaPackage){0};v->textures=NULL;v->group_cx=NULL;
- v->mask_alpha=NULL;v->mask_width=v->mask_height=0;v->skin_cache_count=0;
- v->race_map=(Texture){0};v->race_map_event=0;v->city_map=(Texture){0};
- v->job=(MapJob){0};v->pending=(MapJob){0};v->city_pending=(MapJob){0};v->job_busy=0;
- v->layers=(MbLayers){0};           /* the bake layers belong to the owner */
- v->bake_scene=NULL;v->bake_nav=NULL;v->bake_start=NULL;v->bake_list=NULL;
- v->bake_nnav=0;v->bake_size=0;v->want_city=0;
- v->missing[0]=0;v->reported=v->resolved=v->drawn=0;
- v->layout_mode=-1;v->layout_ready=0;
+ v->layout_mode=-1;   /* the owner's layout, and its node indices, are not ours */
  return v;
 }
 /* C3-8 lookup keys (whitelisted capture set 3 data keys). Stored name ids are
@@ -535,11 +537,11 @@ static int layout_mode(const HudState*s){
  * kind suffix — its packages carry no laps or position text at all, only the banner,
  * the clock and the shift grade, plus Getaway_Distance_* in both halves. */
 const char *hud_split_package(int kind,int outrun,int slot){
- int bottom=slot!=0;
- if(outrun)return bottom?"2PHudBot_OUTRUN.fng":"2PHudTop_OUTRUN.fng";
- if(kind==N2_RACE_DRAG)return bottom?"2PHudBot_DRAG.fng":"2PHudTop_DRAG.fng";
- if(kind==N2_RACE_DRIFT)return bottom?"2PHudBot_DRIFT.fng":"2PHudTop_DRIFT.fng";
- return bottom?"2PHudBot.fng":"2PHudTop.fng";
+ static const char *const pair[4][2]={
+  {"2PHudTop.fng","2PHudBot.fng"},{"2PHudTop_DRAG.fng","2PHudBot_DRAG.fng"},
+  {"2PHudTop_DRIFT.fng","2PHudBot_DRIFT.fng"},{"2PHudTop_OUTRUN.fng","2PHudBot_OUTRUN.fng"}};
+ int variant=outrun?3:kind==N2_RACE_DRAG?1:kind==N2_RACE_DRIFT?2:0;
+ return pair[variant][slot!=0];
 }
 /* The bundle that holds a 2P layout: the suffix decides, not the race kind, so
    Street X lands on InGameCommon.lzc together with the base and Outrun pairs. */
@@ -638,7 +640,7 @@ static int load_layout(Hud*h,int mode){
  fit_classify(h);h->layout_ready=1;return 1;
 }
 Hud *hud_init(const char*root){
- Hud*h=calloc(1,sizeof *h);if(!h)return NULL;hud_default_settings(&h->settings);h->layout_mode=-1;h->split_slot=-1;
+ Hud*h=calloc(1,sizeof *h);if(!h)return NULL;hud_default_settings(&h->settings);h->layout_mode=-1;h->split_slot=-1;h->packs=h->own_packs;
  if(!root){root=".";}h->auxiliary=hud_baseline_init(root);
  h->data_root=strdup(root);
  const char*paths[]={"GLOBAL/InGameFreeRoam.bun","LANGUAGES/English.bin","LANGUAGES/LanguageTextures.bin","GLOBAL/GLOBALA.BUN","GLOBAL/HUD_CustomTextures_ALL.bin","GLOBAL/GLOBALB.BUN","TRACKS/TRACKMAP4000.BIN"};
@@ -694,8 +696,9 @@ void hud_free(Hud**hp){
  if(!hp||!*hp){return;}Hud*h=*hp;
  h->want_city=0;map_job_drop(&h->pending);map_job_drop(&h->city_pending);
  if(h->job_busy)map_job_finish(h);
- /* A split view borrowed every resource below (and its map layers, whose worker the
-    owner waits for): drop its layout and the handle only. */
+ /* M11: a split view borrows every resource below, `borrowed_from` included, and the
+    map layers belong to the owner (whose worker hud_free waits for). Drop this
+    view's layout and the handle only. */
  if(h->borrows){
   release_layout(h);free(h);*hp=NULL;return;
  }

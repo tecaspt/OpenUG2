@@ -192,15 +192,15 @@ Hud *hud_init(const char *dataroot);
  * owner, and drive map baking through the owner only. NULL on allocation failure. */
 const char *hud_split_package(int kind, int outrun, int slot);
 void hud_set_split(Hud *h, int slot);
+Hud *hud_init_view(Hud *owner);
 #ifdef HUD_TEST_HOOKS
 /* Test only (compiled with -DHUD_TEST_HOOKS, see hud.h): selects the _OUTRUN pair on
- * top of hud_set_split. There is no host flag for a 2P Outrun event yet (the outrun
- * rule is still open, ROADMAP M11), so the game cannot ask for it; the flag exists so
- * tools/hud_split_test.c can still prove the two _OUTRUN packages load and resolve
- * through the real loader. */
+ * top of hud_set_split. No host asks for a 2P Outrun event yet (the lead rule is still
+ * open, design open question 4), so the game cannot reach that pair; the hook exists so
+ * tools/hud_split_test.c can still prove both _OUTRUN packages load and resolve through
+ * the real loader. */
 void hud_set_split_outrun(Hud *h, int on);
 #endif
-Hud *hud_init_view(Hud *owner);
 /* Sharp minimaps. The size follows the detail setting; 0 keeps the retail
  * images. The HUD reads the world only when a map must be baked and is not in the
  * cache. Everything else runs on a worker thread, and a
