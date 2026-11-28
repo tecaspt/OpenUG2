@@ -40,6 +40,7 @@
 #include "tire_marks_drive.h"
 #include "ai.h"
 #include "audio.h"
+#include "movie_screen.h"   /* task BL: --boot-movie plays one retail .vp6 before the front end */
 #include "sfx_game.h"   /* M8 retail effects */
 #include "sfx_fe.h"     /* task AQ front-end menu sounds */
 #include "resource.h"
@@ -2899,7 +2900,7 @@ static PauseMenu *pause_menu_build(const char *dataroot, StGraphics *gfx, StGfxC
    "--", so scanning for "--" tokens is enough. */
 static int direct_launch_requested(int argc, char **argv) {
     static const char *const settings[] = {
-        "--path", "--resolution", "--menu", "--no-menu", "--touch", "--no-touch", "--input-script", "--laps",
+        "--path", "--resolution", "--menu", "--no-menu", "--boot-movie", "--touch", "--no-touch", "--input-script", "--laps",
         "--rendermode", "--vinyl", "--texture-detail", "--vehicle-quality", "--no-paint-shine", "--world-cull-off",
         "--road-reflections", "--no-road-reflections", "--weather-quality", "--rain", "--wetness", "--daylight", "--sky",
         "--camera", "--projection", "--chase", "--devui", "--collision-walls", "--collision-source", "--tier",
@@ -2957,6 +2958,10 @@ int main(int argc, char **argv) {
                           The bundles overlap as route/event supersets; ALL is
                           not a supported playable open-world composition.
          --circuit PATH   circuit Paths .bin under TRACKS/ (default ROUTESL4RF/Paths4602.bin)
+         --boot-movie NAME play the retail movie MOVIES/NAME.vp6 (e.g. THX_logo, Scene05_en)
+                          full-screen with sound before the front end appears; any key, mouse
+                          button or pad button skips it, and the run continues exactly as
+                          without the flag (docs/parity/M3-VP6.md "In-game playback")
          --rear-mirror on|off override the saved Gameplay mirror setting (default on)
          --shot out.png   render one frame and exit
          --pause-shot     include authored pause UI in --shot (requires genuine UI resources)
@@ -3170,6 +3175,7 @@ int main(int argc, char **argv) {
     int tex_override_off = 0, tex_override_budget = 0;
     int want_laps = 2;       /* --laps N: race distance for --event */
     int force_menu = 0, no_menu = 0, car_explicit = 0, track_explicit = 0;   /* retail front end (M1) */
+    const char *boot_movie = NULL;   /* --boot-movie NAME: task BL, one retail reel before the front end */
     int touch_opt = -1;                  /* --touch 1 / --no-touch 0 / auto -1 */
     const char *script_spec = NULL;      /* --input-script SPEC */
     long debug_sink = -1;                /* --debug-sink FRAME: drop the car 30 m through the world (recovery check) */
@@ -3247,6 +3253,15 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--menu")) force_menu = 1;
         else if (!strcmp(argv[i], "--race-control-probe")) race_control_probe = 1;
         else if (!strcmp(argv[i], "--no-menu")) no_menu = 1;
+        /* Task BL: play one retail movie before the front end. An opt-in presentation option
+           (like --menu), so it joins the settings list below and keeps the front-end launch. */
+        else if (!strcmp(argv[i], "--boot-movie")) {
+            if (i+1 >= argc || !argv[i+1][0] || !strncmp(argv[i+1], "--", 2)) {
+                fprintf(stderr, "missing operand for --boot-movie (expected a movie name, e.g. THX_logo)\n");
+                return 2;
+            }
+            boot_movie = argv[++i];
+        }
         else if (!strcmp(argv[i], "--touch")) { touch_opt = 1; SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "1"); }
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
         else if (!strcmp(argv[i], "--input-script") && i+1 < argc) script_spec = argv[++i];
@@ -3650,6 +3665,7 @@ int main(int argc, char **argv) {
                    "A bare launch opens the retail front end; any start option (--car, --track, --event, --shot, ...)\n"
                    "keeps the direct start. --menu forces the front end, --no-menu skips it.\n"
                    "  --menu / --no-menu      force or skip the front end\n"
+                   "  --boot-movie NAME       play MOVIES/NAME.vp6 before the front end (skippable)\n"
                    "  --touch / --no-touch    force or disable the on-screen touch overlay\n"
                    "  --input-script SPEC     scripted input (F:key=NAME, F:click=X:Y, F:tdown=BTN, F:shot=PATH, F:quit; @FILE)\n");
             return 0;
@@ -7282,6 +7298,58 @@ int main(int argc, char **argv) {
     StProfile mirror_session_profile;st_profile_defaults(&mirror_session_profile,0);
     GameFlow gflow;
     UiFlat *uflat = uf_create();
+    int boot_quit = 0;   /* task BL: only `--boot-movie` reads this; see its block below */
+    /* Task BL: `--boot-movie NAME` plays a retail movie full-screen before the front end exists,
+     * on its own small loop: the window, GL context and audio device are up, nothing of the menu
+     * is built yet, so the loop needs none of the frame machinery below and the default launch
+     * (no flag) never enters it. It ends with the movie, a skip, or a scripted quit, then falls
+     * through to the ordinary front-end start. */
+    if (boot_movie) {
+        MovieScreen *ms = ms_open(dataroot, boot_movie);
+        if (!ms) fprintf(stderr, "boot movie: %s not playable from %s\n", boot_movie, dataroot);
+        long boot_frame = 0;
+        while (ms && !ms_finished(ms) && !boot_quit) {
+            int ww = 1, wh = 1;
+            SDL_PumpEvents();
+            {   /* this loop is the only consumer for the duration, so the whole queue is its own */
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) {
+                    if (e.type == SDL_QUIT) boot_quit = 1;    /* never a skip: see ms_pump_event */
+                    else ms_pump_event(ms, &e);
+                }
+                int ww0 = 1, wh0 = 1;
+                SDL_GetWindowSize(win, &ww0, &wh0);
+                if (ww0 > 0 && wh0 > 0) { ww = ww0; wh = wh0; }
+            }
+            if (script_spec) {   /* an automated run must reach its quit: verb, and a scripted
+                                  * key or pad press skips the movie just like a player's. The
+                                  * script's own frame counter is a `static long` further down
+                                  * that this loop never reaches, so it starts from 0 here too -
+                                  * with no movie the first frame of the run is still frame 0. */
+                SDL_Event sev[32];
+                int sn = is_events(&g_script, boot_frame, sev, 32, ww, wh);
+                if (is_quit(&g_script, boot_frame)) boot_quit = 1;
+                for (int si = 0; !boot_quit && si < sn; si++) ms_pump_event(ms, &sev[si]);
+            }
+            if (!ms_step(ms)) break;
+            RhiFrameInfo bframe;
+            RhiResult bres = rhi_frame_begin(&bframe);
+            if (bres == RHI_ERR_SKIP_FRAME) { SDL_Delay(20); continue; }   /* minimised window */
+            if (bres != RHI_OK) break;    /* no target to draw into: the movie cannot be shown */
+            ms_draw(ms);
+            rhi_frame_end();
+            N2_IOS_FRAME_GATE();
+            boot_frame++;
+            /* The player paces itself off its own clock; this only keeps the loop from
+             * spinning the CPU between pictures (a vsync-less offscreen window has no limiter). */
+            SDL_Delay(4);
+        }
+        if (ms) ms_close(ms);
+        /* SDL_QUIT or a scripted quit during the movie ends the run: nothing was built yet
+         * beyond the window, the context and the audio device, so the teardown below the frame
+         * loop would have nothing of ours to free. ms_close() already printed the end line. */
+        if (boot_quit) { if (adev) SDL_CloseAudioDevice(adev); SDL_DestroyWindow(win); SDL_Quit(); return 0; }
+    }
     if (fe_enabled) {
         if (!gcat_build(&g_catalog, dataroot)) fprintf(stderr, "front end: event catalogue unavailable; races cannot be launched\n");
         int allow_quit = 1;

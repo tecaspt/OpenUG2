@@ -38,6 +38,21 @@ void audio_menu_only(SDL_AudioDeviceID adev, int on) {
     SDL_LockAudioDevice(adev); g_audio_menu_only = on != 0; SDL_UnlockAudioDevice(adev);
 }
 
+/* A movie (task BL) owns the callback output while it is attached: the engine/road/menu mix
+ * is skipped entirely and the sink's own source fills the buffer. */
+static AudioSink g_audio_sink;
+void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink) {
+    if (!adev) return;
+    SDL_LockAudioDevice(adev);
+    if (sink) g_audio_sink = *sink; else memset(&g_audio_sink, 0, sizeof g_audio_sink);
+    SDL_UnlockAudioDevice(adev);
+}
+
+/* Frames the callback last produced, so a host that must key its clock to the device (a
+ * movie whose queued sound just ran dry) can ask from its own thread. */
+static volatile Sint64 g_audio_produced;
+Sint64 audio_produced_frames(void) { return g_audio_produced; }
+
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt) {
     static float cooldown=0, separated=.12f;
     static int armed=1;
@@ -444,6 +459,11 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     static float hit = 0.0f, lp = 0.0f, hit_lp=0, scrape=0, scrape_lp=0;
     int16_t *out = (int16_t *)stream;
     int n = len / 2;                 /* mono S16 */
+    g_audio_produced += n;
+    if (g_audio_sink.fill) {         /* a movie owns the output: nothing else plays over it */
+        g_audio_sink.fill(g_audio_sink.user, out, n);
+        return;
+    }
     if (g_audio_menu_only) {
         memset(stream, 0, (size_t)len);
         if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);
