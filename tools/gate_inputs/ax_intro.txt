@@ -2,10 +2,10 @@
 # automation. 10 Left / 20 Return / 40 Return walks Main -> Career -> Start New Career (the third
 # press is what s6c sends too; with a save present the second one is only the restart confirmation),
 # which logs the movie hook and launches the scripted prologue drive in the car the data names. The
-# throttle is held from frame 120 so the car really leaves the grid (shots at 300 on the grid, 3000
-# and 9000 mid-drive).
+# throttle is held from frame 120 so the car really leaves the grid (shots at 300 on the grid and 3000
+# mid-drive; the release 120 frames before Escape is the old 15000/15120 pair shifted with the rest).
 # The drive is then ended by the retail race pause, with the keys that screen itself wants. Escape at
-# 15120 opens it; the list opens on entry 1 (Resume Race), so two Rights reach "Return to Explore
+# 5400 opens it; the list opens on entry 1 (Resume Race), so two Rights reach "Return to Explore
 # Mode" and the Return after them activates it. That opens a confirmation dialog which opens focused
 # on Cancel (gui_dialog.c gives every two-button dialog initial_focus 1), so Left moves focus onto the
 # confirm button before the final Return presses it; a Return without that Left cancels instead (seen
@@ -15,10 +15,34 @@
 # 0.1-second step (GC_TWEEN_S is 0.3 s) and its exit transition 30. The gaps below are 150 frames per
 # press, which still works when a shared GPU drops the sim to a few frames a second - a 15-frame gap
 # looked right on paper and left the highlight moving under the keys while activate() never fired.
-# A headless script cannot steer two laps of circuit 4011, and the prologue's role here is the car
+# A headless script cannot steer a lap of circuit 4011, and the prologue's role here is the car
 # hand-over, not the 400-dollar purse: leaving the drive resolves it as not-finished, which pays
 # nothing and feeds the same hand-over a finished drive does (the career-test and host-check cases
-# cover the win side). The hand-over state is shot after the confirm - its placement, position and car
+# cover the win side). The drive is therefore closed as soon as it has visibly been a drive. Task BK
+# rebuilt both steps' wall clock from the shot mtimes plus the runner's own step seconds
+# (reports/parity/bk/BK-ANALYSIS.md): SCRIPT f= is main.c's script_frame, one per rendered frame, so a
+# fixed frame budget costs seconds - and the old pause block waited behind 10 620 frames of throttle
+# held on a stopped car (peak 109.8 km/h at f=3630, |spd| <= 1.2 from f=4230 to the 15120 Escape),
+# 358.8 s measured / ~346 s of this step's 886.7 s, for frames no rule reads: ax_intro.spec quotes the
+# car the data names, the pause position, the hand-over pose and 4 shots, never the drive past f=3000.
+# Escape now lands at 5400, still after the f=3000 shot with the race live and the hand-over path
+# unchanged; rel stays 120 frames ahead of it and every key/wait/shot/quit line below moved by the same
+# 9720, so all the relative spacing is exactly as it was.
+# The third drive shot had to move with them, because it sat at 9000, inside the span the shift
+# removes. It goes to 3600, not to a shifted frame: the fast straight is f=3360-3810 (109.8 at 3630,
+# 105.3 at 3600, 100.8 at 3570), while f=4230-5400 is the parked tail the change exists to stop paying
+# for, so 3600 keeps the shot showing the car driven at speed. ax_intro.spec counts the shots as
+# 'expect 4 /script: wrote ax-/' and the names carry no frame number, so the two renames below
+# (9000 -> 3600, the hand-over 17400 -> 7680) stay inside what it checks; shots_min is 3.
+# Frame numbers do not steer the pause, which is what makes a single constant shift safe. Escape opens
+# the list on whatever frame it lands on. The pause carousel and its exit script advance on
+# ui_frame_seconds, a fixed 1/60 s per frame while a script makes the run deterministic (main.c), so the
+# 300-frame gaps below buy the same ~5 s of menu time wherever they start. And each state change after
+# the pause is gated with wait=, whose release re-anchors the whole tail on the real frame the screen
+# appeared (see s7m_lot.txt). The pause also opens on a still-live race here exactly as before, so the
+# post-race results page - where a bare key re-arms the race instead of continuing (TASK-AX) - is never
+# reached.
+# The hand-over state is shot after the confirm - its placement, position and car
 # name are what the log asserts - and 1200 frames later the run quits, which is inside the step's
 # timeout even when a shared GPU starves the sim. The frames after the hand-over show free roam, which
 # the log already proves with 'career: placed at'; the pause exit itself is documented to take ~320 ms
@@ -29,13 +53,13 @@
 120:hold=kb:throttle
 300:shot=ax-0300-prologue-grid.png
 3000:shot=ax-3000-prologue-drive.png
-9000:shot=ax-9000-prologue-drive.png
-15000:rel=kb:throttle
-15120:key=Escape
-15420:key=Right
-15720:key=Right
-16020:key=Return
-16320:key=Left
-16620:key=Return
-17400:shot=ax-17400-handover.png
-18600:quit
+3600:shot=ax-3600-prologue-drive.png
+5280:rel=kb:throttle
+5400:key=Escape
+5700:key=Right
+6000:key=Right
+6300:key=Return
+6600:key=Left
+6900:key=Return
+7680:shot=ax-7680-handover.png
+8880:quit
