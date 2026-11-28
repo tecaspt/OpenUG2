@@ -129,12 +129,14 @@ int main(int argc, char **argv)
         ax = dp[0]; ay = dp[1];
         CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
         CHECK(ax != lx || ay != ly, "the hand-over pose (%.1f %.1f) is not the lot marker (%.1f %.1f)", ax, ay, lx, ly);
-        /* [inferred: retail gameplay] The hand-over is not the race's locator zone: retail parks the player in
-         * the airport car park in front of the terminal, so the pose is the measured car-park pose (see
-         * CR_INTRO_PARK_* in career.h) and the CIRCUIT_0 zone only names which district the opening ran in. */
-        CHECK(ax == CR_INTRO_PARK_X && ay == CR_INTRO_PARK_Y,
-              "the hand-over pose (%.1f %.1f) is the airport car park (%.1f %.1f)",
-              ax, ay, (double)CR_INTRO_PARK_X, (double)CR_INTRO_PARK_Y);
+        /* [data] The hand-over is the free-roam ForwardStartingPosition marker (slot 0, the deck in front of the
+         * terminal); CR_INTRO_PARK_* is only the fallback when the data has no such marker. */
+        {
+            float px = CR_INTRO_PARK_X, py = CR_INTRO_PARK_Y;
+            int have = marker_of(&ch, "ForwardStartingPosition", &px, &py);
+            CHECK(ax == px && ay == py, "the hand-over pose (%.1f %.1f) is the %s (%.1f %.1f)",
+                  ax, ay, have ? "ForwardStartingPosition marker" : "fallback car park", px, py);
+        }
         CHECK(zone_centre_of(&ch, cd_hash("CIRCUIT_0"), &sx, &sy), "the CIRCUIT_0 locator zone is present");
         CHECK(ax != sx || ay != sy, "the car park is not the start line (%.1f %.1f vs %.1f %.1f)", ax, ay, sx, sy);
         CHECK(cr_intro_spawn(&ch.cd, ch.cd.zone, ch.cd.nzone, dp) && dp[0] == ax && dp[1] == ay,
