@@ -18,7 +18,6 @@
 #define MS_MAX_SIDE 1024       /* the RGBA picture is allocated up front: keep it bounded */
 #define MS_AUDIO_TAIL 0.25     /* hold the last picture this long after the sound ran out */
 #define MS_RING_FRAMES 4096    /* the host's own PCM ring: 128 ms at 32 kHz */
-#define MS_LEAD_FRAMES 2       /* let the audio clock get at most this many frames behind */
 #define MS_COVER_SLACK 12      /* cover instead of letterbox when the bars would be under 12 % */
 
 /* One RGBA8 texture per picture rather than one per plane: rhi.h exposes no single- or
@@ -388,15 +387,19 @@ static void ms_audio_pump(MovieScreen *ms) {
     }
 }
 
-/* Seconds of the movie the device has really played, or -1 with no audio path. */
-static double ms_audio_clock(const MovieScreen *ms) {
-    if (ms->silent) return -1.0;
-    return (double)ms->pcm_tail / MP_SAMPLE_RATE;
-}
-
 static void ms_audio_stop(MovieScreen *ms) {
     if (ms->adev) {
+        /* The player's audio thread may still be inside a frame decode when the host loses
+         * interest (a skip cuts a reel short), and SDL_LockAudioDevice does not interrupt it:
+         * the lock is taken again at the top of every callback, so one callback slot can be
+         * held up to the length of a decode.  Handing the device back without waiting would
+         * therefore let the game's own mix run while the decoder still holds its lock, and the
+         * front end's first frames would be silent until it freed.  Pause first: SDL_PauseAudioDevice
+         * waits for the callback in flight, so by the time the sink is cleared nobody can call
+         * fill() any more and the game's sound resumes on a quiet device. */
+        SDL_PauseAudioDevice(ms->adev, 1);
         audio_attach_sink(ms->adev, NULL);
+        SDL_PauseAudioDevice(ms->adev, 0);
         ms->silent = 1;
     }
 }
@@ -506,7 +509,7 @@ int ms_pump_event(MovieScreen *ms, const SDL_Event *e) {
 /* One call per frame, inside the game's frame loop (so its limiter paces us too).  Returns 1
  * while there is a picture worth drawing. */
 int ms_step(MovieScreen *ms) {
-    double fps, wall, audio_pos;
+    double fps, wall;
     long shown;
 
     if (!ms || ms->finished) return 0;
@@ -525,22 +528,18 @@ int ms_step(MovieScreen *ms) {
     }
     ms_audio_pump(ms);
     wall = (double)(SDL_GetPerformanceCounter() - ms->t0) / (double)ms->freq;
-    audio_pos = ms_audio_clock(ms);
 
-    /* A movie with sound runs on the audio clock, so a slow decode can never make the picture
-     * outrun the soundtrack: the clock is the smaller of the wall clock and (the sound the
-     * device has played, plus the MS_LEAD_FRAMES the queue is allowed to hold).  When the
-     * device has run dry the wall clock takes over again for that step, which turns a decoder
-     * stall into one hiccup instead of a frozen frame.  A movie with no sound (no device, or a
-     * reel like blank.vp6) is paced by the wall clock alone, like tools/movie_play.c. */
-    if (audio_pos >= 0.0) {
-        double audio_pace = audio_pos + (double)MS_LEAD_FRAMES / fps;
-        ms->clock = wall < audio_pace ? wall : audio_pace;
-        if (wall < audio_pos && !ms->starved) ms->clock = audio_pos;   /* keep the sync */
-        ms->starved = 0;
-    } else {
-        ms->clock = wall;
-    }
+    /* The wall clock paces the picture, exactly as tools/movie_play.c does.  Pacing it off the
+     * sound instead - which is what I tried first, on the theory that a picture must never
+     * outrun its soundtrack - cannot work against this device: the game mixes mono at 44.1 kHz
+     * while the reel is stereo at 32 kHz, so the sink consumes 0.73 movie frames per device
+     * frame; the audio clock therefore reached only ~18 fps and the picture crawled at a third
+     * of speed while the soundtrack played at full pitch and finished first.  The player's own
+     * queue is what keeps picture and sound honest: mp_step() decodes audio along with the
+     * video and will not run past the ring, so a host that drains it as here cannot get ahead of
+     * its own soundtrack by more than the queue's lead. */
+    ms->clock = wall;
+    ms->starved = 0;
 
     if (mp_step(ms->mp, ms->clock) < 0) {
         fprintf(stderr, "movie: %s decode error at t=%.3f\n", ms->name, ms->clock);
@@ -562,19 +561,17 @@ int ms_step(MovieScreen *ms) {
         }
     }
 
-    /* The last picture stays up until the soundtrack really ran out; without one it is done
-     * as soon as the stream is.  mp_done() already means "no queued audio", so the tail is
-     * only the sound the device still had in its buffers. */
+    /* The last picture holds for MS_AUDIO_TAIL past the end of the reel - that covers the
+     * samples the device still had queued - and then the movie is over.  The bound is the wall
+     * clock rather than the queue because retail reels stop their soundtrack before their last
+     * picture (THX_logo: 125 audio frames of 150 video per `vp6_test scan`), so waiting for the
+     * queue alone could outlast the reel and leave the host staring at a freeze frame. */
     if (mp_done(ms->mp)) {
         ms->ended = 1;
-        if (!ms->sound) {
+        if (!ms->sound ||
+            wall >= (double)mp_frame_count(ms->mp) / fps + MS_AUDIO_TAIL) {
             ms->finished = 1;
-        } else {
-            double played = (double)mp_played_audio_frames(ms->mp) / MP_SAMPLE_RATE;
-            if (audio_pos >= played + MS_AUDIO_TAIL) {
-                ms->finished = 1;
-                ms_audio_stop(ms);
-            }
+            ms_audio_stop(ms);
         }
     }
     return 1;
