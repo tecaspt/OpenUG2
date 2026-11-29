@@ -114,7 +114,7 @@
 
     {"id": "worldmap_gps", "kind": "game", "binary": "nfsu2", "timeout": 3600, "xdg": "wmgps",
      "env": {"SDL_AUDIODRIVER": "dummy"},
-     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "640x480", "--world-map-dev", "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "640x480", "--world-map-dev", "--career-prologue-race", "--career-place-shop", "CC_CAR_LOT_1", "--career-place-raw", "--career-place-raw-rearm",
               "--input-script", "@tools/gate_inputs/worldmap_gps.txt"],
      "spec": "tools/log_specs/worldmap_gps.spec", "shots_min": 3}
   ]
