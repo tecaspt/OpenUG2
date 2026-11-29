@@ -13484,10 +13484,11 @@ int main(int argc, char **argv) {
             pause_frame || pause_menu_is_open(pause_menu) || pr_is_open(post),
             fem && fem_is_open(fem));
         if (gps_draw) {   /* scene camera/target still bound; before upscale and HUD */
-            gps_marker_draw(gps_marker,&rp,MVP,render_player.pos,render_player.head,gps_marker_bearing,SDL_GetTicks(),&gps_pose);
+            float gps_head=atan2f(look[1],look[0]);   /* anchor on the camera's forward so the arrow stays centred */
+            gps_marker_draw(gps_marker,&rp,MVP,render_player.pos,gps_head,gps_marker_bearing,SDL_GetTicks(),&gps_pose);
             if (world_map_dev && sf%30==0) {
                 float model[16],box[4];
-                gps_marker_transform(&gps_pose,render_player.pos,render_player.head,gps_marker_bearing,0,model);
+                gps_marker_transform(&gps_pose,render_player.pos,gps_head,gps_marker_bearing,0,model);
                 if (gps_marker_project_bounds(&gps_marker->geom,model,MVP,W,H,box))
                     printf("GPSPOSE f=%ld box=%.2f,%.2f,%.2f,%.2f config=%.3f,%.3f,%.3f,%.3f cam=%.4f,%.4f,%.4f look=%.4f,%.4f,%.4f heading=%.5f bearing=%.5f\n",sf,
                         box[0],box[1],box[2],box[3],gps_pose.ahead_m,gps_pose.height_m,gps_pose.pitch_deg,gps_pose.scale,
@@ -14008,7 +14009,16 @@ int main(int argc, char **argv) {
                 int last = g_dbg.gps_path[g_dbg.gps_n - 1];
                 int pick = -1;
                 float remain = 0.0f, prevx = carpos[0], prevy = carpos[1];
+                /* Nodes the car has already passed are >18 m behind it and would win the
+                   scan, so start at the path node closest to the car. */
+                int c0 = 0; float cbest = 1e30f;
                 for (int i = 0; i < g_dbg.gps_n; i++) {
+                    int n = g_dbg.gps_path[i];
+                    if (n < 0 || n >= world.city.nnav) continue;
+                    float dx = world.city.nav[n*2] - carpos[0], dy = world.city.nav[n*2+1] - carpos[1];
+                    if (dx*dx + dy*dy < cbest) { cbest = dx*dx + dy*dy; c0 = i; }
+                }
+                for (int i = c0; i < g_dbg.gps_n; i++) {
                     int n = g_dbg.gps_path[i];
                     if (n < 0 || n >= world.city.nnav) continue;
                     float nx = world.city.nav[n*2], ny = world.city.nav[n*2+1];
@@ -14021,6 +14031,15 @@ int main(int argc, char **argv) {
                     prevx = nx; prevy = ny;
                 }
                 if (pick < 0) pick = last;          /* inside the last leg */
+                if (world_map_dev && sf%30==0) {
+                    int ci=0; float cb=1e30f;
+                    for (int i=0;i<g_dbg.gps_n;i++){int n=g_dbg.gps_path[i]; if(n<0||n>=world.city.nnav)continue;
+                        float dx=world.city.nav[n*2]-carpos[0],dy=world.city.nav[n*2+1]-carpos[1];
+                        if(dx*dx+dy*dy<cb){cb=dx*dx+dy*dy;ci=i;}}
+                    int pi=0; for(int i=0;i<g_dbg.gps_n;i++) if(g_dbg.gps_path[i]==pick){pi=i;break;}
+                    printf("GPSNAV f=%ld car=%.1f,%.1f n=%d closest_i=%d d=%.1f pick_i=%d p0=%.1f,%.1f p1=%.1f,%.1f\n",sf,carpos[0],carpos[1],g_dbg.gps_n,ci,sqrtf(cb),pi,
+                        world.city.nav[g_dbg.gps_path[0]*2],world.city.nav[g_dbg.gps_path[0]*2+1],world.city.nav[g_dbg.gps_path[1]*2],world.city.nav[g_dbg.gps_path[1]*2+1]);
+                }
                 if (pick >= 0 && pick < world.city.nnav) {
                     float tx = world.city.nav[pick*2], ty = world.city.nav[pick*2+1];
                     hs.nav_active = 1;

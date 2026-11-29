@@ -318,8 +318,21 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
         GLSL_FS_HEADER,gps_marker_fs,sizeof gps_marker_fs-1,attributes,4,blocks,1);
     m->material.p=rhi_shader_params(m->material.shader,0);
     if(!m->gpu || !m->material.shader.id || !m->material.p){gps_marker_free(m);return NULL;}
-    UG2CarPipelines cp;render_car_pipelines(&m->material,&cp);
-    m->solid=cp.opaque[RHI_CULL_NONE];m->halo=cp.halo;
+    /* Retail draws the arrow over the world: same layout as the car pipelines
+       but no depth test or write, so walls and buildings never hide it. */
+    for(int halo=0;halo<2;halo++) {
+        RhiPipelineDesc d;rhi_pipeline_desc_init(&d);
+        d.shader=m->material.shader;
+        d.vertex.attribs[0]=(RhiVertexAttrib){3,2,0,RHI_VERTEX_UNORM8X4};
+        d.vertex.attribs[1]=(RhiVertexAttrib){0,0,0,RHI_VERTEX_FLOAT3};
+        d.vertex.attribs[2]=(RhiVertexAttrib){1,0,12,RHI_VERTEX_FLOAT2};
+        d.vertex.attribs[3]=(RhiVertexAttrib){2,1,0,RHI_VERTEX_FLOAT3};
+        d.vertex.attrib_count=4;
+        d.vertex.stride[0]=5*sizeof(float);d.vertex.stride[1]=3*sizeof(float);d.vertex.stride[2]=4;
+        d.cull=RHI_CULL_NONE;d.depth_test=0;d.depth_write=0;
+        if(halo){d.blend=1;d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;}
+        if(halo)m->halo=rhi_pipeline_create(&d);else m->solid=rhi_pipeline_create(&d);
+    }
     if(!m->solid.id || !m->halo.id){gps_marker_free(m);return NULL;}
     return m;
 }
