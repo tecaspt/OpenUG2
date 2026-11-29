@@ -2986,6 +2986,10 @@ static long play_movie_blocking(SDL_Window *win, SDL_AudioDeviceID adev, const c
         if (bres == RHI_ERR_SKIP_FRAME) { SDL_Delay(20); continue; }   /* minimised window */
         if (bres != RHI_OK) break;
         ms_draw(ms);
+        if (scripted) {   /* a scripted `shot:` landing inside a reel captures the reel itself */
+            const char *sp = is_shot(&g_script, mframe);
+            if (sp && capture_frame_png(sp, bframe.width, bframe.height)) printf("script: wrote %s (%dx%d)\n", sp, bframe.width, bframe.height);
+        }
         rhi_frame_end();
         N2_IOS_FRAME_GATE();
         SDL_Delay(4);

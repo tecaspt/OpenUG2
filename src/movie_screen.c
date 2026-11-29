@@ -164,8 +164,8 @@ static void ms_to_rgb(MovieScreen *ms) {
 /* ------------------------------------------------------------------ the draw */
 
 /* Positions are clip-space, so the letterbox maths is the only geometry here.  The
- * container stores rows bottom-up and GL's texture origin is the lower-left, so the two
- * flips cancel and v runs with y (hence v = 0 at the quad's bottom edge). */
+ * container stores rows bottom-up, but ms_to_rgb already flips them so rgb row 0 (uploaded as
+ * texture row v = 0) is the picture's top: v = 0 sits on the quad's top edge. */
 static const char ms_vs_body[] =
     "attribute vec2 aPos;\n"
     "attribute vec2 aUV;\n"
@@ -273,8 +273,8 @@ static void ms_rect(int win_w, int win_h, int pic_w, int pic_h, float out[4]) {
     if (h > win_h) h = win_h;
     out[0] = (float)(-(w * 0.5) / win_w * 2.0);
     out[1] = (float)(-(h * 0.5) / win_h * 2.0);
-    out[2] = (float)((win_w - w * 0.5) / win_w * 2.0 - 1.0);
-    out[3] = (float)((win_h - h * 0.5) / win_h * 2.0 - 1.0);
+    out[2] = (float)((w * 0.5) / win_w * 2.0);
+    out[3] = (float)((h * 0.5) / win_h * 2.0);
 }
 
 /* Two triangles that share the letterbox rectangle.  UVs run top-down because ms_to_rgb()
@@ -282,13 +282,15 @@ static void ms_rect(int win_w, int win_h, int pic_w, int pic_h, float out[4]) {
  * (the rectangle's near edge, the larger clip-space y) pairs with it. */
 static int ms_gpu_quad(MovieScreen *ms, int win_w, int win_h) {
     float r[4], v[24];
-    ms_rect(win_w, win_h, ms->w, ms->h, r);
-    v[0] = r[0];  v[1] = r[1];  v[2] = 0.0f; v[3] = 0.0f;
-    v[4] = r[2];  v[5] = r[1];  v[6] = 1.0f; v[7] = 0.0f;
-    v[8] = r[0];  v[9] = r[3];  v[10] = 0.0f; v[11] = 1.0f;
-    v[12] = r[0]; v[13] = r[3]; v[14] = 0.0f; v[15] = 1.0f;
-    v[16] = r[2]; v[17] = r[1]; v[18] = 1.0f; v[19] = 0.0f;
-    v[20] = r[2]; v[21] = r[3]; v[22] = 1.0f; v[23] = 1.0f;
+    /* square reels are 4:3 pictures stored anamorphic at 512x512 (the blank reel is 640x480, M3-VP6.md;
+     * logos and wheels are visibly narrow drawn square), so they display at 4:3 */
+    ms_rect(win_w, win_h, ms->w == ms->h ? ms->h * 4 / 3 : ms->w, ms->h, r);
+    v[0] = r[0];  v[1] = r[1];  v[2] = 0.0f; v[3] = 1.0f;
+    v[4] = r[2];  v[5] = r[1];  v[6] = 1.0f; v[7] = 1.0f;
+    v[8] = r[0];  v[9] = r[3];  v[10] = 0.0f; v[11] = 0.0f;
+    v[12] = r[0]; v[13] = r[3]; v[14] = 0.0f; v[15] = 0.0f;
+    v[16] = r[2]; v[17] = r[1]; v[18] = 1.0f; v[19] = 1.0f;
+    v[20] = r[2]; v[21] = r[3]; v[22] = 1.0f; v[23] = 0.0f;
     if (rhi_buffer_replace(ms->vbo, sizeof v, v) != RHI_OK) return 0;
     ms->view_w = win_w;
     ms->view_h = win_h;
@@ -314,6 +316,8 @@ void ms_draw(MovieScreen *ms) {
     }
     if ((ms->view_w != w || ms->view_h != h) && !ms_gpu_quad(ms, w, h)) return;
     rhi_cmd_save_state(&ms->saved);
+    /* the scene pass may leave a scaled viewport behind (iOS --render-scale 0.75): the reel fills the drawable */
+    rhi_cmd_set_viewport(0, 0, w, h);
     rhi_cmd_clear_main((const float[4]){0.0f, 0.0f, 0.0f, 1.0f}, 1.0f);
     rhi_cmd_bind_pipeline(ms->pipe);
     rhi_cmd_bind_vertex_buffer(0, ms->vbo, 0);
