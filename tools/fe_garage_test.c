@@ -146,7 +146,65 @@ static void test_shop_filter(void) {
  assert(feg_shop(g,-1,0)&&feg_page(g)==FEG_HUB);
  feg_destroy(g);free(cat);
 }
+typedef struct VisualPurchase {
+ CareerState *state;
+ const CareerData *data;
+ int fail, calls;
+} VisualPurchase;
+
+static int visual_buy(void *user,int group,unsigned slot,uint32_t key)
+{
+ VisualPurchase *purchase=user;
+ purchase->calls++;
+ return purchase->fail?CR_VIS_E_SAVE:cr_visual_buy(purchase->state,purchase->data,0,group,slot,key);
+}
+
+static void test_visual_navigation(void)
+{
+ static CareerData data;
+ CareerState state;
+ cr_new(&state,&data,"SYNTH");
+ state.stage=1;
+ state.bank=250;
+ data.nshop=1;
+ data.shop[0]=(CdShop){.type=CD_SHOP_SPECIALTY,.open_stage=1};
+ data.nvisual_part=1;
+ data.visual_part[0]=(CdVisualPart){.key=123,.slot=54,.level=1,.name="Red"};
+ data.nulk=1;
+ data.ulk[0]=(CdUnlock){.id=25,.l={{.type=CD_ULK_START,.b=200}}};
+ VisualPurchase purchase={.state=&state,.data=&data};
+ FeGarage *g=feg_create("");
+ assert(g && feg_shop(g,CD_SHOP_SPECIALTY,0));
+ feg_visual_shop(g,&state,&data,CR_VIS_SPECIALTY,visual_buy,&purchase);
+ unsigned slot;
+ uint32_t key;
+ assert(feg_page(g)==FEG_VIS_MENU && !feg_visual_preview(g,&slot,&key));
+ feg_input(g,FES_IN_RIGHT);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_VIS_MENU);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_VIS_PARTS);
+ assert(feg_visual_preview(g,&slot,&key) && slot==154 && key==0);
+ feg_input(g,FES_IN_RIGHT);
+ assert(feg_visual_preview(g,&slot,&key) && slot==154 && key==123);
+ feg_input(g,FES_IN_ACCEPT);
+ feg_input(g,FES_IN_BACK);
+ assert(purchase.calls==0 && state.bank==250);
+ feg_input(g,FES_IN_ACCEPT);
+ purchase.fail=1;
+ feg_input(g,FES_IN_ACCEPT);
+ assert(purchase.calls==1 && state.bank==250 && !state.extra_visual[0][154]);
+ purchase.fail=0;
+ feg_input(g,FES_IN_RIGHT);
+ feg_input(g,FES_IN_ACCEPT);
+ feg_input(g,FES_IN_ACCEPT);
+ assert(purchase.calls==2 && state.bank==50 && state.extra_visual[0][154]==123);
+ assert(feg_input(g,FES_IN_BACK)==1 && feg_page(g)==FEG_VIS_MENU);
+ assert(feg_input(g,FES_IN_BACK)==1 && feg_page(g)==FEG_VIS_MENU);
+ assert(feg_input(g,FES_IN_BACK)==2);
+ feg_destroy(g);
+}
+
 int main(void){
+ test_visual_navigation();
  test_save_recovery();
  test_rename_carry();
  test_rims();

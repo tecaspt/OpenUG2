@@ -71,8 +71,11 @@ int main(void) {
     assert(ug2_params_layout.size == sizeof(UG2Params));
     int n = check_source(src_shaders_ug2_vert, src_shaders_ug2_vert_len);
     n += check_source(src_shaders_ug2_frag, src_shaders_ug2_frag_len);
-    /* uMVP is declared in both stages; every field is used by the shader */
-    assert(n == (int)ug2_params_layout.field_count + 1);
+    /* uMVP is declared in both stages. The showroom shader injects its own uniforms. */
+    const char *showroom[] = {"uCarSH", "uCarMat", "uCarEye", "uCarView", "uCarModel"};
+    for (size_t i = 0; i < sizeof showroom / sizeof showroom[0]; i++)
+        assert(find(showroom[i]));
+    assert(n - 1 + (int)(sizeof showroom / sizeof showroom[0]) == (int)ug2_params_layout.field_count);
 
     /* the checker rejects what std140 forbids */
     typedef struct { float a; float v[3]; } Misaligned;

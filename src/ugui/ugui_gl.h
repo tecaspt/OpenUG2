@@ -22,6 +22,7 @@ void  ug_gl_render(UgGL *g, const UgCanvas *cv, int win_w, int win_h);
 void  ug_gl_render_overlay(UgGL *g, const UgCanvas *cv, int win_w, int win_h);
 /* Library whose textures UG_M_IMAGE quads refer to (uploaded on first use,
  * decoded lazily). The library must outlive the backend. */
+void  ug_gl_forget_texture(UgGL *, int index);
 void  ug_gl_set_texlib(UgGL *g, UgTexLib *lib);
 /* Drains glGetError, prints each code with `tag`, returns how many. */
 int   ug_gl_errors(const char *tag);

@@ -39,14 +39,10 @@ The 24-character truncation is visible in the names themselves: a token that ret
 `src/nfsu2.h` reads the record and `src/main.c` hashes the token, so both work from the name as
 stored.
 
-`[inferred]` The stored mip chain is **not** a full 8-bit pyramid. For the 512x512 case the
-payload leaves `350748 - 144 - 262144 = 88460` bytes for the chain, while a full 8bpp pyramid
-would need 349525. No square size satisfies `w*w + (mip8(w,w) - w*w) + 144 == 350748`, and the
-DXT-chain hypotheses (43704, 10936) do not fit either. The chain length is therefore a constant
-of the format, not a function of the base size - so `n2_car_slot_header()` bounds-checks the
-record (`n + 144 <= dec`, dimensions in 8..2048, key match, name starts A-Z) rather than
-recomputing a chain size. An earlier draft of that check demanded an exact pyramid and rejected
-every slot in the game.
+`[data]` The record's +0x2c word gives the stored image-data size. A 64-byte header
+and 1024-byte BGRA palette follow that block. For 350Z_ART_F_6 the palette begins at
+decoded offset 0x55580; index 47 is RGB (129,23,134). The displayed colour varies
+with the indexed artwork and lighting, rather than being one fixed RGB value.
 
 ## What one design is
 
@@ -56,10 +52,10 @@ carries `NAMEA`, `NAMEB` and `NAMEC` beside the base `NAME`, and a soft-alpha pl
 footprint of its base (inside-ratio 1.000), which is what makes the three channels regions of
 one decal rather than separate decals.
 
-`[data]` The design's own palette ships all-zero. Colouring therefore cannot come from the
-artwork; it happens when the layers are composited, which is why the screen asks for a colour
-per channel and why the composite is a two-pass job in `build_car_vinyl()`: the A/B/C regions
-are resolved first, then the base is filled in, skipping the pixels the regions already cover.
+`[data]` Indexed designs can carry authored palettes. For 350Z_ART_F_6 the palette follows
+the stored image data and a 64-byte header; it contains magenta and grey entries. Retail's
+ART_F parts have REMAP=0, so the compositor copies the palette (`0x612808`–`0x612830`).
+Uncoloured preset ART_F designs use these entries; shop colour handling remains separate.
 
 `[data]` Channel count comes from the token, not the art. `ART_F_<n>` and
 `<CAR>_ART_F_<n>` - the artFactory house styles - name one colour; every other design names
@@ -206,29 +202,14 @@ path (`mix(uColor, t.rgb, t.a)` in `src/shaders/ug2.frag`), reached from `src/ma
 `N2_CAR_BODY`/`MISC` meshes that carry no texture of their own. A composed decal is uploaded
 with `upload_tex_keyed()` and clamped with `render_texture_clamp()`.
 
-Known limitations, stated plainly:
+The showroom builds one RGBA paint atlas from the ordered vinyl stack. The atlas resolves
+REMAP and uses mask green before applying the doorline. The
+[showroom parity notes](FE-SHOWROOM.md#vinyl-atlas-layers-and-remapping) record the retail
+addresses and byte comparisons.
 
-- **One decal texture, so one layer at a time.** `g_car_vinyl_tex` is a single slot and the save
-  state keeps four layers. The screen lets you shop all four layers and remembers all four, but
-  the renderer composites the one layer the screen is showing. Showing several at once needs
-  either a multi-texture decal path or one composited texture that walks the layers, and both
-  are bigger changes than this piece.
-- **The `_MASK` planes are not applied, and they are not one thing.** The name suggests a
-  soft-alpha plane, and compositing alpha by it is what a first attempt did — but measured on
-  GOLF the plane is not a single kind, so it was reverted rather than shipped on a guess
-  `[data]`: `GOLF_AEM_SCORPION_MASK` is a second low-index *shape* (15 distinct levels, 12901
-  of its pixels inside the design), `GOLF_TEARS_804_MASK` is a 256-level ramp in which only
-  340 of 13096 pixels reach >=224, and `GOLF_AEM_AUDIOBAHN_MASK` holds only 3606
-  non-background pixels against a design that covers 10812. Scaling alpha by that last plane
-  would erase most of the design instead of feathering its edge. Retail must therefore choose
-  per design by a rule this data does not settle. **Consequence: edges are hard where retail
-  fades, and some designs may be missing a second shape layer.** The measurements are in
-  `reports/parity/vinyls/` (`vmask.py`, `valpha.py`).
-- **Design colour is a synthesised ramp, not authored shading.** A vinyl palette *ships
-  all-zero* and the game recolours from the player's colours, so the composite writes a dark
-  cut-vinyl ramp over the shape and tints the bought regions (see the reader note at
-  `src/nfsu2.h` "palette indices (vinyls)"). The index stream backs this up: every covered
-  pixel of the sampled designs sits at index <= 64, so there is no authored gradient to lose.
+The world-rendered shop preview and driving decal still use the flat tint and region
+approximation for layer 0.
+
 - **Design icons stay hidden for most designs.** The design token carries no icon art, and the
   screen hides the icon plate (`0xb04669e3`) rather than inventing artwork for it.
 

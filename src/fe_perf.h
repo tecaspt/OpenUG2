@@ -30,9 +30,16 @@ typedef struct FePerfLevel {
     int32_t price;        /* package price (cr_perf_price comp -1) */
     int32_t full;         /* sum of the component prices not owned yet (the discount is full - price) */
     FePerfPart part[FEP_PARTS];
+    uint8_t rated;        /* predicted rating available */
+    float rating[3];
 } FePerfLevel;
 typedef struct FePerfCat { FePerfLevel lvl[FEP_LEVELS]; } FePerfCat;
-typedef struct FePerfShop { FePerfCat cat[FEP_CATS]; long long bank; } FePerfShop;
+typedef struct FePerfShop {
+    FePerfCat cat[FEP_CATS];
+    long long bank;
+    uint8_t rated;
+    float rating[3];     /* installed acceleration, top speed, handling */
+} FePerfShop;
 
 typedef enum { FEP_PAGE_CAT = 0, FEP_PAGE_PKG, FEP_PAGE_PARTS } FepPage;
 /* Caption in the screen header; every one is a retail language key (fe_perf.c). */

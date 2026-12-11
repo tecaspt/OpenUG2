@@ -38,6 +38,8 @@ typedef struct UgAssets {
 int  ug_assets_open(UgAssets *a, const char *dir, const char *language, char *msg, size_t msglen);
 /* Also load the common in-game screens (pause menu, results and HUD). */
 int  ug_assets_open_ingame(UgAssets *a, const char *dir, const char *language, char *msg, size_t msglen);
+/* Load the texture collection used by the specialty gauge preview. */
+int ug_assets_load_gauges(UgAssets *a);
 void ug_assets_close(UgAssets *a);
 
 /* Chooses the data directory: explicit argument, then $UGUI_DATA / $NFSU2_DATA,

@@ -69,8 +69,9 @@ static int open_failed(SfxBank *b, const char *what) {
 
 /* EA-XA decoder, same maths as audio.c, with every read bounded by `avail`.
  * Returns 0 if the stream area runs out before nsamp samples are produced. */
-static int eaxa_decode(const unsigned char *d, size_t avail, int16_t *out, uint32_t nsamp) {
-    int prev = 0, prev2 = 0;
+int sfx_xa_decode(SfxXaState *state, const unsigned char *d, size_t avail,
+                  int16_t *out, uint32_t nsamp) {
+    int prev = state->prev, prev2 = state->prev2;
     uint32_t n = 0;
     size_t left = avail;
 
@@ -111,6 +112,8 @@ static int eaxa_decode(const unsigned char *d, size_t avail, int16_t *out, uint3
             left -= EAXA_FRAME;
         }
     }
+    state->prev = prev;
+    state->prev2 = prev2;
     return 1;
 }
 
@@ -246,7 +249,8 @@ int sfx_bank_decode(const SfxBank *b, int i, int16_t *out) {
     if (!b || !b->samples || !out || i < 0 || i >= b->count) return 0;
     const SfxSample *s = &b->samples[i];
     if (!s->decodable || s->data_off >= b->bank_len) return 0;
-    return eaxa_decode(b->bank + s->data_off, b->bank_len - s->data_off, out, s->frames);
+    SfxXaState state = {0};
+    return sfx_xa_decode(&state, b->bank + s->data_off, b->bank_len - s->data_off, out, s->frames);
 }
 
 /* Number of index entries in the bank's own TOC table at BNKl+0x18: entry k points at

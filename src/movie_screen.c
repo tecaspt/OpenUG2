@@ -30,7 +30,8 @@ struct MovieScreen {
     unsigned char *rgb;        /* w*h*4, top-down: the picture the last step decoded */
     long rgb_frame;            /* mp_current_frame() that rgb holds; -1 = nothing converted */
 
-    SDL_AudioDeviceID adev;
+    SDL_AudioDeviceID adev;        /* device the sink is attached to right now, 0 = not */
+    SDL_AudioDeviceID adev_want;   /* the device ms_audio() was given, kept for the retry */
     int16_t *pcm;              /* MS_RING_FRAMES * MP_CHANNELS: the queue this host pulls */
     volatile long pcm_head;    /* written by the main thread */
     volatile long pcm_tail;    /* written by the audio thread: the device's position */
@@ -337,7 +338,16 @@ static void ms_audio_fill(void *user, int16_t *out, int frames) {
     MovieScreen *ms = (MovieScreen *)user;
     const long step = (long)(((double)MP_SAMPLE_RATE / 44100.0) * 65536.0 + 0.5);
     const long head = ms->pcm_head;
-    long pos = ms->pcm_tail << 16;
+    /* Start at the oldest sample still in the ring rather than wherever the sink's position was
+     * left. pcm_head and pcm_tail count samples of the reel's own 32 kHz stream from the first one
+     * this host ever pulled, while the ring holds only MS_RING_FRAMES of them and ms_audio_pump()
+     * indexes it with % MS_RING_FRAMES - so a tail that has run ahead of the head names a slot the
+     * ring can no longer answer, `idx >= head` then holds for every sample of every buffer, and the
+     * starvation branch below emits zeros for the whole reel while the picture, the ring and the
+     * attach all look healthy. That is reachable whenever the sink attaches after the host has been
+     * pulling audio for a while, which is what a late attach is. Head only grows, so this bites
+     * once, at the attach; afterwards the tail advances legitimately with playback. */
+    long pos = (ms->pcm_tail > head ? head : ms->pcm_tail) << 16;
     int i;
     for (i = 0; i < frames; i++) {
         const long idx = pos >> 16;
@@ -407,6 +417,7 @@ static void ms_audio_stop(MovieScreen *ms) {
         SDL_PauseAudioDevice(ms->adev, 1);
         audio_attach_sink(ms->adev, NULL);
         SDL_PauseAudioDevice(ms->adev, 0);
+        ms->adev = 0;
         ms->silent = 1;
     }
 }
@@ -449,30 +460,62 @@ MovieScreen *ms_open(const char *dataroot, const char *name) {
     return ms;
 }
 
-/* The game opens one mono 44100 Hz S16 device (src/audio.c) and that is the format the mixer
- * above produces.  It cannot be read back - SDL reports the spec a device really took only to
- * the caller that opened it, and audio_init() must not change how it opens the device or the
- * default path changes with it - so this only asserts the device is running.  The values are
- * written down here because a device in another format would play the reel at the wrong pitch. */
-int ms_audio(MovieScreen *ms, SDL_AudioDeviceID adev) {
-    if (!ms || ms->t0 || !adev || !mp_has_audio(ms->mp)) return 0;
-    if (SDL_GetAudioDeviceStatus(adev) != SDL_AUDIO_PLAYING) {
-        fprintf(stderr, "movie: %s plays silent (the game's audio device is not running)\n",
-                ms->name);
-        return 0;
-    }
-    ms->adev = adev;
+/* Attach the reel's soundtrack to the device, or retry an attach that failed earlier (called
+ * again from ms_step while the reel is still running).
+ *
+ * The format is not the question and was never the question. The game opens its one device with
+ * allowed_changes = 0 (src/audio.c), which in SDL2 means SDL keeps the *wanted* spec as the
+ * callback spec and converts to whatever the hardware took inside SDL_RunAudio, after the
+ * callback has filled the buffer (SDL_audio.c: device->callbackspec = *obtained, then
+ * callback(..., device->callbackspec.size) and only then device->stream). So this fill() really
+ * does get 44100 Hz mono S16 on the iPad too, where the hardware itself runs at 48 kHz stereo
+ * float (SDL_coreaudio.m setPreferredSampleRate: / session.sampleRate). Following the obtained
+ * spec down here would be wrong: it describes the buffer SDL hands the hardware, not ours.
+ * src/audio.c logs both specs once, at the open, for the device log.
+ *
+ * What can leave a reel silent is the attach window. SDL's status call reports only this process's
+ * own pause flag (SDL_audio.c SDL_GetAudioDeviceStatus reads device->paused), so "playing" here
+ * is no promise the hardware is running - but "not playing" is a promise that it is not, and a
+ * device still paused when the reel opens used to sentence the whole movie to silence with no
+ * second try. An AVAudioSession interruption or a route change lands exactly there on a phone or
+ * tablet, whereas a desktop is up and running before the process ever reaches this line.
+ * Re-checking costs one status read per frame, so a reel that starts inside that window recovers
+ * instead of playing two minutes of picture with nothing on it. */
+static int ms_audio_try(MovieScreen *ms) {
+    const SDL_AudioDeviceID adev = ms->adev_want;
+    if (!adev || !mp_has_audio(ms->mp)) return 0;
+    if (!audio_device_playing(adev)) return 0;
     ms->sink.fill = ms_audio_fill;
     ms->sink.user = ms;
     audio_attach_sink(adev, &ms->sink);
+    ms->adev = adev;
     ms->silent = 0;
     ms->sound = 1;
+    /* Where the reel's soundtrack starts on the device's side. audio_produced_frames() counts
+     * device frames at 44.1 kHz, not samples of the reel's 32 kHz stream: the two scales differ by
+     * 1.378 and must not be assigned to each other, which is why this is only a log line and
+     * ms_audio_fill() resumes at the ring's own head instead. */
+    printf("movie: audio %s attached, sink at device frame %lld (%s, source %d Hz stereo)\n",
+           ms->name, (long long)audio_produced_frames(), audio_sink_format_text(),
+           MP_SAMPLE_RATE);
     return 1;
+}
+
+int ms_audio(MovieScreen *ms, SDL_AudioDeviceID adev) {
+    if (!ms || ms->t0 || !adev) return 0;
+    ms->adev_want = adev;
+    if (ms_audio_try(ms)) return 1;
+    /* One line per reel, to stderr, and only when the reel really does have a soundtrack. */
+    if (!mp_has_audio(ms->mp)) return 0;
+    fprintf(stderr, "movie: %s plays silent (the game's audio device is not running)\n",
+            ms->name);
+    return 0;
 }
 
 void ms_close(MovieScreen *ms) {
     if (!ms) return;
     ms_audio_stop(ms);
+    ms->adev_want = 0;             /* nothing left to retry: the reel is over */
     printf("movie: end %s frames=%ld skipped=%d\n", ms->name, ms->frames_shown,
            ms->skipped ? 1 : 0);
     ms_gpu_release(ms);
@@ -534,8 +577,10 @@ int ms_step(MovieScreen *ms) {
         }
     }
     ms_audio_pump(ms);
+    /* A reel whose attach was refused (the device was not PLAYING yet when ms_audio() ran) gets
+     * one cheap re-check per frame until it lands; see ms_audio_try(). */
+    if (ms->silent && ms->adev_want) ms_audio_try(ms);
     wall = (double)(SDL_GetPerformanceCounter() - ms->t0) / (double)ms->freq;
-
     /* The wall clock paces the picture, exactly as tools/movie_play.c does.  Pacing it off the
      * sound instead - which is what I tried first, on the theory that a picture must never
      * outrun its soundtrack - cannot work against this device: the game mixes mono at 44.1 kHz

@@ -32,6 +32,7 @@ typedef struct PauseContext {
     int substate4;                /* racing sub-state 4 (selects the "lost progress" texts, 2.4) */
     int replay_available;         /* replay data exists: the Replay entry is focusable */
     int online_flag;              /* the extra online flag of the quit confirmation texts (2.4) */
+    int career_status, career_magazines;  /* career free-roam viewers available */
 } PauseContext;
 
 /* Retail career free-roam pause: mode 1, no race, Options available, no replay data. */
@@ -40,7 +41,7 @@ void pe_context_default(PauseContext *c);
 typedef enum {
     PE_EXPLORE_FREE, PE_FREE_RUN, PE_GARAGE, PE_OPTIONS, PE_REPLAY,
     PE_QUIT_MAIN, PE_QUIT_ONLINE, PE_QUIT_LAN,
-    PE_WORLD_MAP, PE_RESUME_RACE, PE_RESTART, PE_EXPLORE_RACE
+    PE_WORLD_MAP, PE_RESUME_RACE, PE_RESTART, PE_EXPLORE_RACE, PE_CAREER_STATUS, PE_CAREER_MAGAZINES
 } PeId;
 
 typedef enum {
@@ -49,7 +50,7 @@ typedef enum {
     PE_ACT_OPEN_OPTIONS,          /* after exit: switch to UI_PauseOptionsMain.fng */
     PE_ACT_OPEN_REPLAY,           /* after exit: switch to ui_ReplayControl.fng */
     PE_ACT_CONFIRM_QUIT, PE_ACT_CONFIRM_RESTART, PE_ACT_CONFIRM_EXPLORE,
-    PE_ACT_CONFIRM_WORLD_MAP, PE_ACT_CONFIRM_GARAGE
+    PE_ACT_CONFIRM_WORLD_MAP, PE_ACT_CONFIRM_GARAGE, PE_ACT_CAREER_STATUS, PE_ACT_CAREER_MAGAZINES
 } PeAction;
 
 typedef struct PauseEntry {

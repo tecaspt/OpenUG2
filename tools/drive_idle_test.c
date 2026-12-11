@@ -71,8 +71,13 @@ int main(void) {
     for(int k=0;k<60;k++)step(&b,-1,0);
     assert(b.s<coast&&b.s>0);
     for(int k=0;k<600;k++)step(&b,-1,0);
-    assert(b.s<-.02f&&stage1_drive_gear(&b.d)==-1);
-    printf("reverse after braking: %.2f km/h gear %d\n",b.s*PHYS_TICKRATE*3.6f,stage1_drive_gear(&b.d));
+    /* TASK-BS: the same brake pedal held past the stop no longer reinterprets itself as a
+     * reverse launch. Pre-fix these 600 ticks drove this fixture backwards to -2.20 km/h;
+     * now the pedal keeps braking and the reverse gear is latched without being driven, so
+     * the car is brought to standstill instead. The pre-fix numbers are asserted against the
+     * unpatched tree in the header of this file. */
+    assert(b.s>=-.002f&&stage1_drive_gear(&b.d)==-1);
+    printf("braking after coasting: %.2f km/h gear %d\n",b.s*PHYS_TICKRATE*3.6f,stage1_drive_gear(&b.d));
     for(int k=0;k<300;k++)step(&b,1,0);
     assert(b.s>0&&stage1_drive_gear(&b.d)>0);
     for(int k=0;k<600;k++)step(&b,1,1);

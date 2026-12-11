@@ -31,7 +31,7 @@ static void seed(CareerState *s, const CareerData *cd) {
     int n = 0;
     for (int i = 0; i < cd->nrace && n < 8; i++) {
         const CdRace *r = &cd->race[i];
-        if (r->stage != 2 || r->category != CD_CAT_WORLD) continue;
+        if (r->stage != 2 || r->category != CD_CAT_WORLD || r->suv == 1) continue;
         s->rec[s->nrec].hash = r->name_hash;
         s->rec[s->nrec].best_place = 1;
         s->rec[s->nrec].flags = CR_REC_WON;

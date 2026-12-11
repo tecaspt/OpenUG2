@@ -88,11 +88,16 @@ int main(int argc,char **argv) {
                 /* Item 2 with the real package: the carousel writes the focused entry's
                  * caption into ICON_TITLE, so the resolved text names the row the player
                  * is offered. No package authors these captions, so this is the evidence. */
-                assert(pr_menu_entries(p)==(scenario==0?2:3));checks++;
-                assert(!strcmp(menu_caption(p),"Restart"));checks++;
-                key(p,SDLK_RIGHT);
-                assert(!strcmp(menu_caption(p),scenario==0?"Quit to Main Menu":"Continue"));checks++;
-                key(p,SDLK_RIGHT);   /* no wrap at the end: Quick Race has no third entry */
+                /* Retail builder 0x4bee10 order: [Next Race], [Explore], Restart, Race Stats, Quit. */
+                static const char *first[3]={"Restart","Return to Explore Mode","Next Race"};
+                int n=pr_menu_entries(p);assert(n==(scenario==0?3:4));checks++;
+                assert(!strcmp(menu_caption(p),first[scenario]));checks++;
+                for(int i=1;i<n;i++)key(p,SDLK_RIGHT);
+                assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;
+                key(p,SDLK_LEFT);assert(!strcmp(menu_caption(p),"Race Stats"));checks++;
+                key(p,SDLK_RETURN);assert(pr_is_open(p) && pr_screen(p)==PR_SCREEN_STATS);checks++;
+                key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_MENU);checks++;
+                for(int i=0;i<n;i++)key(p,SDLK_RIGHT);
                 assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;
                 key(p,SDLK_RETURN);   /* key() drains the action: the last entry quits to Main */
                 assert(!pr_is_open(p));checks++;

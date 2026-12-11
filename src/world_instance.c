@@ -1,3 +1,4 @@
+#include "shop_door.h"
 #include "world_instance.h"
 
 #include <limits.h>
@@ -927,6 +928,9 @@ static int winst_build_visit(const WInstPlacement *placement,
         if(build->source) {
             placed->placement_id=((uint64_t)build->source<<32)|placement->placement_id;
             if(placement->knockdown)placed->prop_id=placed->placement_id;
+            if(shop_door_model(placed->world_model_key)) {   /* dynamic door panel */
+                placed->prop_id=placed->placement_id;placed->prop_door=1;
+            }
         }
         if (ground && build->stats) build->stats->instanced_ground_meshes++;
     }

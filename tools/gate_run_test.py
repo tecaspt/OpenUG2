@@ -10,6 +10,7 @@ there, an unset variable, a shot that was never written.
   python3 -I tools/gate_run_test.py [-v]
 """
 import io
+import fcntl
 import json
 import os
 import shutil
@@ -119,6 +120,19 @@ class Gate(unittest.TestCase):
     def sh(self, step_id, code, **kwargs):
         """A cmd step that runs Python code - the portable `true`/`false` of this suite."""
         return self.cmd(step_id, sys.executable, "-c", code, **kwargs)
+
+    def test_output_directory_in_use_is_rejected_without_touching_evidence(self):
+        gate = self.gate(self.sh("one", "print('ran')"))
+        marker = os.path.join(self.out, "summary.json")
+        write_file(marker, "existing evidence")
+        with open(os.path.join(self.out, ".gate.lock"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            proc = subprocess.run(RUN + [gate, "--repo", self.repo, "--out", self.out],
+                                  capture_output=True, text=True)
+        self.assertEqual(proc.returncode, gate_run.EXIT_USAGE)
+        self.assertIn("output directory is already in use", proc.stderr)
+        self.assertEqual(read(marker), "existing evidence")
+        self.assertFalse(os.path.exists(os.path.join(self.out, "one.log")))
 
     # ------------------------------------------------------------------ verdict logic
 

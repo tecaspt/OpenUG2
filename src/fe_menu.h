@@ -8,6 +8,7 @@
  * mouse events, the same path as pause_menu_event). */
 #ifndef OPENUG2_FE_MENU_H
 #define OPENUG2_FE_MENU_H
+#include "fe_garage.h"
 
 #include <SDL.h>
 #include "race_rules.h"
@@ -34,13 +35,18 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
                FEM_REQ_SET_DESTINATION, /* Task S: destination carries world XY and explicit identity */
                FEM_REQ_PAINT_BUY, FEM_REQ_PERF_BUY, FEM_REQ_SPONSOR_SIGN,       /* performance shop: buy perf_cat / perf_lvl / perf_comp (-1 = the package) */
                FEM_REQ_VINYL_BUY,     /* graphics shop vinyl layer: the fe_vinyl request in `vinyl` */
+               FEM_REQ_AWARD_CONFIRM, FEM_REQ_AWARD_CLOSE,
+               FEM_REQ_CRIB,          /* career crib entry chosen: event_id = FE_CRIB_* (host routes it) */
                FEM_REQ_PROFILE_DELETE /* profile manager: the retail three-button question answered Delete;
                                        * name carries the profile; the host calls fem_profile_delete_result */
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
-typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE } FemScreen;
+typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB } FemScreen;
 typedef struct FeMenu FeMenu;
+void fem_open_award(FeMenu *, const CrAwardFlow *, const CareerState *, const CareerData *);
+int fem_award_photo(FeMenu *, const unsigned char *rgb, int width, int height);
+
 
 /* `cat` is borrowed (must outlive the menu); NULL is allowed (race modes then report an error and stay).
  * `allow_quit`: Back on the main menu requests FEM_REQ_QUIT (off on iOS). Needs a current GL context. */
@@ -53,6 +59,9 @@ void fem_close(FeMenu *m);
 void fem_show_error(FeMenu *m, const char *message);
 int fem_is_open(const FeMenu *m);
 FemScreen fem_screen(const FeMenu *m);
+int fem_uses_showroom(const FeMenu *m);
+int fem_showroom_car_ready(const FeMenu *m, const char *car);
+void fem_set_showroom(FeMenu *m, int drawn);
 /* The car and track the world currently shows (NUL-terminated names; NULL leaves one unchanged). */
 void fem_set_current(FeMenu *m, const char *car, const char *track);
 /* Opens the loading screen (PC_Loading.fng) for a launch; event_id < 0 for Free Run. */
@@ -60,8 +69,9 @@ void fem_set_loading(FeMenu *m, int event_id);
 void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win);
 /* Advances UI time; returns the request produced by a completed choice (kind NONE otherwise). */
 FemRequest fem_update(FeMenu *m, float seconds);
-/* Clears the main target to black (except in QR_CAR) and draws the screen. Inside a frame, outside a pass. */
+/* Draws the screen over its assigned backdrop. Inside a frame, outside a pass. */
 void fem_draw(FeMenu *m, int w, int h);
+int fem_lot_confirming(const FeMenu *m);
 /* Car shown in the 3D preview behind the screen ("" when the screen has none). */
 const char *fem_preview_car(const FeMenu *m);
 int fem_visual_available(const FeMenu *m);
@@ -72,7 +82,7 @@ const char *fem_status(const FeMenu *m);
 #include "fe_profile.h"
 #include "garage.h"
 #include "gui_view.h"
-enum { FEM_APPLY_GRAPHICS=1, FEM_APPLY_REINIT=2, FEM_APPLY_PROFILE=4 };
+enum { FEM_APPLY_GRAPHICS=1, FEM_APPLY_REINIT=2, FEM_APPLY_PROFILE=4, FEM_APPLY_PREVIEW=8 };
 /* Optional storage/caps overrides before opening Options/Profile. No writes on creation. */
 int fem_set_storage(FeMenu *,const char *settings_path,const char *profile_root);
 void fem_set_caps(FeMenu *,const StGfxCaps *);
@@ -117,6 +127,7 @@ const char *fem_sponsor_bound_text(const FeMenu *, uint32_t hash);
  * purchase question returns FEM_REQ_PERF_BUY; Back from the categories returns FEM_REQ_CAREER_ROAM. The menu is locked
  * after a request until the host calls fem_perf_refresh (new data, kept position, `msg` caption, FepMsg). */
 void fem_open_paint(FeMenu *, const FePaintShop *);
+void fem_visual_context(FeMenu *,const CareerState *,const CareerData *,FegVisualBuyFn,void *);
 void fem_paint_refresh(FeMenu *, const FePaintShop *, int msg);
 /* Borrowed browsing colour; NULL outside the palette, so Back restores saved paint. */
 const CdPaint *fem_paint_preview(const FeMenu *, int slot);
@@ -155,6 +166,7 @@ void fem_open_world_map(FeMenu *, const FeMapIcon *icons, int n,
  * borrowed and must outlive the screen. Back from the master requests FEM_REQ_CAREER_ROAM. The host
  * calls this wherever retail opens it: the career pause/career-hub route documented in decision 8 of
  * TASK-AS-LOG.md. */
+int fem_has_cover_viewer(const FeMenu *m, int magazines);
 void fem_open_status(FeMenu *, const CareerState *cs, const CareerData *cd, const char *profile_name);
 /* Task AS: career magazine cover screens (UI_MagazineSelect/View). `photo` is the library index + 1 of
  * the render texture substituted for the retail runtime cover photo (decision 4: no cover artwork
@@ -169,9 +181,16 @@ int fem_persist_profile(FeMenu *);
 /* Current host config is copied outside Garage; preview requests require a host acknowledgement. */
 /* ST_E_NOTFOUND: use stock for this profile/car; other errors refuse launch. */
 int fem_garage_saved(const FeMenu *,const char *car,GarageConfig *out);
+/* The saved look for one car of a named profile, without a live menu: the same file and
+ * rules as fem_garage_saved, for a host that has to decide before fem_create (the boot
+ * display car). ST_E_NOTFOUND: use stock for this profile/car; other errors refuse launch. */
+int fem_garage_saved_profile(const char *root,const char *profile,const char *car,GarageConfig *out);
 int fem_garage_current(FeMenu *,const char *car,const GarageConfig *);
+void fem_set_gauge_car(FeMenu *,float limiter,float redline,int imperial);
+int fem_visual_preview(const FeMenu *,unsigned *slot,uint32_t *key);
 int fem_garage_take(FeMenu *,GarageRequest *);
 void fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
+int fem_panel_slot(const FeMenu *);
 int fem_garage_page(const FeMenu *);
 /* Whether the front end owns the input this frame: the profile-delete question, or a screen request
  * fem_update has posted and the host has not answered yet. fem_event returns while this is set, so a
@@ -185,6 +204,7 @@ typedef struct FeChoice {
     RrOptions rules;
     int event_indices[GC_MAX_EVENTS], nevents;
     int cars[64], ncars, selected;
+    uint32_t make_logo[64];
     float preview_wait;
     char preview[32], label[96], laps_text[16], distance[32];
     GvList list;
@@ -202,6 +222,8 @@ int fet_map_opaque(uint8_t *,size_t pixels);
 int fet_same_layout(const void *,size_t,const void *,size_t);
 void fet_sync(FeChoice *, GvScreen *, float ms, int options);
 void fet_move(FeChoice *, int direction, int vertical, int options);
+RrOptions fet_race_options(RrOptions,int kind,int id,int downhill,int allows_reverse);
+int fet_opponent_car(const GameCatalog *,const char *player,int row_region,uint32_t *seed);
 int fet_row_count(const FeChoice *);
 int fet_row_enabled(const FeChoice *, int row);
 int fec_open(FeChoice *, GvScreen *, const UgAssets *);
@@ -210,4 +232,8 @@ void fec_move(FeChoice *, int direction);
 #ifdef __cplusplus
 }
 #endif
+/* Career crib "The Garage" (UI_CareerCrib.fng). Choosing an entry returns FEM_REQ_CRIB with event_id =
+ * FE_CRIB_*, except Back to Main Menu, which the menu handles itself. */
+void fem_open_crib(FeMenu *m);
+
 #endif

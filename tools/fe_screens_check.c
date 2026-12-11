@@ -15,12 +15,25 @@ static void save(const char *path, int w, int h) {
     unsigned char *px = malloc((size_t)w * h * 3);
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
     int back_pixels=0;
-    for(int y=660;y<708;y++)for(int x=36;x<255;x++) {
+    /* QR Car Select and the car lot use the middle PC help-bar pill, scaled to 960x720. */
+    int pc_back = strstr(path, "/lot") != NULL || strstr(path, "/car.png") != NULL;
+    int x0=pc_back?486:36, x1=pc_back?702:255, y0=pc_back?646:660, y1=pc_back?683:708;
+    for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++) {
         size_t at=((size_t)y*w+x)*3;
         if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
     }
     fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
-    assert(back_pixels>100);
+    /* The stock purchase modal (GenericDialog_SMALL, FrontB 0x4e7480) has a 1070x650 backdrop dimmer
+       (0x014245e2) over the help bar, so no Back pill: require the centred panel instead. */
+    if (strstr(path, "lot_confirm") != NULL) {
+        int panel=0;
+        for(int y=h/2-60;y<h/2+60;y++)for(int x=w/2-200;x<w/2+200;x++) {
+            size_t at=((size_t)y*w+x)*3;
+            if(px[at]>80 || px[at+1]>80 || px[at+2]>80)panel++;
+        }
+        fprintf(stderr,"visible modal %s: %d pixels\n",path,panel);
+        assert(panel>1000);
+    } else assert(back_pixels>100);
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
     png_infop i = png_create_info_struct(p);
@@ -63,6 +76,22 @@ static FemRequest frames(FeMenu *m, int n, const char *png) {
 static void report(FeMenu *m, const char *tag) {
     printf("[%s] open=%d screen=%d visual=%d status='%s'\n", tag, fem_is_open(m), fem_screen(m), fem_visual_available(m), fem_status(m));
 }
+static void perf_preview_check(FeMenu *m) {
+    FePerfShop shop = { .bank = 1000, .rated = 1, .rating = { .25f, .5f, .5f } };
+    FePerfLevel *pkg = &shop.cat[3].lvl[0];
+    pkg->n = pkg->open = pkg->rated = 1;
+    pkg->price = 500;
+    pkg->rating[0] = .5f;
+    pkg->rating[1] = .25f;
+    pkg->rating[2] = .5f;
+
+    fem_open_perf(m, &shop);
+    frames(m, 30, NULL);
+    key(m, SDLK_RETURN);
+    frames(m, 30, "perf-package-preview.png");
+    report(m, "perf-package-preview");
+    assert(fem_screen(m) == FEM_SCR_CAREER_PERF && fem_visual_available(m));
+}
 static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
     CareerData *cd=calloc(1,sizeof *cd); assert(cd && cd_load(cd,data));
     FeMapIcon icons[4]={{0}};
@@ -71,7 +100,7 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
         int k=cd_find_shop(cd,cd_hash(shops[i])); assert(k>=0);
         int z=cd_find_zone(cd,cd->shop[k].zone_hash); assert(z>=0);
         icons[i].kind=FWM_ICON_SHOP;icons[i].id=cd->shop[k].hash;
-        icons[i].label_key=i==0?ug_hash_upper("CAREER_CAR_LOT_TITLE"):0x7ce21662u;
+        icons[i].label_key=ug_hash_upper(i==0?"MINIMAP_CARLOT":"MINIMAP_GARAGE");  /* the keys main.c wm_snapshot gives shops */
         int marker=cd_find_marker(cd,cd->shop[k].hash);assert(marker>=0);
         icons[i].x=cd->marker[marker].x;icons[i].y=cd->marker[marker].y;
         printf("map control shop %s marker: %.6f %.6f\n",shops[i],icons[i].x,icons[i].y);
@@ -163,6 +192,33 @@ static void pause_worldmap_checks(const char *data) {
 
     pause_menu_destroy(p);
 }
+static void lot_logo_check(const char *root) {
+    UgAssets assets;
+    GvScreen screen = {0};
+    FeLotCar cars[] = {{.name="MIATA"}, {.name="COROLLA"}};
+    const uint32_t expected[] = {0xc332ae6du, 0x3ad994a0u};
+    FeLot lot;
+    assert(ug_assets_open(&assets,root,"English",NULL,0));
+    fel_open(&lot,cars,2,0,0);
+    assert(fel_bind(&lot,&screen,&assets));
+    for (int car=0; car<2; car++) {
+        lot.sel=car;
+        fel_sync(&lot,&screen);
+        int matched=0;
+        for (int i=0; i<screen.scene.n; i++) {
+            const UgNode *node=&screen.scene.nodes[i];
+            if (node->obj->guid!=0xdcac4) continue;
+            assert(!node->app_hidden && node->tex_override>0);
+            assert(assets.tex.t[node->tex_override-1].key==expected[car]);
+            matched++;
+        }
+        assert(matched==1);
+    }
+    puts("lot manufacturer logos: MAZDA and TOYOTA PASS");
+    gv_screen_free(&screen);
+    ug_assets_close(&assets);
+}
+
 int main(int argc, char **argv) {
     if(argc!=3){fprintf(stderr,"usage: fe_screens_check DATA OUTPUT_DIR\n");return 2;}
     dir = argv[2];
@@ -178,8 +234,10 @@ int main(int argc, char **argv) {
     printf("catalogue: %s nev=%d\n", have ? "built" : "none", have ? cat.nev : 0);
     FeMenu *m = fem_create(argv[1], have ? &cat : NULL, 1);
     fem_set_current(m, "MIATA", "STREAML4RA");
-    cat.ev[0].id=4000;cat.ev[0].name_key=ug_hash_upper("TRACK_NAME_4000");cat.ev[0].length_m=1300;
+    cat.ev[0].id=4011;cat.ev[0].name_key=ug_hash_upper("TRACK_NAME_4011");
+    cat.ev[0].length_m=1300;cat.ev[0].allows_reverse=1;
     strcpy(cat.car[0].name,"MIATA");strcpy(cat.car[1].name,"RX7");cat.ncar=2;
+    cat.car[0].rated=1;cat.car[0].rating[0]=.093f;cat.car[0].rating[1]=.030f;cat.car[0].rating[2]=.405f;
     fem_open(m,FEM_SCR_QR_TRACK);frames(m,60,"track.png");report(m,"track");assert(fem_visual_available(m));
     key(m,SDLK_RETURN);frames(m,60,"options.png");report(m,"options");
     key(m,SDLK_RIGHT);frames(m,1,NULL);key(m,SDLK_DOWN);frames(m,1,NULL);key(m,SDLK_RIGHT);frames(m,5,NULL);   /* Laps+1, Direction=Reverse */
@@ -188,8 +246,10 @@ int main(int argc, char **argv) {
     key(m,SDLK_RIGHT);frames(m,10,NULL);printf("preview=%s\n",fem_preview_car(m));assert(!strcmp(fem_preview_car(m),"RX7"));
     key(m,SDLK_RETURN);FemRequest r=frames(m,2,NULL);
     printf("request=%d event=%d car=%s track=%s laps=%d difficulty=%d\n",r.kind,r.event_id,r.car,r.track,r.laps,r.difficulty);
-    assert(r.kind==FEM_REQ_QUICK_RACE && r.event_id==4000 && r.laps==3 && r.difficulty==1 && !strcmp(r.car,"RX7"));
-    {RrOptions d=rr_options_default();assert(r.rules.reverse==1 && r.rules.opponents==d.opponents && r.rules.traffic==d.traffic && r.rules.catch_up==d.catch_up && r.rules.lap_knockout==0);}
+    assert(r.kind==FEM_REQ_QUICK_RACE && r.event_id==4011 && r.laps==3 && r.difficulty==1 && !strcmp(r.car,"RX7"));
+    RrOptions defaults=rr_options_default();
+    assert(r.rules.reverse==1 && r.rules.opponents==3 && r.rules.traffic==defaults.traffic &&
+           r.rules.catch_up==defaults.catch_up && r.rules.lap_knockout==0);
     PostRace *post=pr_create(argv[1]);PostRaceInfo info={.event_id=4001,.finish_place=1,.seconds=62.34};strcpy(info.car,"MIATA");
     pr_open(post,&info);
     for(int n=0;n<60;n++){pr_update(post,1.0f/30);rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(post,W,H);if(n==59){char out[600];snprintf(out,sizeof out,"%s/results.png",dir);save(out,W,H);}rhi_frame_end();}
@@ -200,16 +260,18 @@ int main(int argc, char **argv) {
     pr_event(post,&next,NULL);assert(pr_update(post,0)==PR_ACT_RESTART);pr_destroy(post);
     fem_open(m,FEM_SCR_QR_TRACK);click(m,win,145,680);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_QR_MODE);
     {   /* M6 career Car Lot (UI_CareerCarLot.fng): browse, must-buy Back block, two-step buy (touch), owned car */
-        FeLotCar lot[2]={{"MIATA",0,0,1},{"RX7",0,0,1}};
+        FeLotCar lot[2]={{"MIATA",0,0,1,1,{.093f,.030f,.405f}},{"RX7",0,0,1,1,{.308f,.275f,.361f}}};
         fem_open_lot(m,lot,2,1,0);frames(m,60,"lot.png");report(m,"lot");assert(fem_visual_available(m));
         key(m,SDLK_RIGHT);frames(m,15,NULL);assert(!strcmp(fem_preview_car(m),"RX7"));
-        click(m,win,145,680);frames(m,30,"lot_must_buy.png");assert(fem_screen(m)==FEM_SCR_CAREER_LOT);
+        click(m,win,594,664);frames(m,30,"lot_must_buy.png") /* help-bar Back pill */;assert(fem_screen(m)==FEM_SCR_CAREER_LOT);
         click(m,win,480,360);frames(m,30,"lot_confirm.png");
-        click(m,win,480,360);FemRequest b=frames(m,2,NULL);
+        click(m,win,255,471) /* Yes: button group (-150,74) in 640x480, FrontB 0x4e7480 */;FemRequest b=frames(m,15,NULL) /* result after the 180 ms Call / 140 ms Forward exit */;
         printf("lot request=%d car=%s\n",b.kind,b.car);assert(b.kind==FEM_REQ_LOT_BUY && !strcmp(b.car,"RX7"));
         lot[0].owned=1;fem_open_lot(m,lot,2,0,12345);key(m,SDLK_LEFT);frames(m,1,NULL);key(m,SDLK_RETURN);frames(m,30,"lot_same_car.png");
         key(m,SDLK_ESCAPE);assert(frames(m,2,NULL).kind==FEM_REQ_CAREER_ROAM);
     }
+    lot_logo_check(argv[1]);
+    perf_preview_check(m);
     worldmap_checks(m,win,argv[1]);
     /* Direct World Map opening must load its own map/player art without a preceding QR visit. */
     FeMenu *standalone=fem_create(argv[1],&cat,1);assert(standalone);

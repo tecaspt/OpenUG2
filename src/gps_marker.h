@@ -44,6 +44,62 @@
 #define GPS_MARKER_TURN_UP_M     1.1f
 #define GPS_MARKER_TURN_SCALE    1.10f
 
+/* Route guidance tuning [inferred]: metres, seconds and radians/second. */
+#define GPS_LOOKAHEAD_M 50.0f
+#define GPS_OFF_ROUTE_M 30.0f
+#define GPS_OFF_ROUTE_SECONDS 1.5f
+#define GPS_RETRY_MOVE_M 30.0f
+#define GPS_TURN_RATE 3.14159265359f
+
+typedef struct {
+    int segment, bearing_valid;
+    float fraction, bearing, off_seconds, solve_x, solve_y;
+} GpsRouteState;
+
+typedef struct { float x, y, distance, remaining; int segment; } GpsRouteSample;
+
+/* Project on all segments for deviation, but never retreat along the route.
+   Degenerate links are harmless; paths with invalid indices fail closed. */
+static int gps_route_sample(GpsRouteState *s,const float *xy,int nn,const int *path,int count,
+                            float x,float y,GpsRouteSample *out) {
+    if (!s || !xy || !path || !out || count<2) return 0;
+    for(int i=0;i<count;i++) if(path[i]<0 || path[i]>=nn) return 0;
+    float nearest=1e30f,best=1e30f,bt=0; int bi=s->segment;
+    if(bi<0 || bi>=count-1) bi=0;
+    for(int i=0;i<count-1;i++) {
+        int a=path[i]*2,b=path[i+1]*2;
+        float dx=xy[b]-xy[a],dy=xy[b+1]-xy[a+1],len2=dx*dx+dy*dy;
+        float t=len2>1e-8f?((x-xy[a])*dx+(y-xy[a+1])*dy)/len2:0;
+        t=fmaxf(0,fminf(1,t));
+        float ex=x-(xy[a]+t*dx),ey=y-(xy[a+1]+t*dy),d=ex*ex+ey*ey;
+        if(d<nearest) nearest=d;
+        if(i<s->segment) continue;
+        if(i==s->segment && t<s->fraction) t=s->fraction;
+        ex=x-(xy[a]+t*dx);ey=y-(xy[a+1]+t*dy);d=ex*ex+ey*ey;
+        if(d<best) {best=d;bi=i;bt=t;}
+    }
+    s->segment=bi;s->fraction=bt;
+    int a=path[bi]*2,b=path[bi+1]*2;
+    float px=xy[a]+bt*(xy[b]-xy[a]),py=xy[a+1]+bt*(xy[b+1]-xy[a+1]);
+    float left=GPS_LOOKAHEAD_M,remaining=0,tx=px,ty=py; int picked=0;
+    for(int i=bi;i<count-1;i++) {
+        int end=path[i+1]*2; float dx=xy[end]-px,dy=xy[end+1]-py,len=sqrtf(dx*dx+dy*dy);
+        remaining+=len;
+        if(!picked && len>1e-6f && left<=len) {tx=px+dx*left/len;ty=py+dy*left/len;picked=1;}
+        if(!picked) {left-=len;tx=xy[end];ty=xy[end+1];}
+        px=xy[end];py=xy[end+1];
+    }
+    *out=(GpsRouteSample){tx,ty,sqrtf(nearest),remaining,bi}; return 1;
+}
+
+static float gps_route_bearing(GpsRouteState *s,float target,float dt) {
+    if(!s->bearing_valid) {s->bearing=target;s->bearing_valid=1;}
+    else {float d=atan2f(sinf(target-s->bearing),cosf(target-s->bearing));
+        float limit=GPS_TURN_RATE*fmaxf(0,dt);
+        s->bearing+=fmaxf(-limit,fminf(limit,d));}
+    return s->bearing;
+}
+
 /* CPU geometry: only the MARKER_GPS_AID ranges, recentred on their joint
    bounding box so the pose places the arrow's middle. */
 typedef struct {
@@ -267,6 +323,9 @@ static int gps_marker_project_bounds(const GpsMarkerGeom *g,const float model[16
 }
 
 #ifndef GPS_MARKER_NO_GPU
+#ifndef N2_VULKAN
+#include "rhi_gl_state.h"
+#endif
 #include "render.h"
 
 /* [data] Source atlas, band and prelight are unchanged. Channel gains fit the
@@ -318,8 +377,7 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
         GLSL_FS_HEADER,gps_marker_fs,sizeof gps_marker_fs-1,attributes,4,blocks,1);
     m->material.p=rhi_shader_params(m->material.shader,0);
     if(!m->gpu || !m->material.shader.id || !m->material.p){gps_marker_free(m);return NULL;}
-    /* Retail draws the arrow over the world: same layout as the car pipelines
-       but no depth test or write, so walls and buildings never hide it. */
+    /* Draw over a cleared depth buffer, with normal self-occlusion. */
     for(int halo=0;halo<2;halo++) {
         RhiPipelineDesc d;rhi_pipeline_desc_init(&d);
         d.shader=m->material.shader;
@@ -329,7 +387,12 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
         d.vertex.attribs[3]=(RhiVertexAttrib){2,1,0,RHI_VERTEX_FLOAT3};
         d.vertex.attrib_count=4;
         d.vertex.stride[0]=5*sizeof(float);d.vertex.stride[1]=3*sizeof(float);d.vertex.stride[2]=4;
+#ifdef N2_VULKAN
+        /* The offscreen Vulkan backend has no depth-only scene clear. */
         d.cull=RHI_CULL_NONE;d.depth_test=0;d.depth_write=0;
+#else
+        d.cull=RHI_CULL_BACK;d.depth_test=1;d.depth_write=1;
+#endif
         if(halo){d.blend=1;d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;}
         if(halo)m->halo=rhi_pipeline_create(&d);else m->solid=rhi_pipeline_create(&d);
     }
@@ -344,6 +407,29 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     if(!m || !rp || !mvp || !car_pos)return;
     float model[16];gps_marker_transform(cfg,car_pos,heading,bearing,t_ms,model);
     RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
+    /* The scene colour is retained while the marker gets a fresh depth buffer.
+       Restore clear state and scissor so neither clips the clear or leaks out. */
+#ifndef N2_VULKAN
+    GLboolean depth_mask, scissor=gls_is_enabled(GL_SCISSOR_TEST);
+    GLfloat clear_depth;
+    gls_get_booleanv(GL_DEPTH_WRITEMASK,&depth_mask);
+    gls_get_floatv(GL_DEPTH_CLEAR_VALUE,&clear_depth);
+    if(scissor) glDisable(GL_SCISSOR_TEST);
+    glDepthMask(GL_TRUE);
+#ifdef N2_GLES
+    glClearDepthf(1.0f);
+#else
+    glClearDepth(1.0);
+#endif
+    glClear(GL_DEPTH_BUFFER_BIT);
+#ifdef N2_GLES
+    glClearDepthf(clear_depth);
+#else
+    glClearDepth(clear_depth);
+#endif
+    glDepthMask(depth_mask);
+    if(scissor) glEnable(GL_SCISSOR_TEST);
+#endif
     UG2Params *p=m->material.p;
     mat_mul(mvp,model,p->uMVP);ug2_copy(p->uModel,model,16);p->uTex=0;
     /* Opaque atlas first; the authored band then lights its front faces as

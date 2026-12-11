@@ -12,7 +12,7 @@ shows `ENTER RACE: <name> $<purse>` → Enter Race → the event loads in its ow
 reputation are paid → Continue → back in the city at the pre-race spot → after the stage's wins the next stage's
 events appear on the map. Quit to Main saves the free-roam pose; Career then continues the saved career.
 
-Headless proof (`--career-dev 1`): new career, the 5 Stage-1 races won, bank 1250, reputation 500, stage 2 opens,
+Historical headless proof (`--career-dev 1`, before [retail reward parity](CAREER-PAYOUTS.md)): new career, the 5 Stage-1 races won, bank 1250, reputation 500, stage 2 opens,
 the stage-2 sponsor popup now asks for a contract. Signing Streetglow adds 1275 (bank 2525);
 selected sponsor races pay their existing purse, and URL wins add the contract bonus. A second run
 continues the saved career and selected sponsor.
@@ -186,7 +186,7 @@ Stage-0 `req_total = 1` is now satisfied by the purchase the player actually mak
    earlier policy of starting at stage 1; the stage is still 0 and `req_total` is still 1, and the booked
    hand-over does not satisfy it (`CR_REC_BOOKED` is skipped by the win count), so the crib race is still
    required to leave Stage 0.
-2. Only a first win pays: purse + reputation base (100); losses and repeats pay nothing; won events disappear.
+2. First wins pay the retail purse and margin-based reputation. [Career payout trace](CAREER-PAYOUTS.md).
 3. Stage complete = first wins in the stage ≥ stage requirement (+URL/sponsor counts); DVD covers count as met.
 4. Engage below 30 km/h inside the zone; text `ENTER RACE: <name> $<purse>` (retail ENGAGE_* dialog not yet used).
 5. Career screen order Resume, New; New over an existing save needs a second choice; no Load (one career per profile). UI_StartCareer's header text resolves to the Options caption, so the host titles it with `UI_MAIN_CAREER`.

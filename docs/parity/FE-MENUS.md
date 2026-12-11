@@ -1,0 +1,5 @@
+# Frontend menu FNG parity
+
+- **Main Menu — `UI_Main.fng`.** Rim object `0xdf422345` uses `U2_Icon_Highlight.tga`. Its `Init` state (`0x001744b3`) chains to the 1,200 ms loop `0x5a8e4ebe`, whose alpha reaches zero at 640 ms. The host left the loop on the screen-entry clock when the selection changed. It now restarts the authored loop when the focused tile changes.
+- **Resume Career — `UI_StartCareer.fng`.** The carousel populates an untextured template (`0xb04669e3`) at runtime. The Resume entry used `MAIN_ICON_LOAD_CAREER` (`0x72c87f3c`), which has a left-pointing arrow and disc. `CRIB_ICON_RESUME_CAREER` (`0xa230cd88`) has the diagonal arrow shown in the reference. The New Career entry uses `MAIN_ICON_NEW_CAREER` (`0x3cb92e26`).
+- **Career PC footer — `UI_PC_Help_Bar.fng`.** The reference shows Back, Continue and Quit Game. The background and label pairs are `0x62376d1a` / `0xb8a7c6ce`, `0x62376d19` / `0xb8a7c6cd` and `0x62376d18` / `0xb8a7c6cc`. The host skipped the help-bar package on the Career screen and drew the generic Back control. The Career screen now supplies the PC slots and routes their clicks to the corresponding actions.

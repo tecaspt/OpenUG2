@@ -46,6 +46,15 @@ typedef struct SfxPlayer SfxPlayer;   /* opaque */
  * and SfxBank.error / SfxSample.decodable for the reason. On 0, c is empty and
  * still safe to pass to sfx_clip_free. */
 int  sfx_clip_from_bank(SfxClip *c, const SfxBank *b, int index);
+/* Same ownership rules for PCM the caller already decoded (task CL: a MicroTalk
+ * speech stream, decoded by src/speech.c). On 1 the clip owns `pcm` and frees it
+ * with sfx_clip_free; `frames` is the mono sample count and `out_rate` the clip's
+ * own rate, so the mixer resamples it to the device like any bank clip. Returns 0
+ * and leaves `c` empty (still safe for sfx_clip_free) unless pcm != NULL,
+ * out_rate != 0 and frames <= 0x40000000 — that bound is what keeps a 32-bit byte
+ * count from wrapping, the same class of slip docs/parity/M8-MUSIC-SPEECH.md §5
+ * records for the stream census. */
+int  sfx_clip_from_pcm(SfxClip *c, int16_t *pcm, uint32_t frames, uint32_t out_rate);
 void sfx_clip_free(SfxClip *c);
 
 /* out_rate is the device rate, e.g. 44100. NULL if out_rate is 0 or on an

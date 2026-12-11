@@ -55,6 +55,15 @@ typedef struct CareerHost {
                            * still has to open - the host opens it once the free-roam launch is actually live */
     int  post_intro_shown;/* the hand-over's first instruction (ch_post_intro) has been announced for this
                            * career start, by whichever path got there - ch_begin's resume or ch_intro_finish */
+    int  first_msg_armed; /* task CH: this career start has yet to show its first message over the airport scene
+                           * (ch_first_message). Armed by ch_begin - by whichever path reached the hand-over - and
+                           * consumed by main.c when the mailbox really opens there, so a run that never gets that
+                           * far (a quit to Main first) still opens the message on the next Continue. */
+    int  first_msg_seen;  /* task CH: that first message has been put in front of the player this run. A save
+                           * records receipts, not whether the player ever watched them, so the arm above cannot
+                           * tell a first-ever opening from a later session that merely still has the row unread -
+                           * main.c declines to interrupt a later one (buying a car, buying a part) with a
+                           * message it already showed. Reset by ch_begin, like the arm. */
     int  place_shop;      /* shop index armed by ch_place_at_shop, waiting for the next hand-over to apply it;
                            * -1 when nothing is armed. Placement only: never a purchase, objective or answer. */
 } CareerHost;
@@ -109,7 +118,8 @@ int  ch_zone(const CareerHost *ch, float x, float y, float kmh);
 int  ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const char *car, GfLaunch *out);
 /* Apply the finished engaged event once (later calls are ignored until the next engage), then save.
  * Returns 1 when applied. ch->outcome / ch->last describe it. */
-int  ch_on_result(CareerHost *ch, int finish_place, int ncars, int failed, int aborted, double seconds);
+int  ch_on_result(CareerHost *ch, CrResult result);
+int32_t ch_on_outrun(CareerHost *ch, int won);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set). */
 int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
 /* Free-roam pose update + save (call on quit to Main). Leaves the career inactive. */
@@ -134,9 +144,11 @@ int  ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out);
  * "career: stage 0 -> 1"), saves, and fills a free roam at the crib marker in the career car. 1 ok, 0 no career. */
 int  ch_crib_done(CareerHost *ch, GfLaunch *out);
 /* Renderer-acknowledged career installation; rolls state back if the save fails. */
+int ch_visual_buy(CareerHost *,int group,unsigned slot,uint32_t key);
 int ch_shop_install(CareerHost *,const char *car,const GarageConfig *);
 /* Roam delivery/discovery and transactional read + save. */
 int ch_sponsor_choose(CareerHost *, int sponsor);
+int ch_award_confirm(CareerHost *, CrAwardFlow *, int choice);
 int ch_sms_tick(CareerHost *, float x, float y, double seconds);
 int ch_sms_read(CareerHost *, uint32_t hash);
 /* Takes a pending spawn (1) and clears it. */
@@ -150,6 +162,17 @@ int  ch_peek_spawn(const CareerHost *ch, float spawn[4]);
  * bytes. Returns 1 when it wrote one and 0 when the career has nothing to announce (a career that is not
  * past its prologue, or one whose objective names no shop). */
 int  ch_post_intro(CareerHost *ch, char to[32]);
+/* Task CH: the record name of the first message the hand-over has to put in front of the player, written into
+ * `to` (40 bytes at least, the width of CdSms.name), with `hash_out` - optional - getting that record's name hash.
+ * [data] With nothing owned yet the career holds the "go to the car lot" notice SMS_LOC_GO_TO_CAR_LOT_NOW
+ * (career.c's sms_condition), which is the retail instruction Rachel sends the moment the loan is handed over.
+ * Returns 1 when such a message is held and has not been read, 0 when there is none or `ch->first_msg_armed` is
+ * already spent; it consumes nothing, so a caller that cannot open the mailbox this frame simply asks again next
+ * frame. */
+int  ch_first_message(const CareerHost *ch, char to[40], uint32_t *hash_out);
+/* Marks the first message as shown (ch->first_msg_seen) and spends the arm (ch->first_msg_armed). main.c calls
+ * it the frame it really opens the mailbox over the hand-over scene - never before, or the message is lost. */
+void ch_first_message_shown(CareerHost *ch);
 /* [data] The loaned car of the opening is the preset GLOBALB DDAY_PLAYER_CAR (Rachel's custom 350Z). Returns its
  * decoded look, already converted to OpenUG2's encodings (cfg.body_kit = raw kit number, spoiler = library value,
  * cfg.widebody), while the prologue drive runs and while the car is lent (intro done, nothing owned yet) and `car`
@@ -157,4 +180,12 @@ int  ch_post_intro(CareerHost *ch, char to[32]);
 const PresetCar *ch_loan_look(const CareerHost *ch, const char *car);
 /* The one-line log of the loan look (no newline). */
 const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap);
+/* The retail preset table's first row (`car` folder and preset name), read with no profile and
+ * no save: [data] row 0 is 350Z / DDAY_PLAYER_CAR, the same row the career prologue drives in.
+ * Returns 0 when the table is unreadable. */
+int  ch_preset_row_zero(const char *dataroot, char car[32], char preset[32]);
+/* The preset named by `preset`, with its customisation converted to OpenUG2's encodings exactly as
+ * ch_loan_look does (kit number, spoiler library value, widebody). Cached per data root and preset
+ * name; returns NULL when the row cannot be decoded. Ownership: the returned row is process-lifetime. */
+const PresetCar *ch_preset_look(const char *dataroot, const char *preset);
 #endif

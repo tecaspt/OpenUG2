@@ -12,7 +12,7 @@ here. Run it:
 Exit code 0 only if every selected step PASSed; 1 if any selected step FAILed, SKIPped or was
 NOT RUN; 2 for a bad gate file or a bad command line. Logs land in `<out>/<id>.log`, screenshots
 and any file the run writes in `<out>/<id>/`, and the verdict repeats in `<out>/summary.tsv` and
-`<out>/summary.json`.
+`<out>/summary.json`. A runner holds an exclusive lock on the output directory for the whole run; a concurrent run targeting the same directory is rejected before touching evidence.
 
 ## Top level
 

@@ -119,11 +119,40 @@ static void test_wall_burst(void) {
     audio_wall_contact(0,0,1);g_hit=0;
     puts("wall: one event in 120 contact ticks; separation rearms: PASS");
 }
+static void test_nis_engine(void) {
+    assert(audio_nis_engine_step(3, 0));
+    assert(g_engine.target_rpm == 1282.5f);
+    assert(fabsf(g_engine.load - 0.475f) < 1e-6f);
+    assert(audio_nis_engine_step(3, 3));
+    assert(g_engine.target_rpm == 2001.0f && g_engine.load == 1.0f);
+    assert(audio_nis_engine_step(3, 102));
+    assert(g_engine.target_rpm == 2557.0f && g_engine.load == 0.0f);
+    assert(audio_nis_engine_step(3, 103));
+    assert(g_engine.target_rpm == 2557.0f);
+    assert(audio_nis_engine_step(3, 104));
+    assert(g_engine.target_rpm == 2057.0f);
+    assert(audio_nis_engine_step(3, 107));
+    assert(g_engine.target_rpm == 1000.0f && g_engine.load == 0.0f);
+
+    assert(audio_nis_engine_step(4, 0));
+    assert(g_engine.target_rpm == 3689.25f);
+    assert(fabsf(g_engine.load - 0.48f) < 1e-6f);
+    assert(audio_nis_engine_step(4, 118));
+    assert(g_engine.target_rpm == 1000.25f);
+    assert(audio_nis_engine_step(4, 119));
+    assert(g_engine.target_rpm == 1000.25f);
+    assert(audio_nis_engine_step(4, 120));
+    assert(g_engine.target_rpm == 1000.0f && g_engine.load == 0.0f);
+    assert(!audio_nis_engine_step(2, 0));
+    assert(g_engine.target_rpm == 1000.0f && g_engine.load == 0.0f);
+    puts("NIS engine: cue, interpolation, final span and idle decay: PASS");
+}
+
 int main(void) {
     test_selection();test_rpm_endpoints();
     float hz[4]={1000,2000,6000,10000};
     for(int i=0;i<4;i++){test_sine(3000,1,hz[i],32000);test_sine(3000,1,hz[i],24000);}
     test_sine(1000,0,1000,32000);
-    test_impact();test_wall_burst();audio_selftest();
+    test_impact();test_wall_burst();test_nis_engine();audio_selftest();
     puts("audio_ae_test: PASS");return 0;
 }

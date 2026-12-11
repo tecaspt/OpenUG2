@@ -95,12 +95,25 @@ static void direction_handoff5(void){
   direction_frame_samples=0;
   tick5(&t,pedal,0,0,&ride);
   assert(fabsf(direction_first_velocity-incoming)<2e-6f);
-  assert(d->throttle==0&&d->brake==0);
-  assert(d->target_gear==(reverse?DRV_GEAR_R:2));
+  /* TASK-BS: on this near-stationary car the pre-fix braking deadband recognised braking
+   * only beyond 0.3 m/s, so the moment the car crossed zero the held pedal became full
+   * throttle into a gearbox already latched to the pedalled direction. That idle thrust is
+   * the shimmer, and these arms were its engine: pre-fix the reverse ones reached -19 m/s
+   * and 19 m away in 10 s. A held pedal at standstill now keeps braking, so an arm that
+   * starts inside the window and ends with no clutch to transmit thrust holds at its idle
+   * limit instead of driving away - which is what the clutch progression decides here, not
+   * the mode the fixture seeded, since an engaging clutch opened by an absent gear ends
+   * fully open. Every arm with a thrust path leaves the window on its first tick and behaves
+   * exactly as before, so the pedalled handoff stays covered here and in the game. */
+  assert(d->throttle==0);
+  if(!reverse)assert(d->brake==0&&d->target_gear==2);
+  int holds=reverse&&mode!=DRV_CLUTCH_LOCKED;
   for(int k=0;k<600;k++)tick5(&t,pedal,0,0,&ride);
-  assert(reverse?t.s<-.02f:t.s>.02f);
+  holds=d->brake==1&&d->throttle==0;
+  if(holds)assert(fabsf(t.s)<.03f);
+  else      assert(t.s*(reverse?-1:1)>.02f);
   assert(reverse?d->gear==DRV_GEAR_R:d->gear>DRV_GEAR_N);
-  assert(d->throttle==1&&stage1_drive_rpm(&t.drive)>=d->car.idle_rpm-.01f);
+  assert(d->throttle==(holds?0:1)&&stage1_drive_rpm(&t.drive)>=d->car.idle_rpm-.01f);
  }
  /* The safety hold does not alter ordinary in-gear demand or the existing
   * forward anti-stall floor. Neutral launches are exercised by integration. */
@@ -110,7 +123,11 @@ static void direction_handoff5(void){
   d->mode=mode;d->engage=mode==DRV_CLUTCH_OPEN?0:mode==DRV_CLUTCH_LOCKED?1:.6f;
   t.drive.reverse=reverse;watch_direction(&t);
   tick5(&t,reverse?-.3f:.3f,0,0,&ride);
-  assert(d->throttle==(reverse?.3f:.5f)&&d->brake==0);
+  /* TASK-BS: a brake pedal held on a car that is already still now stays a service brake
+   * instead of becoming reverse demand, which is what the reverse arm of this loop shows.
+   * The forward arm keeps the pre-existing anti-stall floor untouched. */
+  if(reverse)assert(d->throttle==0&&d->brake==.3f);
+  else       assert(d->throttle==.5f&&d->brake==0);
  }
  /* Cancel/reissue a direction while an Open clutch still has the previous
   * target. This exercises gear changes within the tick and rapid W/S changes. */

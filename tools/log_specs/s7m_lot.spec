@@ -2,8 +2,7 @@
 # proves the confirm prompt is up, and the purchase is made.
 #   python3 -I tools/log_assert.py tools/log_specs/s7m_lot.spec <gate>/s7m.log
 # gate.sh grepped '^career: (lot |bought)'. The purchase alone would also be printed by career-dev,
-# so the confirm shot around the bought line is what pins this run to the manual path: the shot item sits
-# one key after the purchase confirm, so 'bought' lands first and the picture of the prompt right after.
+# so the capture of the question precedes the purchase in the manual sequence.
 #
 # Task AX put the retail opening in front of this step, and the review made the opening car a loan, so the run
 # now reads: movie hook, scripted drive, hand-over in the airport car park, then the must-buy lot that leaving
@@ -20,7 +19,7 @@ expect 1 /script: wrote s7m_confirm\.png/
 # The order anchor is 'new stage 0', not 'new stage': the promotion line 'career: stage 0 -> 1' also
 # contains 'stage' and would match first on an 'earliest occurrence' read. This step quits before any
 # promotion, but anchoring the stage number costs nothing and cannot be stolen by a later line.
-order /career: new stage 0/ /career: prologue done/ /career: lot {LOT} cars:/ /career: bought/ /script: wrote s7m_confirm\.png/
+order /career: new stage 0/ /career: prologue done/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
 forbid /[Ss]egmentation fault/
 
 # Why 'bought <CAR>' and not 'bought <CAR> for $0 at <SHOP>': the purchase line is written to stdout

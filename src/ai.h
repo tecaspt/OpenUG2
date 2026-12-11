@@ -51,6 +51,10 @@ typedef struct {
     int *pred_start, *pred_list, *cell_start, *cell_list, gw, gh;
     float gx0, gy0;
 } AiRoadNet;
+/* Append one free-roam file with authored heights and directed joins.
+   Caller owns *height and passes a shared capacity initialized to zero. */
+int ai_roads_append_3d(AiRoadNet *roads, const unsigned char *data, long len,
+                       int *capacity, float **height);
 int ai_roads_index(AiRoadNet *roads);
 int ai_roads_load(AiRoadNet *roads, const char *tracks_root);
 void ai_roads_free(AiRoadNet *roads);
@@ -61,6 +65,7 @@ void ai_roads_free(AiRoadNet *roads);
 enum { AI_ENCOUNTER_CRUISE, AI_ENCOUNTER_RACING, AI_ENCOUNTER_WON, AI_ENCOUNTER_LOST };
 #define AI_OUTRUN_ENGAGE_M 25.0f /* challenge range */
 #define AI_OUTRUN_LEAD_M 300.0f
+#define AI_OUTRUN_LEAD_IMPERIAL_M (AI_OUTRUN_LEAD_M + 4.9f)
 /* Free-roam cars follow the authored road paths, independently of circuits. */
 typedef struct {
     int prev, from, to, after;
@@ -84,7 +89,8 @@ typedef struct {
     int encounter, outrun_ticks; /* AI_ENCOUNTER_*, racers only */
     unsigned result_ticks; /* Retain the result through the four-second HUD display. */
     int player_leads, lead_changes, chase; /* chase: route choices head for goal */
-    float outrun_lead, goal[2]; /* lead: m, positive while the player leads */
+    float outrun_lead, outrun_goal_m; /* metres, lead is positive for the player */
+    float goal[2]; /* rival chase target */
     int avoid[AI_RACER_AVOID][2], navoid; /* racer's banned dead-end branches */
     unsigned avoid_next;
 } AiTraffic;
@@ -164,7 +170,7 @@ int ai_traffic_update(const AiRoadNet *roads,const AiTrafficWorld *world,
    ai_outrun_begin starts it (the player pressed Enter Race). */
 int ai_outrun_challengeable(const AiCar cars[], const AiTraffic routes[], int count,
                             const AiCar *player);
-void ai_outrun_begin(AiCar cars[], AiTraffic routes[], int k, const AiCar *player);
+void ai_outrun_begin(AiCar cars[], AiTraffic routes[], int k, int imperial_units);
 void ai_traffic_follow(AiCar cars[N_OPENWORLD_AI], AiTraffic routes[N_OPENWORLD_AI],
                        const AiRoadNet *roads, int k, int count, const AiCar *player);
 void ai_traffic_step(AiCar *car, AiTraffic *route, const AiRoadNet *roads,

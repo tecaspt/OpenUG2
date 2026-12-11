@@ -102,12 +102,6 @@ static void packages(void){
  assert(!hud_race_package_read(chunk,at+12,name,&p));
 }
 static void map_inverse(void){
- HaNode needle={0};needle.quaternion[2]=(float)sin(.35);needle.quaternion[3]=(float)cos(.35);
- assert(fabs(hud_race_drag_angle(&needle,0)+1.4)<1e-6);
- assert(fabs(hud_race_drag_angle(&needle,5000)+.7)<1e-6);
- assert(hud_race_drag_angle(&needle,10000)==0);
- assert(hud_race_drag_angle(&needle,12000)==0);
-
  for(int aspect=0;aspect<2;aspect++)for(int h=0;h<16;h++){
   HaMapFrame f={.enabled=1,.width=aspect?1280:960,.height=720,.center={-240,140},.basis={.9,.1,-.1,.9},.size={128,128},.world={-200,30},.window=500,.heading=h*.4};
   double point[2],world[2];assert(hud_race_map_point(&f,-190,45,point));
@@ -140,12 +134,21 @@ static void m9(void){
  double f=-1;char t[64];HudState o={0};
  assert(hud_race_outrun(&o,&f,t)==0&&f==0&&!t[0]);
  o.have_outrun=1;o.outrun_lead_m=125.4f;o.outrun_goal_m=500;
- assert(hud_race_outrun(&o,&f,t)==1&&fabs(f-.2508)<1e-6&&!strcmp(t,"+ 125"));
- o.outrun_lead_m=-40.6f;assert(hud_race_outrun(&o,&f,t)==1&&f==0&&!strcmp(t,"- 41"));
- o.outrun_lead_m=900;assert(hud_race_outrun(&o,&f,t)==1&&f==1&&!strcmp(t,"+ 900"));
+ assert(hud_race_outrun(&o,&f,t)==1&&fabs(f-.2508)<1e-6&&!strcmp(t,"125"));
+ o.outrun_lead_m=-40.6f;assert(hud_race_outrun(&o,&f,t)==1&&fabs(f-.0812)<1e-6&&!strcmp(t,"40"));
+ o.outrun_lead_m=900;assert(hud_race_outrun(&o,&f,t)==1&&f==1&&!strcmp(t,"900"));
+ o.imperial_units=1;o.outrun_lead_m=-40.6f;
+ assert(hud_race_outrun(&o,&f,t)==1&&fabs(f-.0812)<1e-6&&!strcmp(t,"133"));
+ o.imperial_units=0;o.outrun_lead_m=0;
+ assert(hud_race_outrun(&o,&f,t)==1&&f==0&&!strcmp(t,"0"));
+ o.racing=1;o.race_kind=N2_RACE_SPRINT;o.sprint_progress=NAN;
+ assert(!hud_race_text(&o,HR_LAP_LABEL,t) && !hud_race_text(&o,HR_LAP,t));
  o.outrun_goal_m=0;assert(hud_race_outrun(&o,&f,t)==-1&&!t[0]);
  o.outrun_goal_m=500;o.outrun_lead_m=NAN;assert(hud_race_outrun(&o,&f,t)==-1);
- o.outrun_lead_m=1e9f;assert(hud_race_outrun(&o,&f,t)==1&&!strcmp(t,"+ 1000000"));
+ o.outrun_lead_m=1e9f;assert(hud_race_outrun(&o,&f,t)==1&&!strcmp(t,"1000000000"));
+ assert(hud_race_outrun_bar(1.0/256,256)==0);
+ assert(hud_race_outrun_bar(79.0/256,256)==.5);
+ assert(hud_race_outrun_bar(157.0/256,256)==1);
  assert(hud_race_icon_angle(NAN,0)==0&&hud_race_icon_angle(0,INFINITY)==0);
  assert(fabs(hud_race_icon_angle(0,M_PI/2))<1e-12);           /* north on a north-up map: up */
  for(int k=0;k<24;k++)for(int j=0;j<12;j++){

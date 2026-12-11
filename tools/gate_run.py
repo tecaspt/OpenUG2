@@ -967,10 +967,19 @@ def main(argv=None):
             base[name] = value
     runner = Runner(gate, repo, out, only=only, keep_going=args.keep_going,
                     env=base, sleep=time.sleep, fast=args.fast, jobs=args.jobs)
-    started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    verdict = runner.run()
-    finished = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-    ts_path, js_path = write_summaries(out, verdict, started, finished)
+    # Protect the complete evidence lifecycle, including XDG cleanup and spec checks.
+    # The game lock alone does not protect output from another runner waiting on it.
+    os.makedirs(out, exist_ok=True)
+    with open(os.path.join(out, ".gate.lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.stderr.write("gate_run: output directory is already in use: %s\n" % out)
+            return EXIT_USAGE
+        started = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        verdict = runner.run()
+        finished = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        ts_path, js_path = write_summaries(out, verdict, started, finished)
     tally = ", ".join("%s %d" % (status, verdict["counts"][status]) for status in STATUSES)
     print("%s: %s%s" % (verdict["name"], "GATE PASS" if verdict["exit"] == EXIT_PASS else "GATE FAIL",
                         "" if not verdict["not_pass"] else " (not PASS: %s)" % ", ".join(verdict["not_pass"])))

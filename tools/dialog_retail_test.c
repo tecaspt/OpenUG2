@@ -167,6 +167,28 @@ static void test_two_button(void) {
     answer(GD_RES_SECOND);
 }
 
+static void test_lot_purchase(void) {
+    GdSpec spec;
+    gd_spec(&spec, GD_LOT_PURCHASE, NULL);
+    spec.message = "Do you want this stock Corsa?";
+    spec.message_key = 0;
+    CHECK(pause_menu_confirm_spec(g_menu, &spec), "lot purchase opens");
+    CHECK(pause_menu_dialog_prepare(g_menu), "lot purchase binds: %s", pause_menu_dialog_status(g_menu));
+    frames(24, "lot_purchase.png");
+    CHECK(pause_menu_dialog_visual_available(g_menu), "lot purchase draws: %s", pause_menu_dialog_status(g_menu));
+    key(SDLK_LEFT);
+    frames(8, NULL);
+    key(SDLK_RETURN);
+    answer(GD_RES_FIRST);
+}
+
+static void test_shop_entry(void) {
+    open_shot(GD_ENGAGE_SHOP, "shop_entry.png");
+    CHECK(pause_menu_dialog_visual_available(g_menu), "shop entry draws: %s", pause_menu_dialog_status(g_menu));
+    click_button(GD_ENGAGE_SHOP, 0);
+    answer(GD_RES_FIRST);
+}
+
 int main(int argc, char **argv) {
     const char *data = argc > 1 && argv[1][0] ? argv[1] : NULL;
     g_shots = argc > 2 && argv[2][0] ? argv[2] : "build/dialog-shots";
@@ -187,6 +209,8 @@ int main(int argc, char **argv) {
     test_three_button();
     test_help();
     test_two_button();
+    test_shop_entry();
+    test_lot_purchase();
     pause_menu_destroy(g_menu);
     rhi_device_destroy();
     SDL_Quit();

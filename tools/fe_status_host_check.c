@@ -43,12 +43,12 @@ static UgNode *first_named(GvScreen *s, uint32_t h) {
  *   - wins on real stage-3 world races (recorded as CR_REC_WON entries in rec[]), so cr_world_wins_stage
  *     and friends return non-zero numerators. Without this the region/career rows all read 0/x and a
  *     swapped numerator/denominator or wrong index->array-slot mapping would still pass.
- *   - paint/perf filled on the active car (drives cr_star_rating up).
+ *   - modified active car with a nonzero visual rating.
  *   - covers synced via cr_covers_sync().
  * The state is at stage 3 with stage-3 wins planted, so both the Region page (which walks the region
  * index) and the Career page (which reads the current stage's requirements) show meaningful numbers. */
 static void seed(CareerState *s, const CareerData *cd) {
-    cr_new_stage0(s, cd, 0);
+    cr_new(s, cd, "240SX");
     s->stage = 3;
     int n = 0;
     for (int i = 0; i < cd->nrace && n < 3; i++) {
@@ -61,9 +61,9 @@ static void seed(CareerState *s, const CareerData *cd) {
         n++;
     }
     s->won = n; s->entered = n * 2;      /* 50% win percent */
-    /* paint slots filled on the active car (drives the star count up) */
-    for (int i = 0; i < CR_PAINT_SLOTS; i++) s->paint[s->active][i] = 0x1u;
-    for (int c = 0; c < 3; c++) s->perf[s->active][c] = 0x7u;
+    s->config[0].car.body_kit = 3;
+    s->config[0].car.hood_style = 1;
+    s->config[0].car.parts[N2_PART_SPOILER] = 1001;
     cr_covers_sync(s, cd);
 }
 
@@ -157,6 +157,7 @@ int main(int argc, char **argv) {
             }
             CHECK(widths[0] != widths[3] || widths[1] != widths[3], "CAREER: row fills identical - per-row binding broken");
             int lit = 0, rating = cr_star_rating(&cs, &cd);
+            CHECK(rating > 0, "CAREER: modified car fixture has zero stars");
             for (int i = 0; i < 10; i++) {
                 UgNode *sn = first_named(&scr, star_full[i]);
                 CHECK(sn != NULL, "CAREER: star node %08x missing", star_full[i]);

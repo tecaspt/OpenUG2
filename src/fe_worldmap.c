@@ -128,19 +128,20 @@ static int add_pack(FeWorldMap *m,UgAssets *a,const char *name){
   if(t){a->tex.t=t;a->tex.cap=total;for(int i=0;i<p.lib.n;i++){a->tex.t[a->tex.n++]=p.lib.t[i];snprintf(a->tex.t[a->tex.n-1].source,sizeof a->tex.t[0].source,"%.639s",path);}p.lib.n=0;v->buffers[v->nbuf++]=data;data=(UgBuf){0};ug_texlib_index(&a->tex);}else ok=0;
  }else ok=0;ug_texlib_free(&p.lib);ug_buf_free(&data);return ok;
 }
+/* UI_InGame_WorldMap.fng object names (fng_dump). */
+#define WM_MAP 0x90fe80f3u      /* Track4000_map.tga, 352.75 square at (116,6) */
+#define WM_ICON 0x2c225880u     /* Minimap_Icon_Circuit.tga 10x10 template */
+#define WM_SELECTOR 0x4f649313u /* Minimap_GPS_Selector.tga 50x50 */
+static int find_name(GvScreen *s,uint32_t h){for(int i=0;i<s->scene.n;i++)if(s->scene.nodes[i].obj->name_hash==h)return i;return -1;}
 static int fail(FeWorldMap *m,GvScreen *s,const char *msg){snprintf(m->status,sizeof m->status,"%s",msg);if(s)snprintf(s->status,sizeof s->status,"%s",msg);return 0;}
 int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
  if(!m||!s||!a)return 0;
  if(!isfinite(m->player_x)||!isfinite(m->player_y)||!isfinite(m->heading))return fail(m,s,"world map player pose invalid");
  if(!m->view){m->view=calloc(1,sizeof *m->view);if(!m->view)return fail(m,s,"world map allocation failed");}
- /* [data] Required language labels carried by the authored screen. */
- if(!ug_strtab_get(&a->strings,0xa0c6ae56u) || !ug_strtab_get(&a->strings,0xdaac95f9u))
-  return fail(m,s,"world map title or Select Event language key unavailable");
- if(!gv_screen_load(s,a,"UI_CareerWorldMap.fng")){snprintf(m->status,sizeof m->status,"%s",s->status);return 0;}
- int set=-1;for(unsigned i=0;i<sizeof fe_binding_sets/sizeof fe_binding_sets[0];i++)if(!strcmp(fe_binding_sets[i].package,"UI_CareerWorldMap.fng")){set=(int)i;break;}
- if(set<0)return fail(m,s,"world map identity set missing");
- if(s->pk->nobj!=fe_binding_sets[set].count)return fail(m,s,"world map object count mismatch");
- for(int i=0;i<fe_binding_sets[set].count;i++)if(fe_identity_find(s->pk,&fe_binding_sets[set].identity[i])<0)return fail(m,s,"world map identity mismatch");
+ /* Retail opens the driving map as UI_InGame_WorldMap.fng (GlobalB): the in-game
+  * action handler at 0x606895 pushes the package string at 0x799ea4 through 0x555e80.
+  * UI_CareerWorldMap.fng (0x790d4c, pushed at 0x4af720) is the front-end career menu map. */
+ if(!gv_screen_load(s,a,"UI_InGame_WorldMap.fng")){snprintf(m->status,sizeof m->status,"%s",s->status);return 0;}
  char path[768],err[160];UgBuf data={0};MapRead r={0};snprintf(path,sizeof path,"%s/GLOBAL/GLOBALB.BUN",a->dir);
  if(!ug_bundle_read(path,&data,err,sizeof err))return fail(m,s,"world map TrackInfo GLOBALB unavailable");
  int ok=ug_chunks_walk(data.data,data.len,metadata,&r,err,sizeof err);ug_buf_free(&data);
@@ -161,26 +162,73 @@ int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
  }
  int ids[]={v->map,v->mini,v->highlight,v->car};for(unsigned i=0;i<4;i++)if(!ug_texlib_pixels(&a->tex,ids[i]-1))return fail(m,s,"world map required retail texture undecodable");
  UgTexture *map=&a->tex.t[v->map-1];if(map->fmt==UG_PF_DXT3){int zero=1;size_t count=(size_t)map->w*map->h;for(size_t i=0;i<count;i++)if(map->rgba[4*i+3]){zero=0;break;}if(zero)for(size_t i=0;i<count;i++)map->rgba[4*i+3]=255;}
- int node=ug_scene_find_guid(&s->scene,0xe252e);if(node<0)return fail(m,s,"world map node missing");s->scene.nodes[node].tex_override=v->map;
- v->mini_node=ug_scene_find_guid(&s->scene,0xe3117);
- v->highlight_node=ug_scene_find_guid(&s->scene,0xe3114);
- v->accept_node=ug_scene_find_guid(&s->scene,0xe6af6);
- if(v->accept_node<0 || !s->scene.nodes[v->accept_node].face || s->scene.nodes[v->accept_node].face->tex<=0)
-  return fail(m,s,"world map Select Event font unavailable");
+ int node=find_name(s,WM_MAP);if(node<0)return fail(m,s,"world map node missing");s->scene.nodes[node].tex_override=v->map;
+ v->mini_node=find_name(s,WM_ICON);v->highlight_node=find_name(s,WM_SELECTOR);v->accept_node=-1;
  if(v->mini_node<0||v->highlight_node<0)return fail(m,s,"world map icon templates missing");
+ /* The in-game package draws InGameCommon minimap art (selector, car, icons). */
+ int sel=ug_assets_texture_for(a,"Minimap_GPS_Selector.tga")+1,icon=ug_assets_texture_for(a,"Minimap_Icon_Circuit.tga")+1;
+ if(!sel||!icon)return fail(m,s,"world map InGameCommon minimap art unavailable");
+ v->mini=icon;v->highlight=sel;
+ for(int i=0;i<s->scene.n;i++){UgNode *q=&s->scene.nodes[i];if(q->tex)continue;
+  if(q->obj->name_hash==0x4f649313u||q->obj->name_hash==0x4f649314u)q->tex_override=sel;
+  else if(q->obj->name_hash==0x7e34c30fu||q->obj->name_hash==0x83f0594bu)q->tex_override=v->car;}
  m->status[0]=0;return fwm_sync(m,s);
+}
+/* Category rows (retail 0x4ee46f-0x4ee5b6): all 14 authored slots are hidden (0x4ee480), then
+ * one row is bound per category that has an entry, in first-occurrence order (dedup 0x4ee4e0,
+ * slot advance 0x4ee585). DATA_A_n = filter tick (MINIMAP_ICON_TICK 0x62bc0dfc, 0x4969c3),
+ * DATA_B_n = the category's indicator template texture+RGBA (0x4b0d53-0x4b0e5c),
+ * DATA_C_n = the category name. The filter toggle itself is not ported (all enabled). */
+static uint32_t category_template(uint32_t label){
+ static const struct {const char *key;uint32_t tmpl;} t[]={
+  {"QR_CIRCUIT",0x2c225881u},{"QR_SPRINT",0xf7ec30aeu},{"QR_DRAG",0x6e8333acu},{"QR_DRIFT",0xe24c8387u},
+  {"QR_STREET_CROSS",0x19ef4e85u},{"QR_URL",0x79498f01u},{"MINIMAP_CARLOT",0x62451571u},{"MINIMAP_GARAGE",0x409c6eecu},
+  {"MINIMAP_BODY",0x84c55e10u},{"MINIMAP_GRAPHICS",0xc11804c2u},{"MINIMAP_PERFORMANCE",0xb65634b8u}};
+ for(unsigned i=0;i<sizeof t/sizeof t[0];i++)if(ug_hash_upper(t[i].key)==label)return t[i].tmpl;
+ return label==0xa4e5ee6cu?0xa71e35f7u:0;
+}
+static void rows(FeWorldMap *m,GvScreen *s){
+ char name[24];uint32_t seen[14];int nrow=0;
+ for(int r=1;r<=14;r++)for(int c=0;c<4;c++){snprintf(name,sizeof name,"DATA_%c_%d","ABCD"[c],r);int i=find_name(s,ug_hash_upper(name));if(i>=0)s->scene.nodes[i].app_hidden=1;}
+ /* Row bars are the top-level groups at the DATA_C_n heights; row 1 sits at y -113.
+  * 0x4b0e70 runs Button_UnHighlight (0x78f70c) / Button_Highlight (0x78f720) on the list, the
+  * first row highlighted (0x4ee5cc-0x4ee5d2). Every object that authors the script gets it. */
+ uint32_t on=ug_hash_upper("Button_Highlight"),off=ug_hash_upper("Button_UnHighlight");
+ for(int i=0;i<s->scene.n;i++){UgNode *q=&s->scene.nodes[i];int has=0;
+  for(int k=0;k<q->obj->nscripts;k++)if(q->obj->scripts[k].id==on||q->obj->scripts[k].id==off)has=1;
+  if(!has)continue;
+  int top=i;while(s->scene.nodes[top].parent>=0)top=s->scene.nodes[top].parent;
+  const UgFngObject *g=s->scene.nodes[top].obj;
+  int first=g->type==UG_OBJ_GROUP&&g->pos[0]==-224.f&&g->pos[1]==-113.f;
+  ug_scene_start_script(&s->scene,i,first?on:off);}
+ int tick=gv_texture(s->assets,0x62bc0dfcu);
+ for(int k=0;k<m->n&&nrow<14;k++){uint32_t key=m->icon[k].label_key;int dup=0;
+  for(int j=0;j<nrow;j++)if(seen[j]==key)dup=1;
+  if(dup||!key)continue;
+  const char *label=ug_strtab_get(&s->assets->strings,key);int tmpl=find_name(s,category_template(key));
+  if(!label||tmpl<0)continue;
+  seen[nrow++]=key;
+  snprintf(name,sizeof name,"DATA_C_%d",nrow);int t=find_name(s,ug_hash_upper(name));
+  snprintf(name,sizeof name,"DATA_B_%d",nrow);int b=find_name(s,ug_hash_upper(name));
+  snprintf(name,sizeof name,"DATA_A_%d",nrow);int a=find_name(s,ug_hash_upper(name));
+  if(t>=0){s->scene.nodes[t].app_hidden=0;s->scene.nodes[t].text_override=label;}
+  if(b>=0){UgNode *q=&s->scene.nodes[b];q->app_hidden=0;q->tex_override=s->scene.nodes[tmpl].tex>0?s->scene.nodes[tmpl].tex:ug_assets_texture_for(s->assets,m->icon[k].kind==FWM_ICON_SHOP?"Minimap_Icon_Safe_House.tga":"Minimap_Icon_Circuit.tga")+1;UgColor c0=s->scene.nodes[tmpl].obj->color;float c[4]={c0.r,c0.g,c0.b,c0.a};ug_scene_app_write(&s->scene,b,UG_P_COLOR,4,c);}
+  if(a>=0&&tick>0){s->scene.nodes[a].app_hidden=0;s->scene.nodes[a].tex_override=tick;}
+ }
 }
 int fwm_sync(FeWorldMap *m,GvScreen *s){
  if(!m||!m->view||!s||!s->loaded)return 0;
- int index=ug_scene_find_guid(&s->scene,0xe252e);if(index<0)return fail(m,s,"world map node missing");
+ int index=find_name(s,WM_MAP);if(index<0)return fail(m,s,"world map node missing");
  UgNode *n=&s->scene.nodes[index];float w=n->props.w[UG_P_SIZE],h=n->props.w[UG_P_SIZE+1];
  m->projection.cx=n->we;m->projection.cy=n->wf;m->projection.a=n->wa*w;m->projection.b=n->wb*w;m->projection.c=n->wc*h;m->projection.d=n->wd*h;
  if(!valid_projection(&m->projection))return fail(m,s,"world map node transform invalid");
- for(int i=0;i<s->scene.n;i++){UgNode *q=&s->scene.nodes[i];uint32_t g=q->obj->guid;
-  if(g==0xe551d||g==0xe551e||g==0xe5524||g==0xe5525||g==0xe6a31||g==0xe6794||g==0xe6854||g==0xe6866||q->obj->name_hash==0xa334a7bcu||g==0xe551d||g==0xe551e||g==0xe3114||g==0xe3112||g==0xe3115||g==0xe3116||g==0xe3118||g==0xdb8e9||g==0xdf163||g==0xdf164||g==0xe25de||g==0xe336a||g==0xe36de||g==0xe36dd||g==0xe25dd||g==0xe33c5||g==0xe25dc||g==0xe33c9)q->app_hidden=1;
-  if(g==0xe336a&&m->selected>=0&&m->selected<m->n){const char *label=ug_strtab_get(&s->assets->strings,m->icon[m->selected].label_key);if(label&&*label){q->text_override=label;q->app_hidden=0;}}
- }
- ug_scene_relayout(&s->scene);return 1;
+ /* Authored template pools sit below the 480-line frame (y >= 270); the code-driven
+  * "Event Handler" marker is never shown. */
+ for(int i=0;i<s->scene.n;i++){UgNode *q=&s->scene.nodes[i];
+  if((q->parent<0&&q->obj->pos[1]>=270.f)||q->obj->name_hash==0x47ff4e7cu)q->app_hidden=1;}
+ rows(m,s);
+ ug_scene_relayout(&s->scene);
+ return 1;
 }
 /* Clip textured triangles to the map's affine frame. Original art/UVs are
  * interpolated at the border; no replacement geometry or icon art is introduced. */
@@ -245,6 +293,7 @@ int fwm_draw(FeWorldMap *m,GvScreen *s,UgCanvas *cv){
  }
  /* The shared PC view suppresses the console hint strip. Reuse its authored
   * Select Event text alone so the touch Accept target remains visible. */
+ if(v->accept_node<0)return 1;
  UgNode hint=s->scene.nodes[v->accept_node];
  UgScene one=s->scene; UgCtx ui; int order=0;
  ug_ctx_init(&ui); one.nodes=&hint;one.n=1;one.order=&order;

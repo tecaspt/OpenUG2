@@ -344,6 +344,7 @@ float phys_manual_step(PhysManual *s,const N2PhysicsAttr *a,int power,int transm
                 (6.283185307f*radius)*box->forward[s->gear-1]*box->final_drive);
             float center=s->shift_point_rpm>a->idle_rpm && s->shift_point_rpm<a->limiter_rpm?
                 s->shift_point_rpm:a->redline_rpm;
+            s->shift_sample_rpm=before;
             s->shift_quality=rr_drag_grade_value(before,center,a->limiter_rpm,s->gear,gear);
             s->feedback_seconds=s->shift_quality?RR_SHIFT_FEEDBACK_SECONDS:0;
             s->gear=gear;s->shift=.15f;

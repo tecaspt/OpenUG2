@@ -463,6 +463,16 @@ static int ai_roads_joins(AiRoadNet *roads,const unsigned char *data,long len,in
     return ok;
 }
 
+int ai_roads_append_3d(AiRoadNet *roads,const unsigned char *data,long len,
+                       int *capacity,float **height) {
+    if(!roads || !data || !capacity || !height)return 0;
+    int oldn=roads->n,oldjoins=roads->njoin;
+    if(ai_roads_read(roads,data,len,capacity,NULL,height,NULL) &&
+       ai_roads_joins(roads,data,len,oldn))return roads->n-oldn;
+    roads->n=oldn;roads->njoin=oldjoins;
+    return 0;
+}
+
 int ai_roads_load(AiRoadNet *roads,const char *troot) {
     if(!roads || !troot)return 0;
     ai_roads_free(roads);
@@ -959,8 +969,8 @@ static float roam_racer_pace(const AiCar *car,int k,int encounter) {
 
 /* Outrun, per the shipped rules text: the player challenges a nearby cruising
    rival with the Enter Race key; one outrun at a time. The leader may take any
-   route; the trailer must pass the leader to take the lead; a leader who gets
-   AI_OUTRUN_LEAD_M away wins. A trailing racer chases the player (route->goal).
+   route; the trailer must pass to take the lead. The leader wins beyond the
+   escape distance. A trailing rival chases the player.
    WON/LOST racers never re-engage until they respawn. */
 int ai_outrun_challengeable(const AiCar cars[],const AiTraffic routes[],int count,const AiCar *player) {
     if(!player)return -1;
@@ -976,29 +986,52 @@ int ai_outrun_challengeable(const AiCar cars[],const AiTraffic routes[],int coun
     return best;
 }
 
-void ai_outrun_begin(AiCar cars[],AiTraffic routes[],int k,const AiCar *player) {
+void ai_outrun_begin(AiCar cars[],AiTraffic routes[],int k,int imperial_units) {
     AiTraffic *route=&routes[k];const AiCar *car=&cars[k];
+    route->outrun_goal_m=imperial_units?AI_OUTRUN_LEAD_IMPERIAL_M:AI_OUTRUN_LEAD_M;
+    route->outrun_lead=0;
     route->encounter=AI_ENCOUNTER_RACING;route->outrun_ticks=0;
     route->result_ticks=0;
     route->cruise_speed=roam_racer_pace(car,k,AI_ENCOUNTER_RACING);
-    route->player_leads=(player->pos[0]-car->pos[0])*cosf(car->head)+
-                        (player->pos[1]-car->pos[1])*sinf(car->head)>0;
+    route->player_leads=0;
     route->lead_changes=0;
 }
 
-static void roam_encounter(AiCar cars[],AiTraffic routes[],int k,const AiCar *player) {
+static void roam_encounter(AiCar cars[],AiTraffic routes[],const AiRoadNet *roads,
+                           int k,const AiCar *player) {
     AiTraffic *route=&routes[k];
     route->chase=0;
     if(!player || route->encounter!=AI_ENCOUNTER_RACING)return;
     const AiCar *car=&cars[k];
-    const AiCar *leader=route->player_leads?player:car,*trailer=route->player_leads?car:player;
-    float dx=trailer->pos[0]-leader->pos[0],dy=trailer->pos[1]-leader->pos[1],distance=hypotf(dx,dy);
-    /* Passing takes the lead: close, and a car length ahead along the leader. */
-    if(distance<20 && dx*cosf(leader->head)+dy*sinf(leader->head)>leader->half_length+trailer->half_length)
-        {route->player_leads=!route->player_leads;route->lead_changes++;}
+    const AiCar *leader=route->player_leads?player:car;
+    const AiCar *trailer=route->player_leads?car:player;
+    float dx=trailer->pos[0]-leader->pos[0],dy=trailer->pos[1]-leader->pos[1];
+    float distance=hypotf(hypotf(dx,dy),trailer->pos[2]-leader->pos[2]);
     route->outrun_ticks++;
+    if(distance<30.0f && fmaxf(fabsf(leader->spd),fabsf(trailer->spd))*PHYS_TICKRATE>10.0f) {
+        float tx=cosf(trailer->head),ty=sinf(trailer->head);
+        float ahead=dx*tx+dy*ty;
+        if(fabsf(leader->spd)*PHYS_TICKRATE>10.0f &&
+           route->from>=0 && route->from<roads->n && route->to>=0 && route->to<roads->n) {
+            /* Use the rival's current road segment as the local road direction. */
+            float rx=roads->xy[2*route->to]-roads->xy[2*route->from];
+            float ry=roads->xy[2*route->to+1]-roads->xy[2*route->from+1];
+            float length=hypotf(rx,ry);
+            if(length>0 && rx*tx+ry*ty>0 &&
+               rx*cosf(leader->head)+ry*sinf(leader->head)>0) {
+                ahead=(dx*rx+dy*ry)/length;
+                distance=fabsf(ahead);
+            } else {
+                ahead=0;
+            }
+        }
+        if(ahead>0) {
+            route->player_leads=!route->player_leads;
+            route->lead_changes++;
+        }
+    }
     route->outrun_lead=route->player_leads?distance:-distance;
-    if(distance>=AI_OUTRUN_LEAD_M) {
+    if(distance>route->outrun_goal_m) {
         route->encounter=route->player_leads?AI_ENCOUNTER_WON:AI_ENCOUNTER_LOST;
         route->result_ticks=4*PHYS_TICKRATE;
         route->cruise_speed=roam_racer_pace(car,k,AI_ENCOUNTER_CRUISE);
@@ -1014,7 +1047,7 @@ void ai_traffic_follow(AiCar cars[N_OPENWORLD_AI], AiTraffic routes[N_OPENWORLD_
     /* ponytail: local gap model; use decoded lane/signal rules if found. */
     if(k<0 || k>=count)return;
     if(routes[k].result_ticks)routes[k].result_ticks--;
-    roam_encounter(cars,routes,k,player);
+    roam_encounter(cars,routes,roads,k,player);
     if(routes[k].to<0){cars[k].target_speed=0;return;}
     AiCar *car=&cars[k];
     float fx=cosf(car->head),fy=sinf(car->head);

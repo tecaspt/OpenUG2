@@ -48,7 +48,7 @@ static const char *sms_magazine(const char *name) {
 
 /* Text of one record, written into subject and body; sets *missing when the language file has none.
  * `text` is sized for the longest retail generic line the fill paths can produce. */
-static void sms_text(const LangTable *lang, const CdSms *m,
+static void sms_text(const CareerData *cd, const LangTable *lang, const CdSms *m,
                      char *subject, size_t scap, char *body, size_t bcap, int *missing) {
     char key[64], text[512];
     const char *t;
@@ -70,6 +70,18 @@ static void sms_text(const LangTable *lang, const CdSms *m,
         if ((t = sms_key(lang, "SMS_CAR_UNLOCK_1_SUBJECT"))) sms_copy(subject, scap, t);
         if ((t = sms_key(lang, "SMS_CAR_UNLOCK_1_BODY"))) sms_copy(body, bcap, t);
         if (subject[0] || body[0]) { if (missing) *missing = 0; return; }
+    }
+
+    for (int i = 0; i < cd->nmagazine; i++) {
+        const CdMagazine *row = &cd->magazine[i];
+        if (row->sms_hash != m->name_hash) continue;
+        const char *setup = lang ? ug_strtab_get(lang, row->title_key) : NULL;
+        snprintf(key, sizeof key, "%s_TITLE", setup ? setup : "");
+        sms_copy(subject, scap, setup ? sms_key(lang, key) : NULL);
+        if (!subject[0]) sms_copy(subject, scap, "Magazine cover");
+        sms_copy(body, bcap, "Cover earned. View it under Magazine Covers in the pause menu.");
+        if (missing) *missing = 0;
+        return;
     }
 
     /* [data] The 28 magazine / unique blurbs have no text under their own name or any tested suffix
@@ -122,7 +134,7 @@ int fe_sms_build(const CareerData *cd, const LangTable *lang, const int *receive
         memset(it, 0, sizeof *it);
         sms_copy(it->name, sizeof it->name, cd->sms[i].name);
         int missing;
-        sms_text(lang, &cd->sms[i], it->subject, sizeof it->subject, it->body, sizeof it->body, &missing);
+        sms_text(cd, lang, &cd->sms[i], it->subject, sizeof it->subject, it->body, sizeof it->body, &missing);
         it->unread = 1;              /* [inferred] a received message is unread until fe_sms_open clears it */
     }
     return n;

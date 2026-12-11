@@ -6,7 +6,7 @@
      "timeout": 5400, "max_warnings": 0},
 
     {"id": "tests", "kind": "make",
-     "targets": ["hud-race-test", "hud-minimap-test", "hud-host-map-test", "gps-marker-test",
+     "targets": ["nis-anim-test", "flyover-test", "car-lighting-test", "car-rating-test", "hud-race-test", "hud-minimap-test", "hud-host-map-test", "gps-marker-test",
                  "career-test", "career-data-test", "race-drag-rules-test", "race-drift-rules-test",
                  "garage-test", "fe-garage-test", "fe-lot-test", "career-data-test", "postrace-test",
                  "fe-track-test", "fe-screens-check", "race-series-rules-test", "race-options-test",
@@ -81,10 +81,16 @@
               "--input-script", "@tools/gate_inputs/p3-cold-desktop.txt"],
      "spec": "tools/log_specs/p3_cold.spec", "shots_min": 3},
 
+    {"id": "career-menu", "kind": "game", "binary": "nfsu2", "timeout": 600, "xdg": "careermenu",
+     "env": {"SDL_AUDIODRIVER": "dummy"},
+     "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720",
+              "--input-script", "10:key=Left,20:key=Return,60:shot=career_menu.png,61:quit"],
+     "shots_min": 1},
+
     {"id": "s7", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-dev", "1",
-              "--career-prologue-race", "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_lot.png,175:shot=s7_roam.png,5600:shot=s7_end.png,5601:quit"],
+              "--career-prologue-race", "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_grid3.png,175:shot=s7_grid1.png,5600:shot=s7_sponsor.png,5601:quit"],
      "spec": "tools/log_specs/s7_carlot.spec", "shots_min": 3},
 
     {"id": "s7b", "kind": "game", "binary": "nfsu2", "timeout": 900, "xdg": "s7",

@@ -20,7 +20,7 @@ const char *hud_race_package(int kind) {
     }
 }
 
-typedef struct { const char *name; HaPackage package; int found,bad; } PackageRead;
+typedef struct { const char *name; HaPackage package; int found,bad; HudPackageVisitor visit; void *context; } PackageRead;
 static int package_chunk(const unsigned char *data,uint32_t tag,long beg,long end,void *context) {
     PackageRead *r=context;
     if(tag!=0x30203 && tag!=0x30210)return !!(tag&0x80000000u);
@@ -48,14 +48,21 @@ static int package_chunk(const unsigned char *data,uint32_t tag,long beg,long en
     HaPackage candidate={0};
     if(ha_package_select(wrapped,len+8,r->name,&candidate)) {
         if(r->found){ha_free(&candidate);r->bad=1;}
-        else {r->package=candidate;r->found=1;}
+        else {
+            r->package=candidate;r->found=1;
+            if(r->visit)r->visit(body,len,r->context);
+        }
     }
     free(wrapped);free(decoded);return 0;
 }
 int hud_race_package_read(const unsigned char *data,size_t len,const char *name,HaPackage *out) {
+    return hud_race_package_visit(data,len,name,out,NULL,NULL);
+}
+int hud_race_package_visit(const unsigned char *data,size_t len,const char *name,HaPackage *out,
+                           HudPackageVisitor visit,void *context) {
     if(!out){return 0;}memset(out,0,sizeof *out);
     if(!data||!name||!len||len>LONG_MAX)return 0;
-    PackageRead read={.name=name};
+    PackageRead read={.name=name,.visit=visit,.context=context};
     if(!asset_chunks_walk(data,0,(long)len,package_chunk,&read)||read.bad||!read.found){ha_free(&read.package);return 0;}
     *out=read.package;return 1;
 }
@@ -82,7 +89,10 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
     case HR_POSITION:if(position)snprintf(out,64,"%d",s->position);break;
     case HR_ORDINAL:if(position){int x=s->position%100;snprintf(out,64,"%s",x>=11&&x<=13?"th":x%10==1?"st":x%10==2?"nd":x%10==3?"rd":"th");}break;
     case HR_CARS:if(position)snprintf(out,64,"/%d",s->cars);break;
-    case HR_LAP_LABEL:if(s->race_kind!=N2_RACE_DRAG)snprintf(out,64,"%s",s->circuit?"Laps":"Complete");break;
+    case HR_LAP_LABEL:
+        if(s->race_kind!=N2_RACE_DRAG&&(s->circuit||isfinite(s->sprint_progress)))
+            snprintf(out,64,"%s",s->circuit?"Laps":"Complete");
+        break;
     case HR_LAP:
         if(s->race_kind==N2_RACE_DRAG)break;
         if(s->circuit&&s->lap>0&&s->laps>0)snprintf(out,64,"%d",s->lap>s->laps?s->laps:s->lap);
@@ -138,13 +148,83 @@ int hud_race_map_point(const HaMapFrame*f,double x,double y,double out[2]) {
     return isfinite(out[0])&&isfinite(out[1]);
 }
 
-float hud_race_drag_angle(const HaNode *needle,double rpm) {
-    if(!needle)return 0;
-    /* shortcut: symmetric sweep fitted to the supplied 10,000 RPM artwork;
-       replace when the retail animation curve is independently verified. */
-    double end=2*atan2(needle->quaternion[2],needle->quaternion[3]);
-    double reading=isfinite(rpm)?fmin(10000,fmax(0,rpm)):0;
-    return (float)(end*(reading/10000*2-2));
+int hud_race_shift_visible(const HudState *s) {
+    if (!s->have_rpm || !s->have_shift_rpm) return 0;
+    float rpm=hud_race_tach_rpm(s);
+    if (!s->have_shift_window) return ha_retail_shift_visible(rpm,s->shift_rpm);
+    return isfinite(rpm) && s->shift_rpm>0.0f &&
+           rpm > s->shift_rpm - 0.95f * (double)s->shift_window;
+}
+
+/* 0x594f20, with the quantization flag clear at 0x4c77bc. The
+ * negative result also survives quantization when a shift is attempted. */
+float hud_race_drag_quality(float rpm,float optimal,float window) {
+    if (!isfinite(window) || window<=0.0f || !isfinite(rpm) || !isfinite(optimal)) return 0.0f;
+    double delta = (float)(optimal - rpm);
+    double early = 0.95f * (double)window;
+    if (delta>=0.0) return (float)fmax(0.0,1.0-delta/early);
+    return -delta<window-early ? 1.0f : -1.0f;
+}
+
+int hud_race_drag_pulse(const HudState *s, const unsigned char authored[4],
+                        unsigned char tint[4]) {
+    float rpm=hud_race_tach_rpm(s);
+    if (tint) memcpy(tint, authored, 4);
+    if (!s->have_rpm || !isfinite(rpm) || s->gear_change_in_progress ||
+        s->engine_failed) return HUD_DRAG_PULSE_OFF;
+    if (!s->have_shift_window)
+        return s->shift_ready ? HUD_DRAG_PULSE_BLUE : HUD_DRAG_PULSE_OFF;
+    if (!s->have_shift_rpm || !isfinite(s->shift_rpm) || s->shift_rpm<=0.0f)
+        return HUD_DRAG_PULSE_OFF;
+    float window = s->shift_window;
+    float quality = hud_race_drag_quality(rpm,s->shift_rpm,window);
+    if (quality == -1.0f) {
+        if (tint) memcpy(tint, (const unsigned char[]){128,0,0,255}, 4);
+        return HUD_DRAG_PULSE_RED;
+    }
+    if (quality > 0.5f) {
+        if (tint) memcpy(tint, (const unsigned char[]){0,255,0,255}, 4);
+        return HUD_DRAG_PULSE_GREEN;
+    }
+
+    /* 0x4c7804 and 0x4c7a13: inclusive cutoff, then the blue tint ramp. */
+    float cutoff = s->shift_rpm - fmaxf(window, 500.0f);
+    if (quality == 0.0f && rpm < cutoff) return HUD_DRAG_PULSE_OFF;
+    static const unsigned char blue[4] = {0,128,192,255};
+    if (tint && cutoff > 0.0f) {
+        float mix = (rpm - cutoff) / (0.5f * cutoff);
+        for (int i=0; i<4; ++i)
+            tint[i] = (unsigned char)fminf(255.0f, fmaxf(0.0f, authored[i] + mix * (blue[i] - authored[i])));
+    }
+    return HUD_DRAG_PULSE_BLUE;
+}
+
+/* Replay wins over the debug setting in both retail tach paths. */
+float hud_race_tach_rpm(const HudState *s) {
+    if (s->have_replay_rpm && isfinite(s->replay_rpm)) return s->replay_rpm;
+    if (isfinite(s->tach_debug_rpm) && s->tach_debug_rpm > 100.0f) return s->tach_debug_rpm;
+    return s->rpm;
+}
+
+uint32_t hud_race_drag_grade_key(float quality) {
+    if (!isfinite(quality)) return 0;
+    if (quality < 0.0f) return 0x27d75cd8u; /* Over Rev */
+    if (quality == 0.0f) return 0x2303d76cu; /* Short Shift */
+    if (quality > 0.5f) return 0x0598b065u; /* Perfect Shift */
+    return 0x27d2dd45u;                     /* Good Shift */
+}
+
+int hud_race_drag_blink(const HudState *s, int caption_latched) {
+    float rpm=hud_race_tach_rpm(s);
+    return !caption_latched && s->have_rpm && isfinite(rpm) && s->have_redline_rpm && s->rpm_redline > 0.0f &&
+           rpm > s->rpm_redline && s->drag_late_shift && !s->engine_failed;
+}
+
+float hud_race_drag_angle(double rpm,double maximum) {
+    /* CarInfo +0x7fc/+0x800 are -43 and +43 on every installed PC row. */
+    double limit=isfinite(maximum)&&maximum>0?maximum:10000;
+    double fraction=isfinite(rpm)?fmin(1,fmax(0,rpm/limit)):0;
+    return (float)((-43+86*fraction)*M_PI/180);
 }
 
 int hud_race_box_laps(const HudState *s) {
@@ -155,11 +235,18 @@ int hud_race_outrun(const HudState *s,double *fraction,char text[64]) {
     if(fraction)*fraction=0;
     if(!s||!s->have_outrun)return 0;
     if(!isfinite(s->outrun_lead_m)||!isfinite(s->outrun_goal_m)||!(s->outrun_goal_m>0))return -1;
-    double f=(double)s->outrun_lead_m/s->outrun_goal_m;
-    if(fraction)*fraction=f<0?0:f>1?1:f;
-    if(text){long lead=lround(fmin(1e6,fmax(-1e6,(double)s->outrun_lead_m)));
-        snprintf(text,64,"%c %ld",lead<0?'-':'+',lead<0?-lead:lead);}
+    double gap=fabs((double)s->outrun_lead_m);
+    if(fraction)*fraction=fmin(1.0,gap/s->outrun_goal_m);
+    if(text){
+        double display_gap=gap*(s->imperial_units?3.28f:1.0f);
+        snprintf(text,64,"%d",(int)fmin(INT_MAX,display_gap));
+    }
     return 1;
+}
+double hud_race_outrun_bar(double gap_fraction,int texture_width) {
+    if(texture_width<=100)return gap_fraction;
+    double fill=(gap_fraction*texture_width-1)/(texture_width-100);
+    return fmin(1.0,fmax(0.0,fill));
 }
 double hud_race_icon_angle(double map_heading,double world_heading) {
     if(!isfinite(map_heading)||!isfinite(world_heading))return 0;
@@ -167,4 +254,39 @@ double hud_race_icon_angle(double map_heading,double world_heading) {
     if(a<=-M_PI)a+=2*M_PI;
     if(a>M_PI)a-=2*M_PI;
     return a;
+}
+
+void hud_race_style_enqueue(HudStyleQueue *queue,int points,double now_ms) {
+    if (!points || !isfinite(now_ms) || queue->count>=sizeof queue->pending/sizeof queue->pending[0])
+        return;
+    queue->pending[queue->count].posted_ms=now_ms;
+    queue->pending[queue->count++].crash=points<0;
+}
+
+HudStyleScript hud_race_style_next(HudStyleQueue *queue,const HudStyleScript scripts[2],
+                                  double now_ms,double *elapsed) {
+    if (!isfinite(now_ms)) return (HudStyleScript){0};
+    if (queue->active<0) {
+        /* 0x4ab969–0x4ab98c: fadeout starts on the pass after admission. */
+        queue->active=-queue->active;
+        queue->started_ms=now_ms;
+    }
+    if (queue->active) {
+        HudStyleScript style=scripts[queue->active-1];
+        *elapsed=now_ms-queue->started_ms;
+        if (style.script && *elapsed>=0 && *elapsed<style.delay_ms+style.script->length)
+            return style;
+        queue->active=0;
+    }
+    while (queue->count) {
+        int crash=queue->pending[0].crash;
+        double age=now_ms-queue->pending[0].posted_ms;
+        --queue->count;
+        memmove(queue->pending,queue->pending+1,queue->count*sizeof queue->pending[0]);
+        /* 0x4da7d0–0x4da804: singleton style queue expires after one second. */
+        if (age<0 || age>1000.0 || !scripts[crash].script) continue;
+        queue->active=-(crash+1);
+        break;
+    }
+    return (HudStyleScript){0};
 }

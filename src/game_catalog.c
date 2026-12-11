@@ -1,3 +1,4 @@
+#include "car_rating.h"
 #include "game_catalog.h"
 #include "world.h"
 #include "resource.h"
@@ -35,6 +36,7 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
         char key[32];
         g->id=e->id;snprintf(g->region,sizeof g->region,"%s",e->reg);
         g->kind=e->info.kind;g->circuit=e->circuit;g->downhill=e->info.downhill;
+        g->allows_reverse=e->info.allows_reverse;
         g->length_m=e->info.length>0?e->info.length:e->len100m*100;
         snprintf(key,sizeof key,"TRACK_NAME_%d",e->id);
         g->name_key=ug_hash_upper(key);
@@ -57,6 +59,7 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
     free(w);
     char (*cl)[64]=malloc(64*sizeof *cl);
     if(!cl)return c->nev>0;
+    CratData *rating=NULL;if(!crat_load(&rating,dataroot))rating=NULL;
     int n=res_list_cars(dataroot,cl,64,"",&sel);
     for(int i=0;i<n && c->ncar<64;i++) {
         char p[1100];snprintf(p,sizeof p,"%s/CARS/%s/TEXTURES.BIN",dataroot,cl[i]);
@@ -65,7 +68,14 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
         if(f){empty=fseek(f,0,SEEK_END)==0 && ftell(f)==0;fclose(f);}
         GcCar *g=c->car+c->ncar++;
         snprintf(g->name,sizeof g->name,"%s",cl[i]);g->traffic=empty;
+        g->retail_type=-1;
+        for(int type=0;rating && type<crat_count(rating);type++) {
+            if(strncmp(crat_name(rating,type),g->name,sizeof g->name))continue;
+            g->retail_type=type;
+            break;
+        }
+        g->rated=rating && crat_rating(rating,g->name,g->rating);
     }
-    free(cl);
+    free(cl);crat_free(rating);
     return c->nev>0;
 }

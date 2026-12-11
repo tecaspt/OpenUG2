@@ -134,11 +134,15 @@ static const Text T_MAP_LOST = { 0xE761C8B8u, "Back to the World Map?^All unsave
 static const Text T_GARAGE = { 0xC9BA9E3Eu, "Jump to Garage?" };
 static const Text T_DEFAULTS = { 0x2BBCCA6Bu, "Reset to default settings?" };
 static const Text T_ENGAGE = { 0xEC9488BBu, "Would you like to race this event?" };
-static const Text T_ENGAGE_SHOP = { 0x0AAB553Eu, "Do you want to enter the car lot?" };   /* ASK_ENTER_CAR_LOT */
-
-static const Text T_SHOP_BODY = { 0x78DAD861u, "Would you like to enter the Body Shop?" };
-static const Text T_SHOP_PAINT = { 0x85D2ED13u, "Would you like to enter the Graphics Shop?" };
 static const Text T_SHOP_GENERIC = { 0x15D6B438u, "Would you like to enter the Shop?" };
+static const Text T_LOT_PURCHASE = { 0xDA8F3E96u, "Do you want this stock %s?" };
+static const Text SHOP_TITLES[] = {
+    { 0x0B9253E9u, "Body Shop" },
+    { 0xA5F04BD7u, "Graphics Shop" },
+    { 0xAF258EE8u, "Performance Shop" },
+    { 0xA4E5EE6Cu, "Car Specialties Shop" },
+    { 0x4DC0A646u, "Car Lot" },
+};
 static int shop_kind(GdKind k) { return k >= GD_ENGAGE_BODY && k <= GD_ENGAGE_SHOP; }
 
 /* Three-button frame: the retail profile-delete question. The retail PC frontend has no
@@ -191,16 +195,30 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
-    if (kind == GD_ENGAGE_RACE || shop_kind(kind)) {   /* M6: career event / shop zone; Yes / No like Default Settings */
-        const Text *t = kind == GD_ENGAGE_BODY ? &T_SHOP_BODY : kind == GD_ENGAGE_PAINT ? &T_SHOP_PAINT :
-            kind == GD_ENGAGE_PERF || kind == GD_ENGAGE_SPECIALTY ? &T_SHOP_GENERIC :
-            kind == GD_ENGAGE_SHOP ? &T_ENGAGE_SHOP : &T_ENGAGE;
+    if (shop_kind(kind)) {
+        const Text *title = &SHOP_TITLES[kind - GD_ENGAGE_BODY];
+        out->package = "UI_EngageShopDialog.fng";
+        out->package_key = 0x40B784F6u;
+        out->title_key = title->key;
+        out->title = title->en;
+        out->message_key = T_SHOP_GENERIC.key;
+        out->message = T_SHOP_GENERIC.en;
+        out->label_key[0] = 0x054B17DCu; out->label[0] = "Enter Shop";
+        out->label_key[1] = L_CANCEL.key; out->label[1] = L_CANCEL.en;
+        return;
+    }
+    if (kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE) {
+        const Text *question = kind == GD_LOT_PURCHASE ? &T_LOT_PURCHASE : &T_ENGAGE;
         out->package = PKG_SMALL;
         out->package_key = KEY_PKG_SMALL;
-        out->message_key = t->key;
-        out->message = t->en;
+        out->message_key = question->key;
+        out->message = question->en;
         out->label_key[0] = 0x0000F770u; out->label[0] = "Yes";
-        out->label_key[1] = 0x0000061Cu; out->label[1] = "No";
+        out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
+        if (kind == GD_LOT_PURCHASE) {
+            out->result_msg[0] = 0xD05FC3A3u;
+            out->result_msg[1] = out->back_msg = MSG_DEFAULTS_NO;
+        }
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
@@ -356,7 +374,15 @@ void gd_input(GuiDialog *d, GdInput in) {
 }
 
 void gd_button_extent(GdKind kind, int button, float e[4]) {
-    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || shop_kind(kind) ? 150.0f : 151.0f;        /* button centres, 6 */
+    if (shop_kind(kind)) {
+        /* UI_EngageShopDialog: union of the three images in each button group. */
+        e[0] = button ? -11.f : -295.f;
+        e[2] = button ? 295.f : 9.f;
+        e[1] = 111.f;
+        e[3] = 153.f;
+        return;
+    }
+    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE ? 150.0f : 151.0f;        /* button centres, 6 */
     cx = button ? cx : -cx;
     e[0] = cx - 149.0f;                                      /* 128 + 21 */
     e[2] = cx + 149.0f;

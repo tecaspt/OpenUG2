@@ -1,12 +1,14 @@
 /* career.c -- career state, rules and save (OpenUG2 M6-S1). See career.h. Pure C99 + stdio. */
 #include "career.h"
 #include "settings.h"
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define CR_BUF_MAX 16384u
-/* TLV 11 (schema 7 cover snapshot) adds 8 + 16. */
-#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 4096u)  /* + TLV 10 vinyls */
+/* Maximum known TLV payloads plus the unknown-TLV buffer. */
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 4096u)
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -62,17 +64,54 @@ static void set_name(char dst[32], const char *src)
     for (; i < 32; i++) dst[i] = 0;
 }
 
-/* ---- [inferred] rules, one small function each ---- */
-CrReward cr_reward_placeholder(void *user, const CdRace *race, const CrResult *res, int first_win)
+uint32_t cr_race_purse(const CareerState *s, const CareerData *cd, const CdRace *race)
 {
-    CrReward r = {0, 0};
-    (void)user;
-    if (race && res && first_win && res->place == 1 && !res->failed && !res->aborted) {
-        r.cash = (int32_t)race->purse;
-        r.rep = (int32_t)race->rep_base;
-    }
-    return r;
+    int sponsor = cr_sponsor_current(s, cd);
+    if (sponsor >= 0 && race->category == CD_CAT_SPONSOR)
+        return cd->sponsor[sponsor].race_purse;
+    return race->purse;
 }
+
+int32_t cr_apply_outrun(CareerState *s, const CareerData *cd, int won)
+{
+    const CdStage *stage = find_stage(cd, s->stage);
+    int32_t stake = stage ? stage->outrun_stake : 0;
+    int32_t delta = stake;
+    if (!won) {
+        if (s->bank <= 0) return 0;
+        delta = s->bank >= stake ? -stake : -(int32_t)s->bank;
+    }
+    s->bank += delta;
+    if (won && s->stage < CD_MAX_STAGES && s->outrun_wins[s->stage] < UINT8_MAX) {
+        s->outrun_wins[s->stage]++;
+        cr_covers_sync(s, cd);
+    }
+    return delta;
+}
+
+/* Retail compares the top two results, then buckets the percentage by race type.
+ * See docs/parity/CAREER-PAYOUTS.md for the executable addresses. */
+static int race_reputation(const CdRace *race, const CrResult *result)
+{
+    if (race->type == CD_TYPE_SCRIPTED || race->type > CD_TYPE_DRIFT ||
+        (race->category != CD_CAT_URL && race->category != CD_CAT_WORLD &&
+         race->category != CD_CAT_SPONSOR && race->suv != 1))
+        return 0;
+
+    float margin = 100.0f;
+    if (isfinite(result->winner_metric) && isfinite(result->runner_up_metric) &&
+        result->winner_metric > 0 && result->runner_up_metric > 0) {
+        double ratio = result->winner_metric / result->runner_up_metric;
+        int points = race->type == CD_TYPE_DRIFT || (race->category == CD_CAT_URL && race->nheat > 1);
+        margin = 100.0f * (float)(points ? ratio - 1.0 : 1.0 - ratio);
+    }
+    int threshold = race->type == CD_TYPE_DRIFT && race->category != CD_CAT_URL ? 10 : 1;
+    if (margin < threshold) return 0;
+    if (margin < 2 * threshold) return 100;
+    if (margin < (threshold == 10 ? 30 : 5)) return 200;
+    return 300;
+}
+
 /* career status helpers are defined below the save code; the stage gate and advance() use them. */
 int cr_covers_sync(CareerState *s, const CareerData *cd);
 int cr_dvd_covers_met(const CareerState *s, const CareerData *cd, int stage);
@@ -114,10 +153,6 @@ int cr_stage_complete(const CareerState *s, const CareerData *cd)
     if (count_wins(s, cd, s->stage, -1) < st->req_total) return 0;
     if (count_wins(s, cd, s->stage, CD_CAT_URL) < st->req_url) return 0;
     if (st->nsponsors != 0 && count_wins(s, cd, s->stage, CD_CAT_SPONSOR) < st->req_sponsor) return 0;
-    /* [data] A stage also requires req_dvd (0x34A18 +0x2F) DVD covers: 0,0,1,2,3,4. The stage's own award
-     * rows offer exactly that many star levels (docs/parity/CAREER-STATUS.md 4), so the test is the car's
-     * visual rating against the pool boundary - see cr_dvd_covers_met. Reads the rating straight from the
-     * state, so this getter stays const; the cached masks are refreshed by advance()/load via cr_covers_sync. */
     if (!cr_dvd_covers_met(s, cd, s->stage)) return 0;
     return 1;
 }
@@ -410,7 +445,7 @@ static void advance(CareerState *s, const CareerData *cd)
 {
     int guard;
     for (guard = 0; guard < CD_MAX_STAGES + 1; guard++) {
-        cr_covers_sync(s, cd);   /* [inferred] covers before the gate: cr_stage_complete tests them */
+        cr_covers_sync(s, cd);
         if (!cr_stage_complete(s, cd) || !find_stage(cd, s->stage + 1)) break;
         s->stage++;
     }
@@ -443,12 +478,9 @@ int cr_apply(CareerState *s, const CareerData *cd, const CrResult *r, CrRewardFn
     if (win) { rec->flags |= CR_REC_WON; if (first) s->won++; }
     o.first_win = first;
     if (first && !(rec->flags & CR_REC_PAID)) {
-        CrReward rw = (fn ? fn : cr_reward_placeholder)(user, &cd->race[ri], r, 1);
-        int sp = cr_sponsor_current(s, cd);
-        if (sp >= 0 && cd->race[ri].stage == s->stage && cd->race[ri].category == CD_CAT_URL) {
-            o.sponsor_bonus = cd->sponsor[sp].url_bonus;
-            rw.cash += o.sponsor_bonus;
-        }
+        const CdRace *race = &cd->race[ri];
+        CrReward rw = fn ? fn(user, race, r, 1)
+                         : (CrReward){(int32_t)cr_race_purse(s, cd, race), race_reputation(race, r)};
         s->bank += rw.cash;
         if (rw.rep >= 0) s->rep += (uint32_t)rw.rep;
         else s->rep = ((uint32_t)-rw.rep > s->rep) ? 0u : s->rep - (uint32_t)-rw.rep;
@@ -569,7 +601,18 @@ int cr_shop_install(CareerState *s, const CareerData *cd, int shop, const Garage
         (old->rim_brand[0]?old->rim_style:1) != (c->rim_brand[0]?c->rim_style:1))) return ST_E_ARG;
     for (int i = 0; i < N2_PART_COUNT; i++)
         if (!cr_shop_slot(type, i) && old->car.parts[i] != c->car.parts[i]) return ST_E_ARG;
+    if (old->car.parts[N2_PART_HOOD] != c->car.parts[N2_PART_HOOD] ||
+        old->car.hood_style != c->car.hood_style) s->extra_visual[s->active][9] = 0;
+    if (old->car.parts[N2_PART_SPOILER] != c->car.parts[N2_PART_SPOILER] ||
+        old->car.spoiler_style != c->car.spoiler_style) s->extra_visual[s->active][12] = 0;
+    if (old->car.parts[N2_PART_SCOOP] != c->car.parts[N2_PART_SCOOP])
+        s->extra_visual[s->active][7] = 0;
+    if (old->car.parts[N2_PART_AUDIO] != c->car.parts[N2_PART_AUDIO]) {
+        s->extra_visual[s->active][34] = 0;
+        memset(&s->extra_visual[s->active][35], 0, 12 * sizeof(uint32_t));
+    }
     s->config[s->active] = *c;
+    cr_covers_sync(s, cd);
     return ST_OK;
 }
 
@@ -591,6 +634,7 @@ static int lot_region(const CareerState *s, const CareerData *cd, const char *co
 /* 1 starter, 2 unlocked by a won race, 0 locked */
 static int car_status(const CareerState *s, const CareerData *cd, int col, const char *car)
 {
+    if (!car_region_allows(cd->car_region, car)) return 0;
     uint32_t h = name_hash(car);
     int i;
     for (i = 0; i < cd->nunlock; i++) {
@@ -634,6 +678,9 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
     s->bank -= price;
     memset(s->owned, 0, sizeof s->owned);
     set_name(s->owned[0], car); s->nowned = 1; s->active = 0; memset(s->config, 0, sizeof s->config); memset(s->perf, 0, sizeof s->perf); memset(s->paint, 0, sizeof s->paint);   /* Defaults: 1 car slot */
+    memset(s->vinyl, 0, sizeof s->vinyl);
+    memset(s->extra_visual, 0, sizeof s->extra_visual);
+    memset(s->unique_perf, 0, sizeof s->unique_perf);
     set_name(s->car, car);
     if (s->region >= 2) s->region = (uint8_t)col;
     memset(&o, 0, sizeof o);
@@ -643,6 +690,8 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
         int sh = find_shop(cd, cd->race[ob].shop_hash);
         if (sh >= 0 && cd->shop[sh].type == CD_SHOP_CAR_LOT) cr_objective_done(s, cd, sh, &o);
     }
+    cr_covers_sync(s, cd);
+    o.stage_after = s->stage;
     if (out) *out = o;
     return CR_LOT_OK;
 }
@@ -663,7 +712,7 @@ int cr_perf_unlock_id(int cat)
     return cat >= 0 && cat < CD_PERF_CATS ? id[cat] : -1;
 }
 
-int cr_unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lvl)
+static int unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lvl, int pass_stage)
 {
     int u = cd_find_ulk(cd, id), i;
     const CdUnlockLvl *l;
@@ -676,11 +725,17 @@ int cr_unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lv
         return 0;
     case CD_ULK_WINS: case CD_ULK_SPONSOR_WINS: case CD_ULK_URL_WINS: {
         int count = (int)(l->value & 0xFFFFu), stage = (int)(l->value >> 16);
-        int cat = l->type == CD_ULK_WINS ? -1 : l->type == CD_ULK_SPONSOR_WINS ? CD_CAT_SPONSOR : CD_CAT_URL;
-        if (s->stage > stage) return 1;
-        return s->stage == stage && count_wins(s, cd, stage, cat) >= count; }
+        int cat = l->type == CD_ULK_WINS ? (pass_stage ? -1 : CD_CAT_WORLD) :
+                  l->type == CD_ULK_SPONSOR_WINS ? CD_CAT_SPONSOR : CD_CAT_URL;
+        if (pass_stage && s->stage > stage) return 1;
+        return s->stage >= stage && count_wins(s, cd, stage, cat) >= count; }
     default: return 0;
     }
+}
+
+int cr_unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lvl)
+{
+    return unlock_ok(s, cd, id, lvl, 1);
 }
 
 int cr_perf_level_open(const CareerState *s, const CareerData *cd, int cat, int lvl)
@@ -714,14 +769,25 @@ static int pkg_all_owned(const CareerState *s, const CdPerfPkg *p)
     return 1;
 }
 
-static void perf_install(CareerState *s, const CareerData *cd, int comp)
+static void perf_install(uint32_t m[3], const CareerData *cd, int comp)
 {
-    uint32_t *m = s->perf[s->active];
     for (int j = 0; j < 5; j++) {
         int e = cd->perf_comp[comp].excl[j];
         if (e >= 0) m[e >> 5] &= ~(1u << (e & 31));
     }
     m[comp >> 5] |= 1u << (comp & 31);
+}
+
+static void perf_install_package(uint32_t m[3], const CareerData *cd, const CdPerfPkg *p)
+{
+    for (int i = 0; i < p->n; i++) perf_install(m, cd, p->comp[i]);
+}
+
+void cr_perf_preview_package(const CareerState *s, const CareerData *cd, int cat, int lvl, uint32_t out[3])
+{
+    memcpy(out, s->perf[s->active], sizeof s->perf[s->active]);
+    const CdPerfPkg *p = &cd->perf_pkg[cat][lvl - 1];
+    if (!pkg_all_owned(s, p)) perf_install_package(out, cd, p);
 }
 
 int cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp, int32_t *charged)
@@ -740,8 +806,9 @@ int cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl
     if (price < 0) return CR_PERF_E_ARG;
     if (s->bank < price) return CR_PERF_E_FUNDS;
     s->bank -= price;
-    if (comp >= 0) perf_install(s, cd, comp);
-    else for (int i = 0; i < p->n; i++) perf_install(s, cd, p->comp[i]);
+    if (comp >= 0) perf_install(s->perf[s->active], cd, comp);
+    else perf_install_package(s->perf[s->active], cd, p);
+    cr_covers_sync(s, cd);
     if (charged) *charged = price;
     return CR_PERF_OK;
 }
@@ -829,6 +896,7 @@ int cr_paint_buy(CareerState *s, const CareerData *cd, int shop, int paint, int3
     if (s->bank < price) return CR_PERF_E_FUNDS;
     s->bank -= price;
     s->paint[s->active][slot] = cd->paint[paint].key;
+    cr_covers_sync(s, cd);
     if (charged) *charged = price;
     return CR_PERF_OK;
 }
@@ -1039,6 +1107,7 @@ int cr_vinyl_buy(CareerState *s, const CareerData *cd, int shop, int layer, cons
     if (s->bank < price) return CR_PERF_E_FUNDS;
     s->bank -= price;
     s->vinyl[s->active][layer] = next;
+    cr_covers_sync(s, cd);
     if (charged) *charged = price;
     return CR_PERF_OK;
 }
@@ -1115,11 +1184,37 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
                 }
         }
     }
-    /* [inferred] TLV 11 (schema 7): the cover snapshot the status screens show. Derived state
-     * (cr_covers_sync), so an older save simply recomputes it on load instead of needing a migration table. */
     p = tlv(p, 11, 16);
     p32(p, s->mag_mask); p32(p + 4, s->dvd_mask); p32(p + 8, s->stars); p32(p + 12, 0);
     p += 16;
+    int have_visual = 0;
+    for (i = 0; i < s->nowned && !have_visual; i++)
+        for (unsigned slot = 0; slot < CD_VISUAL_SLOTS; slot++)
+            if (s->extra_visual[i][slot]) { have_visual = 1; break; }
+    if (have_visual) {
+        p = tlv(p, 12, 4u * CD_VISUAL_SLOTS * s->nowned);
+        for (i = 0; i < s->nowned; i++)
+            for (unsigned slot = 0; slot < CD_VISUAL_SLOTS; slot++, p += 4) {
+                uint32_t key = s->extra_visual[i][slot];
+                if (key && !cd_extra_visual_category(slot, NULL)) return 0;
+                p32(p, key);
+            }
+    }
+    for (i = 0; i < CD_MAX_STAGES; i++)
+        if (s->outrun_wins[i]) {
+            p = tlv(p, 13, CD_MAX_STAGES);
+            memcpy(p, s->outrun_wins, CD_MAX_STAGES);
+            p += CD_MAX_STAGES;
+            break;
+        }
+    int have_unique = 0;
+    for (i = 0; i < CD_UNIQUE_OPPORTUNITIES; i++) have_unique |= s->unique_done[i] != 0;
+    for (i = 0; i < s->nowned; i++) have_unique |= s->unique_perf[i] != 0;
+    if (have_unique) {
+        p = tlv(p, 14, 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED);
+        for (i = 0; i < CD_UNIQUE_OPPORTUNITIES; i++, p += 4) p32(p, s->unique_done[i]);
+        for (i = 0; i < CR_MAX_OWNED; i++, p += 2) p16(p, s->unique_perf[i]);
+    }
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
      * that was cr_parse()d from a file a newer writer produced, but the bound is still checked
@@ -1135,9 +1230,11 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
 {
     StContainerView v;
     CareerState t;
+    int have_unique = 0;
     uint32_t schema;
     size_t pos = 0;
     int have_sponsor = 0, have_sms = 0, have_owned = 0, config_count = -1, perf_count = -1, vinyl_count = -1;
+    int visual_count = -1, have_outrun = 0;
     int rc = st_container_parse(buf, len, &v);
     if (rc != ST_OK) return ST_E_CORRUPT;
     if (v.size_a < 8 || g32(v.a) != CR_MAGIC) return ST_E_CORRUPT;
@@ -1244,7 +1341,35 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
         case 11:
             if (schema < 7) break;   /* older saves carry no cover block: the loader derives it (cr_covers_sync) */
             if (l != 16 || g32(d + 12)) return ST_E_CORRUPT;
-            t.mag_mask = g32(d); t.dvd_mask = g32(d + 4); t.stars = g32(d + 8);
+            if (schema >= 8) {
+                t.mag_mask = g32(d) & ((1u << CR_MAG_COVERS) - 1u);
+                t.dvd_mask = g32(d + 4) & ((1u << CR_DVD_COVERS) - 1u);
+                t.stars = g32(d + 8);
+            }
+            break;
+        case 12:
+            if (schema < 9 || visual_count >= 0 || !l ||
+                l % (4u * CD_VISUAL_SLOTS) || l / (4u * CD_VISUAL_SLOTS) > CR_MAX_OWNED)
+                return ST_E_CORRUPT;
+            visual_count = (int)(l / (4u * CD_VISUAL_SLOTS));
+            for (int i = 0; i < visual_count; i++)
+                for (unsigned slot = 0; slot < CD_VISUAL_SLOTS; slot++, d += 4) {
+                    uint32_t key = g32(d);
+                    if (key && !cd_extra_visual_category(slot, NULL)) return ST_E_CORRUPT;
+                    t.extra_visual[i][slot] = key;
+                }
+            break;
+        case 13:
+            if (l != CD_MAX_STAGES || have_outrun) return ST_E_CORRUPT;
+            memcpy(t.outrun_wins, d, CD_MAX_STAGES);
+            have_outrun = 1;
+            break;
+        case 14:
+            if (schema < 10 || have_unique || l != 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED)
+                return ST_E_CORRUPT;
+            have_unique = 1;
+            for (int i = 0; i < CD_UNIQUE_OPPORTUNITIES; i++, d += 4) t.unique_done[i] = g32(d);
+            for (int i = 0; i < CR_MAX_OWNED; i++, d += 2) t.unique_perf[i] = g16(d);
             break;
         default:
             if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
@@ -1260,10 +1385,9 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     }
     if (config_count >= 0 && config_count != t.nowned) return ST_E_CORRUPT;
     if (perf_count >= 0 && perf_count != t.nowned) return ST_E_CORRUPT;   /* schema < 4 / missing: all stock (zeroed) */
-    /* Old-save migration: TLV 11 is a snapshot of cr_covers_sync, and pre-7 saves carry none. cr_parse has no
-     * CareerData here, so the loader (cr_load_file -> cr_covers_sync) recomputes the masks from the race
-     * records right after this returns; a stored snapshot is only ever a cache of the same result. */
+    t.covers_migrate = schema < 8;
     if (vinyl_count >= 0 && vinyl_count != t.nowned) return ST_E_CORRUPT;
+    if (visual_count >= 0 && visual_count != t.nowned) return ST_E_CORRUPT;
     *dst = t;
     return ST_OK;
 }
@@ -1371,53 +1495,845 @@ int cr_mag_index(int stage, int nth_win)
     return -1;
 }
 
-/* [inferred] Upgrades needed per star level. Every car is rated on a ten-star visual system and "the hotter the
- * parts, the higher your rating gets" (LOADING_GAMEPLAY_VISUAL_RATING), but no formula or star table exists in
- * the data, so this is ours. It is calibrated against the retail unlock tiers (0x34A1C: level 2 of most
- * categories opens around stage 3, level 3 around stage 4) so the star level a stage's own purchases can reach
- * always covers that stage's DVD pool - otherwise cr_stage_complete's DVD test would gate progress on parts the
- * stage has not unlocked yet. */
-static const int cr_star_threshold[CR_STARS_MAX + 1] = { 0, 0, 2, 4, 6, 8, 11, 14, 17, 20, 24 };
+enum { CR_POINTS_PER_STAR = 500, CR_MAX_VISUAL_POINTS = CR_POINTS_PER_STAR * CR_STARS_MAX };
+
+/* 0x501860 and 0x5142E0. The installed part's level is separate from its score category. */
+static int visual_part_points(const CareerData *cd, const CdVisualPart *part, int category)
+{
+    if (!part || !category) return 0;
+    if (part->level == 4) {
+        switch (category) {
+        case 11: case 12: case 13: case 34: case 74: case 75: return 400;
+        case 22: return 1000;
+        case 62: return 100;
+        default: return 0;
+        }
+    }
+    if (part->level < 1 || part->level > 3) return 0;
+    int score = cd->visual_points[category][part->level - 1];
+    return score == -1 ? 0 : score;
+}
+
+static const CdVisualPart *visual_widebody(const CareerData *cd, const char *car, uint32_t key)
+{
+    if (!key) return NULL;
+    char name[48];
+    /* The retail parts database has four non-stock widebody kits per car. */
+    for (int kit = 1; kit <= 4; kit++) {
+        snprintf(name, sizeof name, "%s_KITW%02d_BODY", car, kit);
+        if (key == cd_hash(name)) return cd_extra_visual_part(cd, CD_VISUAL_WIDEBODY, key);
+    }
+    return NULL;
+}
+
+static const CdVisualPart *extra_visual_part(const CareerData *cd, const char *car,
+                                           unsigned slot, uint32_t key)
+{
+    if (!key) return NULL;
+    if (slot == 32) return cd_mirror_part(cd, car, key);
+    return slot == CD_VISUAL_WIDEBODY ? visual_widebody(cd, car, key) : cd_extra_visual_part(cd, slot, key);
+}
+
+int cr_install_visual_part(CareerState *s, const CareerData *cd, unsigned slot, uint32_t key)
+{
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
+        !cd_extra_visual_category(slot, NULL) ||
+        (key && !extra_visual_part(cd, s->owned[s->active], slot, key))) return ST_E_ARG;
+    s->extra_visual[s->active][slot] = key;
+    cr_covers_sync(s, cd);
+    return ST_OK;
+}
+
+static int visual_hood_style(const char *car, const CdVisualPart *part)
+{
+    char name[64];
+    for (int style = 1; style < 100; style++) {
+        snprintf(name, sizeof name, "%s_STYLE%02d_HOOD%s", car, style, part->carbon ? "_CF" : "");
+        if (part->key == cd_hash(name)) return style;
+    }
+    return 0;
+}
+
+uint32_t cr_visual_decal_texture(const CdVisualPart *part, unsigned slot)
+{
+    if (!part || !part->texture || slot < CR_DECAL_FIRST ||
+        slot >= CR_DECAL_FIRST + CR_DECAL_SLOTS) return 0;
+    unsigned zone = (slot - CR_DECAL_FIRST) / 8;
+    /* 0x620436–0x62046b continues the NAME hash with the layout's shape. */
+    const char *suffix = zone == 1 || zone == 2 ? "_WIDE" : "_RECT";
+    return cd_hash_continue(part->texture,suffix);
+}
+
+uint32_t cr_visual_decal_model(const char *car, unsigned zone, int widebody)
+{
+    static const char *const layouts[] = {
+        "HOOD_RECT_SMALL", "FRONT_WINDOW_WIDE_MEDIUM", "REAR_WINDOW_WIDE_MEDIUM",
+        "LEFT_DOOR_RECT_MEDIUM", "RIGHT_DOOR_RECT_MEDIUM",
+        "LEFT_QUARTER_RECT_SMALL", "RIGHT_QUARTER_RECT_SMALL"
+    };
+    if (!car || zone >= sizeof layouts / sizeof *layouts || widebody < 0 || widebody > 5)
+        return 0;
+    char name[80];
+    if (widebody > 1 && zone >= 3) {
+        const char *layout = zone < 5 ? layouts[zone] :
+                             zone == 5 ? "LEFT_QUARTER_RECT_MEDIUM" : "RIGHT_QUARTER_RECT_MEDIUM";
+        snprintf(name, sizeof name, "%s_WIDE%d_DECAL_%s_A", car, widebody - 1, layout);
+    }
+    else
+        snprintf(name, sizeof name, "%s_DECAL_%s_A", car, layouts[zone]);
+    return cd_hash(name);
+}
+
+const CdVisualPart *cr_visual_preview_part(const CareerState *s, const CareerData *cd,
+                                            unsigned slot, unsigned preview_slot, uint32_t preview_key)
+{
+    if (!s || !cd || slot >= CD_VISUAL_SLOTS || s->active >= s->nowned ||
+        s->active >= CR_MAX_OWNED) return NULL;
+    uint32_t key = slot == preview_slot ? preview_key : s->extra_visual[s->active][slot];
+    return extra_visual_part(cd, s->owned[s->active], slot, key);
+}
+
+/* Resolve the part key against the same model names the library indexes.
+ * The catalogue encoding is local to n2_mod_attach. */
+static int visual_model_library(const CdVisualPart *part, unsigned slot)
+{
+    static const char *const spoiler[] = {"", "_HATCH", "_SUV"};
+    static const char *const scoop[] = {"", "_DUAL", "_OFFSET"};
+    if (!part) return 0;
+    for (int style = 1; style < 100; style++) {
+        for (int form = 0; form < 3; form++) {
+            char name[40];
+            snprintf(name, sizeof name, "%s_STYLE%02d%s%s",
+                     slot == 7 ? "ROOF" : "SPOILER", style,
+                     slot == 7 ? scoop[form] : spoiler[form], part->carbon ? "_CF" : "");
+            uint32_t key=cd_hash(name);
+            if (part->model_a[0] ? part->model_a[0]==cd_hash_continue(key,"_A") : part->key==key)
+                return slot == 7 ? 5000 + form * 100 + style : (form + 1) * 1000 + style;
+        }
+    }
+    return 0;
+}
+
+void cr_visual_preview_config(const CareerState *s, const CareerData *cd,
+                              unsigned preview_slot, uint32_t preview_key, N2CarConfig *cfg)
+{
+    if (!s || !cd || !cfg || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return;
+    const N2CarConfig *base = &s->config[s->active].car;
+    const CdVisualPart *wide = cr_visual_preview_part(s, cd, 6, preview_slot, preview_key);
+    if (wide || preview_slot == 6) cfg->widebody = wide ? wide->variant + 1 : base->widebody;
+
+    const CdVisualPart *hood = cr_visual_preview_part(s, cd, 9, preview_slot, preview_key);
+    int hood_current = cfg->parts[N2_PART_HOOD] == base->parts[N2_PART_HOOD] &&
+                       cfg->hood_style == base->hood_style;
+    int style = hood ? visual_hood_style(s->owned[s->active], hood) : 0;
+    if (preview_slot == 9 || hood_current || (style && cfg->parts[N2_PART_HOOD] == 101 + style)) {
+        if (preview_slot == 9) cfg->parts[N2_PART_HOOD] = base->parts[N2_PART_HOOD];
+        if (style) {
+            cfg->parts[N2_PART_HOOD] = 101 + style;
+            if (hood->carbon) cfg->showroom_carbon |= 1u << N2_PART_HOOD;
+        }
+    }
+
+    const CdVisualPart *audio = cr_visual_preview_part(s, cd, 34, preview_slot, preview_key);
+    if (preview_slot == 34 || (audio && cfg->parts[N2_PART_AUDIO] == base->parts[N2_PART_AUDIO]))
+        cfg->parts[N2_PART_AUDIO] = audio ? audio->level + 1 : base->parts[N2_PART_AUDIO];
+
+    if (cr_visual_preview_part(s, cd, 93, preview_slot, preview_key))
+        cfg->showroom_carbon |= N2_CARBON_KIT;
+    if (cr_visual_preview_part(s, cd, 96, preview_slot, preview_key))
+        cfg->showroom_carbon |= N2_CARBON_TRUNK;
+
+    const unsigned slots[] = {7, 12};
+    const int parts[] = {N2_PART_SCOOP, N2_PART_SPOILER};
+    for (int i = 0; i < 2; i++) {
+        const CdVisualPart *part = cr_visual_preview_part(s, cd, slots[i], preview_slot, preview_key);
+        int model = visual_model_library(part, slots[i]);
+        if (model && (preview_slot == slots[i] || cfg->parts[parts[i]] == base->parts[parts[i]])) {
+            cfg->parts[parts[i]] = model;
+            if (part->carbon) cfg->showroom_carbon |= 1u << parts[i];
+        }
+    }
+}
+
+void cr_visual_config(const CareerState *s, const CareerData *cd, GarageConfig *config)
+{
+    if (!s || !cd || !config || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return;
+    const CdVisualPart *wide = visual_widebody(cd, s->owned[s->active],
+                                             s->extra_visual[s->active][CD_VISUAL_WIDEBODY]);
+    if (wide) config->car.widebody = wide->variant + 1;
+    const CdVisualPart *audio = cd_extra_visual_part(cd, 34, s->extra_visual[s->active][34]);
+    if (audio && config->car.parts[N2_PART_AUDIO] == s->config[s->active].car.parts[N2_PART_AUDIO])
+        config->car.parts[N2_PART_AUDIO] = audio->level + 1;
+    const CdVisualPart *hood = cd_extra_visual_part(cd, 9, s->extra_visual[s->active][9]);
+    if (hood && config->car.parts[N2_PART_HOOD] == s->config[s->active].car.parts[N2_PART_HOOD] &&
+        config->car.hood_style == s->config[s->active].car.hood_style) {
+        int style = visual_hood_style(s->owned[s->active], hood);
+        if (style) config->car.parts[N2_PART_HOOD] = style + 101;
+        if (hood->carbon) config->car.showroom_carbon |= 1u << N2_PART_HOOD;
+    }
+    const CdVisualPart *spoiler = cd_extra_visual_part(cd, 12, s->extra_visual[s->active][12]);
+    if (spoiler && spoiler->level == 4) {
+        int model = visual_model_library(spoiler, 12);
+        if (model) config->car.parts[N2_PART_SPOILER] = model;
+        if (model && spoiler->carbon) config->car.showroom_carbon |= 1u << N2_PART_SPOILER;
+    }
+}
+
+#define VM(id, label, icon, text) {id, label##u, icon##u, text}
+#define VG(slot, label, icon, text) VM(CR_VIS_LEGACY + slot, label, icon, text)
+
+int cr_visual_menu(int group, CrVisualMenu out[CR_VIS_MAX_MENU])
+{
+    /* Retail insertion order at 0x545B50, 0x559730, 0x548010, 0x546B50 and 0x53BE80. */
+    static const CrVisualMenu body[] = {
+        VG(N2_PART_FRONT, 0x739c4a1b, 0x739c4a1b, "Front Bumpers"),
+        VG(N2_PART_REAR, 0x015c767c, 0x015c767c, "Rear Bumpers"),
+        VG(N2_PART_SKIRT, 0x4e6c2af9, 0x4e6c2af9, "Side Skirts"),
+        VG(N2_PART_SPOILER, 0xbb034ea6, 0xbb034ea6, "Spoilers"),
+        VG(N2_PART_HOOD, 0x028f7092, 0x028f7092, "Hoods"),
+        VG(N2_PART_SCOOP, 0x79165861, 0x79165861, "Roof Scoops"),
+        VG(N2_PART_HEADLIGHT, 0x3dc6a111, 0xf69ac384, "Headlights"),
+        VG(N2_PART_TAILLIGHT, 0x663437a9, 0x2cbb2d1c, "Taillights"),
+        VM(32, 0x0dd35467, 0xc83de19a, "Side Mirrors"),
+        VG(N2_PART_EXHAUST, 0x2aced725, 0xa434a006, "Muffler Tips"),
+        VG(GARAGE_RIM, 0xe4504d8d, 0x0294d2a3, "Rims"),
+        VM(CR_VIS_CARBON, 0x24911e04, 0x24911e04, "Carbon Fibre"),
+        VM(6, 0x945e9bc5, 0x945e9bc5, "Wide Body Kits"),
+    };
+    static const CrVisualMenu specialty[] = {
+        VM(CR_VIS_GAUGES, 0x1eb104c8, 0xc591c4b6, "Custom Gauges"),
+        VM(CR_VIS_NEON, 0xa420be7c, 0x02929058, "Neon"),
+        VM(153, 0xa42419ab, 0x3f23165c, "Window Tint"),
+        VM(159, 0xef6679c9, 0x599c870f, "Headlights"),
+        VM(162, 0x2981cd3e, 0xbded289a, "Nitrous Purge"),
+        VM(161, 0xeac74624, 0x0c9e0d00, "Hydraulics"),
+        VM(CR_VIS_AUDIO, 0x8b543f71, 0xe803e1cd, "Trunk Audio"),
+        VM(31, 0x094a635e, 0x0dc9c33a, "Spinners"),
+        VM(9, 0xa41d9eb6, 0x5a309b10, "Split Hoods"),
+        VM(160, 0x27891593, 0xb2798bb4, "Doors"),
+    };
+    static const CrVisualMenu carbon[] = {
+        VM(9, 0xf7363420, 0xf7363420, "Carbon Fibre Hoods"),
+        VM(12, 0xc43176d4, 0xc43176d4, "Carbon Fibre Spoilers"),
+        VM(7, 0x643bde3c, 0x643bde3c, "Carbon Fibre Roof Scoops"),
+        VM(32, 0x10b5e8d1, 0x10b5e8d1, "Carbon Fibre Mirrors"),
+        VM(96, 0x1036e38e, 0x24911e04, "Carbon Fibre Trunk"),
+        VM(93, 0xb229fa7e, 0x24911e04, "Carbon Fibre Body Kits"),
+    };
+    static const CrVisualMenu neon[] = {
+        VM(154, 0xd8ea6d2f, 0x745ee753, "Undercar Neon"),
+        VM(155, 0x437e4111, 0x05d41fac, "Engine Neon"),
+        VM(157, 0x2225348f, 0x759c2bca, "Trunk Neon"),
+        VM(CR_VIS_CABIN, 0x20e7f018, 0x02929058, "Cabin Neon"),
+    };
+    static const CrVisualMenu cabin[] = {
+        VM(158, 0, 0x02929058, "Cabin Neon Frame"),
+        VM(156, 0, 0x02929058, "Cabin Neon Colour"),
+    };
+    static const CrVisualMenu gauges[] = {
+        VM(163, 0x1eb104c8, 0xc591c4b6, "Custom Gauges"),
+        VM(164, 0x3a9ccf4e, 0xc591c4b6, "Choose Backing Color"),
+        VM(166, 0x6a0b254c, 0xc591c4b6, "Choose Needle Color"),
+        VM(165, 0xded7ca79, 0xc591c4b6, "Choose Dial Color"),
+    };
+    static const CrVisualMenu audio[] = {
+        VM(34, 0xc8d23393, 0xf7e5b04a, "Trunk Audio Layout"),
+        VM(CR_VIS_COMPONENTS, 0x28bf66f6, 0x76167b7e, "Trunk Audio Components"),
+    };
+    static const CrVisualMenu decals[] = {
+        VM(CR_VIS_WINDSHIELD, 0x52ded91d, 0x52ded91d, "Windshield"),
+        VM(CR_VIS_REAR_WINDOW, 0xac7937b4, 0xac7937b4, "Rear Window"),
+        VM(CR_VIS_LEFT_DOOR, 0xda88b711, 0xda88b711, "Left Door"),
+        VM(CR_VIS_RIGHT_DOOR, 0xc9a967c4, 0xc9a967c4, "Right Door"),
+        VM(CR_VIS_LEFT_QUARTER, 0x2c710c4d, 0x2c710c4d, "Left Quarter Panel"),
+        VM(CR_VIS_RIGHT_QUARTER, 0xffa7d360, 0xffa7d360, "Right Quarter Panel"),
+        VM(CR_VIS_HOOD_DECALS, 0x8e52365c, 0x8e52365c, "Hood"),
+    };
+    static const CrVisualMenu colours[] = {
+        VM(69, 0xdda5b898, 0xa8d7e6ed, "Spoiler Paint"),
+        VM(75, 0xef644b90, 0xd2241205, "Roof Scoop Paint"),
+        VM(76, 0x4d90f415, 0xdf5c2bca, "Side Mirror Paint"),
+        VM(74, 0xdd3bebf9, 0xd223f84a, "Spinner Paint"),
+        VM(72, 0x2aadac5, 0xe803e1cd, "Trunk Audio Paint"),
+    };
+    const CrVisualMenu *rows = NULL;
+    int count = 0;
+#define MENU(id, array) case id: rows = array; count = sizeof array / sizeof array[0]; break
+    switch (group) {
+    MENU(CR_VIS_BODY, body);
+    MENU(CR_VIS_SPECIALTY, specialty);
+    MENU(CR_VIS_CARBON, carbon);
+    MENU(CR_VIS_NEON, neon);
+    MENU(CR_VIS_CABIN, cabin);
+    MENU(CR_VIS_GAUGES, gauges);
+    MENU(CR_VIS_AUDIO, audio);
+    MENU(CR_VIS_DECALS, decals);
+    MENU(CR_VIS_COLOURS, colours);
+    }
+#undef MENU
+    if (count) memcpy(out, rows, (size_t)count * sizeof *rows);
+    if (group == CR_VIS_COMPONENTS) {
+        for (int i = 0; i < 12; i++)
+            out[i] = (CrVisualMenu)VM(35 + i, 0x3f4b9e43, 0xe803e1cd, "Trunk Audio Component");
+        return 12;
+    }
+    if (group >= CR_VIS_WINDSHIELD && group <= CR_VIS_HOOD_DECALS) {
+        static const uint8_t first[] = {105, 113, 121, 129, 137, 145, 97};
+        static const uint8_t counts[] = {1, 1, 6, 6, 2, 2, 8};
+        int zone = group - CR_VIS_WINDSHIELD;
+        for (int i = 0; i < counts[zone]; i++)
+            out[i] = (CrVisualMenu){first[zone] + i, 0x89bb9ceau + (uint32_t)i, 0, "Decal Slot"};
+        return counts[zone];
+    }
+    return count;
+}
+#undef VM
+#undef VG
+
+static int visual_shop_contains(int group, int wanted)
+{
+    CrVisualMenu rows[CR_VIS_MAX_MENU];
+    int n = cr_visual_menu(group, rows);
+    for (int i = 0; i < n; i++)
+        if (rows[i].id == wanted ||
+            (rows[i].id > CD_VISUAL_SLOTS && rows[i].id < CR_VIS_LEGACY &&
+             visual_shop_contains(rows[i].id, wanted))) return 1;
+    return 0;
+}
+
+static int visual_shop_part(const CareerState *s, const CdVisualPart *part, int group, unsigned slot)
+{
+    if (!cd_extra_visual_category(slot, part) || (slot == 31 && !part->spinner)) return 0;
+    if ((slot == 32 || slot == 9) && !!part->carbon != (group == CR_VIS_CARBON)) return 0;
+    if (!part->level && slot < 164) return 0;
+    if (slot == 9 && !part->carbon && part->variant != 5) return 0;
+    if (slot == 9) return visual_hood_style(s->owned[s->active], part) != 0;
+    if (slot == 6 && (part->variant < 1 || part->variant > 4)) return 0;
+    if (slot == 6 || slot == 34) {
+        char name[64];
+        snprintf(name, sizeof name, "%s_%s%02d_%s", s->owned[s->active],
+                 slot == 6 ? "KITW" : "KIT", slot == 6 ? part->variant : part->level,
+                 slot == 6 ? "BODY" : "TRUNK_AUDIO");
+        return part->key == cd_hash(name);
+    }
+    if (slot == 74) return part->group == 0xda27u; /* RIM palette */
+    if (slot == 69 || slot == 72 || slot == 75 || slot == 76)
+        return part->group == 0x02daab07u; /* GLOSS palette */
+    return 1;
+}
+
+int cr_audio_mount_available(const CareerState *s,const CareerData *cd,unsigned slot)
+{
+    if(!s || !cd || slot<35 || slot>46 || s->active>=s->nowned || s->active>=CR_MAX_OWNED)
+        return 0;
+    const CdVisualPart *layout=cd_extra_visual_part(cd,34,s->extra_visual[s->active][34]);
+    if(!layout)return 0;
+    /* 0x6103f0–0x6104f0 gates the component menu by car type and layout. */
+    int type=cd_car_type(cd,s->owned[s->active]);
+    int suv=type>=8 && type<=10;
+    unsigned count=0;
+    switch(layout->level) {
+    case 1: count=suv?4:2; break;
+    case 2: count=suv?6:4; break;
+    case 3: {
+        static const uint8_t mounts[]={6,5,5,12,12,12,5,5,6,5,6,5,5,6,5,5,5,6,5,5,6,6,5,6,5,6};
+        count=type>=5 && type<=30?mounts[type-5]:5;
+        break;
+    }
+    }
+    return slot-35<count;
+}
+
+static CrVisualOffer visual_offer(const CareerState *s, const CareerData *cd,
+                                  unsigned slot, const CdVisualPart *part)
+{
+    CrVisualOffer offer = {.part = part, .open = 1,
+                           .installed = s->extra_visual[s->active][slot] == (part ? part->key : 0)};
+    if (!part) return offer;
+    int category = cd_extra_visual_category(slot, part);
+    if (part->level == 4) {
+        offer.open = offer.installed;
+    } else if (part->level) {
+        int u = cd_find_ulk(cd, (uint32_t)category);
+        offer.open = unlock_ok(s, cd, (uint32_t)category, part->level, 0);
+        if (u >= 0 && part->level <= 3) {
+            int16_t price = (int16_t)cd->ulk[u].l[part->level - 1].b;
+            if (price > 0) offer.price = price;
+        }
+    }
+    if (slot >= 35 && slot <= 46)
+        offer.open &= cr_audio_mount_available(s,cd,slot);
+    if (slot == 74)
+        offer.open &= s->extra_visual[s->active][31] != 0 ||
+                      !strcmp(s->config[s->active].rim_brand, "SPINNER");
+    if (slot >= 164 && slot <= 166) offer.open &= s->extra_visual[s->active][163] != 0;
+    return offer;
+}
+
+static int visual_offer_order(const void *a, const void *b)
+{
+    const CrVisualOffer *x = a, *y = b;
+    return (int)x->part->order - (int)y->part->order;
+}
+
+int cr_visual_offers(const CareerState *s, const CareerData *cd, int group, unsigned slot,
+                     CrVisualOffer out[CR_VIS_MAX_OFFERS])
+{
+    if (!s || !cd || !out || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
+        !cd_extra_visual_category(slot, NULL)) return 0;
+    int n = 1;
+    const CdVisualPart *installed_mirror = slot == 32 ?
+        cd_mirror_part(cd, s->owned[s->active], s->extra_visual[s->active][slot]) : NULL;
+    uint32_t mirror_family = slot == 32 ? cd_mirror_family(cd,s->owned[s->active]) : 0;
+    out[0] = visual_offer(s, cd, slot, NULL);
+    for (int i = 0; i < cd->nvisual_part && n < CR_VIS_MAX_OFFERS; i++) {
+        const CdVisualPart *part = &cd->visual_part[i];
+        if (!visual_shop_part(s, part, group, slot)) continue;
+        if (mirror_family && part->family != mirror_family) continue;
+        int other = 1;
+        for (; other < n; other++) {
+            const CdVisualPart *p = out[other].part;
+            if (p->key == part->key || ((slot == 31 || slot == 32 || (slot >= 97 && slot <= 152)) &&
+                                         !strcmp(p->name, part->name))) break;
+        }
+        if (other == n) n++;
+        else if (out[other].installed || (part->key != s->extra_visual[s->active][slot] &&
+                 part->order >= out[other].part->order)) continue;
+        out[other] = visual_offer(s, cd, slot, part);
+        if (part == installed_mirror) out[other].installed = 1;
+    }
+    qsort(out + 1, (size_t)(n - 1), sizeof *out, visual_offer_order);
+    return n;
+}
+
+int cr_visual_buy(CareerState *s, const CareerData *cd, int shop, int group, unsigned slot, uint32_t key)
+{
+    if (!s || !cd || !cr_shop_open(s, cd, shop) || slot >= CD_VISUAL_SLOTS ||
+        s->active >= s->nowned || s->active >= CR_MAX_OWNED) return CR_PERF_E_ARG;
+    int type = cd->shop[shop].type;
+    int root = type == CD_SHOP_BODY ? CR_VIS_BODY : type == CD_SHOP_SPECIALTY ? CR_VIS_SPECIALTY :
+               type == CD_SHOP_PAINT ? CR_VIS_DECALS : -1;
+    CrVisualMenu rows[CR_VIS_MAX_MENU];
+    int n = cr_visual_menu(group, rows), allowed = 0;
+    for (int i = 0; i < n; i++) if (rows[i].id == (int)slot) allowed = 1;
+    int in_shop = group == root || visual_shop_contains(root, group) ||
+                  (type == CD_SHOP_PAINT && group == CR_VIS_COLOURS);
+    if (!allowed || !in_shop) return CR_PERF_E_ARG;
+    const CdVisualPart *part = extra_visual_part(cd, s->owned[s->active], slot, key);
+    if (key && (!part || !visual_shop_part(s, part, group, slot))) return CR_PERF_E_ARG;
+    CrVisualOffer offer = visual_offer(s, cd, slot, part);
+    if (offer.installed || (slot == 32 && part &&
+        part == cd_mirror_part(cd,s->owned[s->active],s->extra_visual[s->active][slot])))
+        return CR_PERF_E_OWNED;
+    if (!offer.open) return CR_PERF_E_LOCKED;
+    if (offer.price > 0 && s->bank < offer.price) return CR_PERF_E_FUNDS;
+    if (slot == 34) {
+        memset(&s->extra_visual[s->active][35], 0, 12 * sizeof(uint32_t));
+        s->config[s->active].car.parts[N2_PART_AUDIO] = 0;
+    }
+    s->bank -= offer.price;
+    cr_install_visual_part(s, cd, slot, key);
+    return CR_PERF_OK;
+}
+
+static int visual_geometry_points(const CareerData *cd, const char *car, const GarageConfig *cfg,
+                                  const CdVisualPart *wide, const uint32_t *extra)
+{
+    static const char *const suffix[N2_PART_COUNT] = {
+        "FRONT_BUMPER", "REAR_BUMPER", "SKIRT", "HOOD", "HEADLIGHT", "BRAKELIGHT",
+        "ENGINE", "TRUNK_AUDIO", "SPOILER", "EXHAUST", "ROOF"
+    };
+    static const uint8_t category[N2_PART_COUNT] = {18, 17, 16, 11, 15, 14, 0, 30, 12, 21, 20};
+    const N2CarConfig *c = &cfg->car;
+    char name[96];
+    int points = 0;
+    if (!wide && c->widebody > 0) {
+        snprintf(name, sizeof name, "%s_KITW%02d_BODY", car, c->widebody - 1);
+        wide = cd_visual_part(cd, cd_hash(name));
+    }
+    points += visual_part_points(cd, wide, 22);
+    for (int i = 0; i < N2_PART_COUNT; i++) {
+        if ((wide && i <= N2_PART_SKIRT) ||
+            (extra[9] && i == N2_PART_HOOD) || (extra[12] && i == N2_PART_SPOILER) ||
+            (extra[7] && i == N2_PART_SCOOP) || (extra[34] && i == N2_PART_AUDIO)) continue;
+        int choice = c->parts[i];
+        if (choice >= 1000) {
+            int library = choice / 1000, style = choice % 100, variant = choice / 100 % 10;
+            if (i == N2_PART_SPOILER && library <= 3)
+                snprintf(name, sizeof name, "SPOILER_STYLE%02d%s", style,
+                         library == 2 ? "_HATCH" : library == 3 ? "_SUV" : "");
+            else if (i == N2_PART_EXHAUST && library == 4)
+                snprintf(name, sizeof name, "EXHAUST_STYLE%02d_LEVEL1", style);
+            else if (i == N2_PART_SCOOP && library == 5 && variant < 3)
+                snprintf(name, sizeof name, "ROOF_STYLE%02d%s", style,
+                         variant == 1 ? "_DUAL" : variant == 2 ? "_OFFSET" : "");
+            else continue;
+        } else if (choice > 100) {
+            snprintf(name, sizeof name, "%s_STYLE%02d_%s", car, choice - 101, suffix[i]);
+        } else if (choice || i != N2_PART_SPOILER) {
+            int style = choice ? choice - 1 : c->body_kit;
+            if (!choice && i == N2_PART_HOOD && c->hood_style > 0)
+                snprintf(name, sizeof name, "%s_STYLE%02d_HOOD", car, c->hood_style);
+            else
+                snprintf(name, sizeof name, "%s_KIT%02d_%s", car, style, suffix[i]);
+        } else {
+            if (c->spoiler_style <= 0) continue;
+            snprintf(name, sizeof name, "SPOILER_STYLE%02d", c->spoiler_style);
+        }
+        const CdVisualPart *part = cd_visual_part(cd, cd_hash(name));
+        int score_category = category[i];
+        if (part && part->carbon) {
+            if (i == N2_PART_HOOD) score_category = 75;
+            if (i == N2_PART_SPOILER) score_category = 74;
+            if (i == N2_PART_SCOOP) score_category = 70;
+        }
+        if (part && i == N2_PART_HOOD && !part->carbon && part->variant == 5) score_category = 34;
+        points += visual_part_points(cd, part, score_category);
+    }
+
+    /* Retail scores the front wheel once. The saved style does not select a size. */
+    const char *brand = cfg->rim_brand[0] ? cfg->rim_brand : "NFSU";
+    int style = cfg->rim_brand[0] ? cfg->rim_style : c->wheel_style_id;
+    if (style > 0 && (style != 1 || strcmp(brand, "NFSU"))) {
+        /* Each retail style has one level across sizes. The two keys cover
+         * the standard and oversized size families in the retail data. */
+        static const char *const sizes[] = {"15_23", "20_32"};
+        for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
+            snprintf(name, sizeof name, "%s_STYLE%02d_%s", brand, style, sizes[i]);
+            const CdVisualPart *part = cd_visual_part(cd, cd_hash(name));
+            if (!part) continue;
+            if (!part->spinner || !extra[31])
+                points += visual_part_points(cd, part, part->spinner ? 33 : 13);
+            break;
+        }
+    }
+    return points;
+}
+
+static const CdVisualPart *visual_vinyl(const CareerData *cd, uint32_t key, const char *car)
+{
+    const CdVisualPart *part = cd_visual_part(cd, key);
+    if (part && part->slot == 50) return part;
+    if (!key || !car[0]) return NULL;
+
+    /* Saved artwork hashes include the car prefix. Strip its contribution to
+     * the 33-based hash to recover the parts database's TEXTURE key. */
+    char prefix[33];
+    snprintf(prefix, sizeof prefix, "%s_", car);
+    uint32_t contribution = cd_hash(prefix) + 1u;
+    size_t prefix_length = strlen(prefix);
+    if (prefix_length >= 31) return NULL;
+    size_t max_length = 31 - prefix_length;
+    for (size_t length = 1; length <= max_length; length++) {
+        contribution *= 33u;
+        part = cd_visual_part(cd, key - contribution);
+        if (part && part->slot == 50 && part->texture_length == length) return part;
+    }
+    return NULL;
+}
+
+int cr_visual_points(const CareerState *s, const CareerData *cd)
+{
+    static const uint8_t paint_category[CD_PAINT_GROUPS] = {40, 38, 37, 77, 79, 78, 40, 0};
+    static const uint8_t vinyl_category[28] = {
+        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 56, 57, 58, 59,
+        65, 66, 67, 60, 61, 64, 62, 55, 63, 68
+    };
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    unsigned car = s->active;
+    const CdVisualPart *wide = visual_widebody(cd, s->owned[car],
+                                             s->extra_visual[car][CD_VISUAL_WIDEBODY]);
+    int points = visual_geometry_points(cd, s->owned[car], &s->config[car], wide,
+                                        s->extra_visual[car]);
+    for (unsigned slot = 0; slot < CD_VISUAL_SLOTS; slot++) {
+        uint32_t key = s->extra_visual[car][slot];
+        if (!key || slot == CD_VISUAL_WIDEBODY) continue;
+        const CdVisualPart *part = cd_extra_visual_part(cd, slot, key);
+        points += visual_part_points(cd, part, cd_extra_visual_category(slot, part));
+    }
+    uint32_t car_key = cd_hash(s->owned[car]), stock_paint = 0;
+    for (int i = 0; i < cd->nstock_paint; i++)
+        if (cd->stock_paint[i].car == car_key) {
+            stock_paint = cd->stock_paint[i].paint;
+            break;
+        }
+    for (int i = 0; i < CR_PAINT_SLOTS; i++) {
+        uint32_t key = s->paint[car][i];
+        int index = cd_find_paint(cd, key);
+        if (index < 0 || (i == 0 && key == stock_paint)) continue;
+        const CdPaint *paint = &cd->paint[index];
+        if (cr_paint_slot(paint->group) != i) continue;
+        const CdVisualPart part = {.level = paint->level};
+        points += visual_part_points(cd, &part, paint_category[paint->group]);
+    }
+    for (int i = 0; i < CR_VINYL_LAYERS; i++) {
+        uint32_t key = s->vinyl[car][i].design;
+        const CdVisualPart *part = visual_vinyl(cd, key, s->owned[car]);
+        if (part && part->variant < sizeof vinyl_category)
+            points += visual_part_points(cd, part, vinyl_category[part->variant]);
+    }
+    return points < 0 ? 0 : points > CR_MAX_VISUAL_POINTS ? CR_MAX_VISUAL_POINTS : points;
+}
 
 int cr_star_rating(const CareerState *s, const CareerData *cd)
 {
-    int i, lvl, n = 0, stars;
-    unsigned used = 0;
-    if (!s || s->nowned == 0 || s->active >= s->nowned) return 1;
-    /* [inferred] one visual upgrade per installed paint slot: body, rims, calipers, muffler, hoses, vinyl.
-     * cr_paint_slot maps a paint *group* to a slot (groups gloss/metal/pearl all fill slot 0), so iterate the
-     * groups and mark slots rather than comparing group to slot. */
-    for (i = 0; i < CD_PAINT_GROUPS; i++) {
-        int slot = cr_paint_slot(i);
-        if (slot >= 0 && s->paint[s->active][slot]) used |= 1u << slot;
+    return cr_visual_points(s, cd) / CR_POINTS_PER_STAR;
+}
+
+static int cover_cash(const CareerData *cd, int stage, int base, int points)
+{
+    const CdStage *row = find_stage(cd, stage);
+    int multiplier = row ? row->photo_multiplier : 0;
+    return base + (int)((double)points * multiplier / CR_POINTS_PER_STAR + 0.005f);
+}
+
+static int magazine_eligible(const CareerState *s, const CareerData *cd, int index)
+{
+    const CdMagazine *row = &cd->magazine[index];
+    if (row->stage > s->stage || cr_mag_won(s, cr_mag_index(row->stage, row->wins))) return 0;
+    int wins = 0;
+    for (int i = 0; i < cd->nrace; i++) {
+        const CdRace *race = &cd->race[i];
+        if (race->stage == row->stage && race->category == CD_CAT_WORLD &&
+            race->suv != 1 && race_done(s, race->name_hash)) wins++;
     }
-    for (i = 0; i < CR_PAINT_SLOTS; i++) if ((used >> i) & 1u) n++;
-    if (cd) {
-        float u[CD_PERF_CATS][4];
-        cr_perf_fraction(s, cd, u);
-        for (i = 0; i < CD_PERF_CATS; i++)
-            if ((lvl = cr_perf_level_of(u[i][0])) > 0) n += lvl;   /* [inferred] a maxed category counts its level */
-    }
-    for (stars = CR_STARS_MAX; stars >= 1; stars--)
-        if (n >= cr_star_threshold[stars]) break;
-    return stars;
+    return wins >= row->wins;
+}
+
+static int dvd_eligible(const CareerState *s, const CareerData *cd, int index, int stars)
+{
+    return cd->dvd_stage[index] && cd->dvd_stage[index] == s->stage &&
+           s->active < s->nowned && stars >= index + 1 && !cr_dvd_won(s, index);
+}
+
+static int unique_eligible(const CareerState *s, const CdUniqueOpportunity *row)
+{
+    if (!row->invitation.event_hash || row->stage >= CD_MAX_STAGES ||
+        row->stage > s->stage || s->outrun_wins[row->stage] < row->wins) return 0;
+    for (int i = 0; i < CD_UNIQUE_OPPORTUNITIES; i++)
+        if (s->unique_done[i] == row->invitation.event_hash) return 0;
+    return 1;
 }
 
 int cr_covers_sync(CareerState *s, const CareerData *cd)
 {
-    int i, n = 0, wins = cr_world_wins_total(s, cd);
-    uint32_t mv = 0, dv = 0;
+    if (!s || !cd || !s->started) return 0;
     int stars = cr_star_rating(s, cd);
-    /* [inferred] The retail award condition is the Nth world win of the cover's stage; the only counter the
-     * save keeps is career-wide, and stages are sequential, so a career-wide world count is the closest
-     * faithful reading. The cover's own stage must already be reached, so a career that somehow has many wins
-     * in an early stage cannot collect later covers early. */
-    for (i = 0; i < CR_MAG_COVERS; i++)
-        if (cr_mag[i].stage <= s->stage && wins >= (int)cr_mag[i].n) mv |= 1u << i, n++;
-    for (i = 0; i < CR_DVD_COVERS; i++)
-        if (stars >= i + 1) dv |= 1u << i, n++;
-    s->mag_mask = mv; s->dvd_mask = dv; s->stars = (uint32_t)stars;
-    return n;
+    for (int i = 0; i < cd->nmagazine; i++) {
+        const CdMagazine *row = &cd->magazine[i];
+        int slot = cr_mag_index(row->stage, row->wins);
+        if (slot < 0 || !magazine_eligible(s, cd, i)) continue;
+        if (s->covers_migrate) s->mag_mask |= 1u << slot;
+        if (cd_find_sms(cd, row->sms_hash) >= 0)
+            cr_sms_receive(s, row->sms_hash, s->covers_migrate);
+    }
+    for (int i = 0; i < CR_DVD_COVERS; i++) {
+        int stage = cd->dvd_stage[i];
+        int past_gate = s->covers_migrate && stage && stage < s->stage;
+        if (!past_gate && !dvd_eligible(s, cd, i, stars)) continue;
+        if (s->covers_migrate) s->dvd_mask |= 1u << i;
+        for (int j = 0; j < cd->nsms; j++) {
+            const CdSms *sms = &cd->sms[j];
+            if (sms->trigger == 14 && sms->arg == (uint32_t)(i + 1))
+                cr_sms_receive(s, sms->name_hash, s->covers_migrate);
+        }
+    }
+    for (int i = 0; i < cd->nunique; i++)
+        if (unique_eligible(s, &cd->unique[i]) && cd_find_sms(cd, cd->unique[i].sms_hash) >= 0)
+            cr_sms_receive(s, cd->unique[i].sms_hash, s->covers_migrate);
+    s->stars = (uint32_t)stars;
+    s->covers_migrate = 0;
+    return cr_mag_count(s) + cr_dvd_count(s);
+}
+
+static const CdAwardDestination *award_destination(const CareerData *cd, CrAward award)
+{
+    if (award.index < 0) return NULL;
+    switch (award.kind) {
+    case CR_AWARD_MAGAZINE:
+        if (award.index < cd->nmagazine) return &cd->magazine[award.index].destination;
+        break;
+    case CR_AWARD_DVD:
+        if (award.index < CR_DVD_COVERS) return &cd->dvd_destination[award.index];
+        break;
+    case CR_AWARD_UNIQUE:
+        if (award.index < cd->nunique) return &cd->unique[award.index].destination;
+        break;
+    default: break;
+    }
+    return NULL;
+}
+
+int cr_award_has_preview(const CareerData *cd, CrAward award)
+{
+    const CdAwardDestination *dest = award_destination(cd, award);
+    return dest && (dest->presentation == 1 || dest->presentation == 2);
+}
+
+int cr_award_zone(const CareerData *cd, CrAward award)
+{
+    const CdAwardDestination *dest = award_destination(cd, award);
+    return dest && dest->zone_hash ? cd_find_zone(cd, dest->zone_hash) : -1;
+}
+
+static int award_eligible(const CareerState *s, const CareerData *cd, CrAward award)
+{
+    if (!s->started || s->active >= s->nowned || !award_destination(cd, award)) return 0;
+    switch (award.kind) {
+    case CR_AWARD_MAGAZINE: return magazine_eligible(s, cd, award.index);
+    case CR_AWARD_DVD: return dvd_eligible(s, cd, award.index, cr_star_rating(s, cd));
+    case CR_AWARD_UNIQUE: return unique_eligible(s, &cd->unique[award.index]);
+    default: return 0;
+    }
+}
+
+static uint32_t award_start_zone(const CareerData *cd, CrAward award)
+{
+    switch (award.kind) {
+    case CR_AWARD_MAGAZINE: return cd->magazine[award.index].invitation.start_zone_hash;
+    case CR_AWARD_UNIQUE: return cd->unique[award.index].invitation.start_zone_hash;
+    case CR_AWARD_DVD: return cd->dvd_destination[award.index].zone_hash;
+    default: return 0;
+    }
+}
+
+CrAward cr_award_at(const CareerState *s, const CareerData *cd, float x, float y)
+{
+    const int count[] = {0, cd->nmagazine, CR_DVD_COVERS, cd->nunique};
+    for (int kind = CR_AWARD_MAGAZINE; kind <= CR_AWARD_UNIQUE; kind++) {
+        for (int i = 0; i < count[kind]; i++) {
+            CrAward award = {(CrAwardKind)kind, i};
+            int z = cd_find_zone(cd, award_start_zone(cd, award));
+            if (z >= 0 && point_in_quad(cd->zone[z].poly, x, y) && award_eligible(s, cd, award))
+                return award;
+        }
+    }
+    return (CrAward){0};
+}
+
+int cr_award_start(CrAwardFlow *flow, const CareerState *s, const CareerData *cd, CrAward award)
+{
+    if (flow->page != CR_AWARD_IDLE || cr_award_zone(cd, award) < 0 ||
+        !award_eligible(s, cd, award)) return 0;
+    *flow = (CrAwardFlow){.award = award, .page = CR_AWARD_DRIVE};
+    if (award.kind == CR_AWARD_DVD) flow->page = CR_AWARD_CONFIRM;
+    else if (award.kind == CR_AWARD_MAGAZINE) flow->remaining = cd->magazine[award.index].invitation.seconds;
+    else flow->remaining = cd->unique[award.index].invitation.seconds;
+    return 1;
+}
+
+void cr_award_tick(CrAwardFlow *flow, const CareerState *s, const CareerData *cd, float x, float y, double dt)
+{
+    if (flow->page != CR_AWARD_DRIVE) return;
+    if (dt > 0) flow->remaining -= dt;
+    int z = cr_award_zone(cd, flow->award);
+    if (flow->remaining <= 0 || z < 0 || !award_eligible(s, cd, flow->award)) {
+        *flow = (CrAwardFlow){0};
+        return;
+    }
+    if (point_in_quad(cd->zone[z].poly, x, y))
+        flow->page = flow->award.kind == CR_AWARD_UNIQUE ? CR_AWARD_CHOOSE : CR_AWARD_CONFIRM;
+}
+
+static int unique_rim_style(uint32_t key)
+{
+    for (int style = 1; style < 100; style++) {
+        char name[32];
+        snprintf(name, sizeof name, "NFSU_STYLE%02d_15_23", style);
+        if (cd_hash(name) == key) return style;
+    }
+    return 0;
+}
+
+int cr_unique_choices(const CareerState *s, const CareerData *cd, int index,
+                      CrUniqueChoice out[CR_UNIQUE_CHOICES])
+{
+    static const char *const perf[] = {"Weight Reduction", "Transmission", "Nitrous", "Engine",
+        "Turbo", "Suspension", "Brakes", "ECU", "Tires", "Aerodynamics"};
+    /* Retail performance category jump table at 0x502290. */
+    static const uint8_t perf_category[] = {3, 7, 5, 2, 1, 0, 8, 6, 4, 9};
+    if (index < 0 || index >= cd->nunique || s->active >= s->nowned) return 0;
+    const CdUniqueOpportunity *row = &cd->unique[index];
+    int count = 0;
+    for (unsigned i = 0; i < sizeof row->categories; i++) {
+        int category = row->categories[i];
+        if (row->action == 2) {
+            if (category < 1 || category > CD_PERF_CATS) continue;
+            int slot = perf_category[category - 1];
+            if (!(s->unique_perf[s->active] & (1u << slot)))
+                out[count++] = (CrUniqueChoice){0, slot, perf[slot]};
+            continue;
+        }
+        int slot, type;
+        switch (category) {
+        case 11: slot = type = 9; break;
+        case 12: slot = type = 12; break;
+        case 13: slot = 29; type = 28; break;
+        case 22: slot = type = 6; break;
+        case 62: slot = 64; type = 50; break;
+        default: continue;
+        }
+        for (int j = 0; j < cd->nvisual_part && count < CR_UNIQUE_CHOICES; j++) {
+            const CdVisualPart *part = &cd->visual_part[j];
+            if (part->level != 4 || part->slot != type) continue;
+            if (slot == 6 && !visual_widebody(cd, s->owned[s->active], part->key)) continue;
+            if (slot == 9 && !visual_hood_style(s->owned[s->active], part)) continue;
+            if (slot == 64 && part->variant != 24) continue;
+            if (slot == 29 && !unique_rim_style(part->key)) continue;
+            if (slot == 12 && (part->family != cd_spoiler_family(cd, s->owned[s->active]) ||
+                              !visual_model_library(part, 12))) continue;
+            out[count++] = (CrUniqueChoice){part->key, slot, part->name};
+        }
+    }
+    return count;
+}
+
+int cr_award_confirm(CrAwardFlow *flow, CareerState *s, const CareerData *cd, int choice)
+{
+    CrAward award = flow->award;
+    if (!award_eligible(s, cd, award)) return 0;
+    if (flow->page == CR_AWARD_CHOOSE && award.kind == CR_AWARD_UNIQUE) {
+        CrUniqueChoice choices[CR_UNIQUE_CHOICES];
+        int count = cr_unique_choices(s, cd, award.index, choices);
+        if (choice < 0 || choice >= count) return 0;
+        int i = 0;
+        while (i < CD_UNIQUE_OPPORTUNITIES && s->unique_done[i]) i++;
+        if (i == CD_UNIQUE_OPPORTUNITIES) return 0;
+        CrUniqueChoice selected = choices[choice];
+        if (cd->unique[award.index].action == 2) s->unique_perf[s->active] |= 1u << selected.slot;
+        else if (selected.slot == 64) s->vinyl[s->active][0] = (CrVinyl){.design = selected.key};
+        else if (selected.slot == 29) {
+            GarageConfig *cfg = &s->config[s->active];
+            strcpy(cfg->rim_brand, "NFSU");
+            cfg->rim_style = unique_rim_style(selected.key);
+        } else s->extra_visual[s->active][selected.slot] = selected.key;
+        s->unique_done[i] = cd->unique[award.index].invitation.event_hash;
+        cr_covers_sync(s, cd);
+        *flow = (CrAwardFlow){0};
+        return 1;
+    }
+    if (award.kind != CR_AWARD_MAGAZINE && award.kind != CR_AWARD_DVD) return 0;
+    if (flow->page == CR_AWARD_CONFIRM && cr_award_has_preview(cd, award)) {
+        flow->page = CR_AWARD_PREVIEW;
+        return 1;
+    }
+    if (flow->page != CR_AWARD_CONFIRM && flow->page != CR_AWARD_PREVIEW) return 0;
+    int base;
+    if (award.kind == CR_AWARD_MAGAZINE) {
+        const CdMagazine *row = &cd->magazine[award.index];
+        int slot = cr_mag_index(row->stage, row->wins);
+        if (slot < 0) return 0;
+        s->mag_mask |= 1u << slot;
+        base = row->photo_cash;
+    } else {
+        s->dvd_mask |= 1u << award.index;
+        base = cd->dvd_cash[award.index];
+    }
+    flow->cash = cover_cash(cd, s->stage, base, cr_visual_points(s, cd));
+    s->bank += flow->cash;
+    flow->page = CR_AWARD_REWARD;
+    advance(s, cd);
+    return 1;
 }
 
 int cr_mag_won(const CareerState *s, int i) { return s && i >= 0 && i < CR_MAG_COVERS ? (int)((s->mag_mask >> i) & 1u) : 0; }
@@ -1425,35 +2341,21 @@ int cr_dvd_won(const CareerState *s, int i) { return s && i >= 0 && i < CR_DVD_C
 int cr_mag_count(const CareerState *s) { int i, n = 0; if (s) for (i = 0; i < CR_MAG_COVERS; i++) n += cr_mag_won(s, i); return n; }
 int cr_dvd_count(const CareerState *s) { int i, n = 0; if (s) for (i = 0; i < CR_DVD_COVERS; i++) n += cr_dvd_won(s, i); return n; }
 
-/* [data] Chunk 0x34A16 offers exactly req_dvd DVD rows per stage, in rising star level. The award rows carry a
- * stage field of their own (1..4) while the stage table reads req_dvd on stages 0..5 = 0,0,1,2,3,4, and the two
- * line up one-for-one: the career stage that requires N DVDs is the one whose pool has N levels. Pool per
- * stage: 2 -> {1}, 3 -> {2,3}, 4 -> {4,5,6}, 5 -> {7,8,9,10} (docs/parity/CAREER-STATUS.md 4). career.c cannot
- * read that chunk, so the pool boundary is derived from the stage table, which carries the same numbers: the
- * highest star level a stage can hand out is the cumulative req_dvd up to and including it. */
 int cr_dvd_cap_stage(const CareerData *cd, int stage)
 {
-    const CdStage *st = cd ? find_stage(cd, stage) : NULL;
-    int i, cap = 0;
-    if (!st || st->req_dvd == 0) return 0;
-    /* Stage indexes in the table are the array order (stage[i].index), not the loop counter, so this cannot
-     * use find_stage(s) to walk them. */
-    for (i = 0; i < cd->nstage; i++) {
-        cap += cd->stage[i].req_dvd;
-        if (cd->stage[i].index == stage) break;
-    }
-    return cap > CR_DVD_COVERS ? CR_DVD_COVERS : cap;
+    if (cd && stage > 0)
+        for (int i = CR_DVD_COVERS - 1; i >= 0; i--)
+            if (cd->dvd_stage[i] == stage) return i + 1;
+    return 0;
 }
 
 int cr_dvd_covers_met(const CareerState *s, const CareerData *cd, int stage)
 {
-    const CdStage *st = cd ? find_stage(cd, stage) : NULL;
-    int cap;
-    if (!s || !st || st->req_dvd == 0) return 1;
-    cap = cr_dvd_cap_stage(cd, stage);
-    /* [inferred] A requirement with no offer in that stage cannot gate anything: do not invent one. */
-    if (cap <= 0) return 1;
-    return cr_star_rating(s, cd) >= cap;
+    if (!s || !cd || stage <= 0) return 1;
+    for (int i = 0; i < CR_DVD_COVERS; i++)
+        if (cd->dvd_stage[i] == stage && (cd->dvd_required & (1u << i)) && !cr_dvd_won(s, i))
+            return 0;
+    return 1;
 }
 
 int cr_wins_in(const CareerState *s, const CareerData *cd, int stage, int cat)

@@ -75,6 +75,7 @@ typedef struct {
     /* [inferred] Optional caller-supplied per-gear shift center; zero uses redline.
      * Feedback is presentation only and does not change thrust/shift timing. */
     float shift_point_rpm,feedback_seconds;
+    float shift_sample_rpm;
     int shift_quality; /* RR_SHIFT_* */
 } PhysManual;
 /* Manual drag drivetrain, using the active car's decoded gearbox and curve.

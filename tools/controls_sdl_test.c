@@ -115,7 +115,7 @@ static int test_sources(void) {
 
 int main(void) {
     setenv("HOME", "build/controls_sdl_tmp", 1);
-    setenv("XDG_CONFIG_HOME", "/tmp/claude-1000/controls_sdl_cfg_unused", 0);
+    setenv("XDG_CONFIG_HOME", "build/controls_sdl_cfg_unused", 0);
     unsetenv("XDG_CONFIG_HOME");
     unsetenv("XDG_DATA_HOME");
     if (SDL_Init(SDL_INIT_JOYSTICK) != 0) { printf("controls_sdl_test: SKIP (%s)\n", SDL_GetError()); return 0; }
@@ -190,6 +190,23 @@ int main(void) {
     CHECK(s.pov[0] == 4500 && cb_pov_direction(s.pov[0]) == CB_DIR_RIGHT, "a diagonal reads as right");
     CHECK(cx_steer(c, NULL) == -1.0f, "POV right steers right (-1)");
     SDL_JoystickSetVirtualHat(j, 0, SDL_HAT_CENTERED);
+    /* The showroom samples the dedicated orbit axes, including held frames. */
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_LEFTX, 32767);
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, 1000);
+    SDL_JoystickUpdate();
+    CHECK(!cx_showroom_orbit_active(c), "steering and right-stick drift do not orbit");
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, -32768);
+    SDL_JoystickUpdate();
+    CHECK(cx_showroom_orbit_active(c), "horizontal orbit");
+    SDL_JoystickUpdate();
+    CHECK(cx_showroom_orbit_active(c), "held horizontal orbit");
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, 0);
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTY, 32767);
+    SDL_JoystickUpdate();
+    CHECK(cx_showroom_orbit_active(c), "vertical orbit");
+    SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTY, 0);
+    SDL_JoystickUpdate();
+    CHECK(!cx_showroom_orbit_active(c), "released right stick");
     /* axes: steering X with direction +1: positive = right */
     SDL_JoystickSetVirtualAxis(j, 0, 32767);
     SDL_JoystickUpdate();

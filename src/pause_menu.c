@@ -545,6 +545,8 @@ static FeAction pause_action_of(PsEvent e) {
     case PS_EV_REPLAY: return FE_ACTION_REPLAY;
     case PS_EV_RESTART: return FE_ACTION_RESTART;
     case PS_EV_EXPLORE: return FE_ACTION_EXPLORE;
+    case PS_EV_CAREER_STATUS: return FE_ACTION_CAREER_STATUS;
+    case PS_EV_CAREER_MAGAZINES: return FE_ACTION_CAREER_MAGAZINES;
     case PS_EV_WORLD_MAP: return FE_ACTION_WORLD_MAP;
     case PS_EV_GARAGE:
         /* This never-retail action has no host command; it must not select World Map. */
@@ -799,14 +801,18 @@ const char *pause_menu_text(const PauseMenu *p, uint32_t key, const char *fallba
     return p && p->assets_open && key ? gv_text(&p->assets, key, fallback) : fallback;
 }
 
-int pause_menu_confirm(PauseMenu *p, int kind) {
+int pause_menu_confirm_spec(PauseMenu *p, const GdSpec *spec) {
     if (!p || p->open) return 0;
-    GdSpec spec;
-    gd_spec(&spec, (GdKind)kind, NULL);
     pause_drop_dialog(p); p->dlg_failed = 0;
-    gd_open(&p->confirm, &spec);
+    gd_open(&p->confirm, spec);
     p->confirm_only = 1; p->confirm_result = GD_RES_NONE; p->open = 1; p->press_pill = 0;
     return 1;
+}
+
+int pause_menu_confirm(PauseMenu *p, int kind) {
+    GdSpec spec;
+    gd_spec(&spec, (GdKind)kind, NULL);
+    return pause_menu_confirm_spec(p, &spec);
 }
 int pause_menu_take_confirm(PauseMenu *p) {
     if (!p) return GD_RES_NONE;

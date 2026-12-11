@@ -175,9 +175,8 @@ int main(int argc, char **argv)
     CHECK(ch_begin(&ch, 1, argv[2], "CAREERT", "GOLF", &gl) == CH_BEGIN_LOT, "no prologue available: %s", ch.last);
     printf("%s\n", ch.last);
     CHECK(gl.free_run == 1 && !strcmp(gl.track, CH_CITY_TRACK), "free roam launch %d %s", gl.free_run, gl.track);
-    /* Dropping the 350Z from the catalogue is not cosmetic: cr_region_pick wants *every* unlock-table car for a
-     * column, so a missing one sends a new career to column A - and column A's Stage-0 lot is a different seven
-     * starters. Both are asserted from this data set rather than from the full-catalogue expectations above. */
+    /* A missing 350Z sends the new career to unlock column A. The build region
+     * still determines which of that column's starters can appear. */
     CHECK(ch.st.stage == 0 && ch.st.region == 0 && ch.st.nowned == 0 && ch.st.bank == 0,
           "stage 0 region A with the 350Z missing (region %d)", ch.st.region);
     CHECK(ch.at_shop >= 0 && !strcmp(ch.cd.shop[ch.at_shop].name, "CC_CAR_LOT_1"), "lot opens at CC_CAR_LOT_1");
@@ -186,14 +185,24 @@ int main(int argc, char **argv)
     int nlot = ch_lot_list(&ch, lot, 64);
     char line[512];
     printf("%s\n", ch_lot_line(lot, nlot, line, sizeof line));
-    CHECK(nlot == 7, "lot cars %d (want the 7 column-A starters)", nlot);
     {
-        static const char *const want[7] = { "PEUGOT", "FOCUS", "COROLLA", "240SX", "PEUGOT106", "CORSA", "MIATA" };
-        for (int w = 0; w < 7; w++) {
+        static const char *const want[] = { "PEUGOT", "FOCUS", "COROLLA", "240SX", "MIATA", "CIVIC", "PEUGOT106", "CORSA" };
+        int expected = 0;
+        for (size_t w = 0; w < sizeof want / sizeof want[0]; w++) {
+            int present = 0;
+            for (int k = 0; k < nocat.ncar; k++)
+                if (!nocat.car[k].traffic && !strcmp(nocat.car[k].name, want[w])) present = 1;
+            int allowed = w < 5 || (ch.cd.car_region == CAR_REGION_US ? w == 5 : w > 5);
+            int wanted = allowed && (w < 5 || present);
             int f = 0;
             for (int k = 0; k < nlot; k++) if (!strcmp(lot[k].name, want[w]) && lot[k].starter && lot[k].price == 0) f = 1;
-            CHECK(f, "starter %s on the lot", want[w]);
+            CHECK(f == wanted, "starter %s on the lot (expected %d, got %d)", want[w], wanted, f);
+            expected += wanted;
+            if (present && !allowed)
+                CHECK(!ch_lot_buy(&ch, want[w], &gl) && ch.lot_rc == CR_LOT_E_LOCKED,
+                      "region-excluded car %s refused", want[w]);
         }
+        CHECK(nlot == expected, "lot cars %d (want %d)", nlot, expected);
     }
     CHECK(!ch_lot_buy(&ch, "SKYLINE", &gl) && ch.lot_rc == CR_LOT_E_LOCKED, "locked car refused (%s)", ch.last);
     CHECK(!ch_lot_buy(&ch, "BUS", &gl) && ch.lot_rc == CR_LOT_E_ARG, "traffic car refused");
@@ -301,15 +310,15 @@ int main(int argc, char **argv)
         CHECK(ch_icons(&ch, ic, 64) == 0, "no icons while racing");
         int64_t bank = ch.st.bank;
         if (k == 0) {   /* first attempt lost: no pay, still available */
-            CHECK(ch_on_result(&ch, 3, 4, 0, 0, 100.0), "apply loss");
+            CHECK(ch_on_result(&ch, (CrResult){.place = 3, .ncars = 4, .seconds = 100.0}), "apply loss");
             CHECK(ch.st.bank == bank, "loss pays nothing");
-            CHECK(!ch_on_result(&ch, 1, 4, 0, 0, 100.0), "second apply ignored");
+            CHECK(!ch_on_result(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 100.0}), "second apply ignored");
             CHECK(ch_return(&ch, "GOLF", &gl) && gl.free_run, "return");
             float sp[4]; CHECK(ch_take_spawn(&ch, sp) && sp[0] == x && sp[1] == y, "spawn at engage pose");
             e = ch_engage(&ch, x, y, 1.0f, 0.0f, "GOLF", &gl);
             CHECK(e == r, "re-engage after loss");
         }
-        CHECK(ch_on_result(&ch, 1, 4, 0, 0, 90.0), "apply win");
+        CHECK(ch_on_result(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 90.0}), "apply win");
         printf("%s\n", ch.last);
         CHECK(ch.st.bank == bank + (int64_t)ch.cd.race[r].purse, "win pays purse %u", ch.cd.race[r].purse);
         CHECK(ch_return(&ch, "GOLF", &gl), "return");

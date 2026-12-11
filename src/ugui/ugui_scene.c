@@ -366,7 +366,10 @@ void ug_scene_app_write(UgScene *s, int node, int prop, int ncomp, const float *
     }
     for (int c = 0; c < ncomp; c++) n->props.w[prop + c] = v[c];
     /* keep the evaluated state consistent with the new base (authored deltas stay relative to it) */
-    if (n->pl.cur) ug_script_apply(n->pl.cur, n->pl.t, &n->props);
+    /* Only a running script is re-evaluated: a finished one no longer drives the object, so the
+     * written value stands (retail: carousel alpha writes after the boot dialog rest at 255 even
+     * though FadeIn's last delta is -135; reports/parity/retail-emu/run-glow2). */
+    if (n->pl.cur && n->pl.running) ug_script_apply(n->pl.cur, n->pl.t, &n->props);
 }
 
 void ug_scene_app_set_world_pos(UgScene *s, int node, float x, float y) {
@@ -552,6 +555,14 @@ void ug_scene_draw(UgScene *s, UgCtx *c, UgCanvas *cv) {
             if (tex > 0) {
                 float u0 = n->props.w[UG_P_UV0], v0 = n->props.w[UG_P_UV0 + 1];
                 float u1 = n->props.w[UG_P_UV1], v1 = n->props.w[UG_P_UV1 + 1];
+                /* Retail quad submission insets the authored UVs by half a texel. */
+                if (s->assets && tex <= s->assets->tex.n) {
+                    const UgTexture *texture = &s->assets->tex.t[tex - 1];
+                    if (texture->w > 0 && texture->h > 0) {
+                        float du = 0.5f / texture->w, dv = 0.5f / texture->h;
+                        u0 += du; v0 += dv; u1 -= du; v1 -= dv;
+                    }
+                }
                 ug_cv_image(cv, r.x, r.y, r.x + r.w, r.y + r.h, u0, v0, u1, v1, tex, col);
             } else if (n->untextured) {
                 ug_cv_flat_rect(cv, r, col); /* explicitly authored plain quad only */

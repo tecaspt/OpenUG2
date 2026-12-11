@@ -95,3 +95,34 @@ Unresolved but set in row 0: +76, +112 (hood), +140 (exhaust), +192/+196 (wheels
 Not representable yet: widebody (`KITWnn`, row 0 = KITW02; KITW00 means none), hood decals (`DECAL_HOOD_*`), neon and
 cabin neon, window tint levels, door style, gauge style/colour, hose and auxiliary paint, rim B paint, audio
 components, licence plate style, wheel (rim style) choice because +192/+196 is not resolved.
+
+## Row 0 look vs the retail airport-start frame (task CG, 2026-11-30)
+
+Evidence: the retail emulator capture `reports/parity/retail-emu/ref-retail-airport-gameplay.png`
+(800x600, chase cam at the career-start parking spot) and our own capture of the same sequence
+(`reports/parity/cg/`, scripts there re-derive every number).
+
+- Vinyl colours [data]: all 16 words of +384..+444 in row 0 are `0x00000000` (re-read of the chunk, not the
+  summary above). The design token ART_F_6 exists, so the retail engine composites it with a colour the record
+  does not carry. No paint table entry anywhere near the frame's lime band exists in the VINYL group either
+  (brightest there: VINYL_L3_COLOR12 = 97,160,42), so a "default colour hash" theory has no candidate.
+- Neon [data]: +692..+704 = NEON_NONE x4, cabin = CABIN_NEON_STYLE00. The lime band in the retail frame is
+  therefore not underglow, not vinyl colour, and not a paint slot.
+- The lime band itself [inferred]: one exact RGB (196,243,126), 2184 px, a flat rectangle y=406..436 at the
+  car's rear *and a second copy* at y=97..119 x=364..439 — the same width, the upper copy centred in the
+  HUD's rear-view mirror x-range. Two flat unlit copies of one colour, the wider one inside the mirror, is
+  a HUD/mirror-duplicated glow sprite rather than a body customization; what emits it is not settled from
+  this capture alone (`UNDRGND`, the plate text the retail frame shows, appears nowhere in the dumped data
+  files). Nothing in row 0's record carries such a slot, so it stays open rather than faked.
+- Vinyl design [data]: +332 = ART_F_6. The 350Z catalogue contains the prefixed
+  `350Z_ART_F_6` slot, which the preset path resolves. The part has REMAP=0 and the
+  decoded artwork carries an authored magenta/grey palette; the preset compositor reads
+  that palette when its colour words are unset. See [VINYLS.md](VINYLS.md).
+- Plate style [data]: +208 = LICENSE_PLATE_STYLE01 (one value in all 32 rows); now decoded as
+  `PresetCar.plate_style` (no renderer for plate styles exists yet).
+- Rims [data]: +368/+372 are unset, so the loan car keeps the rim material the geometry ships with; the
+  retail frame's dark rims match that (no rim colour key is invented). Wheel style +192/+196 remains
+  unresolved, so the rim *shape* parity stays open.
+- Frame-level gap: our capture is darker and cooler than retail at the same spot (mean luminance 68 vs 75,
+  p75 96 vs 112; our sky (35,39,48) vs retail (53,29,36)). That is world lighting/tone mapping in
+  `src/main.c` outside the career-car look paths, so it is out of scope here; noted for a lighting task.

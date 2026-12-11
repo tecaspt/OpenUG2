@@ -20,7 +20,7 @@
   streaming/resident uploads, HUD layout and g_dbg counters, and the only readback is capture (render.c:736). Not done.
 - Equivalence capped vs fast: spec rules identical PASS (s6c 6/6, s7 11/11, p3-desktop 5/5). s6c: log identical,
   screenshot identical. s7 and p3-desktop: screenshots differ in a few percent of pixels, but a capped-vs-capped
-  control shows the same (s7_end 1.89% both, p3 2.5% both, same images identical), so that is run-to-run noise
+  control shows the same (s7_sponsor (was s7_end) 1.89% both, p3 2.5% both, same images identical), so that is run-to-run noise
   (wall-time loading pumps, resident prepare counters), not fast mode.
 - gate_run: lock default `.heavy.lock` in the directory that holds the checkout (--no-lock to opt out); game steps hold the lock in
   the runner so the step timeout starts after the lock is acquired.

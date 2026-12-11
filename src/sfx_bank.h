@@ -48,4 +48,9 @@ void sfx_bank_close(SfxBank *b);
  * sees a difference has found a bank the walk mis-read. 0 if there is no such table. */
 int  sfx_bank_index_count(const SfxBank *b);
 
+/* Decode one channel of EA-XA, preserving predictor history across packets. */
+typedef struct SfxXaState { int prev, prev2; } SfxXaState;
+int sfx_xa_decode(SfxXaState *state, const unsigned char *data, size_t len,
+                  int16_t *out, uint32_t frames);
+
 #endif /* SFX_BANK_H */

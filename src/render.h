@@ -34,6 +34,7 @@ typedef struct {
     RhiBuffer vbo, nbo, cbo, ibo;
     int nidx, cat, trim;
     uint32_t texkey, car_material;
+    uint16_t car_material_flags;
     unsigned char draw_mode;  /* Optional override; zero uses the caller's mode. */
 } GpuMesh;
 
@@ -108,8 +109,15 @@ void free_headlight_shadows(HeadlightShadows *s);
  * origin + fwd*size[0]*row/ROWS + right*size[1]*(col/COLS - 0.5). */
 #define RENDER_POOL_ROWS 12
 #define RENDER_POOL_COLS 8
+#define RENDER_POOL_VERTS ((RENDER_POOL_ROWS + 1) * (RENDER_POOL_COLS + 1))
 #define RENDER_POOL_BAND 3.0f
 #define RENDER_POOL_LIFT 0.08f
+/* A grid cell whose corners straddle a height jump past this (a wall top above
+ * the road it runs down) is not ground the pool should light, so every corner it
+ * touches is pushed below the shader's facing-fade lower bound ... */
+#define RENDER_POOL_STEP_Z 1.0f
+/* ... which is just under smoothstep(0.35,0.8,RENDER_POOL_FADE_Z) == 0. */
+#define RENDER_POOL_FADE_Z 0.34f
 /* Low-beam pool on the road: length ahead and width in metres, distance of its
  * near edge from the car origin, light colour and brightness. High beam is 1.4x
  * longer. */
@@ -117,6 +125,11 @@ typedef struct { float length, width, lead, tint[3], strength; } RenderPool;
 extern RenderPool render_pool;
 void render_headlight_pool_frame(const float model[16], int high, float origin[3],
                                  float fwd[3], float right[3], float size[2]);
+/* Pool grid of one frame: interleaved position vertices and the per-corner
+ * normals the facing fade reads. Both buffers hold RENDER_POOL_VERTS entries and
+ * are filled from corners; see render.c for the slope and step rules. */
+void render_pool_grid(const float corners[RENDER_POOL_VERTS*3],
+                      float vertex[RENDER_POOL_VERTS*5], float normal[RENDER_POOL_VERTS*3]);
 int render_headlight_pool(const RProg *r, const float model[16], const float mvp[16],
                           RhiTexture texture, float gain, int high, const float *corners);
 void render_headlights(const RProg *r, const float model[16], const float anchors[4][4],
@@ -148,6 +161,7 @@ typedef struct {
     RhiPipeline sky, opaque, add;   /* capture pipelines (depth LESS) */
     int size, face, front, ready, failed, ticks;
     float origin[3], published[3];
+    int retail, covered;  /* retail: in-place single cube, face masks per 0x7feea0 */
 } CarEnvironment;
 /* At most one face per call (Medium every second frame after warmup).
  * Publish only complete six-face captures. Low skips capture.
@@ -156,6 +170,10 @@ int render_car_environment(const RProg *r,CarEnvironment *s,const N2Batch *world
                            const N2Batch *sky,int nsky,const float pos[3],int quality);
 /* The same capture with the menu's two controls: detail 0 is 64 px faces and 1 is
  * 128 px; rate 0 skips capture, 1..3 refresh a face every third, second or frame. */
+/* Retail driving cube schedule (0x5c396b): quality 1-3 picks a 6/4/1-frame cycle and a face mask row
+ * from 0x7feea0; faces are captured into the one 128x128 cube in place. Returns draws. */
+int render_car_environment_retail(const RProg *r,CarEnvironment *s,const N2Batch *world,int count,
+                                  const N2Batch *sky,int nsky,const float pos[3],int quality,unsigned frame);
 int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *world,int count,
                                 const N2Batch *sky,int nsky,const float pos[3],int detail,int rate);
 void free_car_environment(CarEnvironment *s);
@@ -242,6 +260,8 @@ void render_wheel_mesh(const RProg *r, GpuMesh *mesh, RhiTexture texture, int mo
  * order has space for 4 * scene->count entries (hub * count + slice). */
 void render_wheel_order(const N2Scene *scene, const float mvp[4][16], int *order);
 /* Caller provides scene->count indices; returns glass/cover count in draw order. */
+int render_car_glass_order_panels(const N2Scene *scene,const float mvp[16],const int *panel,
+                                  const float panel_mvp[][16],int *order);
 int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order);
 
 /* Sets mesh attributes/buffers; pass uniforms, texture/blend/depth state are restored. */

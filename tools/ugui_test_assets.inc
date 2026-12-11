@@ -668,11 +668,16 @@ static void test_scene_with_assets(void) {
     ug_scene_update(&sc, 0);
     ug_scene_draw(&sc, &ctx, &cv);
     CHECK(count_mode(&cv, UG_M_IMAGE, bgra + 1) == 6);              /* one textured quad */
-    /* negative width mirrors: the quad's first corner carries u = 1 */
-    int found_mirror = 0;
-    for (int i = 0; i < cv.n; i++)
-        if (cv.v[i].mode == UG_M_IMAGE && cv.v[i].tex == bgra + 1 && cv.v[i].lx == 1.0f) found_mirror = 1;
-    CHECK(found_mirror);
+    /* A negative width puts high U on the left. Both UVs are inset half a texel. */
+    const UgVertex *left = NULL, *right = NULL;
+    for (int i = 0; i < cv.n; i++) {
+        const UgVertex *v = &cv.v[i];
+        if (v->mode != UG_M_IMAGE || v->tex != bgra + 1) continue;
+        if (!left || v->x < left->x) left = v;
+        if (!right || v->x > right->x) right = v;
+    }
+    float inset = 0.5f / a.tex.t[bgra].w;
+    CHECK(left && right && left->x < right->x && left->lx == 1.0f - inset && right->lx == inset);
     CHECK(count_mode(&cv, UG_M_IMAGE, dxt3 + 1) == 4 * 6);          /* 'A','V','A','.' as face quads */
     CHECK(count_mode(&cv, UG_M_FLAT, -1) == 6);                     /* the untextured placeholder: plain quad */
     CHECK(ug_scene_missing_textures(&sc) == 0);

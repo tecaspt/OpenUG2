@@ -1297,6 +1297,32 @@ static void car_texture_alpha_test(void) {
     }
 }
 
+static void material_gate_range_test(void) {
+    Buf f = {0};
+    const uint32_t material = N2_MAT_CARSKIN;
+    const float pos[][3] = {{0,0,0}, {1,0,0}, {0,1,0}};
+    const uint16_t idx[] = {0,1,2, 2,1,0};
+    const SubSpec sub[] = {{3,0,0,0}, {3,0,0,3}};
+    object(&f, "RSX_KIT00_BODY_A", NULL, 0, &material, 1, sub, 2, pos, 3, idx, 6);
+    N2Leaf leaf;
+    int count = 0;
+    n2_find_leaves(f.b, 0, f.n, 0x00134B02u, &leaf, &count, 1);
+    chk("material gate fixture has one range table", count == 1);
+    if (count != 1) return;
+    const uint32_t flags[] = {0x4080, 0x4180};
+    for (int i = 0; i < 2; i++)
+        memcpy(f.b + leaf.off + 4 + 60 * i + 56, &flags[i], 4);
+    N2Scene scene;
+    const N2CarConfig cfg = {0};
+    n2_load_car(f.b, f.n, &scene, NULL, 0, &cfg);
+    chk("same-material slices survive when their gate bits differ",
+        scene.count == 2 && total_nidx(&scene) == 6 &&
+        scene.meshes[0].car_material == material && scene.meshes[1].car_material == material &&
+        scene.meshes[0].car_material_flags_valid && scene.meshes[1].car_material_flags_valid &&
+        scene.meshes[0].car_material_flags == 0x80 && scene.meshes[1].car_material_flags == 0x180);
+    n2_free_scene(&scene);
+}
+
 static void wheel_material_identity_test(void) {
     const char *names[]={"TEST_KIT00_FRONT_WHEEL_A","TEST_STYLE01_15_23_A"};
     uint32_t tex[]={0xabcdef01u},mat[]={N2_MAT_RUBBER,N2_MAT_MAGSILVER};
@@ -1926,6 +1952,7 @@ int main(int argc,char **argv) {
     exhaust_attachment_test();
     independent_parts_test();
     wheel_material_identity_test();
+    material_gate_range_test();
     car_texture_alpha_test();
     driver_head_cutout_test();
     rim_tier_test();

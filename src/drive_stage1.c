@@ -1,6 +1,7 @@
 #include <math.h>
 #include <string.h>
 #include "drive_stage1.h"
+#include "car_rating.h"
 
 static int valid_car(const DrvCar *c) {
     if(!c || !isfinite(c->mass) || c->mass<=0 ||
@@ -29,6 +30,18 @@ static int valid_car(const DrvCar *c) {
 
 static float unit(float u){return u>0.0f?(u>1.0f?1.0f:u):0.0f;}
 static float lerpf(float v,float t,float x){return (t-v)*x+v;}
+
+/* TASK-BS: a stopped car must stay stopped. The forward channel is a body
+ * velocity in m/s, so a body inside DRV_REST_SPEED travels under half a
+ * millimetre per tick and the HUD already reads 0.00 km/h. There is
+ * deliberately no driveline clause here: the wheel-side shaft speed carries the
+ * engaged gear ratio, so any margin expressed against the idle engine speed is
+ * gear-dependent and rejects the very ticks in which the car is sitting in gear
+ * at its own idle, which is exactly when the brake has to hold. */
+int drive_stage1_rest(float forward,const DrvCar *car) {
+    if(!car)return 0;
+    return fabsf(forward)<=DRV_REST_SPEED;
+}
 int drv_upgrade_level(float u){return (int)(unit(u)*3.0f+0.5f);}
 float drv_upgrade_mass(float mass,float r450,float u){
     u=unit(u);
@@ -120,6 +133,37 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             if(isfinite(add) && add>=0.0f && add<5.0f)c.engine_brake[k]+=e*add;
         }
     }
+    /* Unique flags in the retail upgrade builder at 0x5997e0. */
+    unsigned unique = up ? up->unique : 0;
+    if (unique & CRAT_UNIQUE_WEIGHT) {
+        float reduction;
+        READ(reduction, 0x3c0);
+        c.mass *= 1.0f - reduction;
+    }
+    if (unique & CRAT_UNIQUE_TRANSMISSION) READ(c.rear_share, 0x3c4);
+    if (unique & CRAT_UNIQUE_NITROUS) {
+        float torque;
+        READ(torque, 0x3c8);
+        c.nos_torque += torque;
+    }
+    if (unique & CRAT_UNIQUE_TIRES) {
+        float grip[4];
+        READ(grip, 0x3d0);
+        for (int a = 0; a < 2; a++) {
+            c.mu_peak[a] += grip[a];
+            c.mu_slide[a] += grip[a + 2];
+        }
+    }
+    const unsigned torque_flags[] = {CRAT_UNIQUE_ENGINE, CRAT_UNIQUE_ECU, CRAT_UNIQUE_TURBO};
+    for (unsigned part = 0; part < sizeof torque_flags / sizeof *torque_flags; part++) {
+        if (!(unique & torque_flags[part])) continue;
+        for (int i = 0; i < DRV_TORQUE_SAMPLES; i++) {
+            float add;
+            READ(add, 0x3e0 + 0x24 * part + 4 * i);
+            if (part == 2) c.torque_secondary[i] += add;
+            else c.torque_primary[i] += add;
+        }
+    }
     /* Suspension, brakes and weight-inertia act on the Stage 3/4/5 readers. */
 #undef READ
     if(!valid_car(&c) || drv_car_finalize(&c))return 0;
@@ -160,6 +204,11 @@ int stage3_car_read_upgraded(const unsigned char *data,long length,const char *n
             car.service=lerpf(car.service,top[0],u);car.handbrake=lerpf(car.handbrake,top[1],u);
             car.rear_share=lerpf(car.rear_share,top[2],u);
         }
+    }
+    if (up && (up->unique & CRAT_UNIQUE_BRAKES)) {
+        float add;
+        memcpy(&add, data + row + 0x3cc, sizeof add);
+        car.service += add;
     }
     if(!isfinite(car.service)||car.service<0||!isfinite(car.handbrake)||car.handbrake<0||
        !isfinite(car.rear_share)||car.rear_share<0||car.rear_share>1)return 0;
@@ -279,7 +328,7 @@ int stage1_nos_update(Stage1Drive *s,int pressed,float dt){
         if(s->nos_remaining<=0.0f){s->nos_remaining=0;s->nos_on=0;}
     }
     float f=stage1_nos_fraction(s);
-    /* Overfill above 1.4/1.7 of the bottle needs style points, which OpenUG2 lacks, so this is level 1 in practice. */
+    /* Retail level thresholds at 0x7a1790. */
     int level=!s->nos_on?0:f>1.7f?3:f>1.4f?2:f>0.0f?1:0;
     s->drivetrain.nos_level=level;return level;
 }
@@ -366,13 +415,25 @@ float stage1_drive_step(Stage1Drive *s,float pos[3],float vel[2],float *heading,
     ResBasis basis=res_basis_level(*heading);
     for(int k=0;k<2;k++) { b->velocity[k]=vel[k]*PHYS_TICKRATE;b->momentum[k]=b->mass*b->velocity[k]; }
     float forward=(float)res_dot(b->velocity,basis.forward);
-    /* Host keyboard policy, retained from the Stage-1 playable adapter. */
-    if(pedal<0 && forward<=.3f)s->reverse=1;
-    if(pedal>0 && forward>=-.3f)s->reverse=0;
-    int braking=(pedal<0 && !s->reverse)||(pedal>0 && s->reverse);
+    /* Host keyboard policy, retained from the Stage-1 playable adapter.
+     * TASK-BS: this `forward` is likewise a body velocity in m/s, so the same
+     * rest hold applies; see stage5_drive_step for the full reasoning. The
+     * braking term stays the adapter's own, as does its handbrake override. */
+    int rest=pedal<0&&drive_stage1_rest(forward,&d->car)&&!handbrake;
+    if(rest)s->rest_hold+=1/PHYS_TICKRATE;
+    else s->rest_hold=0;
+    /* The direction latch itself is unchanged by TASK-BS: a brake pedal below the
+     * deadband asks for reverse and a forward pedal cancels that ask at once. What the
+     * rest hold gates is the gear *command* only (see reverse_now), because in this
+     * adapter the latch is also what keeps a forward pedal out of the throttle, and
+     * delaying the latch would delay the launch. */
+    if(pedal<0&&forward<=.3f)s->reverse=1;
+    if(pedal>0&&forward>=-.3f)s->reverse=0;
+    int braking=(pedal<0&&!s->reverse)||(pedal>0&&s->reverse)||rest;
+    int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
     DrvInput input={.throttle=braking||handbrake?0:fabsf(pedal),
         .brake=braking?fabsf(pedal):0,.handbrake=handbrake?1:0,
-        .gear_cmd=s->reverse?DRV_GEAR_R:DRV_CMD_AUTO};
+        .gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
     unsigned mask=ride?ride->contact_mask:0;
     ResInput *r=&s->resistance_input;
     res_frame_inputs(r,s->state_code,s->alternate_movement,s->disable_stabilize,mask,s->body_surface);

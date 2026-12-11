@@ -111,6 +111,8 @@ int gv_screen_ready(const GvScreen *s);
 /* Draws into the canvas (centred coordinates). Returns 1 when the canvas stayed complete; on failure
  * the screen's geometry is dropped and draw_ok is cleared. */
 int gv_screen_draw(GvScreen *s, UgCtx *ctx, UgCanvas *cv);
+void gv_helpbar_main(GvScreen *s, const char *upper, const char *lower, const char *name, const char *cash);
+void gv_helpbar(GvScreen *s, const char *left, const char *mid, const char *upper, const char *lower, const char *name, const char *cash);
 
 /* ---- icon carousel (UI_pause.fng, UI_PauseOptionsMain.fng) -------------------------------- */
 typedef struct GvEntry { int tex; const char *label; } GvEntry;
@@ -131,6 +133,8 @@ typedef struct GvCarousel {
  * was created (AMEND1 A6), never the object's current, script-evaluated position; it is copied into `car`. Returns 0 (and
  * leaves the screen's status) when a required object is missing or ambiguous. */
 int gv_carousel_bind(GvCarousel *v, GvScreen *s, GuiCarousel *car);
+int gv_carousel_idle(const GvCarousel *v);                 /* no slot script running (FadeIn done) */
+void gv_carousel_rewrite(GvCarousel *v);                  /* next apply rewrites every slot alpha */
 /* [data] GenericParts uses a duplicate-name pool and different master/title hashes. */
 int gv_carousel_bind_parts(GvCarousel *,GvScreen *,GuiCarousel *);
 /* Writes the carousel state into the objects: slot icon, position, size, visibility, edge-fade alpha,

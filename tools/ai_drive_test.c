@@ -796,7 +796,7 @@ static void roam_racer_regressions(void) {
         assert(at==2?routes[0].pass_want>0:routes[0].pass_want==0);
     }
     /* Outrun: challenged nearby, one at a time; a pass takes the lead; the
-       leader wins 300 m clear; no re-challenge until respawn. */
+       leader wins beyond the escape threshold; no re-challenge until respawn. */
     memset(cars,0,sizeof cars);memset(routes,0,sizeof routes);
     for(int k=N_AI;k<N_AI+2;k++) {
         cars[k]=(AiCar){.pos={100.0f+400*(k-N_AI),-2,0},.spd=10.0f/PHYS_TICKRATE,
@@ -810,7 +810,7 @@ static void roam_racer_regressions(void) {
     player.pos[0]=90;
     assert(ai_outrun_challengeable(cars,routes,N_AI+2,&player)==N_AI);
     float cruise=routes[N_AI].cruise_speed;
-    ai_outrun_begin(cars,routes,N_AI,&player);
+    ai_outrun_begin(cars,routes,N_AI,0);
     assert(routes[N_AI].encounter==AI_ENCOUNTER_RACING && !routes[N_AI].player_leads &&
            routes[N_AI].cruise_speed>cruise);
     player.pos[0]=490;
@@ -818,9 +818,34 @@ static void roam_racer_regressions(void) {
     player.pos[0]=90;
     ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
     assert(!routes[N_AI].chase && routes[N_AI].outrun_lead<0); /* rival leads: player trails */
+    float player_speed=player.spd;
+    player.spd=0;
+    player.pos[0]=105;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(!routes[N_AI].player_leads && routes[N_AI].lead_changes==0);
+    player.spd=player_speed;
+    player.pos[0]=130;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(!routes[N_AI].player_leads && routes[N_AI].lead_changes==0);
     player.pos[0]=105; /* passed the rival */
     ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
     assert(routes[N_AI].player_leads && routes[N_AI].lead_changes==1 && routes[N_AI].chase);
+    player.pos[0]=99;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(!routes[N_AI].player_leads && routes[N_AI].lead_changes==2);
+    player.pos[0]=105;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(routes[N_AI].player_leads && routes[N_AI].lead_changes==3);
+    player.pos[0]=130;
+    for(int tick=0;tick<(int)(600*PHYS_TICKRATE);tick++)
+        ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(routes[N_AI].encounter==AI_ENCOUNTER_RACING && routes[N_AI].player_leads);
+    player.pos[0]=399.9f;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(routes[N_AI].encounter==AI_ENCOUNTER_RACING && routes[N_AI].outrun_lead<300);
+    player.pos[0]=400;
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(routes[N_AI].encounter==AI_ENCOUNTER_RACING && routes[N_AI].outrun_lead==300);
     player.pos[0]=100+AI_OUTRUN_LEAD_M+1;
     ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
     assert(routes[N_AI].encounter==AI_ENCOUNTER_WON && routes[N_AI].cruise_speed==cruise);
@@ -828,23 +853,34 @@ static void roam_racer_regressions(void) {
     assert(ai_outrun_challengeable(cars,routes,N_AI+2,&player)<0); /* never re-challenged */
     player.pos[0]=490;
     assert(ai_outrun_challengeable(cars,routes,N_AI+2,&player)==N_AI+1);
-    ai_outrun_begin(cars,routes,N_AI+1,&player);
+    ai_outrun_begin(cars,routes,N_AI+1,1);
     player.pos[0]=500-AI_OUTRUN_LEAD_M-1;
+    ai_traffic_follow(cars,routes,&road,N_AI+1,N_AI+2,&player);
+    assert(routes[N_AI+1].encounter==AI_ENCOUNTER_RACING && routes[N_AI+1].outrun_lead==-301);
+    player.pos[0]=500-AI_OUTRUN_LEAD_IMPERIAL_M;
+    ai_traffic_follow(cars,routes,&road,N_AI+1,N_AI+2,&player);
+    assert(routes[N_AI+1].encounter==AI_ENCOUNTER_RACING);
+    player.pos[0]=500-AI_OUTRUN_LEAD_IMPERIAL_M-.1f;
     ai_traffic_follow(cars,routes,&road,N_AI+1,N_AI+2,&player);
     assert(routes[N_AI+1].encounter==AI_ENCOUNTER_LOST);
     /* A terminal route must not erase an active challenge offscreen. The
        lead/result still advances while the stopped rival has no next node. */
     player.pos[0]=105;
-    ai_outrun_begin(cars,routes,N_AI,&player);
+    ai_outrun_begin(cars,routes,N_AI,0);
+    assert(!routes[N_AI].player_leads); /* the rival starts in the lead slot */
+    ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
+    assert(routes[N_AI].player_leads);
     routes[N_AI].to=-1;
     AiTrafficWorld terminal={.eye={300,-2,0},.view={1,0},.traffic_target=0};
     unsigned respawns=routes[N_AI].respawns;
     ai_traffic_update(&road,&terminal,cars,routes,player.pos,player.head);
     assert(routes[N_AI].present && routes[N_AI].to<0 &&
            routes[N_AI].encounter==AI_ENCOUNTER_RACING && routes[N_AI].respawns==respawns);
-    player.pos[0]=100+AI_OUTRUN_LEAD_M+1;
+    player.pos[0]=400;
+    player.pos[2]=10;
     ai_traffic_follow(cars,routes,&road,N_AI,N_AI+2,&player);
-    assert(routes[N_AI].encounter==AI_ENCOUNTER_WON && routes[N_AI].outrun_ticks==1);
+    assert(routes[N_AI].encounter==AI_ENCOUNTER_WON && routes[N_AI].outrun_ticks==2);
+    player.pos[2]=0;
     routes[N_AI].present=0; /* A fallen rival is removed before population update. */
     ai_traffic_update(&road,&terminal,cars,routes,player.pos,player.head);
     assert(routes[N_AI].encounter==AI_ENCOUNTER_WON && routes[N_AI].respawns==respawns);
@@ -861,7 +897,7 @@ static void roam_racer_regressions(void) {
         AiCar cc[N_OPENWORLD_AI]={0};AiTraffic ct[N_OPENWORLD_AI]={0};
         cc[0]=(AiCar){.pos={20,-2,0},.spd=15.0f/PHYS_TICKRATE,.half_length=2,.half_width=.85f,.height=1.5f};
         ct[0]=(AiTraffic){.prev=-1,.from=0,.to=1,.after=2,.present=1,.racer=1,.racer_limit=INFINITY,
-                          .plan_end=-1,.along=20,.encounter=AI_ENCOUNTER_RACING,.player_leads=1,
+                          .plan_end=-1,.along=20,.encounter=AI_ENCOUNTER_RACING,.player_leads=1,.outrun_goal_m=AI_OUTRUN_LEAD_M,
                           .cruise_speed=20.0f/PHYS_TICKRATE};
         AiCar quarry={.pos={240,70,0},.head=.46f,.half_length=2,.half_width=.85f};
         int branch=0;

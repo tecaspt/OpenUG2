@@ -65,6 +65,9 @@ enum {
     ST_OFF_PROMPT = 50988, ST_OFF_NAME = 53761, ST_OFF_ONLINE = 53793, ST_OFF_INPUT = 53844
 };
 
+/* Little-endian player-one Quick Race car database key in the profile payload. */
+#define ST_OFF_QR_CAR_KEY 0xc5abu
+
 typedef struct StTraxEntry {        /* 5.6: one playlist slot */
     uint32_t track;                 /* 0..26 */
     uint8_t mode;                   /* 0 off, 1 front end, 2 in game, 3 both */

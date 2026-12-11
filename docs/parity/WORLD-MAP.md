@@ -317,3 +317,26 @@ both shots are byte-identical to current S2 controls. No reference was replaced.
 Device checks remain NOT RUN. GPS-ARROW.md contains exact parameters, proof paths,
 limitations and requested captures. This supersedes S2 guidance presentation;
 routing/arrival behaviour is retained.
+
+## In-game map package (2026-12-10)
+
+Retail uses two different World Map packages:
+
+| Where | Package | Evidence |
+|---|---|---|
+| Driving (M key / action) | `UI_InGame_WorldMap.fng` (GLOBAL/GlobalB.lzc) | in-game action handler case at `0x606895` pushes the string at `0x799ea4` through `0x555e80` when the game mode word at `[0x8900d8]` is ≥ 4 |
+| Front-end career menu | `UI_CareerWorldMap.fng` (FRONTEND/FrontB.lzc) | `0x4af710` loads the string at `0x790d4c` on message `0x0c407210` |
+
+OpenUG2 opened the map only while driving, yet used the front-end package. That's why the build-gate audit saw a full-screen layout where the retail video (15:00–15:02) shows the bordered in-game panel. `fe_worldmap.c` now loads the in-game package.
+
+In-game package nodes (by name hash):
+
+- **Map:** `0x90fe80f3` (`Track4000_map.tga`, 352.75 square at 116,6). The map art is overridden with TRACKMAP4000, as before.
+- **Icon template:** `0x2c225880` (`Minimap_Icon_Circuit.tga` 10×10).
+- **Selector:** `0x4f649313`/`0x4f649314` (`Minimap_GPS_Selector.tga` 50×50).
+- **Legend car icons:** `0x7e34c30f`/`0x83f0594b`.
+- **Art source:** the selector, car and icon art come from InGameCommon.
+- **Template pools:** these sit below the 480-line frame (pos y ≥ 270) and are hidden. The code-side "Event Handler" text `0x47ff4e7c` is hidden as well.
+- **Rows:** 14 category rows, `Data_01`…`Data_14` (text `0xa14856cb`… / `0xca53305b`…). Their icon column is `0xa148528a`… and their check column `0xa1484e49`…. The list constructor at `0x4e13c0` seeds `0xa148528a` and builds 7 slots per loop.
+
+**Open:** which categories get rows, their order (the video shows Car Lot, then Sprint), the check column texture, and the footer Back / Activate GPS.

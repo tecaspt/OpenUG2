@@ -183,6 +183,26 @@ static void walk_file(UgAssets *a, UgBuf *b, const char *name, int language_file
         logf_(a, "warning: bundle walk stopped early: %s\n", err, 0);
 }
 
+static int visit_gauge_textures(void *u,const UgChunkRef *c) {
+    return c->id==0xB3300000u?visit(u,c):0;
+}
+
+int ug_assets_load_gauges(UgAssets *a) {
+    static const char *path = "GLOBAL/HUD_CustomTextures_ALL.bin";
+    char used[64];
+    UgBuf b;
+    if (!load_first(a, &path, 1, path, &b, used, sizeof used)) return 0;
+    int before = a->tex.n;
+    int fi=add_file(a,used,&b);
+    if(fi<0)return 0;
+    WalkCtx context={a,fi,0};
+    char err[160];
+    if(!ug_chunks_walk(a->files[fi].data,a->files[fi].len,visit_gauge_textures,&context,err,sizeof err))
+        logf_(a,"warning: gauge texture walk stopped early: %s\n",err,0);
+    ug_texlib_index(&a->tex);
+    return a->tex.n > before;
+}
+
 static int cmp_pkg(const void *x, const void *y) {
     return strcasecmp(((const UgAssetPackage *)x)->name, ((const UgAssetPackage *)y)->name);
 }

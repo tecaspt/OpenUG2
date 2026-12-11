@@ -620,6 +620,10 @@ class TestAgainstCHarness(unittest.TestCase):
         "5:key=A 5:key=B\n5:pad=start": 3,
         "5:hold=pad1:throttle,9:rel=pad1:throttle,10:tap=kb:start,12:hold=pad4:nos,13:tap=pad0:accept": 5,
         "3:key=Left_Shift": 1,
+        "5:key=A,8:wait=CAREER_LOT,10:key=B,11:key=C,30:quit": 5,
+        "8:key=Return,9:wait=MAIN": 2,
+        "5:key=A,8:wait=MAGAZINE,10:key=Z": 3,
+        "5:key=A,8:wait=MAIN,10:key=B": 3,
     }
 
     def setUp(self):
@@ -645,8 +649,8 @@ class TestAgainstCHarness(unittest.TestCase):
     def test_the_harness_cases_are_still_here_to_read(self):
         # A silent regex miss would leave the two tests below looping over nothing and reporting
         # success, so the counts the harness source holds today are pinned here.
-        self.assertEqual(len(self.literals(self.REJECTS)), 26, "expected 26 rejection cases")
-        self.assertEqual(len(self.literals(self.ACCEPTS)), 4, "expected 4 accepted specs")
+        self.assertEqual(len(self.literals(self.REJECTS)), 29, "expected 29 rejection cases")
+        self.assertEqual(len(self.literals(self.ACCEPTS)), len(self.COUNTS))
 
     def test_every_spec_the_harness_rejects_is_a_parse_error_here(self):
         for spec in self.literals(self.REJECTS):

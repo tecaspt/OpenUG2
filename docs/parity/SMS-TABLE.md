@@ -277,3 +277,10 @@ port, so `diff` between the two is the agreement check: on retail it is empty
 this document states - `nsms == 167`, the 34/38/53/42 kind split, 42 tip
 self-hash args, 31 flagged records, 42 weighted ones, and the 4 entity-hash
 records by name.
+
+The full dump JSON always includes `counts.sms` and an `sms` array. The
+fixture in `tools/career_dump_test.py` omits chunk `0x34A17`, so its expected
+values are zero and an empty array. Both assertions predated the SMS dump
+schema added in `7eedead`. In retail `GLOBALB.BUN`, the sub-chunk header at
+`0x760108` declares 3340 bytes. The full dump reports 167 SMS rows and the
+C and Python SMS exports match byte for byte.

@@ -5,12 +5,19 @@
 
 #include "frontend/frontend.h"
 #include "pause_entries.h"
+#include "race_rules.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-typedef struct GfLaunch { int free_run, event_id; char track[16], car[32]; int laps, difficulty; } GfLaunch;
+typedef struct GfLaunch {
+    int free_run, event_id;
+    char track[16], car[32];
+    int laps, difficulty;
+    uint32_t quick_race_seed;
+    RrOptions quick_race_rules;
+} GfLaunch;
 
 typedef struct GfHost {
     const char *track, *car;   /* currently loaded track / car (may be NULL) */

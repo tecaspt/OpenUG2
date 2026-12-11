@@ -29,7 +29,8 @@ void main() {
         else if (a < p.dialClip.z) discard;
     }
     if (p.roads > 1.5 && (muv.x < 0.0 || muv.x > 1.0 || muv.y < 0.0 || muv.y > 1.0)) discard;
-    vec4 c = p.roads > 1.5 ? vec4(1.0) : texture(art, uv);
-    if (p.roads > 0.5) c.a = texture(silhouette, muv).a;
+    vec4 c = p.roads == 2.0 ? vec4(1.0) : texture(art, uv);
+    if (p.roads > 2.5) c.a *= texture(silhouette, muv).a;
+    else if (p.roads > 0.5) c.a = texture(silhouette, muv).a;
     oColor = c * p.tint;
 }

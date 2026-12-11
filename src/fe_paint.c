@@ -6,6 +6,9 @@
 
 /* [inferred] Body finishes are individual categories, each fits the retail 60-swatch palette.
  * Remaining categories combine their levels in the same palette (10+20+30). */
+enum { PAINT_TARGETS, PAINT_SWATCHES, PAINT_ROOT };
+enum { VISUAL_TARGET = CD_PAINT_GROUPS };
+
 static const char *const names[] = {"Body: Gloss", "Body: Metallic", "Body: Pearl", "Rims", "Calipers", "Muffler", "Hoses", "Vinyl colours"};
 static int clamp(int v,int n) { return v < 0 || n <= 0 ? 0 : v >= n ? n-1 : v; }
 static void rows(FePaint *p) {
@@ -20,33 +23,52 @@ void fpt_open(FePaint *p,const FePaintShop *shop) {
  memset(p,0,sizeof *p);
  if(shop)p->shop=*shop;
  p->shop.n=clamp(p->shop.n,CD_MAX_PAINT+1);
- for(int c=0;c<CD_PAINT_GROUPS;c++)for(int i=0;i<p->shop.n;i++)
-  if(p->shop.color[i].paint.group==c){p->cats[p->ncats++]=c;break;}
+ static const int career_order[]={
+  CD_PAINT_GLOSS,CD_PAINT_METAL,CD_PAINT_PEARL,VISUAL_TARGET+69,VISUAL_TARGET+75,VISUAL_TARGET+76,
+  CD_PAINT_RIM,VISUAL_TARGET+74,CD_PAINT_CALIPER,CD_PAINT_HOSE,CD_PAINT_MUFFLER,VISUAL_TARGET+72
+ };
+ int count=p->shop.visual?(int)(sizeof career_order/sizeof career_order[0]):CD_PAINT_GROUPS;
+ for(int j=0;j<count;j++) {
+  int group=p->shop.visual?career_order[j]:j;
+  if(group>=VISUAL_TARGET)p->cats[p->ncats++]=group;
+  else for(int i=0;i<p->shop.n;i++)
+   if(p->shop.color[i].paint.group==group){p->cats[p->ncats++]=group;break;}
+ }
+ if(p->shop.visual)p->page=PAINT_ROOT;
  rows(p);
 }
 void fpt_refresh(FePaint *p,const FePaintShop *shop,FptMsg msg) {
- int page=p->page, cat=p->cat_sel, sel=p->sel;
- fpt_open(p,shop);p->page=page;p->cat_sel=clamp(cat,p->ncats);p->sel=sel;rows(p);p->msg=msg;
+ int page=p->page, root=p->root_sel, cat=p->cat_sel, sel=p->sel;
+ fpt_open(p,shop);p->page=page;p->root_sel=root;p->cat_sel=clamp(cat,p->ncats);p->sel=sel;rows(p);p->msg=msg;
 }
 const FePaintColor *fpt_selected(const FePaint *p) {
- return p && p->page && p->nrows ? &p->shop.color[p->rows[p->sel]] : NULL;
+ return p && p->page==PAINT_SWATCHES && p->nrows ? &p->shop.color[p->rows[p->sel]] : NULL;
 }
 FptEvent fpt_input(FePaint *p,int in) {
  if(!p)return FPT_EV_NONE;
  if(in==FES_IN_BACK){
   if(p->confirm){p->confirm=0;p->msg=FPT_MSG_NONE;return FPT_EV_NONE;}
-  if(!p->page)return FPT_EV_LEAVE;
-  p->page=0;p->msg=FPT_MSG_NONE;return FPT_EV_PAGE;
+  if(p->page==PAINT_ROOT || (!p->shop.visual && p->page==PAINT_TARGETS))return FPT_EV_LEAVE;
+  p->page=p->page==PAINT_SWATCHES?PAINT_TARGETS:PAINT_ROOT;
+  p->msg=FPT_MSG_NONE;return FPT_EV_PAGE;
  }
  if(in==FES_IN_LEFT || in==FES_IN_RIGHT || in==5 || in==6){
   int d=in==FES_IN_LEFT?-1:in==FES_IN_RIGHT?1:in==5?-20:20;
   p->confirm=0;p->msg=FPT_MSG_NONE;
-  if(p->page)p->sel=clamp(p->sel+d,p->nrows);
+  if(p->page==PAINT_ROOT && in<5)p->root_sel=clamp(p->root_sel+d,3);
+  else if(p->page==PAINT_SWATCHES)p->sel=clamp(p->sel+d,p->nrows);
   else if(in<5){p->cat_sel=clamp(p->cat_sel+d,p->ncats);p->sel=0;rows(p);}
   return FPT_EV_NONE;
  }
- if(in!=FES_IN_ACCEPT || !p->ncats)return FPT_EV_NONE;
- if(!p->page){p->page=1;rows(p);return FPT_EV_PAGE;}
+ if(in!=FES_IN_ACCEPT)return FPT_EV_NONE;
+ if(p->page==PAINT_ROOT) {
+  if(p->root_sel==1)return FPT_EV_VINYL;
+  if(p->root_sel==2)return FPT_EV_VISUAL;
+  p->page=PAINT_TARGETS;return FPT_EV_PAGE;
+ }
+ if(!p->ncats)return FPT_EV_NONE;
+ if(p->page==PAINT_TARGETS && p->cats[p->cat_sel]>=VISUAL_TARGET)return FPT_EV_VISUAL;
+ if(p->page==PAINT_TARGETS){p->page=PAINT_SWATCHES;rows(p);return FPT_EV_PAGE;}
  const FePaintColor *c=fpt_selected(p);
  if(!c)return FPT_EV_NONE;
  FptMsg m=!c->open?FPT_MSG_LOCKED:c->installed?FPT_MSG_OWNED:c->price>p->shop.bank?FPT_MSG_NO_FUNDS:FPT_MSG_NONE;
@@ -54,7 +76,10 @@ FptEvent fpt_input(FePaint *p,int in) {
  if(!p->confirm){p->confirm=1;p->msg=FPT_MSG_CONFIRM;return FPT_EV_NONE;}
  p->confirm=0;p->msg=FPT_MSG_NONE;p->buy_index=c->index;return FPT_EV_BUY;
 }
-const char *fpt_package(const FePaint *p) { return p && p->page ? "UI_Paint.fng" : "UI_ChoosePaintCategory.fng"; }
+int fpt_visual_target(const FePaint *p) {
+ return p->page==PAINT_ROOT?-1:p->cats[p->cat_sel]-VISUAL_TARGET;
+}
+const char *fpt_package(const FePaint *p) { return p && p->page==PAINT_SWATCHES ? "UI_Paint.fng" : "UI_ChoosePaintCategory.fng"; }
 static int node(GvScreen *s,uint32_t hash) {
  for(int i=0;i<s->scene.n;i++)if(s->scene.nodes[i].obj->name_hash==hash)return i;
  return -1;
@@ -81,7 +106,22 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  (void)ms;
  if(!p || !s || !s->loaded)return 0;
  const FePaintColor *c=fpt_selected(p);
- const char *cat=p->ncats?names[p->cats[p->cat_sel]]:"Paint";
+ int group=p->ncats?p->cats[p->cat_sel]:0;
+ const char *cat=p->ncats && group<VISUAL_TARGET?names[group]:"Paint";
+ uint32_t target_icon=0;
+ if(group>=VISUAL_TARGET) {
+  CrVisualMenu list[CR_VIS_MAX_MENU];
+  int n=cr_visual_menu(CR_VIS_COLOURS,list);
+  for(int i=0;i<n;i++)if(list[i].id==group-VISUAL_TARGET) {
+   cat=gv_text(s->assets,list[i].label,list[i].fallback);
+   target_icon=list[i].icon;
+   break;
+  }
+ }
+ static const uint32_t root_labels[]={0x6a4c46a6u,0x78deea1cu,0x4e933e83u};
+ static const uint32_t root_icons[]={0x550681a4u,0x55778e5au,0xda1dae54u};
+ static const char *const root_names[]={"Paint","Vinyls","Decals"};
+ if(p->page==PAINT_ROOT)cat=gv_text(s->assets,root_labels[p->root_sel],root_names[p->root_sel]);
  uint32_t key=p->msg==FPT_MSG_NO_FUNDS?0xd1ac60beu:p->msg==FPT_MSG_LOCKED?0xc9f7f7e5u:p->msg==FPT_MSG_OWNED?0xda15d7e5u:p->msg==FPT_MSG_CONFIRM?0x44b7167fu:0;
  snprintf(p->caption,sizeof p->caption,"%s",p->msg==FPT_MSG_SAVE?"Could not save paint purchase":key?gv_text(s->assets,key,""):"Paint Shop");
  snprintf(p->cash,sizeof p->cash,"%s $%lld",gv_text(s->assets,0x3298ccdbu,"Bank:"),p->shop.bank);
@@ -94,15 +134,16 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
   * [inferred] Body shares 1 across finishes; the other five groups use 2..6. */
  int icon=node(s,0xb04669e3u);
  if(icon>=0 && p->ncats) {
-  char name[24];int group=p->cats[p->cat_sel];
-  snprintf(name,sizeof name,"PAINT_ICON_%d",group<3?1:group-1);
-  s->scene.nodes[icon].tex_override=ug_assets_texture_by_name(s->assets,name)+1;
+  char name[24];
+  snprintf(name,sizeof name,"PAINT_ICON_%d",group<3||group>=CD_PAINT_GROUPS?1:group-1);
+  s->scene.nodes[icon].tex_override=p->page==PAINT_ROOT?gv_texture(s->assets,root_icons[p->root_sel]):
+   target_icon?gv_texture(s->assets,target_icon):ug_assets_texture_by_name(s->assets,name)+1;
   s->scene.nodes[icon].app_hidden=s->scene.nodes[icon].tex_override<=0;
  }
- int category_locked=1;
+ int category_locked=group<CD_PAINT_GROUPS;
  for(int i=0;i<p->nrows;i++)if(p->shop.color[p->rows[i]].open)category_locked=0;
- hide(s,0xa2f11b13u,p->page?!(c && !c->open):!category_locked);
- if(!p->page){hide(s,0x9ff84a88u,1);ug_scene_relayout(&s->scene);return 1;}
+ hide(s,0xa2f11b13u,p->page==PAINT_ROOT || (p->page==PAINT_SWATCHES?!(c && !c->open):!category_locked));
+ if(p->page!=PAINT_SWATCHES){hide(s,0x9ff84a88u,1);ug_scene_relayout(&s->scene);return 1;}
  /* [data] The palette root's idle script starts transparent. The host owns its
   * visibility while this page is active, as the shared carousel owns its rail. */
  int palette=node(s,0xdb285767u);

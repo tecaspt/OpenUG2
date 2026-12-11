@@ -8,7 +8,8 @@ document can be re-checked instead of trusted. It reads the same container caree
 
   0x34A16  30 x 64-byte award records - the cover table (name / kind / stage / ordinal / MAGAZINE_SETUP_* key)
   0x34A17  167 x 20-byte SMS records (career_data.c parses this one already; tools/career_dump.py covers it)
-  0x34A18  6 x 80-byte stage records, only the DVD-requirement byte is printed here
+  0x34A18  6 x 80-byte stage records, including the DVD count
+  0x34A1B  28 x 24-byte opportunities, including magazine win thresholds and SMS links
 
 Names are resolved with the project's own language reader (tools/lang_key_audit.py, imported not copied);
 magazine titles and conditions are the MAGAZINE_SETUP_<ABBR>_TITLE / _BODY keys that the award record
@@ -99,19 +100,18 @@ def awards_of(pl):
     """Decodes one 64-byte 0x34A16 record. The 32-byte name is followed by a byte-packed body; offsets are
     those of this table's own records, cross-checked against the record name and the language keys:
 
-      +0x20 u32 self hash    +0x24 u8 kind (1 for DVD rows, 1 or 3 for magazine rows - see the reward_kind
+      +0x20 u32 self hash    +0x24 u8 kind (2 or 4 for DVD rows, 1 or 3 for magazine rows - see the reward_kind
                              note in CAREER-STATUS.md; it is not the condition ordinal)
-      +0x25 u8 stage         +0x26 u8 0xF4 + +0x27 u8 1 (constant in all 30 records)
-      +0x28 u32 MAGAZINE_SETUP_<ABBR> key                     (+0x2E u32: a second key, see CAREER-STATUS.md)
-      +0x34 u8 reward kind   3 for a magazine cover, 4 for a DVD cover (+0x35..+0x37 are 0)
+      +0x25 u8 stage         +0x26 s16 base photo cash (500 in all 30 records)
+      +0x28 u32 MAGAZINE_SETUP_<ABBR> key                     (+0x2C u32: a second key, see CAREER-STATUS.md)
+      +0x34 u8 reward kind   3 for a magazine cover, 4 for a DVD cover (+0x35 is set on DVD rows)
       +0x38 u32 cover-photo slot (0 on the DVD rows, 0x001a076f on every magazine row - that value is the
                              language key of "None", the retail empty-photo marker, not an asset id: see
                              CAREER-STATUS.md 5. It is a key, so it needs no language table to decode)
       +0x3C f32 condition parameter: the star level on DVD rows (1.0..10.0), 0.0 on magazine rows, whose
-          condition (Nth world-event win in stage S) is spelled out by the +0x28 key's _BODY text instead
+          condition comes from the linked 0x34A1B row
 
-    The condition itself is therefore numeric on the DVD rows and prose on the magazine rows; classify()
-    reads the prose so both kinds come out of one code path and the two sources can be cross-checked.
+    classify() reads the prose for an independent cross-check.
     """
     recs = []
     for i in range(len(pl) // AWARD_BYTES):
@@ -119,7 +119,7 @@ def awards_of(pl):
         name = r[:32].split(b"\x00")[0].decode("ascii", "replace")
         recs.append(dict(index=i, name=name,
                          self_hash="0x%08x" % struct.unpack_from("<I", r, 0x20)[0],
-                         seq=r[0x24], stage=r[0x25], pad="%02x %02x" % (r[0x26], r[0x27]),
+                         seq=r[0x24], stage=r[0x25], photo_cash=struct.unpack_from("<h", r, 0x26)[0],
                          title_key="0x%08x" % struct.unpack_from("<I", r, 0x28)[0],
                          second_key="0x%08x" % struct.unpack_from("<I", r, 0x2C)[0],
                          reward_kind=r[0x34],
@@ -203,31 +203,22 @@ def main():
                            req_url=struct.unpack_from("<B", r, 0x2E)[0],
                            req_dvd=struct.unpack_from("<B", r, 0x2F)[0]))
 
-    by_name = {s["name"]: s for s in sms}
     mag = [r for r in recs if r["kind"] == "magazine"]
     dvd = [r for r in recs if r["kind"] == "dvd"]
 
-    # The join between the 20 magazine covers and the 20 SMS_MAG_*_SHOW_* receipts. Both sets are ordered by
-    # stage, so a pairing is a permutation inside each stage's group - and the data cannot pin it down:
-    # the receipt names carry no text of their own (all 20 hash to nothing in either language table; retail
-    # fills the magazine messages from the generic "%s cover opportunity" family, which names the magazine
-    # but not its condition), and the award record's name suffix is not the condition ordinal. So the
-    # pairing is [inferred] and the one thing the data does constrain - that both orderings of a stage's
-    # group line up - is checked, while every candidate pairing is printed instead of one being assumed:
-    #   A - covers in condition order (stage, Nth world win) against the receipts in table order
-    #   B - covers in award-table order against the receipts in table order
-    # In this data the award rows are already authored in reverse condition order inside each stage, which is
-    # exactly the reverse of the receipt order, so A and B coincide on all 20 rows: the pairing is forced
-    # after all, and the two candidates agreeing is the evidence (print the table, and check it below).
+    shows = sub(buf, cstart, cend, 0x34A1B) or b""
+    links = {}
+    for i in range(0, len(shows) - 23, 24):
+        row = shows[i:i + 24]
+        if row[6] == 0 and row[20] == 4:
+            stage, = struct.unpack_from("<H", row, 4)
+            notice, award = struct.unpack_from("<II", row, 8)
+            links["0x%08x" % award] = (stage, row[7], notice)
+    by_hash = {lang_key_audit.ug_hash_upper(row["name"]): row for row in sms}
     seq = [x for x in sms if re.match(r"SMS_MAG_(S2|STAGE_\d)_SHOW_\d+$", x["name"])]
-    seq.sort(key=lambda x: x["index"])
-
-    def pairing(order):
-        ms = sorted(mag, key=lambda r: (r["stage"], r["index"])) if order == "table" \
-            else sorted(mag, key=lambda r: (r["cond_stage"], r["cond_n"]))
-        return list(zip(ms, seq))
-
-    pair_a, pair_b = pairing("sorted"), pairing("table")
+    for row in mag:
+        stage, wins, notice = links.get(row["self_hash"], (0, 0, 0))
+        row.update(trigger_stage=stage, trigger_wins=wins, sms=by_hash.get(notice, {}).get("name", ""))
 
     # The DVD covers need no rule inference: their condition is numeric and unique (star level at +0x3C) and
     # their receipt is SMS_DVD_COVER_<stars>, whose SMS arg_lo carries the same number - so the join is by
@@ -248,23 +239,18 @@ def main():
     print("%-24s %-9s %-6s %-4s %-4s %-4s %-10s %-28s %s" %
           ("name", "abbr", "kind", "stg", "seq", "rew", "photo", "condition", "title"))  # photo = +0x38
     for r in recs:
-        cond = ("stage %d, %s world win" % (r["cond_stage"], ordinal(r["cond_n"]))) if r["kind"] == "magazine" \
+        cond = ("stage %d, %s world win" % (r["trigger_stage"], ordinal(r["trigger_wins"]))) if r["kind"] == "magazine" \
             else ("%d star car" % r["cond_n"] if r["kind"] == "dvd" else "-")
         print("%-24s %-9s %-6s %-4d %-4d %-4d %-10s %-28s %s" %
               (r["name"], r["abbr"], r["kind"], r["stage"], r["seq"], r["reward_kind"], r["photo_key"],
                cond, r["title"]))
 
     print("\n== SMS receipt join ==")
-    print("magazine covers in condition order, with the receipt each candidate rule gives (A = condition")
-    print("order, B = award-table order); the pairings differ inside a stage only:")
-    for (ra, sa), (rb, sb) in zip(pair_a, pair_b):
-        print("  stage %d %-4s %-28s A %-26s B %-26s %s" %
-              (ra["cond_stage"], ordinal(ra["cond_n"]), ra["title"], sa["name"], sb["name"],
-               "same" if sa is sb else "DIFFERS"))
-    print("receipt text (evidence for the pairing): none of the 20 names has text of its own, so the")
+    print("magazine offers joined by hash through 0x34A1B:")
+    for row in sorted(mag, key=lambda x: (x["trigger_stage"], x["trigger_wins"])):
+        print("  stage %d %-4s %-28s <- %s" %
+              (row["trigger_stage"], ordinal(row["trigger_wins"]), row["title"], row["sms"] or "MISSING"))
     own = [x["name"] for x in seq if eng.get(lang_key_audit.ug_hash_upper(x["name"] + "_BODY"))]
-    print("pairing is [inferred]; retail fills them from SMS_MAG_GENERIC_* (see SMS-MAILBOX.md 4).")
-    print("own-text receipts: %s" % (own or "none"))
     print("DVD covers, ordered by star level = SMS_DVD_COVER_<n> (arg_lo = n):")
     for r in dvd_sorted:
         s = next((x for x in sms if x["name"] == "SMS_DVD_COVER_%d" % r["cond_n"]), None)
@@ -334,12 +320,9 @@ def main():
     text_stage = [(r["name"], r["stage"], r["cond_stage"]) for r in mag if r["cond_stage"] != r["stage"]]
     check("magazine condition text names its own stage except the two retail defects",
           len(text_stage) <= 2, "differs: %s" % text_stage)
-    # What the data does fix about the magazine join: both sets group by stage, each stage's cover count
-    # equals its receipt count, and the DVD join (by value) works. The within-stage permutation is printed
-    # above as two candidates and asserted nowhere.
     per_stage_cov = {}
     for r in mag:
-        per_stage_cov.setdefault(r["cond_stage"], []).append(r)
+        per_stage_cov.setdefault(r["trigger_stage"], []).append(r)
     per_stage_rcp = {}
     for x in seq:
         st = int(re.match(r"SMS_MAG_(?:S2|STAGE_(\d))_SHOW_", x["name"]).group(1) or 2)
@@ -350,10 +333,9 @@ def main():
                                         {k: len(v) for k, v in per_stage_rcp.items()}))
     check("no magazine receipt has text of its own (its condition is not in the receipt)",
           not own, str(own))
-    check("the two candidate pairings agree on all 20 magazine rows (the join is forced, not guessed)",
-          all(sa is sb for (_, sa), (_, sb) in zip(pair_a, pair_b)),
-          "differ: %s" % [(ra["name"], sa["name"], sb["name"])
-                          for (ra, sa), (_, sb) in zip(pair_a, pair_b) if sa is not sb])
+    check("photo opportunities join all 20 cover and receipt hashes",
+          {r["sms"] for r in mag} == {r["name"] for r in seq} and
+          all(r["trigger_stage"] == r["stage"] for r in mag))
     check("18 SMS_MAG_STAGE_* receipts", sum(1 for s in seq if "STAGE_" in s["name"]) == 18, "got %d" % sum(1 for s in seq if "STAGE_" in s["name"]))
     check("2 SMS_MAG_S2_SHOW_* receipts", sum(1 for s in seq if s["name"].startswith("SMS_MAG_S2")) == 2)
     check("receipt count matches magazine covers", len(seq) == len(mag), "%d vs %d" % (len(seq), len(mag)))

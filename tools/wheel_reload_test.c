@@ -134,7 +134,7 @@ static void test_kit_archive(const char *root,const char *name) {
         for(int k=0;k<n;k++) {
             N2CarConfig cfg={.body_kit=kits[k]};BodyKitCandidate candidate={0};
             if(!prepare_body_kit(&candidate,data,len,keys,nk,&cfg,tex,tlen,
-                                 &active.scene,cached,ncached,root)) {
+                                 &active.scene,cached,ncached,root, NULL, NULL, 0, NULL)) {
                 fprintf(stderr,"KIT CENSUS FAILED %s KIT%02d\n",name,kits[k]);abort();
             }
             for(int j=0;j<candidate.ntextures;j++) {
@@ -166,7 +166,7 @@ static void test_parts_archive(const char *root,const char *name) {
     for(int p=0;p<N2_PART_COUNT;p++)for(int o=1;o<menus[p].count;o++) {
         N2CarConfig cfg={0};cfg.parts[p]=menus[p].options[o].value;
         BodyKitCandidate candidate={0};next_handle=1;
-        if(!prepare_body_kit(&candidate,data,len,keys,nk,&cfg,tex,tlen,&stock,NULL,0,root)) {
+        if(!prepare_body_kit(&candidate,data,len,keys,nk,&cfg,tex,tlen,&stock,NULL,0,root, NULL, NULL, 0, NULL)) {
             fprintf(stderr,"PART CENSUS FAILED %s %s %s (%d)\n",name,n2_part_labels[p],menus[p].options[o].label,cfg.parts[p]);abort();
         }
         /* Every other local selection remains stock. Exhaust attachment may
@@ -180,12 +180,12 @@ static void test_parts_archive(const char *root,const char *name) {
     }
     for(int pass=0;pass<2;pass++) {
         BodyKitCandidate candidate={0};next_handle=1;
-        if(!prepare_body_kit(&candidate,data,len,keys,nk,&mixed,tex,tlen,&stock,NULL,0,root)) {
+        if(!prepare_body_kit(&candidate,data,len,keys,nk,&mixed,tex,tlen,&stock,NULL,0,root, NULL, NULL, 0, NULL)) {
             fprintf(stderr,"MIXED PARTS FAILED %s\n",name);abort();
         }
         N2CarConfig reset={0};BodyKitCandidate restored={0};
         assert(prepare_body_kit(&restored,data,len,keys,nk,&reset,tex,tlen,
-                               &candidate.scene,NULL,0,root));
+                               &candidate.scene,NULL,0,root, NULL, NULL, 0, NULL));
         body_kit_release(&restored);
         body_kit_release(&candidate);assert(!live_buffers && !live_textures);
     }
@@ -200,7 +200,7 @@ static void test_car_switch_archive(const char *root) {
     test_real_assets=1;test_stage=0;int factory=0,shared_windows=0,traffic=0;
     for(int i=0;i<count;i++) {
         next_handle=1;CarSwitchCandidate candidate={0};
-        assert(prepare_car_switch(&candidate,root,cars[i]));
+        assert(prepare_car_switch(&candidate,root,cars[i],NULL));
         int plates=0;
         for(int m=0;m<candidate.scene.count;m++)if(candidate.scene.meshes[m].car_material==N2_MAT_LICENSEPLATE) {
             N2Mesh *mesh=candidate.scene.meshes+m;int bound=0;
@@ -239,7 +239,7 @@ static void test_car_switch_archive(const char *root) {
             BodyKitCandidate rebuilt={0};
             assert(prepare_body_kit(&rebuilt,candidate.data,candidate.len,
                 candidate.keys,candidate.nkeys,&candidate.config,candidate.texdata,
-                candidate.texlen,&candidate.scene,candidate.tex_keys,candidate.ntextures,root));
+                candidate.texlen,&candidate.scene,candidate.tex_keys,candidate.ntextures,root, NULL, NULL, 0, NULL));
             assert(rebuilt.scene.count==candidate.scene.count && rebuilt.ntextures==0);
             for(int m=0;m<rebuilt.scene.count;m++) {
                 assert(!!rebuilt.scene.meshes[m].vcol==!!candidate.scene.meshes[m].vcol);
@@ -418,21 +418,21 @@ int main(int argc,char **argv) {
         for(test_stage=1;test_stage<=10;test_stage++) {
             BodyKitCandidate candidate={0};
             assert(!prepare_body_kit(&candidate,archive,1,NULL,0,&config,
-                                     archive,1,&active,NULL,0,NULL));
+                                     archive,1,&active,NULL,0,NULL, NULL, NULL, 0, NULL));
             assert(!candidate.scene.meshes && !candidate.gpu && !candidate.ntextures);
             assert(!live_buffers && !live_textures && original.texkey==7);
         }
         test_stage=0;
         BodyKitCandidate candidate={0};
         assert(prepare_body_kit(&candidate,archive,1,NULL,0,&config,
-                                archive,1,&active,NULL,0,NULL));
+                                archive,1,&active,NULL,0,NULL, NULL, NULL, 0, NULL));
         assert(candidate.scene.count==2 && candidate.ntextures==1);
         assert(candidate.bb[0]==-1 && candidate.bb[3]==1 && candidate.bb[1]==-.5f && candidate.bb[4]==.5f);
         assert(live_buffers==6 && live_textures==1);
         body_kit_release(&candidate);
         uint32_t cached=8;
         assert(prepare_body_kit(&candidate,archive,1,NULL,0,&config,
-                                archive,1,&active,&cached,1,NULL));
+                                archive,1,&active,&cached,1,NULL, NULL, NULL, 0, NULL));
         assert(candidate.ntextures==0 && live_textures==0); /* preserves painted/vinyl texture */
         body_kit_release(&candidate);
         assert(!live_buffers && !live_textures);

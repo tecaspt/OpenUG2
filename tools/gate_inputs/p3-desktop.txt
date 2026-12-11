@@ -1,4 +1,6 @@
 15:key=Right
+20:key=Right
+25:key=Right
 30:key=Return
 50:key=Return
 65:key=Return

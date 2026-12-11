@@ -323,7 +323,8 @@ static int state_eq(const CareerState *a, const CareerState *b)
     for (i = 0; i < a->nowned; i++) {
         if (strcmp(a->owned[i], b->owned[i]) || memcmp(&a->config[i], &b->config[i], sizeof a->config[i]) ||
             memcmp(a->perf[i], b->perf[i], sizeof a->perf[i]) || memcmp(a->paint[i], b->paint[i], sizeof a->paint[i]) ||
-            memcmp(a->vinyl[i], b->vinyl[i], sizeof a->vinyl[i])) return 0;
+            memcmp(a->vinyl[i], b->vinyl[i], sizeof a->vinyl[i]) ||
+            memcmp(a->extra_visual[i], b->extra_visual[i], sizeof a->extra_visual[i])) return 0;
     }
     for (i = 0; i < a->nrec; i++)
         if (a->rec[i].hash != b->rec[i].hash || a->rec[i].best_place != b->rec[i].best_place ||
@@ -508,11 +509,8 @@ static void test_sms(void)
 
 /* ---- career status: covers, star rating, req_dvd gate, progress (docs/parity/CAREER-STATUS.md) ---- */
 
-/* Synthetic tables shaped like the retail ones: world races laid out CV_PER_STAGE per stage across stages
- * 1..5, and the real req_dvd sequence (0x34A18 +0x2F) of 0,0,1,2,3,4 over stages 0..5. A race can only be won
- * once, so the per-stage count caps how many career world wins a stage can contribute - it has to exceed the
- * 27 the last stage-4 cover wants and the 34 the last stage-5 row wants, minus what earlier stages give. */
-#define CV_PER_STAGE 12
+/* Keep enough distinct non-SUV world events in each stage for its final cover. */
+#define CV_PER_STAGE 35
 /* The i-th world race, addressed by the hash career_data.c would give its name: race lookups go through
  * cd_hash(name), so a made-up hash would leave cr_apply() and the win counters unable to find it. */
 static uint32_t cv_hash(int i)
@@ -538,11 +536,40 @@ static void build_cover_data(CareerData *d)
     d->stage[4].index = 4; d->stage[4].req_total = 2; d->stage[4].req_dvd = 3;
     d->stage[5].index = 5; d->stage[5].req_total = 2; d->stage[5].req_dvd = 4;
     d->nstage = 6;
+    for (i = 0; i < CR_MAG_COVERS; i++) {
+        const CrCover *cover = cr_cover_magazine(i);
+        d->magazine[i] = (CdMagazine){ .stage = cover->stage, .wins = cover->n };
+    }
+    for (i = 0; i < d->nstage; i++) d->stage[i].photo_multiplier = 100;
+    for (i = 0; i < CR_MAG_COVERS; i++) d->magazine[i].photo_cash = 500;
+    for (i = 0; i < CR_DVD_COVERS; i++) d->dvd_cash[i] = 500;
+    d->paint[0] = (CdPaint){.key = 3, .group = CD_PAINT_METAL, .level = 2};
+    d->paint[1] = (CdPaint){.key = 4, .group = CD_PAINT_RIM, .level = 2};
+    d->paint[2] = (CdPaint){.key = 5, .group = CD_PAINT_CALIPER, .level = 2};
+    d->npaint = 3;
+    d->visual_points[38][1] = 519;
+    d->visual_points[77][1] = 520;
+    d->visual_points[79][1] = 520;
+    d->visual_part[0] = (CdVisualPart){.key = cd_hash("240SX_STYLE01_HOOD"), .level = 1};
+    d->nvisual_part = 1;
+    d->visual_points[11][0] = 500;
+    d->nmagazine = CR_MAG_COVERS;
+    d->dvd_required = (1u << CR_DVD_COVERS) - 1;
+    memcpy(d->dvd_stage, (uint8_t[]){2, 3, 3, 4, 4, 4, 5, 5, 5, 5}, CR_DVD_COVERS);
+
 }
 /* Wins are planted as records; races are laid out CV_PER_STAGE per stage (race i is stage i/CV_PER_STAGE + 1),
  * so a stage's races are a contiguous slice and a stage can never show more wins than it has races - exactly
  * as in the retail tables. plant_stage(s, st, n) wins the first n races of stage st and keeps whatever records
  * are already planted, so a career can sweep stage 1 and then race in stage 2 the way the real tables allow. */
+static int take_cover(CareerState *s, const CareerData *cd, CrAwardKind kind, int index)
+{
+    CrAwardFlow flow = {.award = {kind, index}, .page = CR_AWARD_CONFIRM};
+    if (!cr_award_confirm(&flow, s, cd, 0)) return 0;
+    if (flow.page == CR_AWARD_PREVIEW && !cr_award_confirm(&flow, s, cd, 0)) return 0;
+    return flow.page == CR_AWARD_REWARD;
+}
+
 static int plant_stage(CareerState *s, int stage, int n)
 {
     int i, from = (stage - 1) * CV_PER_STAGE;
@@ -583,121 +610,124 @@ static void test_covers(void)
     CHECK(cr_cover_dvd_stars(0) == 1 && cr_cover_dvd_stars(4) == 5 && cr_cover_dvd_stars(9) == 10);
     CHECK(cr_cover_dvd_stars(-1) == 0 && cr_cover_dvd_stars(10) == 0);
 
-    /* star rating: no car / stock car / paint slots / maxed performance */
     memset(&s, 0, sizeof s);
-    CHECK(cr_star_rating(&s, &d) == 1);            /* nothing owned */
-    s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX");
-    CHECK(cr_star_rating(&s, &d) == 1);            /* stock */
+    CHECK(cr_star_rating(&s, &d) == 0);
+    s.nowned = 1;
+    strcpy(s.owned[0], "240SX");
+    memset(s.perf, 0xff, sizeof s.perf);
+    CHECK(cr_star_rating(&s, &d) == 0);
     s.active = 4;
-    CHECK(cr_star_rating(&s, &d) == 1);            /* inconsistent active index falls back to 1 */
+    CHECK(cr_star_rating(&s, &d) == 0);
     s.active = 0;
-    /* one point per installed paint slot; thresholds 0,2,4,6,8,11,... */
-    s.paint[0][1] = 7;                       CHECK(cr_star_rating(&s, &d) == 1);   /* 1 point < the 2-star 2 */
-    s.paint[0][2] = 7;                       CHECK(cr_star_rating(&s, &d) == 2);   /* 2 */
-    s.paint[0][3] = 7; s.paint[0][4] = 7;    CHECK(cr_star_rating(&s, &d) == 3);   /* 4 */
-    s.paint[0][5] = 7;                       CHECK(cr_star_rating(&s, &d) == 3);   /* 5 */
-    s.paint[0][0] = 7;                       CHECK(cr_star_rating(&s, &d) == 4);   /* 6; body paint counts */
-    CHECK(cr_star_rating(&s, NULL) == 4);          /* cd NULL: paints alone still rate the car */
-    {
-        /* A component table that maxes every category. Scoped so the later cover assertions run against
-         * the stock tables again. */
-        static CareerData maxed;
-        build_cover_data(&maxed);
-        for (i = 0; i < CD_PERF_COMPS; i++) {
-            maxed.perf_comp[i].valid = 1; maxed.perf_comp[i].cat = (uint8_t)(i % CD_PERF_CATS);
-            maxed.perf_comp[i].axis[0] = 1.0f;
-        }
-        maxed.nperf_comp = CD_PERF_COMPS;
-        for (i = 0; i < CD_PERF_COMPS; i++) s.perf[0][i >> 5] |= 1u << (i & 31);
-        CHECK(cr_perf_owned(&s, 0) && cr_perf_owned(&s, CD_PERF_COMPS - 1));
-        CHECK(cr_star_rating(&s, &maxed) == CR_STARS_MAX);   /* 6 paints + 10 maxed cats -> 10 */
-        memset(s.perf, 0, sizeof s.perf);
-        CHECK(cr_star_rating(&s, &maxed) == 4);              /* performance drops out with the parts */
+    s.started = 1;
+    s.stage = 2;
+    s.config[0].car.hood_style = 1;
+    d.visual_points[11][0] = 499;
+    CHECK(cr_star_rating(&s, &d) == 0 && cr_covers_sync(&s, &d) == 0 && s.bank == 0);
+    d.visual_points[11][0] = 500;
+    CHECK(cr_covers_sync(&s, &d) == 0 && s.bank == 0);
+    CHECK(take_cover(&s, &d, CR_AWARD_DVD, 0) && s.bank == 600);
+    CHECK(cr_covers_sync(&s, &d) == 1 && s.bank == 600);
+    d.visual_points[11][0] = 5000;
+    CHECK(cr_star_rating(&s, &d) == CR_STARS_MAX);
+    const uint32_t dvd_masks[] = {1, 7, 63, 1023};
+    for (int stage = 2; stage <= 5; stage++) {
+        s.stage = (uint8_t)stage;
+        for (int i = 0; i < CR_DVD_COVERS; i++)
+            if (d.dvd_stage[i] == stage && !cr_dvd_won(&s, i)) CHECK(take_cover(&s, &d, CR_AWARD_DVD, i));
+        CHECK(s.dvd_mask == dvd_masks[stage - 2]);
     }
-    memset(s.paint, 0, sizeof s.paint);
+    d.visual_points[11][0] = 500;
 
-    /* magazine covers follow the world-win count and the stage the career reached */
     memset(&s, 0, sizeof s);
-    s.started = 1; s.stage = 2; s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX");
-    CHECK(cr_world_wins_total(&s, &d) == 0);
-    CHECK(cr_covers_sync(&s, &d) == 1 && s.mag_mask == 0 && s.dvd_mask == 1 && s.stars == 1);   /* the 1-star DVD only */
-    CHECK(cr_dvd_count(&s) == 1 && cr_mag_count(&s) == 0);
-    plant_stage(&s, 1, 4);                              /* 4 world wins, all inside stage 1 */
-    CHECK(cr_world_wins_total(&s, &d) == 4 && cr_world_wins_stage(&s, &d, 1) == 4);
-    CHECK(cr_covers_sync(&s, &d) == 2 && cr_mag_won(&s, 0) && !cr_mag_won(&s, 1));
-    plant_stage(&s, 1, CV_PER_STAGE);                   /* stage 1 swept: 12 career world wins */
-    cr_covers_sync(&s, &d);
-    CHECK(cr_mag_count(&s) == 2);                       /* both stage-2 covers */
-    plant_stage(&s, 2, 6);                              /* 18 career wins */
-    CHECK(cr_world_wins_total(&s, &d) == 18 && cr_world_wins_stage(&s, &d, 2) == 6);
-    cr_covers_sync(&s, &d);
-    CHECK(cr_mag_count(&s) == 2);                       /* stage-3 covers stay locked below stage 3 */
+    s.started = 1; s.stage = 1; s.nowned = 1;
+    CHECK(cr_covers_sync(&s, &d) == 0);
+    plant_stage(&s, 1, 10);
+    s.stage = 2;
+    CHECK(cr_covers_sync(&s, &d) == 0);
+    s.paint[0][0] = 3;
+    CHECK(cr_covers_sync(&s, &d) == 0 && s.bank == 0);
+    CHECK(take_cover(&s, &d, CR_AWARD_DVD, 0) && s.bank == 603);
+    plant_stage(&s, 2, 4);
+    d.race[CV_PER_STAGE].suv = 1;
+    CHECK(cr_covers_sync(&s, &d) == 1 && !cr_mag_won(&s, 0));
+    d.race[CV_PER_STAGE].suv = 0;
+    CHECK(cr_covers_sync(&s, &d) == 1 && !cr_mag_won(&s, 0) && s.bank == 603);
+    CHECK(take_cover(&s, &d, CR_AWARD_MAGAZINE, 0) && s.bank == 1206);
+    CHECK(cr_covers_sync(&s, &d) == 2 && s.bank == 1206);
+    plant_stage(&s, 2, 8);
+    plant_stage(&s, 3, 18);
+    CHECK(take_cover(&s, &d, CR_AWARD_MAGAZINE, 1));
+    s.stage = 2;
+    CHECK(!take_cover(&s, &d, CR_AWARD_MAGAZINE, 2));
     s.stage = 3;
-    cr_covers_sync(&s, &d);
-    CHECK(cr_mag_count(&s) == 6 && cr_mag_won(&s, 5) && !cr_mag_won(&s, 6));   /* 18 wins: (3,18) yes, (4,3) needs stage 4 */
-    CHECK(cr_covers_sync(&s, &d) == 7 && cr_dvd_count(&s) == 1);   /* 6 magazines + the 1-star DVD */
-    plant_stage(&s, 3, 12);                             /* 30 career wins */
-    s.stage = 4;
-    cr_covers_sync(&s, &d);
-    CHECK(cr_world_wins_total(&s, &d) == 30 && cr_mag_count(&s) == 12);   /* through (4,27); (4,32) wants 32+ */
-    plant_stage(&s, 4, 2);                              /* 32 */
-    cr_covers_sync(&s, &d);
-    CHECK(cr_world_wins_total(&s, &d) == 32 && cr_mag_count(&s) == 12);   /* (4,27) reached */
-    plant_stage(&s, 4, 4);                              /* 34 career wins */
+    for (int i = 2; i < 6; i++) CHECK(take_cover(&s, &d, CR_AWARD_MAGAZINE, i));
+    plant_stage(&s, 4, 27);
+    plant_stage(&s, 5, 33);
     s.stage = 5;
-    cr_covers_sync(&s, &d);
-    CHECK(cr_world_wins_total(&s, &d) == 34 && cr_mag_count(&s) == CR_MAG_COVERS);
-    CHECK(s.mag_mask == (1u << CR_MAG_COVERS) - 1u);    /* the last row is exactly the 34th career win */
+    for (int i = 6; i < 19; i++) CHECK(take_cover(&s, &d, CR_AWARD_MAGAZINE, i));
+    CHECK(cr_mag_count(&s) == 19 && !cr_mag_won(&s, 19));
+    plant_stage(&s, 5, 34);
+    CHECK(take_cover(&s, &d, CR_AWARD_MAGAZINE, 19));
+    CHECK(s.mag_mask == (1u << CR_MAG_COVERS) - 1u);
+
+    {
+        CareerState shop_state;
+        cr_new(&shop_state, &d, "240SX");
+        shop_state.stage = 2;
+        d.nshop = 1;
+        d.shop[0].type = CD_SHOP_BODY;
+        CHECK(cr_covers_sync(&shop_state, &d) == 0);
+        GarageConfig config = { .car.hood_style = 1 };
+        CHECK(cr_shop_install(&shop_state, &d, 0, &config) == ST_OK);
+        CHECK(!cr_dvd_won(&shop_state, 0));
+        CHECK(take_cover(&shop_state, &d, CR_AWARD_DVD, 0));
+        config.car.hood_style = 0;
+        CHECK(cr_shop_install(&shop_state, &d, 0, &config) == ST_OK);
+        CHECK(shop_state.stars == 0 && cr_dvd_won(&shop_state, 0));
+    }
 
     /* the pool cap is the cumulative req_dvd, matching the award rows' star levels */
     CHECK(cr_dvd_cap_stage(&d, 0) == 0 && cr_dvd_cap_stage(&d, 1) == 0);
     CHECK(cr_dvd_cap_stage(&d, 2) == 1 && cr_dvd_cap_stage(&d, 3) == 3);
     CHECK(cr_dvd_cap_stage(&d, 4) == 6 && cr_dvd_cap_stage(&d, 5) == 10);
     CHECK(cr_dvd_cap_stage(&d, 9) == 0);
-    /* req_dvd == 0 never gates; a stage with req_dvd > 0 does */
-    CHECK(cr_dvd_covers_met(&s, &d, 0) == 1 && cr_dvd_covers_met(&s, &d, 1) == 1);
-    memset(s.paint, 0, sizeof s.paint);                          /* a stock car is 1 star */
-    CHECK(cr_star_rating(&s, &d) == 1);
-    CHECK(cr_dvd_covers_met(&s, &d, 2) == 1 && cr_dvd_covers_met(&s, &d, 3) == 0);   /* cap 1 vs cap 3 */
-    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3;
-    s.paint[0][4] = 3;                                           /* 5 points -> 3 stars */
-    CHECK(cr_star_rating(&s, &d) == 3);
-    CHECK(cr_dvd_covers_met(&s, &d, 3) == 1 && cr_dvd_covers_met(&s, &d, 4) == 0);   /* cap 3 vs cap 6 */
-    CHECK(cr_dvd_covers_met(&s, &d, 5) == 0);                    /* stage 5 wants all 10 */
-    CHECK(cr_dvd_covers_met(NULL, &d, 2) == 1 && cr_dvd_covers_met(&s, NULL, 2) == 1);
-
-    /* the stage gate itself: the same wins pass or fail purely on the car's star level */
-    memset(&s, 0, sizeof s);
-    s.started = 1; s.stage = 3; s.nowned = 1; s.active = 0; strcpy(s.owned[0], "240SX"); strcpy(s.car, "240SX");
-    plant_stage(&s, 3, 2);                                       /* req_total 2 met, req_url 0 */
-    CHECK(cr_stage_complete(&s, &d) == 0);                       /* stage 3 wants 3 stars, car has 1 */
-    s.stage = 2;
-    plant_stage(&s, 2, 2);
-    CHECK(cr_stage_complete(&s, &d) == 1);                       /* stage 2 wants 1 star: met by a stock car */
+    CHECK(cr_dvd_covers_met(&s, &d, 2) == 1 && cr_dvd_covers_met(&s, &d, 3) == 0);
     s.stage = 3;
-    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
-    CHECK(cr_star_rating(&s, &d) == 3);                          /* 5 points clears the 3-star threshold of 4 */
-    CHECK(cr_stage_complete(&s, &d) == 1);
+    for (int i = 0; i < 3; i++) s.paint[0][i] = 3 + i;
+    CHECK(cr_star_rating(&s, &d) == 3);
+    CHECK(!cr_dvd_covers_met(&s, &d, 3));
+    CHECK(take_cover(&s, &d, CR_AWARD_DVD, 1));
+    CHECK(take_cover(&s, &d, CR_AWARD_DVD, 2));
+    CHECK(cr_dvd_covers_met(&s, &d, 3) && !cr_dvd_won(&s, 3));
+    memset(s.paint, 0, sizeof s.paint);
+    cr_covers_sync(&s, &d);
+    CHECK(s.stars == 0 && s.dvd_mask == 7 && cr_dvd_covers_met(&s, &d, 3));
+    CHECK(cr_dvd_covers_met(NULL, &d, 2) && cr_dvd_covers_met(&s, NULL, 2));
+
     /* and through cr_apply: the star level, not just the win count, releases the stage */
     {
         CrResult r; CrOutcome o;
         memset(&s, 0, sizeof s);
         s.started = 1; s.stage = 2; s.nowned = 1; s.active = 0;
         strcpy(s.owned[0], "240SX"); strcpy(s.car, "240SX");
+        s.paint[0][0] = 3;
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE); r.place = 1;   /* a stage-2 race */
         CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 2);
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE + 1); r.place = 1;
         /* req_total 2 met, and stage 2's req_dvd of 1 is covered by a 1-star car: the stage releases. */
-        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 2);
+        CHECK(take_cover(&s, &d, CR_AWARD_DVD, 0) && s.stage == 3);
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;
         CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* stage 3: wins met, 3 stars not */
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE + 1); r.place = 1;
         CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* req_total met, still 1 star */
-        s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
+        s.paint[0][0] = 3; s.paint[0][1] = 4; s.paint[0][2] = 5;
         CHECK(cr_star_rating(&s, &d) == 3);                                  /* now the car carries stage 3 */
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;   /* re-run a won race: an attempt */
-        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 4);    /* the gate released it */
-        CHECK(cr_mag_count(&s) >= 2 && cr_dvd_count(&s) == 3);               /* stage-2 covers banked, 3-star DVDs too */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);
+        CHECK(take_cover(&s, &d, CR_AWARD_DVD, 1) && s.stage == 3);
+        CHECK(take_cover(&s, &d, CR_AWARD_DVD, 2) && s.stage == 4);
     }
 
     /* progress rows */
@@ -717,9 +747,9 @@ static void test_covers(void)
     CHECK(cr_win_percent(&s) == 0);
 
     /* TLV 11 round-trip, and the old-save migration through the file layer */
-    s.stage = 5; plant_stage(&s, 1, 8); plant_stage(&s, 2, 4);
+    s.started = 1; s.stage = 3; s.covers_migrate = 1; plant_stage(&s, 1, 8); plant_stage(&s, 2, 4);
     s.entered = 20; s.won = 12; s.bank = 5000;
-    s.paint[0][0] = 3; s.paint[0][1] = 3; s.paint[0][2] = 3; s.paint[0][3] = 3; s.paint[0][4] = 3;
+    s.paint[0][0] = 3; s.paint[0][1] = 4; s.paint[0][2] = 5;
     cr_covers_sync(&s, &d);
     CHECK(s.mag_mask != 0 && s.dvd_mask != 0 && s.stars == 3);
     n = cr_serialize(&s, buf, sizeof buf);
@@ -727,6 +757,17 @@ static void test_covers(void)
     memset(&t, 0xAA, sizeof t);
     CHECK(cr_parse(&t, buf, n) == ST_OK);
     CHECK(t.mag_mask == s.mag_mask && t.dvd_mask == s.dvd_mask && t.stars == s.stars);
+    CHECK(state_eq(&s, &t));
+    StContainerView old_view;
+    CHECK(st_container_parse(buf, n, &old_view) == ST_OK);
+    uint8_t old_header[8], old_save[16384];
+    memcpy(old_header, old_view.a, sizeof old_header);
+    old_header[4] = 7;
+    size_t old_len = st_container_build(old_save, sizeof old_save, old_header, sizeof old_header,
+                                        old_view.b, old_view.size_b);
+    CHECK(cr_parse(&t, old_save, old_len) == ST_OK && t.covers_migrate);
+    CHECK(t.mag_mask == 0 && t.dvd_mask == 0);
+    CHECK(cr_covers_sync(&t, &d) == cr_mag_count(&s) + cr_dvd_count(&s));
     CHECK(state_eq(&s, &t));
     /* A save from before schema 7 stores no TLV 11. Rewriting the container with that block dropped and the
      * schema stamped back to 5 must still load, and cr_load_sync() must hand back the covers the records
@@ -763,7 +804,7 @@ static void test_covers(void)
                 memcpy(block + nb, v.b + pos, 8u + l); nb += 8u + l;
                 pos += 8 + l;
             }
-            CHECK(found == 1);                       /* schema 7 always writes TLV 11 */
+            CHECK(found == 1);                       /* schema 8 always writes TLV 11 */
             CHECK(nb + 8 <= sizeof raw);
             hdr[4] = 5; hdr[5] = hdr[6] = hdr[7] = 0;   /* stamp schema 5 */
             n = st_container_build(raw, sizeof raw, hdr, 8, block, (uint32_t)nb);
@@ -778,7 +819,7 @@ static void test_covers(void)
         memset(&t, 0, sizeof t);
         CHECK(cr_load_sync(root, "SAVE", &t, &d) == ST_OK);
         CHECK(t.mag_mask == s.mag_mask && t.dvd_mask == s.dvd_mask && t.stars == s.stars);
-        /* the plain load plus an explicit sync reaches the same state as the schema-7 save */
+        /* the plain load plus an explicit sync reaches the same state as the schema-8 save */
         memset(&t, 0, sizeof t);
         CHECK(cr_load_file(root, "SAVE", &t) == ST_OK && cr_covers_sync(&t, &d) > 0);
         CHECK(state_eq(&s, &t));
@@ -803,7 +844,7 @@ static void test_sponsors(void)
     data.nsponsor = 3;
     for (int i = 0; i < 3; i++) {
         strcpy(data.sponsor[i].name, "CONTRACT"); data.sponsor[i].hash = 1001+i;
-        data.sponsor[i].signing = 1275; data.sponsor[i].url_bonus = 900;
+        data.sponsor[i].signing = 1275; data.sponsor[i].race_purse = 900;
         memset(data.sponsor[i].race, 1, 3);
     }
     data.sponsor[1].reputation = 75;
@@ -834,23 +875,23 @@ static void test_sponsors(void)
     CHECK(length && cr_parse(&loaded, bytes, length) == ST_OK);
     CHECK(loaded.sponsor[2] == 1001 && loaded.bank == 1275);
     CHECK(!cr_sponsor_choose(&loaded, &data, 0));
-    CrResult result = {2005, 2, 4, 0, 0, 20};
+    CrResult result = {.race_hash = 2005, .place = 2, .ncars = 4, .seconds = 20};
     CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out));
-    CHECK(!out.sponsor_bonus && state.bank == 1275);
+    CHECK(!out.reward.cash && state.bank == 1275);
     result.place = 1; result.failed = 1;
-    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.sponsor_bonus);
+    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.reward.cash);
     result.failed = 0; result.aborted = 1;
-    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.sponsor_bonus);
+    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.reward.cash);
     result.aborted = 0;
     CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out));
-    CHECK(out.sponsor_bonus == 900 && out.reward.cash == 1900 && state.bank == 3175);
-    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.sponsor_bonus && !out.reward.cash);
+    CHECK(out.reward.cash == 1000 && state.bank == 2275);
+    CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out) && !out.reward.cash);
     for (int i = 0; i < 3; i++) {
         result.race_hash = 2001+i;
         CHECK(cr_apply(&state, &data, &result, NULL, NULL, &out));
-        CHECK(!out.sponsor_bonus && out.reward.cash == 1000);
+        CHECK(out.reward.cash == 900);
     }
-    CHECK(state.stage == 3 && out.stage_after == 3 && state.bank == 6175);
+    CHECK(state.stage == 3 && out.stage_after == 3 && state.bank == 4975);
     CHECK(state.sponsor[2] == 1001 && cr_sponsor_current(&state, &data) == -1);
     /* Previous schema has no selection and must offer a contract without phantom credit. */
     StContainerView view;
@@ -1040,6 +1081,569 @@ static void test_vinyl(void)
     }
 }
 
+static void test_visual_preview_lookup(void)
+{
+    static CareerData cd;
+    CareerState state;
+    cr_new(&state,&cd,"350Z");
+    /* Sorted keys from the PC parts table. */
+    cd.nvisual_part=7;
+    cd.visual_part[0]=(CdVisualPart){.key=0x11a8b9ce,.slot=7,.level=1,.carbon=1};
+    cd.visual_part[1]=(CdVisualPart){.key=0x2ef293bd,.slot=12,.level=3,.carbon=1};
+    cd.visual_part[2]=(CdVisualPart){.key=0x8e4bccad,.slot=9,.level=4,.variant=5};
+    cd.visual_part[3]=(CdVisualPart){.key=0x9739d858,.slot=28,.level=2,.spinner=1,
+                                     .texture=0x693089cf,.spinner_texture=0x996a175d};
+    cd.visual_part[4]=(CdVisualPart){.key=0xbd9c0865,.slot=52,.level=1,.texture=0x352d08d1};
+    cd.visual_part[5]=(CdVisualPart){.key=0xea2c5594,.slot=9,.level=3,.carbon=1};
+    cd.visual_part[6]=(CdVisualPart){.key=0xf8798275,.slot=53,.level=1,.material=0xd51aaccd};
+
+    state.extra_visual[0][9]=0x8e4bccad;
+    state.extra_visual[0][7]=0x11a8b9ce;
+    state.extra_visual[0][12]=0x2ef293bd;
+    state.extra_visual[0][153]=0xf8798275;
+    state.extra_visual[0][105]=0xbd9c0865;
+    state.config[0].car.parts[N2_PART_HOOD]=103;
+    N2CarConfig look=state.config[0].car;
+    cr_visual_preview_config(&state,&cd,CD_VISUAL_SLOTS,0,&look);
+    CHECK(look.parts[N2_PART_HOOD]==122 && look.parts[N2_PART_SCOOP]==5001 &&
+          look.parts[N2_PART_SPOILER]==2001);
+    CHECK(look.showroom_carbon==((1u<<N2_PART_SCOOP)|(1u<<N2_PART_SPOILER)));
+    look=state.config[0].car;
+    cr_visual_preview_config(&state,&cd,9,0xea2c5594,&look);
+    CHECK(look.parts[N2_PART_HOOD]==121 && (look.showroom_carbon&(1u<<N2_PART_HOOD)));
+    look=state.config[0].car;
+    cr_visual_preview_config(&state,&cd,9,0,&look);
+    CHECK(look.parts[N2_PART_HOOD]==103 && !(look.showroom_carbon&(1u<<N2_PART_HOOD)));
+    CHECK(state.extra_visual[0][9]==0x8e4bccad);
+
+    const CdVisualPart *tint=cr_visual_preview_part(&state,&cd,153,CD_VISUAL_SLOTS,0);
+    CHECK(tint && tint->material==0xd51aaccd);
+    CHECK(!cr_visual_preview_part(&state,&cd,153,153,0));
+    CHECK(!cr_visual_preview_part(&state,&cd,153,153,0xbd9c0865));
+    const CdVisualPart *decal=cr_visual_preview_part(&state,&cd,105,CD_VISUAL_SLOTS,0);
+    CHECK(cr_visual_decal_texture(decal,105)==0x11003fd9);
+    CHECK(cr_visual_decal_texture(decal,121)==0x10fd70de);
+    CHECK(!cr_visual_decal_texture(decal,153));
+    CHECK(cr_visual_decal_model("350Z",0,0)==0x3c563437);
+    CHECK(cr_visual_decal_model("350Z",1,0)==0x3c132a50);
+    CHECK(cr_visual_decal_model("350Z",3,2)==0x9d274c2c);
+    CHECK(!cr_visual_decal_model("350Z",7,0));
+
+    const CdVisualPart *spinner=cr_visual_preview_part(&state,&cd,31,31,0x9739d858);
+    CHECK(spinner && spinner->texture==0x693089cf && spinner->spinner_texture==0x996a175d);
+    CHECK(cd_hash_continue(0x9739d858,"_A")==0x4d115ad8);
+    CHECK(cd_hash_continue(0x9739d858,"_SPIN_A")==0x37a1c571);
+}
+
+static void test_visual_slot_install(void)
+{
+    static CareerData cd;
+    CareerState s, t;
+    uint8_t bytes[16384];
+    cd.visual_part[0] = (CdVisualPart){.key = 1, .slot = 54, .level = 2};
+    cd.visual_part[1] = (CdVisualPart){.key = 2, .slot = 48, .level = 1};
+    cd.nvisual_part = 2;
+    cd.visual_points[25][1] = 70;
+    cd.visual_points[26][1] = 100;
+    cd.visual_points[81][0] = -1;
+    cr_new(&s, &cd, "240SX");
+    strcpy(s.owned[1], "COROLLA");
+    s.nowned = 2;
+    CHECK(cr_install_visual_part(&s, &cd, 154, 1) == ST_OK);
+    CHECK(cr_install_visual_part(&s, &cd, 155, 1) == ST_OK);
+    CHECK(cr_install_visual_part(&s, &cd, 74, 2) == ST_OK);
+    CHECK(cr_visual_points(&s, &cd) == 170);
+    CHECK(cr_install_visual_part(&s, &cd, 154, 2) == ST_E_ARG && s.extra_visual[0][154] == 1);
+    s.active = 1;
+    CHECK(cr_visual_points(&s, &cd) == 0);
+    CHECK(cr_install_visual_part(&s, &cd, 155, 1) == ST_OK);
+    CHECK(cr_visual_points(&s, &cd) == 100);
+    size_t len = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(len && cr_parse(&t, bytes, len) == ST_OK && state_eq(&s, &t));
+    t.active = 0;
+    CHECK(cr_install_visual_part(&t, &cd, 155, 0) == ST_OK);
+    CHECK(cr_visual_points(&t, &cd) == 70 && t.extra_visual[1][155] == 1);
+}
+
+static void test_visual_shop(void)
+{
+    static CareerData cd;
+    CareerState s, t;
+    CrVisualMenu menu[CR_VIS_MAX_MENU];
+    CrVisualOffer offers[CR_VIS_MAX_OFFERS];
+    const int body[] = {CR_VIS_LEGACY+N2_PART_FRONT, CR_VIS_LEGACY+N2_PART_REAR,
+        CR_VIS_LEGACY+N2_PART_SKIRT, CR_VIS_LEGACY+N2_PART_SPOILER, CR_VIS_LEGACY+N2_PART_HOOD,
+        CR_VIS_LEGACY+N2_PART_SCOOP, CR_VIS_LEGACY+N2_PART_HEADLIGHT, CR_VIS_LEGACY+N2_PART_TAILLIGHT,
+        32, CR_VIS_LEGACY+N2_PART_EXHAUST, CR_VIS_LEGACY+GARAGE_RIM, CR_VIS_CARBON, 6};
+    const int specialties[] = {CR_VIS_GAUGES, CR_VIS_NEON, 153, 159, 162, 161, CR_VIS_AUDIO,
+        31, 9, 160};
+    CHECK(cr_visual_menu(CR_VIS_BODY, menu) == (int)(sizeof body / sizeof body[0]));
+    for (unsigned i = 0; i < sizeof body / sizeof body[0]; i++) CHECK(menu[i].id == body[i]);
+    CHECK(cr_visual_menu(CR_VIS_SPECIALTY, menu) == (int)(sizeof specialties / sizeof specialties[0]));
+    for (unsigned i = 0; i < sizeof specialties / sizeof specialties[0]; i++) CHECK(menu[i].id == specialties[i]);
+    CHECK(cr_visual_menu(CR_VIS_CARBON, menu) == 6 && menu[0].id == 9 && menu[2].id == 7);
+    CHECK(cr_visual_menu(CR_VIS_DECALS, menu) == 7 && menu[0].id == CR_VIS_WINDSHIELD);
+    CHECK(cr_visual_menu(CR_VIS_WINDSHIELD, menu) == 1 && menu[0].id == 105);
+    CHECK(cr_visual_menu(CR_VIS_LEFT_DOOR, menu) == 6 && menu[5].id == 126);
+    CHECK(cr_visual_menu(CR_VIS_AUDIO, menu) == 2 && menu[0].id == 34 && menu[1].id == CR_VIS_COMPONENTS);
+    CHECK(cr_visual_menu(CR_VIS_COMPONENTS, menu) == 12 && menu[11].id == 46);
+
+    cd.nvisual_part = 2;
+    cd.visual_part[0] = (CdVisualPart){.key=1,.slot=53,.level=2,.order=2,.name="Tint 2"};
+    cd.visual_part[1] = (CdVisualPart){.key=2,.slot=53,.level=1,.order=1,.name="Tint 1"};
+    cd.nshop = 3;
+    cd.shop[0] = (CdShop){.type=CD_SHOP_SPECIALTY,.open_stage=1};
+    cd.shop[1] = (CdShop){.type=CD_SHOP_SPECIALTY,.open_stage=4,.hash=42};
+    cd.shop[2] = (CdShop){.type=CD_SHOP_BODY,.open_stage=1};
+    cd.nulk = 1;
+    cd.ulk[0] = (CdUnlock){.id=32,.l={{.type=CD_ULK_START,.b=100},
+                                       {.type=CD_ULK_SHOP,.value=42,.b=200}}};
+    cr_new(&s, &cd, "240SX");
+    s.bank = 500;
+    s.stage = 1;
+    CHECK(cr_visual_offers(&s,&cd,CR_VIS_SPECIALTY,153,offers) == 3);
+    CHECK(offers[0].installed && offers[0].price == 0);
+    CHECK(offers[1].part->key == 2 && offers[1].open && offers[1].price == 100);
+    CHECK(offers[2].part->key == 1 && !offers[2].open && offers[2].price == 200);
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,1) == CR_PERF_E_LOCKED && s.bank == 500);
+    CHECK(cr_visual_buy(&s,&cd,2,CR_VIS_SPECIALTY,153,2) == CR_PERF_E_ARG && s.bank == 500);
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,2) == CR_PERF_OK && s.bank == 400);
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,2) == CR_PERF_E_OWNED && s.bank == 400);
+    s.stage = 4;
+    s.bank = 199;
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,1) == CR_PERF_E_FUNDS && s.extra_visual[0][153] == 2);
+    s.bank = 200;
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,1) == CR_PERF_OK && s.bank == 0);
+    CHECK(cr_visual_buy(&s,&cd,0,CR_VIS_SPECIALTY,153,0) == CR_PERF_OK && s.extra_visual[0][153] == 0);
+    cd.ulk[0].l[1].type = CD_ULK_WINS;
+    cd.ulk[0].l[1].value = 2u << 16 | 1u;
+    CHECK(cr_visual_offers(&s,&cd,CR_VIS_SPECIALTY,153,offers) == 3 && !offers[2].open);
+    cd.nrace = 1;
+    cd.race[0] = (CdRace){.name_hash=123,.category=CD_CAT_WORLD,.stage=2};
+    s.nrec = 1;
+    s.rec[0] = (CrRaceRec){.hash=123,.flags=CR_REC_WON};
+    cd.race[0].category = CD_CAT_URL;
+    CHECK(cr_visual_offers(&s,&cd,CR_VIS_SPECIALTY,153,offers) == 3 && !offers[2].open);
+    cd.race[0].category = CD_CAT_WORLD;
+    CHECK(cr_visual_offers(&s,&cd,CR_VIS_SPECIALTY,153,offers) == 3 && offers[2].open);
+    for (int i = 0; i < 10; i++) cr_apply_outrun(&s, &cd, 1);
+    cr_apply_outrun(&s, &cd, 0);
+    uint8_t bytes[16384];
+    size_t n = cr_serialize(&s,bytes,sizeof bytes);
+    CHECK(n && cr_parse(&t,bytes,n) == ST_OK && t.outrun_wins[4] == 10);
+}
+
+static void test_retail_visual_shop(const CareerData *cd)
+{
+    CareerState s;
+    CrVisualOffer offers[CR_VIS_MAX_OFFERS];
+    cr_new(&s,cd,"240SX");
+    CHECK(cd->widebody_stage == 5 && cd->widebody_wins == 11);
+    for (int stage = 1; stage <= 5; stage++) {
+        s.stage = (uint8_t)stage;
+        CHECK(cr_visual_offers(&s,cd,CR_VIS_BODY,6,offers) == 5);
+        for (int i = 1; i < 5; i++)
+            CHECK(offers[i].part->variant == i && !offers[i].open && offers[i].price == 0);
+    }
+    for (int i = 0; i < 11; i++) cr_apply_outrun(&s,cd,1);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_BODY,6,offers) == 5 && !offers[4].open);
+    CrAwardFlow flow = {.award = {CR_AWARD_UNIQUE, cd->nunique - 1}, .page = CR_AWARD_CHOOSE};
+    CrUniqueChoice choices[CR_UNIQUE_CHOICES];
+    int count = cr_unique_choices(&s, cd, flow.award.index, choices);
+    CHECK(count == 4);
+    for (int i = 0; i < count; i++)
+        if (choices[i].key == offers[4].part->key) CHECK(cr_award_confirm(&flow, &s, cd, i));
+    GarageConfig look = {0};
+    cr_visual_config(&s,cd,&look);
+    CHECK(look.car.widebody == 5 && cr_visual_points(&s,cd) == 1000);
+
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_SPECIALTY,9,offers) == 6 &&
+          offers[1].price == 1700 && !offers[1].part->carbon);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_CARBON,9,offers) > 20 &&
+          offers[1].part->carbon);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_AUDIO,34,offers) == 4);
+    CHECK(!strcmp(offers[1].part->name,"STANDARD LAYOUT") && offers[1].price == 150);
+    CHECK(offers[2].price == 300 && offers[3].price == 1000);
+    int special = -1;
+    for (int i = 0; i < cd->nshop; i++) if (cd->shop[i].type == CD_SHOP_SPECIALTY) special = i;
+    CHECK(cr_visual_buy(&s,cd,special,CR_VIS_AUDIO,34,offers[1].part->key) == CR_PERF_OK);
+    cr_visual_config(&s,cd,&look);
+    CHECK(look.car.parts[N2_PART_AUDIO] == 2);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_COMPONENTS,35,offers) > 1 && offers[1].open && offers[1].price == 100);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_COMPONENTS,37,offers) > 1 && !offers[1].open && offers[1].price == 300);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_SPECIALTY,31,offers) > 1 && offers[1].part->spinner);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_WINDSHIELD,105,offers) > 30 && offers[1].price == 25);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_GAUGES,164,offers) == 13 && !offers[1].open);
+    CHECK(cr_visual_offers(&s,cd,CR_VIS_COLOURS,74,offers) == 61 && offers[1].part->group == 0xda27u);
+}
+
+static void test_retail_visual_parts(const CareerData *cd)
+{
+    static const struct { unsigned slot; uint32_t key; int points; } parts[] = {
+        {6, 0x2ceb12af, 1000},                   /* 240SX Apocalypse widebody */
+        {93, 0x5ca4321c, 1000}, {96, 0x5ca4321c, 300},
+        {153, 0x6a254e36, 100},                 /* Dark Pearl Black tint */
+        {155, 0x5fb0f3d1, 200}, {156, 0x5fb0f3d1, 40}, {157, 0x5fb0f3d1, 200},
+        {158, 0x2471fa9e, 40}, {159, 0x822bc580, 60},
+        {160, 0xaa816ba5, 300}, {161, 0x7f9d4638, 300},
+        {162, 0x1dbaabb2, 200}, {163, 0xc344e9a8, 100},
+        {164, 0x136707, 0},                     /* Blue gauge colour shares a key with a bulb */
+        {32, 0xce8a9024, 300},                  /* Carbon Streetstack wing mirror */
+        {35, 0x556149af, 40}, {36, 0x556149af, 40},
+        {37, 0x018a7ed8, 50}, {38, 0x018a7ed8, 50},
+        {39, 0x018a7edd, 60}, {40, 0x018a7edd, 60},
+        {41, 0x556149af, 40}, {42, 0x556149af, 40},
+        {43, 0x556149af, 40}, {44, 0x556149af, 40},
+        {45, 0x018a7ed8, 50}, {46, 0x018a7ed8, 50}
+    };
+    CareerState s, t;
+    uint8_t bytes[16384];
+    cr_new(&s, cd, "240SX");
+    size_t len = cr_serialize(&s, bytes, sizeof bytes);
+    StContainerView v;
+    CHECK(len && st_container_parse(bytes, len, &v) == ST_OK);
+    uint8_t schema8[8] = {'O', 'U', 'C', 'R', 8};
+    uint8_t old_save[16384];
+    size_t old_len = st_container_build(old_save, sizeof old_save, schema8, 8, v.b, v.size_b);
+    CHECK(old_len && cr_parse(&t, old_save, old_len) == ST_OK && state_eq(&s, &t));
+
+    s.config[0].car.body_kit = 1;
+    const CdVisualPart *nozzles = cd_extra_visual_part(cd, 162, 0x97353087);
+    CHECK(nozzles && !strcmp(nozzles->name, "TYPE 3 UPPER RIGHT LOWER LEFT NOZZLES"));
+    CHECK(cr_visual_points(&s, cd) == 255);
+    CHECK(cr_install_visual_part(&s, cd, 6, cd_hash("350Z_KITW01_BODY")) == ST_E_ARG);
+    CHECK(cr_install_visual_part(&s, cd, 161, 0x5fb0f3d1) == ST_E_ARG);
+    CHECK(cr_install_visual_part(&s, cd, CD_VISUAL_SLOTS, 0) == ST_E_ARG);
+    CHECK(cr_install_visual_part(&s, cd, 78, 0x6f67ac5) == ST_E_ARG);
+    CHECK(cr_install_visual_part(&s, cd, 97, 0x6f67ac5) == ST_OK);
+    CHECK(cr_visual_points(&s, cd) == 260);
+    CHECK(cr_install_visual_part(&s, cd, 97, 0) == ST_OK);
+    CHECK(cr_install_visual_part(&s, cd, 69, 0xb8bcbde2) == ST_OK);
+    CHECK(cr_visual_points(&s, cd) == 265);
+    CHECK(cr_install_visual_part(&s, cd, 69, 0) == ST_OK);
+
+    memset(&s.config[0], 0, sizeof s.config[0]);
+    strcpy(s.config[0].rim_brand, "SPINNER");
+    s.config[0].rim_style = 1;
+    CHECK(cr_visual_points(&s, cd) == 200);
+    memset(&s.config[0], 0, sizeof s.config[0]);
+    s.config[0].car.body_kit = 1;
+    s.config[0].car.parts[N2_PART_AUDIO] = 4;
+    s.stage = 5;
+    int points = 300 + 180;
+    int64_t bank = s.bank;
+    unsigned expected = 0;
+    for (unsigned i = 0; i < sizeof parts / sizeof parts[0]; i++) {
+        const CdVisualPart *part = cd_extra_visual_part(cd, parts[i].slot, parts[i].key);
+        CHECK(part && part->name[0]);
+        CHECK(cr_install_visual_part(&s, cd, parts[i].slot, parts[i].key) == ST_OK);
+        if (parts[i].slot == 6) points -= 180;    /* retail suppresses bumpers and skirts */
+        points += parts[i].points;
+        CHECK(cr_visual_points(&s, cd) == points);
+        for (int star = 7; star <= 10; star++) {
+            unsigned bit = 1u << (star - 1);
+            if (points >= 500 * star && !(expected & bit)) {
+                CHECK(take_cover(&s, cd, CR_AWARD_DVD, star - 1));
+                bank += 500 + points / 5;
+                expected |= bit;
+            }
+        }
+        CHECK(s.dvd_mask == expected && s.bank == bank);
+    }
+    CHECK(cr_visual_points(&s, cd) == 5000 && cr_star_rating(&s, cd) == 10);
+    CHECK(cr_dvd_covers_met(&s, cd, 5));
+    len = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(len && cr_parse(&t, bytes, len) == ST_OK && state_eq(&s, &t));
+    CHECK(cr_covers_sync(&t, cd) == 4 && t.bank == bank);
+    CHECK(cr_install_visual_part(&t, cd, 39, 0) == ST_OK);
+    CHECK(cr_visual_points(&t, cd) == 4940 && cr_dvd_won(&t, 9));
+    const char *const installed[] = {"240SX", "COROLLA"};
+    CHECK(cr_lot_buy(&t, cd, installed, 2, "COROLLA", NULL) == CR_LOT_OK);
+    CHECK(t.extra_visual[0][161] == 0 && cr_visual_points(&t, cd) == 0);
+}
+
+static void test_retail_covers(const CareerData *cd)
+{
+    static const char *first_notice[] = {
+        "SMS_MAG_S2_SHOW_1", "SMS_MAG_S2_SHOW_2", "SMS_MAG_STAGE_3_SHOW_1"
+    };
+    static const uint16_t magazine_seconds[] = {
+        120, 120, 170, 105, 110, 120, 120, 155, 150, 110,
+        80, 200, 105, 170, 90, 75, 75, 45, 75, 105
+    };
+    static const uint8_t dvd_stages[] = {2, 3, 3, 4, 4, 4, 5, 5, 5, 5};
+    static CareerData fixture;
+    fixture = *cd;
+    for (int i = 0; i < cd->nstage; i++)
+        CHECK(cd->stage[i].photo_multiplier == (cd->stage[i].index >= 2 ? 100 : 0));
+    for (int i = 0; i < CR_DVD_COVERS; i++) {
+        const CdAwardDestination *destination = &cd->dvd_destination[i];
+        CHECK(cd->dvd_cash[i] == 500 && destination->award_hash);
+        CHECK(destination->presentation == 2 || destination->presentation == 4);
+        CHECK(cd_find_zone(cd, destination->zone_hash) >= 0);
+    }
+    CHECK(cd->dvd_destination[0].award_hash == 0x89540371u);
+    CHECK(cd->dvd_destination[0].zone_hash == 0x0e9eb8aau);
+    CHECK(cd->nunique == CD_UNIQUE_OPPORTUNITIES);
+    for (int i = 0; i < cd->nunique; i++) {
+        const CdUniqueOpportunity *row = &cd->unique[i];
+        CHECK(row->invitation.event_hash && row->invitation.seconds && row->wins);
+        CHECK(cd_find_sms(cd, row->sms_hash) >= 0);
+        CHECK(cd_find_zone(cd, row->invitation.start_zone_hash) >= 0);
+        CHECK(cd_find_zone(cd, row->destination.zone_hash) >= 0);
+    }
+    if (cd->nunique == CD_UNIQUE_OPPORTUNITIES) {
+        const CdUniqueOpportunity *widebody = &cd->unique[cd->nunique - 1];
+        CHECK(widebody->stage == 5 && widebody->wins == 11 && widebody->action == 1);
+        CHECK(widebody->categories[0] == 22 && widebody->categories[1] == -1);
+        CHECK(widebody->invitation.seconds == 120);
+        CHECK(widebody->destination.zone_hash == 0xaa78b90fu);
+    }
+    {
+        CareerState state, loaded;
+        CrAwardFlow flow = {0};
+        unsigned char bytes[16384];
+        cr_new(&state, cd, "240SX");
+        for (int i = 0; i < cd->nunique; i++) {
+            const CdUniqueOpportunity *row = &cd->unique[i];
+            state.stage = row->stage;
+            state.outrun_wins[row->stage] = row->wins;
+            int start = cd_find_zone(cd, row->invitation.start_zone_hash);
+            int dest = cd_find_zone(cd, row->destination.zone_hash);
+            CHECK(start >= 0 && dest >= 0);
+            if (start < 0 || dest < 0) continue;
+            const CdZone *origin = &cd->zone[start], *end = &cd->zone[dest];
+            CrAward offer = cr_award_at(&state, cd, origin->cx, origin->cy);
+            CHECK(offer.kind == CR_AWARD_UNIQUE && offer.index == i);
+            CHECK(cr_award_start(&flow, &state, cd, offer));
+            cr_award_tick(&flow, &state, cd, end->cx, end->cy, row->invitation.seconds);
+            CHECK(flow.page == CR_AWARD_IDLE);
+            CHECK(cr_award_start(&flow, &state, cd, offer));
+            cr_award_tick(&flow, &state, cd, end->cx, end->cy, 0.25);
+            CHECK(flow.page == CR_AWARD_CHOOSE);
+            CHECK(!cr_award_confirm(&flow, &state, cd, CR_UNIQUE_CHOICES));
+            CrUniqueChoice choices[CR_UNIQUE_CHOICES];
+            int count = cr_unique_choices(&state, cd, i, choices);
+            CHECK(count > 0);
+            int64_t bank = state.bank;
+            CHECK(cr_award_confirm(&flow, &state, cd, 0));
+            CHECK(flow.page == CR_AWARD_IDLE && state.bank == bank);
+            CHECK(state.unique_done[i] == row->invitation.event_hash);
+            if (row->action == 2 && count > 0)
+                CHECK(state.unique_perf[0] & (1u << choices[0].slot));
+            CHECK(!cr_award_start(&flow, &state, cd, offer));
+        }
+        size_t len = cr_serialize(&state, bytes, sizeof bytes);
+        CHECK(len && cr_parse(&loaded, bytes, len) == ST_OK);
+        CHECK(!memcmp(state.unique_done, loaded.unique_done, sizeof state.unique_done));
+        CHECK(!memcmp(state.unique_perf, loaded.unique_perf, sizeof state.unique_perf));
+    }
+    CHECK(cd->visual_points[18][0] == 60 && cd->visual_points[18][2] == 250);
+    CHECK(cd->nmagazine == CR_MAG_COVERS);
+    CHECK(!memcmp(cd->dvd_stage, dvd_stages, sizeof dvd_stages));
+    CHECK(cd->dvd_required == (1u << CR_DVD_COVERS) - 1);
+    for (int i = 0; i < cd->nmagazine; i++) {
+        const CdMagazine *row = &cd->magazine[i];
+        const CrCover *expected = cr_cover_magazine(i);
+        CHECK(row->invitation.event_hash && row->destination.award_hash);
+        CHECK(row->invitation.seconds == magazine_seconds[i]);
+        CHECK(row->destination.presentation == 1 || row->destination.presentation == 3);
+        CHECK(cd_find_zone(cd, row->invitation.start_zone_hash) >= 0);
+        CHECK(cd_find_zone(cd, row->destination.zone_hash) >= 0);
+        if (i == 0) {
+            CHECK(row->invitation.start_zone_hash == cd_hash("TRIGGER_START_STAGE_2_SHOW_1"));
+            CHECK(row->destination.zone_hash == 0x0e9eb8a9u);
+            int start = cd_find_zone(cd, row->invitation.start_zone_hash);
+            int finish = cd_find_zone(cd, row->destination.zone_hash);
+            CHECK(start >= 0 && cd->zone[start].cx == 226 && cd->zone[start].cy == 53);
+            CHECK(finish >= 0 && cd->zone[finish].cx == -606 && cd->zone[finish].cy == -766);
+        }
+        CHECK(row->stage == expected->stage && row->wins == expected->n && row->photo_cash == 500);
+        int notice = cd_find_sms(cd, row->sms_hash);
+        CHECK(notice >= 0);
+        if (notice >= 0) CHECK(cd->sms[notice].trigger == 13);
+        if (i < 3) CHECK(row->sms_hash == cd_hash(first_notice[i]));
+    }
+
+    CareerState s;
+    cr_new(&s, cd, "240SX");
+    CHECK(cr_star_rating(&s, cd) == 0);
+    /* 240SX kit 1 supplies three body parts (180) and a trunk layout (75).
+       Hood style 1 adds 100, spoiler style 1 adds 200, and ENKEI style 1 adds 150.
+       The car-prefixed vinyl adds 20, for 725 points and a bonus of 145. */
+    s.config[0].car.body_kit = 1;
+    s.config[0].car.hood_style = 1;
+    s.config[0].car.parts[N2_PART_SPOILER] = 1001;
+    strcpy(s.config[0].rim_brand, "ENKEI");
+    s.config[0].rim_style = 1;
+    s.vinyl[0][0].design = cr_vinyl_hash("240SX_TEAR_002A");
+    s.stage = 2;
+    int64_t bank = s.bank;
+    CHECK(cr_covers_sync(&s, cd) == 0 && s.bank == bank);
+    CHECK(take_cover(&s, cd, CR_AWARD_DVD, 0) && s.bank == bank + 645);
+    for (int stage = 2; stage <= 5; stage++) {
+        s.stage = (uint8_t)stage;
+        for (int i = 0; i < fixture.nstage; i++)
+            fixture.stage[i].req_total = 255;
+        int wins = 0;
+        for (int i = 0; i < fixture.nrace; i++) {
+            const CdRace *race = &fixture.race[i];
+            if (race->stage != stage || race->category != CD_CAT_WORLD || race->suv == 1) continue;
+            CrResult result = { .race_hash = race->name_hash, .place = 2 };
+            uint32_t previous = s.mag_mask;
+            CHECK(cr_apply(&s, &fixture, &result, NULL, NULL, NULL));
+            CHECK(s.mag_mask == previous);
+            result.place = 1;
+            CHECK(cr_apply(&s, &fixture, &result, NULL, NULL, NULL));
+            int slot = cr_mag_index(stage, ++wins);
+            uint32_t earned = slot < 0 ? previous : previous | (1u << slot);
+            CHECK(s.mag_mask == previous);
+            for (int j = 0; slot >= 0 && j < fixture.nmagazine; j++)
+                if (fixture.magazine[j].stage == stage && fixture.magazine[j].wins == wins)
+                    CHECK(take_cover(&s, &fixture, CR_AWARD_MAGAZINE, j));
+            CHECK(s.mag_mask == earned);
+            int receipts = s.nsms;
+            CHECK(cr_apply(&s, &fixture, &result, NULL, NULL, NULL));
+            CHECK(s.mag_mask == earned && s.nsms == receipts);
+        }
+    }
+    {
+        CareerState photo;
+        cr_new(&photo, &fixture, "240SX");
+        photo.stage = 2;
+        for (int i = 0, wins = 0; i < fixture.nrace && wins < 4; i++) {
+            const CdRace *race = &fixture.race[i];
+            if (race->stage != 2 || race->category != CD_CAT_WORLD || race->suv == 1) continue;
+            CHECK(cr_apply(&photo, &fixture, &(CrResult){.race_hash = race->name_hash, .place = 1},
+                           NULL, NULL, NULL));
+            wins++;
+        }
+        const CdMagazine *row = &fixture.magazine[0];
+        int start = cd_find_zone(&fixture, row->invitation.start_zone_hash);
+        int dest = cd_find_zone(&fixture, row->destination.zone_hash);
+        CHECK(start >= 0 && dest >= 0);
+        if (start >= 0 && dest >= 0) {
+            CrAward offer = cr_award_at(&photo, &fixture, fixture.zone[start].cx, fixture.zone[start].cy);
+            CHECK(offer.kind == CR_AWARD_MAGAZINE && offer.index == 0);
+            CrAwardFlow flow = {0};
+            int64_t bank = photo.bank;
+            CHECK(cr_award_start(&flow, &photo, &fixture, offer));
+            CHECK(!cr_award_confirm(&flow, &photo, &fixture, 0));
+            cr_award_tick(&flow, &photo, &fixture, fixture.zone[dest].cx, fixture.zone[dest].cy, 1);
+            CHECK(flow.page == CR_AWARD_CONFIRM && photo.bank == bank);
+            fixture.magazine[0].destination.presentation = 1;
+            CHECK(cr_award_confirm(&flow, &photo, &fixture, 0));
+            CHECK(flow.page == CR_AWARD_PREVIEW && photo.bank == bank && !photo.mag_mask);
+            CHECK(cr_award_confirm(&flow, &photo, &fixture, 0));
+            CHECK(flow.page == CR_AWARD_REWARD && photo.bank == bank + 500 && photo.mag_mask == 1);
+            CHECK(!cr_award_confirm(&flow, &photo, &fixture, 0));
+        }
+    }
+    CHECK(cr_mag_count(&s) == CR_MAG_COVERS && cr_dvd_count(&s) == 1);
+}
+
+/* Retail amounts from GLOBALB and the executable thresholds, documented in
+ * docs/parity/CAREER-PAYOUTS.md. OPENUG2_DATA enables the installed-data oracle. */
+static void test_retail_payouts(void)
+{
+    const char *root = getenv("OPENUG2_DATA");
+    if (!root || !*root) {
+        puts("career_test: SKIP installed payout fixtures (OPENUG2_DATA unset)");
+        return;
+    }
+    static CareerData data;
+    int loaded = cd_load(&data, root);
+    if(loaded>0) {
+        const CdVisualPart *spinner=cd_extra_visual_part(&data,31,0x9739d858);
+        CHECK(spinner && spinner->model_a[0]==0x4d115ad8 && spinner->model_a[1]==0x37a1c571);
+        CHECK(spinner && spinner->texture==0x693089cf && spinner->spinner_texture==0x996a175d);
+        const CdVisualPart *mirror=cd_extra_visual_part(&data,32,0x99728718);
+        CHECK(mirror && mirror->model_a[0]==0xfd7eaf82 && mirror->model_a[1]==0xd03a14f5);
+        const CdVisualPart *tint=cd_extra_visual_part(&data,153,0xf8798275);
+        CHECK(tint && tint->material==0xd51aaccd);
+    }
+    CHECK(loaded);
+    if (!loaded) return;
+    test_retail_covers(&data);
+    test_retail_visual_parts(&data);
+    test_retail_visual_shop(&data);
+
+    static const struct {
+        const char *event;
+        double winner, runner_up;
+        int cash, rep;
+    } cases[] = {
+        {"STAGE_0_CIRCUIT_0", 99.5, 100, 400, 0},
+        {"STAGE_1_CIRCUIT_1", 99, 100, 250, 100},
+        {"STAGE_1_DRAG_1", 98, 100, 250, 200},
+        {"STAGE_1_SPRINT_1", 95, 100, 250, 300},
+        {"STAGE_1_SHORT_1", 60, 0, 250, 300},
+        {"STAGE_1_DRIFT_1", 109, 100, 250, 0},
+        {"STAGE_1_DRIFT_1", 110, 100, 250, 100},
+        {"STAGE_1_DRIFT_1", 120, 100, 250, 200},
+        {"STAGE_1_DRIFT_1", 130, 100, 250, 300},
+        {"S2_SPON_CIRCUIT_1", 100, 100, 900, 0},
+        {"S2_URL_1", 97, 100, 1100, 200},
+        {"S2_URL_3", 16, 12, 1100, 300},
+        {"S2_URL_3", 14, 14, 1100, 0},
+        {"S5_URL_1", 24, 18, 7000, 300},
+        {"S5_SPRINT_21", 95, 100, 2000, 300},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        const CdRace *race = NULL;
+        for (int j = 0; j < data.nrace; ++j)
+            if (!strcmp(cases[i].event, data.race[j].name)) { race = &data.race[j]; break; }
+        CHECK(race != NULL);
+        if (!race) continue;
+        CareerState state;
+        CrOutcome outcome;
+        cr_new(&state, &data, "GOLF");
+        state.stage = race->stage;
+        state.sponsor[2] = cd_hash("STREETGLOW");
+        CHECK(cr_race_purse(&state, &data, race) == (uint32_t)cases[i].cash);
+        CrResult result = {.race_hash = race->name_hash, .place = 2,
+                           .winner_metric = cases[i].winner, .runner_up_metric = cases[i].runner_up};
+        CHECK(cr_apply(&state, &data, &result, NULL, NULL, &outcome) && !outcome.reward.cash && !outcome.reward.rep);
+        result.place = 1;
+        CHECK(cr_apply(&state, &data, &result, NULL, NULL, &outcome));
+        CHECK(outcome.reward.cash == cases[i].cash && outcome.reward.rep == cases[i].rep);
+        CHECK(cr_apply(&state, &data, &result, NULL, NULL, &outcome) && !outcome.reward.cash && !outcome.reward.rep);
+        CHECK(state.bank == cases[i].cash && state.rep == (uint32_t)cases[i].rep);
+    }
+    static const int url_purses[] = {0, 0, 1100, 1400, 5000, 7000};
+    static const int contract_purses[] = {0, 0, 900, 1150, 2250, 3225};
+    static const char *const contracts[] = {NULL, NULL, "STREETGLOW", "BRIDE", "KENWOOD", "KONIG"};
+    CHECK(data.nrace == 224);
+    for (int i = 0; i < data.nrace; ++i) {
+        const CdRace *race = &data.race[i];
+        CHECK(race->stage < sizeof contracts / sizeof *contracts);
+        if (race->stage >= sizeof contracts / sizeof *contracts) continue;
+        CareerState state;
+        cr_new(&state, &data, "GOLF");
+        state.stage = race->stage;
+        if (contracts[state.stage]) state.sponsor[state.stage] = cd_hash(contracts[state.stage]);
+        const uint8_t *raw = race->raw + 0x30;
+        uint32_t row_purse = raw[0] | (uint32_t)raw[1] << 8 |
+            (uint32_t)raw[2] << 16 | (uint32_t)raw[3] << 24;
+        uint32_t expected_cash = row_purse;
+        if (race->category == CD_CAT_URL) expected_cash = url_purses[state.stage];
+        if (race->category == CD_CAT_SPONSOR) expected_cash = contract_purses[state.stage];
+        CrResult result = {.race_hash = race->name_hash, .place = 1};
+        CrOutcome outcome;
+        CHECK(cr_apply(&state, &data, &result, NULL, NULL, &outcome) && state.bank == expected_cash);
+    }
+    static const int stakes[] = {100, 100, 100, 100, 250, 400};
+    for (int i = 0; i < (int)(sizeof stakes / sizeof *stakes); ++i) {
+        CareerState state;
+        cr_new(&state, &data, "GOLF");
+        state.stage = i;
+        CHECK(cr_apply_outrun(&state, &data, 1) == stakes[i] && state.bank == stakes[i]);
+        CHECK(cr_apply_outrun(&state, &data, 0) == -stakes[i] && state.bank == 0);
+        state.bank = stakes[i] - 1;
+        CHECK(cr_apply_outrun(&state, &data, 0) == 1 - stakes[i] && state.bank == 0 && state.rep == 0);
+    }
+}
+
 int main(void)
 {
     static CareerState s, s2, s3;
@@ -1050,6 +1654,7 @@ int main(void)
     size_t len;
     char root[256], prof[300], path[400];
 
+    test_retail_payouts();
     test_sms();
     test_perf();
     test_vinyl();
@@ -1073,8 +1678,8 @@ int main(void)
     /* win */
     r = res(H_A, 1, 0, 0);
     CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
-    CHECK(o.first_win == 1 && o.reward.cash == 250 && o.reward.rep == 10 && o.stage_before == 1 && o.stage_after == 1);
-    CHECK(s.bank == 250 && s.rep == 10 && s.won == 1 && s.entered == 1 && s.nrec == 1);
+    CHECK(o.first_win == 1 && o.reward.cash == 250 && o.reward.rep == 300 && o.stage_before == 1 && o.stage_after == 1);
+    CHECK(s.bank == 250 && s.rep == 300 && s.won == 1 && s.entered == 1 && s.nrec == 1);
     CHECK(s.rec[0].hash == H_A && s.rec[0].best_place == 1 && s.rec[0].attempts == 1);
     CHECK(s.rec[0].flags == (CR_REC_WON | CR_REC_PAID));
     CHECK(!listed(&s, 0) && listed(&s, 1));
@@ -1083,7 +1688,7 @@ int main(void)
     CHECK(cr_stage_wins(&s, &cd, 1) == 1 && !cr_stage_complete(&s, &cd));
     /* repeat win pays nothing */
     CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
-    CHECK(o.first_win == 0 && o.reward.cash == 0 && s.bank == 250 && s.rep == 10 && s.won == 1 && s.rec[0].attempts == 2);
+    CHECK(o.first_win == 0 && o.reward.cash == 0 && s.bank == 250 && s.rep == 300 && s.won == 1 && s.rec[0].attempts == 2);
     /* fail / abort */
     r = res(H_B, 3, 1, 0);
     CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
@@ -1213,6 +1818,9 @@ int main(void)
     }
 
     test_covers();
+    test_visual_preview_lookup();
+    test_visual_slot_install();
+    test_visual_shop();
     test_sponsors();
     test_lot();
     test_save2();

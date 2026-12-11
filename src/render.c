@@ -447,7 +447,7 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
                                 const N2Batch *sky,int nsky,const float pos[3],int detail,int rate) {
     r->p->uEnvReady = 0;
     if(rate<=0 || count<=0 || s->failed)return 0;
-    int size=detail?128:64,draws=0;
+    int size=detail||s->retail?128:64,draws=0;
     /* Rate 3 captures a face every frame, 2 every other frame, 1 every third. */
     int interval=rate>=3?1:4-rate;
     if(interval>1 && s->size==size && s->ready && (++s->ticks%interval)!=0) {
@@ -455,7 +455,7 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     }
     RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
     if(s->size!=size) {
-        free_car_environment(s);s->size=size;s->capture=render_program();
+        {int keep=s->retail;free_car_environment(s);s->retail=keep;}s->size=size;s->capture=render_program();
         if(!s->capture.shader.id){free_car_environment(s);s->failed=1;draws=-1;goto restore;}
         const RhiSampler linear=rhi_sampler_create(&(RhiSamplerDesc){RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,
             RHI_MIP_NONE,RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1.0f});
@@ -482,11 +482,11 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
             free_car_environment(s);s->failed=1;draws=-1;goto restore;
         }
     }
-    if(s->face==0)memcpy(s->origin,pos,sizeof s->origin);
+    if(s->face==0 || s->retail)memcpy(s->origin,pos,sizeof s->origin);
     rhi_cmd_bind_pipeline(s->opaque);
     /* the face clears to what the main view clears to (the fog colour) */
     const float *fog_rgb=r->p->uFogColor;
-    if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->cube[1-s->front],s->face},{s->depth,0},
+    if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->cube[s->retail?s->front:1-s->front],s->face},{s->depth,0},
                                          RHI_LOAD_CLEAR,RHI_LOAD_CLEAR,
                                          {fog_rgb[0],fog_rgb[1],fog_rgb[2],1},1.0f})!=RHI_OK) {
         free_car_environment(s);s->failed=1;draws=-1;goto restore;
@@ -530,13 +530,34 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
         rhi_cmd_bind_texture(0,b->tex);render_draw_batch(b);draws++;
     }
     rhi_cmd_end_pass();
-    if(++s->face==6){s->face=0;s->front=1-s->front;s->ready=1;memcpy(s->published,s->origin,sizeof s->published);}
+    if(s->retail){s->covered|=1<<s->face;if(s->covered==63)s->ready=1;memcpy(s->published,s->origin,sizeof s->published);}
+    else if(++s->face==6){s->face=0;s->front=1-s->front;s->ready=1;memcpy(s->published,s->origin,sizeof s->published);}
 restore:
     /* The published cube is this helper's output (unit 5 for the car shader);
        cube bindings are not part of the snapshot, so it survives the restore. */
     if(s->cube[s->front].id)rhi_cmd_bind_texture(5,s->cube[s->front]);
     rhi_cmd_restore_state(&saved);
     r->p->uEnvReady = s->ready?1:0;ug2_copy(r->p->uEnvOrigin, s->published, 3);
+    return draws;
+}
+
+int render_car_environment_retail(const RProg *r,CarEnvironment *s,const N2Batch *world,int count,
+                                  const N2Batch *sky,int nsky,const float pos[3],int quality,unsigned frame) {
+    /* 0x7fee90: cycle per quality; 0x7feea0: 6-int face masks, row = frame%cycle + 2*(3q-3). */
+    static const unsigned char mask[13][6]={
+        {1,0,0,0,0,0},{0,1,0,0,0,0},{0,0,1,0,0,0},{0,0,0,1,0,0},{0,0,0,0,1,0},{0,0,0,0,0,1},
+        {1,1,0,0,1,0},{1,0,1,0,1,0},{1,0,0,1,1,0},{1,0,0,0,1,1},{0},{0},{1,1,1,1,1,1}};
+    static const int cycle[4]={0,6,4,1};
+    if(!s->retail){free_car_environment(s);s->retail=1;s->covered=0;}
+    if(quality<1){r->p->uEnvReady=0;return 0;}
+    if(quality>3)quality=3;
+    int row=(int)(frame%(unsigned)cycle[quality])+2*(3*quality-3),draws=0;
+    for(int f=0;f<6;f++)if(mask[row][f]) {
+        s->face=f;int d=render_car_environment_rate(r,s,world,count,sky,nsky,pos,1,3);
+        if(d<0)return d;
+        draws+=d;
+    }
+    if(!draws){r->p->uEnvReady=s->ready?1:0;ug2_copy(r->p->uEnvOrigin,s->published,3);}
     return draws;
 }
 
@@ -926,15 +947,66 @@ void render_headlight_pool_frame(const float model[16],int high,float origin[3],
     origin[0]=model[12]+fwd[0]*lead;origin[1]=model[13]+fwd[1]*lead;origin[2]=model[14];
 }
 
+/* Pool grid geometry for one frame: the corner positions and, beside them, the
+ * normals the shader's facing fade reads (see the uVista>2.5 branch of ug2.frag).
+ * A flat road yields exactly (0,0,1) everywhere, so the drawn light matches the
+ * old static-up normals; a kerb, a slope or a wall top tilts them and fades out.
+ * A cell whose four corners straddle a step taller than RENDER_POOL_STEP_Z
+ * (the wall top over the road it runs down) drags every corner it touches below
+ * the fade's lower bound, so the shared-vertex grid cannot leave that cell lit
+ * through its neighbours. Shared here so the draw and the tools' test agree. */
+void render_pool_grid(const float corners[RENDER_POOL_VERTS*3],float vertex[RENDER_POOL_VERTS*5],
+                      float normal[RENDER_POOL_VERTS*3]) {
+    enum { W = RENDER_POOL_COLS + 1 };
+    for(int v=0;v<RENDER_POOL_VERTS;v++){
+        vertex[v*5]=corners[v*3];vertex[v*5+1]=corners[v*3+1];vertex[v*5+2]=corners[v*3+2];
+        vertex[v*5+3]=vertex[v*5+4]=0;
+    }
+    for(int v=0;v<RENDER_POOL_VERTS;v++)normal[v*3+2]=1.0f;
+    for(int a=0;a<=RENDER_POOL_ROWS;a++)
+        for(int b=0;b<=RENDER_POOL_COLS;b++) {
+            /* one-sided at the grid border, centred inside: the cross product of
+               the two diagonals of the cell diamond is up on a flat grid */
+            int b0=b>0?b-1:b,b1=b<RENDER_POOL_COLS?b+1:b;
+            int a0=a>0?a-1:a,a1=a<RENDER_POOL_ROWS?a+1:a;
+            const float *p=corners+(a*W+b1)*3,*q=corners+(a*W+b0)*3;
+            const float *l=corners+(a1*W+b)*3,*h=corners+(a0*W+b)*3;
+            float ux=p[0]-q[0],uy=p[1]-q[1],uz=p[2]-q[2];
+            float vx=l[0]-h[0],vy=l[1]-h[1],vz=l[2]-h[2];
+            float nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+            if(nz<0.0f){nx=-nx;ny=-ny;nz=-nz;}  /* terrain inverted: fade, never light */
+            float len=sqrtf(nx*nx+ny*ny+nz*nz);
+            float *n=normal+(a*W+b)*3;
+            if(len<1e-6f){n[0]=n[1]=0.0f;n[2]=-1.0f;}   /* collapsed cell: no light */
+            else{n[0]=nx/len;n[1]=ny/len;n[2]=nz/len;}
+        }
+    for(int a=0;a<RENDER_POOL_ROWS;a++)
+        for(int b=0;b<RENDER_POOL_COLS;b++) {
+            const float *c00=corners+(a*W+b)*3,*c01=corners+(a*W+b+1)*3;
+            const float *c10=corners+((a+1)*W+b)*3,*c11=corners+((a+1)*W+b+1)*3;
+            float lo=c00[2],hi=c00[2];
+            const float *z[3]={c01,c10,c11};
+            for(int k=0;k<3;k++) {
+                if(z[k][2]<lo)lo=z[k][2];
+                if(z[k][2]>hi)hi=z[k][2];
+            }
+            if(hi-lo<=RENDER_POOL_STEP_Z)continue;
+            const int idx[4]={a*W+b,a*W+b+1,(a+1)*W+b,(a+1)*W+b+1};
+            for(int k=0;k<4;k++){
+                float *n=normal+idx[k]*3;
+                if(n[2]>RENDER_POOL_FADE_Z){n[0]=0.0f;n[1]=0.0f;n[2]=RENDER_POOL_FADE_Z;}
+            }
+        }
+}
+
 int render_headlight_pool(const RProg *r,const float model[16],const float mvp[16],
                           RhiTexture texture,float gain,int high,const float *corners) {
-    enum { W = RENDER_POOL_COLS + 1, NV = (RENDER_POOL_ROWS + 1) * W,
-           NI = RENDER_POOL_ROWS * RENDER_POOL_COLS * 6 };
+    enum { NI = RENDER_POOL_ROWS * RENDER_POOL_COLS * 6 };
     static GpuMesh mesh;   /* one shared grid: no overlap, so additive light never doubles */
     if(!texture.id || gain<=0.0f || !corners)return 0;
     if(!mesh.vbo.id) {
-        float normals[NV*3];uint16_t index[NI];int n=0;
-        for(int v=0;v<NV;v++){normals[v*3]=0;normals[v*3+1]=0;normals[v*3+2]=1;}
+        enum { W = RENDER_POOL_COLS + 1 };
+        uint16_t index[NI];int n=0;
         for(int a=0;a<RENDER_POOL_ROWS;a++)
             for(int b=0;b<RENDER_POOL_COLS;b++) {
                 uint16_t p=(uint16_t)(a*W+b),f=(uint16_t)(p+W);
@@ -942,18 +1014,16 @@ int render_headlight_pool(const RProg *r,const float model[16],const float mvp[1
                 index[n++]=p;index[n++]=(uint16_t)(p+1);index[n++]=(uint16_t)(f+1);
                 index[n++]=p;index[n++]=(uint16_t)(f+1);index[n++]=f;
             }
-        mesh.vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STREAM,NV*5*sizeof(float),NULL});
-        mesh.nbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,sizeof normals,normals});
+        mesh.vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STREAM,RENDER_POOL_VERTS*5*sizeof(float),NULL});
+        mesh.nbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STREAM,RENDER_POOL_VERTS*3*sizeof(float),NULL});
         mesh.ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,sizeof index,index});
         mesh.nidx=NI;
         if(!mesh.vbo.id || !mesh.nbo.id || !mesh.ibo.id)return 0;
     }
-    float vertex[NV*5];
-    for(int v=0;v<NV;v++){
-        vertex[v*5]=corners[v*3];vertex[v*5+1]=corners[v*3+1];vertex[v*5+2]=corners[v*3+2];
-        vertex[v*5+3]=vertex[v*5+4]=0;
-    }
+    float vertex[RENDER_POOL_VERTS*5],normal[RENDER_POOL_VERTS*3];
+    render_pool_grid(corners,vertex,normal);
     rhi_buffer_replace(mesh.vbo,sizeof vertex,vertex);
+    rhi_buffer_replace(mesh.nbo,sizeof normal,normal);
     float origin[3],fwd[3],right[3],size[2];
     render_headlight_pool_frame(model,high,origin,fwd,right,size);
     float saved_head[2][4],saved_shape[4],saved_fwd[3],saved_right[3],saved_color[3];
@@ -1094,6 +1164,8 @@ GpuMesh *upload_scene(N2Scene *s) {
         gm[i].nidx = m->nidx; gm[i].cat = m->cat; gm[i].texkey = m->texkey;
         gm[i].trim = m->trim; gm[i].draw_mode = m->draw_mode;
         gm[i].car_material = m->car_material;
+        gm[i].car_material_flags = m->car_material_flags_valid ?
+            m->car_material_flags : N2_CAR_MAT_GATES;
         free(nor);
         free(rounded.verts); free(rounded.idx);
         if (!gm[i].vbo.id || !gm[i].nbo.id || !gm[i].ibo.id || (m->vcol && !gm[i].cbo.id)) {
@@ -1879,7 +1951,8 @@ void render_wheel_order(const N2Scene *scene, const float mvp[4][16], int *order
     n2_sort_back_to_front(order,4*n,depth);
 }
 
-int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order) {
+int render_car_glass_order_panels(const N2Scene *scene,const float mvp[16],const int *panel,
+                                  const float panel_mvp[][16],int *order) {
     if(!scene || scene->count<=0 || !order)return 0;
     float depth[scene->count];int n=0;
     for(int i=0;i<scene->count;i++) {
@@ -1887,11 +1960,16 @@ int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order) 
         if(m->car_mount!=N2_MOUNT_BODY || (m->cat!=N2_CAR_GLASS &&
            !n2_lamp_clear_cover(m->cat,m->car_material)))continue;
         float center[3];mesh_indexed_center(m,center);
-        order[n++]=i;depth[i]=mvp[15];
-        for(int a=0;a<3;a++)depth[i]+=mvp[a*4+3]*center[a];
+        const float *matrix=panel && panel[i]>=0?panel_mvp[panel[i]]:mvp;
+        order[n++]=i;depth[i]=matrix[15];
+        for(int a=0;a<3;a++)depth[i]+=matrix[a*4+3]*center[a];
     }
     /* ponytail: pane centres, as for wheels; intersecting panes need finer sorting. */
     n2_sort_back_to_front(order,n,depth);return n;
+}
+
+int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order) {
+    return render_car_glass_order_panels(scene,mvp,NULL,NULL,order);
 }
 
 /* S3TC capability flag (rhi_caps()->tex_bc1..3; the formats live in rhi_gl.c). */

@@ -20,10 +20,17 @@ static const char *VS =
     "attribute vec2 aMode;\n"
     "attribute vec4 aColor;\n"
     "uniform mat4 uProj;\n"
+    "uniform vec2 uPixelCenter;\n"
     "varying vec2 vL; varying vec4 vS; varying vec2 vM; varying vec4 vC;\n"
     "void main() {\n"
     "  gl_Position = uProj * vec4(aPos, 0.0, 1.0);\n"
     "  vL = aLocal; vS = aShape; vM = aMode; vC = aColor;\n"
+    /* Retail submits half-range RGB bytes to IDI_FE_FX. Quantize before
+     * interpolation and leave the vertex alpha at full precision. */
+    "  if (aMode.x > 7.5) {\n"
+    "    gl_Position.xy += uPixelCenter;\n"
+    "    vC.rgb = floor((aColor.rgb * 255.0 + 0.5) * 0.5) / 255.0;\n"
+    "  }\n"
     "}\n";
 
 static const char *FS =
@@ -40,7 +47,12 @@ static const char *FS =
     "}\n"
     "void main() {\n"
     "  float m = vM.x;\n"
-    "  if (m > 7.5) { gl_FragColor = texture2D(uTex, vL) * vC; return; }\n"
+    "  if (m > 7.5) {\n"
+    "    vec4 c = texture2D(uTex, vL) * vC;\n"
+    "    c.rgb *= 2.0;\n"
+    "    gl_FragColor = c;\n"
+    "    return;\n"
+    "  }\n"
     "  float cov = 1.0;\n"
     "  float tx = texture2D(uTex, vL).a;\n"
     "  if (m < 0.5) {\n"
@@ -77,13 +89,24 @@ static const char *FS =
 
 struct UgGL {
     unsigned prog, vbo, tex;
-    int uProj, uPx, uTex;
+    int uProj, uPixelCenter, uPx, uTex;
     size_t vbo_bytes;
     UgTexLib *lib;            /* library textures drawn by UG_M_IMAGE quads */
     unsigned *gltex; int ngltex;   /* GL names per library index; 0 = not uploaded, ~0 = failed */
 };
 
+void ug_gl_forget_texture(UgGL *g, int index)
+{
+    if (!g || index < 0 || index >= g->ngltex) return;
+    if (g->gltex[index] && g->gltex[index] != ~0u) glDeleteTextures(1, &g->gltex[index]);
+    g->gltex[index] = 0;
+}
+
 void ug_gl_set_texlib(UgGL *g, UgTexLib *lib) { if (g) g->lib = lib; }
+
+static void upload_level(int level, int w, int h, const uint8_t *rgba) {
+    glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+}
 
 /* uploads library texture `idx` (0-based) once; returns the GL name or 0 */
 static unsigned lib_texture(UgGL *g, int idx) {
@@ -105,13 +128,13 @@ static unsigned lib_texture(UgGL *g, int idx) {
     glGenTextures(1, &name);
     glBindTexture(GL_TEXTURE_2D, name);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    int w = t->w, h = t->h, level = 0;
+    upload_level(0, t->w, t->h, px);
+    int level = ug_tex_mips(t, upload_level);
+#if UG_TUNE_TEX_MIPMAPS
+    int w = t->w, h = t->h;
     uint8_t *cur = NULL;
     const uint8_t *src = px;
-    for (;;) {
-        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, src);
-#if UG_TUNE_TEX_MIPMAPS
-        if (w == 1 && h == 1) break;
+    if (!level) while (w > 1 || h > 1) {
         int nw = w > 1 ? w / 2 : 1, nh = h > 1 ? h / 2 : 1;
         uint8_t *nx = (uint8_t *)malloc((size_t)nw * (size_t)nh * 4);
         if (!nx) break;
@@ -124,13 +147,27 @@ static unsigned lib_texture(UgGL *g, int idx) {
                          src[((size_t)y1 * (size_t)w + (size_t)x0) * 4 + (size_t)ch] + src[((size_t)y1 * (size_t)w + (size_t)x1) * 4 + (size_t)ch] + 2) / 4);
             }
         free(cur);
-        cur = nx; src = cur; w = nw; h = nh; level++;
-#else
-        break;
-#endif
+        cur = nx; src = cur; w = nw; h = nh;
+        upload_level(++level, w, h, src);
     }
     free(cur);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, UG_TUNE_TEX_MIPMAPS ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+#endif
+    int mipmapped = level > 0;
+    if (mipmapped) {
+#ifdef N2_GLES
+        /* GLES2 needs a complete chain unless the context can cap its last level. */
+        const char *version = (const char *)glGetString(GL_VERSION);
+        if ((version && strncmp(version, "OpenGL ES 3", 11) == 0) ||
+            SDL_GL_ExtensionSupported("GL_APPLE_texture_max_level"))
+            glTexParameteri(GL_TEXTURE_2D, 0x813D, level); /* GL_TEXTURE_MAX_LEVEL */
+        else
+            mipmapped = (t->w >> level) <= 1 && (t->h >> level) <= 1 &&
+                        !(t->w & (t->w - 1)) && !(t->h & (t->h - 1));
+#else
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, level);
+#endif
+    }
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, mipmapped ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -186,6 +223,7 @@ UgGL *ug_gl_create(void) {
         return NULL;
     }
     g->uProj = glGetUniformLocation(g->prog, "uProj");
+    g->uPixelCenter = glGetUniformLocation(g->prog, "uPixelCenter");
     g->uPx = glGetUniformLocation(g->prog, "uPx");
     g->uTex = glGetUniformLocation(g->prog, "uTex");
 
@@ -254,7 +292,6 @@ static void render_canvas(UgGL *g, const UgCanvas *cv, int win_w, int win_h, int
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
-    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
 
     glUseProgram(g->prog);
@@ -264,6 +301,10 @@ static void render_canvas(UgGL *g, const UgCanvas *cv, int win_w, int win_h, int
                       0, 0, 0, 1};
     if (overlay) { proj[0] = 2.0f * v.scale / win_w; proj[5] = -2.0f * v.scale / win_h; }
     glUniformMatrix4fv(g->uProj, 1, GL_FALSE, proj);
+    /* D3D9 samples at integer pixel coordinates. Translate the textured quads
+     * to GL's half-integer pixel centers in the active viewport. */
+    glUniform2f(g->uPixelCenter, 1.0f / (overlay ? win_w : v.w),
+               -1.0f / (overlay ? win_h : v.h));
     glUniform1f(g->uPx, v.scale);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, g->tex);
@@ -283,13 +324,20 @@ static void render_canvas(UgGL *g, const UgCanvas *cv, int win_w, int win_h, int
     glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, stride, (void *)offsetof(UgVertex, mode));
     glEnableVertexAttribArray(4);
     glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, (void *)offsetof(UgVertex, r));
-    /* draw in runs of equal texture: 0 = built-in atlas, k = library texture k-1 */
+    /* Draw in order. Each texture run shares the authored blend mode. */
+    int additive = 0;
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     for (int i = 0; i < cv->n;) {
         int tex = cv->v[i].tex, j = i + 1;
         while (j < cv->n && cv->v[j].tex == tex) j++;
         unsigned name = g->tex;
         if (tex > 0) name = lib_texture(g, tex - 1);
         if (name) {
+            int next_additive = tex > 0 && g->lib->t[tex - 1].blend == UG_TEX_BLEND_ADDITIVE;
+            if (next_additive != additive) {
+                additive = next_additive;
+                glBlendFunc(GL_SRC_ALPHA, additive ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+            }
             glBindTexture(GL_TEXTURE_2D, name);
             glDrawArrays(GL_TRIANGLES, i, j - i);
         }

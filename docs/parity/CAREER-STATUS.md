@@ -1,10 +1,8 @@
 # Career status screens, magazine and DVD covers (Task AS)
 
-Covers what the retail career awards (magazine and DVD covers), what the `UI_Status_*` family shows,
-and how the two connect to the stage requirement byte `req_dvd`. Every claim is tagged: `[data]` =
-read out of the game DATA or the OpenUG2 sources; `[inferred]` = our choice where the data does not
-say; `[code]` = an OpenUG2 source fact. There is no decompilation in here (`SPEED2.EXE` is never
-opened), so no `[recomp]` tag appears.
+This document inventories the retail assets and award rows. The executable
+trace, authoritative award conditions and save behavior are in
+[Career cover awards](CAREER-COVERS.md).
 
 The `[data]` claims about the award table are reproducible: run
 
@@ -15,7 +13,7 @@ python3 -I tools/career_status_probe.py --data "$OPENUG2_DATA" [--json awards.js
 
 That tool is a second, independent reader of the same container `src/career_data.c` reads (it ports
 `find_chunk`/`cd_parse_globalb` rather than trusting it), prints the three tables below, and ends with
-21 PASS/FAIL cross-checks; its exit code is the number of failed checks (2 = usage or data error). The
+PASS/FAIL cross-checks; its exit code is the number of failed checks (2 = usage or data error). The
 screen maps come from `tools/fng_dump.py --package UI_Status_Career.fng --text-only` and friends.
 
 ## 1. Where the cover data lives [data]
@@ -35,12 +33,12 @@ packed from `+0x20`:
 | Offset | Type | Field | Values across the 30 records |
 | --- | --- | --- | --- |
 | `+0x20` | u32 | self hash | distinct per record |
-| `+0x24` | u8 | sub-kind | 1 on every DVD row; 1 or 3 on magazine rows - not the condition ordinal, semantics unknown |
+| `+0x24` | u8 | sub-kind | 2 or 4 on DVD rows, 1 or 3 on magazine rows |
 | `+0x25` | u8 | stage | 2..5, always matching the record name |
-| `+0x26`,`+0x27` | u8,u8 | constant | `0xF4 0x01` in all 30 |
+| `+0x26` | s16 | Cash in the photo award handler | 500 in all 30. [Career payout trace](CAREER-PAYOUTS.md) |
 | `+0x28` | u32 | `MAGAZINE_SETUP_<ABBR>` language key | resolves in `English.bin` on 29 rows; the 30th is `ug_hash("MAGAZINE_SETUP_BB_1")`, which is *not* in either language table, but its `_TITLE`/`_BODY` siblings are (see 4) |
-| `+0x2C` | u32 | second key | unique per record, resolves in **neither** `English.bin` nor `Labels.bin` - unknown, see 7 |
-| `+0x34` | **u8** | cover kind | 3 = magazine, 4 = DVD; `+0x35..+0x37` are 0. Reading this as u32 yields 260 on DVD rows (`04 01 00 00`), which is the trap here |
+| `+0x2C` | u32 | destination trigger hash | resolves in the free-roam paths, see [trigger trace](CAREER-COVERS.md#free-roam-triggers-and-presentation-dispatch) |
+| `+0x34` | **u8** | cover kind | 3 = magazine, 4 = DVD; `+0x35` is the stage requirement flag and is set on all DVDs |
 | `+0x38` | u32 | cover-photo reference | `0x00000000` on all 10 DVD rows, `0x001a076f` on all 20 magazine rows. That value is *not* an asset id: `English.bin[0x001a076f]` = "None" - the retail "no photo" slot value (see 5) |
 | `+0x3C` | f32 | condition parameter | the star level on DVD rows (1.0 .. 10.0), 0.0 on magazine rows |
 
@@ -98,44 +96,11 @@ DVD covers, by star level (`+0x3C`), with the stage that offers them:
 | 9 | RSU | Racing Street Unleashed | 5 |
 | 10 | BB_1 | Blacktop Bandits | 5 |
 
-The condition ordinal is numeric only on DVD rows (`+0x3C`, and it agrees with the `_BODY` prose on all
-ten, so the two identities cross-check). Magazine rows carry 0.0 there: their condition exists only as
-prose, which is why `classify()` in the probe reads the sentence - one code path, and it gives a
-cross-check of the kind byte rather than a guess about it.
+The magazine conditions and corresponding SMS hashes come from the
+`0x34A1B` photo opportunities. The DVD notices match the numeric star
+threshold. [Career cover awards](CAREER-COVERS.md) records both joins.
 
-## 4. Covers, SMS receipts and the stage requirement [data for the sets, inferred for the pairing]
-
-Each cover has an SMS receipt in `0x34A17`: 20 x `SMS_MAG_(S2|STAGE_S)_SHOW_<k>` at table indices
-71-95 and 10 x `SMS_DVD_COVER_n` (indices 98-107) whose `arg` equals the star level and whose
-`_SUBJECT` names the same publication as the award's `_TITLE` ("Bayview's Best DVD Cover" etc.). So a
-cover has three identities: award record, SMS receipt, language key.
-
-The DVD join needs no rule: it is by value (star level == `arg` == the `_SUBJECT`), and it holds on all
-10. That is the model for a settled join.
-
-For the magazines, neither key identifies the condition: the record's name suffix is *not* the ordinal
-(`STAGE_2_SHOW_1/2` are the 4th and 8th wins; in stage 4 the suffix runs 1..6 while the wins run
-3,7,11,16,20,27), and the receipt names carry no text of their own (all 20 hash to nothing in either
-language table; retail fills magazine messages from the generic `SMS_MAG_GENERIC_*` "%s cover
-opportunity" family, per `SMS-MAILBOX.md` 4). So the pairing has to be derived, and two candidates were
-computed rather than assumed:
-
-- **A** - covers in condition order against receipts in table order
-- **B** - covers in award-table order against receipts in table order
-
-**They agree on all 20 rows** - both tables are authored in reverse condition order within each stage,
-so the two orders coincide and the join is forced after all:
-
-`SMS_MAG_S2_SHOW_2` = Turbo (4th), `SMS_MAG_S2_SHOW_1` = Sports Compact Car (8th),
-`SMS_MAG_STAGE_3_SHOW_4/3/2/1` = Street Car / Car Audio and Electronics / GTI Magazine / Hot 4's
-(2nd/6th/11th/18th), `SMS_MAG_STAGE_4_SHOW_1..6` = Elaborare / Maxi Tuning / Spoiler / AutoMaxx /
-Stuff / Chrom & Flammen (3rd/7th/11th/16th/20th/27th),
-`SMS_MAG_STAGE_5_SHOW_1..8` = Import Tuner / Street Car / GTI Magazine / Auto Motor / Swiss Tuner /
-Super Street / Power / Street Tuner (4th/9th/16th/20th/25th/28th/32nd/34th).
-
-The probe asserts that agreement (and that each stage's cover count equals its receipt count: 2/4/6/8
-for stages 2/3/4/5), so a data change that breaks the mapping fails the check instead of silently
-re-pointing our state.
+## 4. Stage requirements
 
 Per-stage DVD slots and the stage requirement byte (`0x34A18`, `+0x2F`, which is
 `CdStage.req_dvd` in `career_data.c`):
@@ -149,12 +114,8 @@ Per-stage DVD slots and the stage requirement byte (`0x34A18`, `+0x2F`, which is
 | 4 | 40 | 3 | 7 | 3 | 4, 5, 6 |
 | 5 | 47 | 3 | 9 | 4 | 7, 8, 9, 10 |
 
-`[data]` The stage's `req_dvd` equals the number of *lowest still-unmet* star levels that the same
-stage offers: stage 3 requires 2 and offers 2 and 3, stage 4 requires 3 and offers 4/5/6, stage 5
-requires 4 and offers 7..10. `[inferred]` Reading it as "the count of covers at the lowest unmet levels"
-is the only reading consistent with both columns; the alternative (any 2 covers from the whole pool)
-would make the per-stage pools decorative. Our implementation counts covers whose star level is at or
-below the highest level the current stage offers, which coincides with the pool reading on this data.
+The DVD slots agree with the stage table's summary counts. Retail checks
+the per-award requirement flag in the current stage.
 
 ## 5. Screens: where they live and what they show [data]
 
@@ -231,19 +192,14 @@ second overlay variant (likely a regional or inner page).
   across stages 2..5.
 - **No per-cover car identity, no backdrop/model pairing.** The award table stores no car or photo
   asset; the cover layers live in the MAGAZINES_STREAMING packs (see above).
-- **`+0x24` sub-kind** and the **`+0x2C` second key** are unresolved; see 7.
+- The award's `+0x24` controls presentation dispatch and `+0x2C`
+  identifies the destination. See [the executable trace](CAREER-COVERS.md#free-roam-triggers-and-presentation-dispatch).
 
 ## 7. Known unknowns [data gaps]
 
-1. `+0x2C` second key: unique per record, resolves in neither language table, and no other byte of the
-   record hashes to a language key (brute-forced at every offset 0x00..0x3C). Plausibly a sound/voice or
-   photo-slot id. Nothing on our screens needs it.
-2. `+0x24` sub-kind: 1 on every DVD row, 1 or 3 on magazine rows, uncorrelated with the condition. The
-   `SMS-MAILBOX.md` 4 `flag` byte splits the same 28 magazine/unique messages 14/14 for the same
-   generic-text choice, which is the best available hint at what this bit drives; not asserted.
-3. Retail's rule for choosing `SMS_MAG_GENERIC_*_1` vs `_2` (already open in `SMS-MAILBOX.md` 4) is the
-   same open question as item 2 seen from the other table.
-4. The status screens show more statistics than the award table can feed (cars unlocked, parts
+1. Retail's rule for choosing `SMS_MAG_GENERIC_*_1` vs `_2` remains open
+   (see [the mailbox trace](SMS-MAILBOX.md)).
+2. The status screens show more statistics than the award table can feed (cars unlocked, parts
    unlocked, hidden shops, bank, spent-on-car). Those come from career state `career.c` already
    tracks; the ones that need new state are the two cover counts and the per-stage cover lists, which
    is what TLV tag 11 adds (see `TASK-AS-LOG.md`).

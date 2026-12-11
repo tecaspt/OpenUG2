@@ -40,36 +40,44 @@ static int installed_cars(const char *root, char (*out)[32], int cap) {
 }
 static int cmp_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 
-/* Independent re-statement of the career.c region / starter rules (cr_region_pick): a column qualifies when every
- * car it unlocks (non-zero race) is installed; tie -> A. Starters = installed cars with no unlock in that column. */
-static void check_lot(const CareerData *cd, const char *root) {
-    static char inst[64][32];
-    int n = installed_cars(root, inst, 64), col, ok[2], i, j, ns = 0;
+/* Exercise each unlock column with a catalogue restricted by the retail build-region filter.
+ * The supplied full catalogue includes RSX and MIATA, so both columns qualify and tie to A.
+ * See docs/parity/LOT-REGION.md for the retail rows and the filter addresses. */
+static void check_starters(const CareerData *cd, char (*inst)[32], int n, CarRegion region,
+                           int want_col, const char *want_starters) {
+    int col, ok[2], i, j;
     char line[512] = "";
-    qsort(inst, (size_t)n, sizeof inst[0], cmp_name);
     for (col = 0; col < 2; col++) {
         ok[col] = cd->nunlock > 0;
         for (i = 0; i < cd->nunlock; i++) {
             if (!cd->unlock[i].race[col]) continue;
-            for (j = 0; j < n; j++) if (hs(inst[j]) == cd->unlock[i].car_hash) break;
+            for (j = 0; j < n; j++)
+                if (car_region_allows(region, inst[j]) && hs(inst[j]) == cd->unlock[i].car_hash) break;
             if (j == n) ok[col] = 0;
         }
     }
     col = ok[0] || !ok[1] ? 0 : 1;
-    printf("installed cars %d, region %c (A %s, B %s)\n", n, 'A' + col, ok[0] ? "ok" : "missing cars",
-           ok[1] ? "ok" : "missing cars");
-    EXPECT(col == 1, "region %c, expected B", 'A' + col);
+    printf("%s catalogue: unlock column %c (A %s, B %s)\n", region == CAR_REGION_US ? "US" : "non-US",
+           'A' + col, ok[0] ? "ok" : "missing cars", ok[1] ? "ok" : "missing cars");
+    EXPECT(ok[want_col] && col == want_col, "unlock column %c, expected complete column %c", 'A' + col, 'A' + want_col);
     for (j = 0; j < n; j++) {
+        if (!car_region_allows(region, inst[j])) continue;
         for (i = 0; i < cd->nunlock; i++) if (cd->unlock[i].car_hash == hs(inst[j]) && cd->unlock[i].race[col]) break;
         if (i < cd->nunlock) continue;
-        ns++;
         strncat(line, " ", sizeof line - strlen(line) - 1);
         strncat(line, inst[j], sizeof line - strlen(line) - 1);
     }
-    printf("starters %d:%s\n", ns, line);
-    EXPECT(ns == 6 && strstr(line, " PEUGOT ") && strstr(line, " FOCUS") && strstr(line, " COROLLA") &&
-           strstr(line, " 240SX") && strstr(line, " PEUGOT106") && strstr(line, " CORSA"), "starters%s", line);
-    for (i = 0; i < cd->nunlock; i++) {   /* every unlock race exists and is a URL race */
+    printf("starters:%s\n", line);
+    EXPECT(!strcmp(line, want_starters), "column %c starters%s, expected%s", 'A' + col, line, want_starters);
+}
+
+static void check_lot(const CareerData *cd, const char *root) {
+    char inst[64][32];
+    int n = installed_cars(root, inst, 64);
+    qsort(inst, (size_t)n, sizeof inst[0], cmp_name);
+    check_starters(cd, inst, n, CAR_REGION_US, 0, " 240SX CIVIC COROLLA FOCUS MIATA PEUGOT");
+    check_starters(cd, inst, n, CAR_REGION_ROW, 1, " 240SX COROLLA CORSA FOCUS PEUGOT PEUGOT106");
+    for (int i = 0; i < cd->nunlock; i++) {   /* every unlock race exists and is a URL race */
         int k, c;
         for (c = 0; c < 2; c++) {
             if (!cd->unlock[i].race[c]) continue;

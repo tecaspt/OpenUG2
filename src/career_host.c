@@ -152,6 +152,8 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
     ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0; ch->airport_start = 0;
+    ch->first_msg_armed = 0;   /* re-armed below, once per career start, by ch_first_message's own gate */
+    ch->first_msg_seen = 0;
     ch->place_shop = -1;   /* a fresh career starts with no armed placement (0 would be a real shop) */
     int ret = CH_BEGIN_ROAM;
     char intro_car[32];
@@ -244,10 +246,19 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
         if (ch->st.car[0]) car = ch->st.car;   /* [inferred] continue in the career car */
         if (ch->st.stage == 0 && ch->st.nowned == 0) ret = CH_BEGIN_LOT;   /* Stage 0 car not chosen yet */
     }
-    if (!ch->st.sms_ready) {
-        cr_sms_deliver(&ch->st, &ch->cd, -1, 0, 1);
+    int migrate = ch->st.covers_migrate || !ch->st.sms_ready;
+    if (!ch->st.sms_ready) cr_sms_deliver(&ch->st, &ch->cd, -1, 0, 1);
+    if (migrate) {
+        cr_covers_sync(&ch->st, &ch->cd);
         if (!ch_save(ch)) return CH_BEGIN_FAIL;
     }
+    /* Task CH: retail does not wait for a key here - the first message opens by itself over the dimmed airport
+     * scene, the moment the loan is handed over. Armed once per career start, on whichever path reached the
+     * hand-over: the fresh career whose prologue is still to run, the no-prologue opening that lands at the
+     * airport directly, and the Continue that resumes at the hand-over spot (its pre_intro branch above). A
+     * career that already owns a car is well past that sequence and gets nothing armed. main.c consumes the arm
+     * when the mailbox really opens, so an opening interrupted before it - a quit to Main - still owes it. */
+    ch->first_msg_armed = !new_career && ch->st.nowned > 0 ? 0 : 1;
     int sponsor = cr_sponsor_current(&ch->st, &ch->cd);
     if (sponsor >= 0) printf("career: sponsor restored %s stage %d bank %lld\n",
         ch->cd.sponsor[sponsor].name, ch->st.stage, (long long)ch->st.bank);
@@ -403,6 +414,34 @@ int ch_post_intro(CareerHost *ch, char to[32])
     return 1;
 }
 
+int ch_first_message(const CareerHost *ch, char to[40], uint32_t *hash_out)
+{
+    /* The message, not merely its subject: retail opens it over the dimmed scene without being asked, so the
+     * host has to be able to name the record. It is chosen from what the save actually holds (cr_sms_unread's
+     * own source of truth) rather than from a hard-wired hash, and in receipt order - the order the mailbox
+     * lists them - so the oldest unread instruction is the one that opens first. Returns without consuming the
+     * arm: the caller has to reach a frame where the mailbox can really open. */
+    if (to) to[0] = 0;
+    if (hash_out) *hash_out = 0;
+    if (!ch || !ch->loaded || !ch->active || !to || !ch->first_msg_armed) return 0;
+    for (int i = 0; i < ch->st.nsms; i++) {
+        if (ch->st.sms[i].read) continue;
+        int at = cd_find_sms(&ch->cd, ch->st.sms[i].hash);
+        if (at < 0) continue;   /* not in this data set: nothing to show */
+        snprintf(to, 40, "%s", ch->cd.sms[at].name);
+        if (hash_out) *hash_out = ch->st.sms[i].hash;
+        return 1;
+    }
+    return 0;
+}
+
+void ch_first_message_shown(CareerHost *ch)
+{
+    if (!ch) return;
+    ch->first_msg_seen = 1;
+    ch->first_msg_armed = 0;
+}
+
 int ch_zone(const CareerHost *ch, float x, float y, float kmh)
 {
     if (!ch || !ch->active || ch->race >= 0 || fabsf(kmh) > CH_ENGAGE_KMH) return -1;
@@ -466,12 +505,10 @@ int ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const 
     return r;
 }
 
-int ch_on_result(CareerHost *ch, int finish_place, int ncars, int failed, int aborted, double seconds)
+int ch_on_result(CareerHost *ch, CrResult res)
 {
     if (!ch || !ch->active || ch->race < 0 || ch->resolved) return 0;
-    CrResult res; memset(&res, 0, sizeof res);
     res.race_hash = ch->cd.race[ch->race].name_hash;
-    res.place = finish_place; res.ncars = ncars; res.failed = failed; res.aborted = aborted; res.seconds = seconds;
     memset(&ch->outcome, 0, sizeof ch->outcome);
     if (!cr_apply(&ch->st, &ch->cd, &res, NULL, NULL, &ch->outcome)) return 0;
     ch->resolved = 1;
@@ -482,16 +519,28 @@ int ch_on_result(CareerHost *ch, int finish_place, int ncars, int failed, int ab
      * arming ch->intro_lot_open before this call; a genuine race out is never confused with the dev cut. */
     ch_save(ch);
     snprintf(ch->last, sizeof ch->last, "career: %s place %d%s +%d cash +%d rep -> bank %lld rep %u stage %d%s",
-             ch->cd.race[ch->race].name, finish_place, failed ? " (failed)" : aborted ? " (aborted)" : "",
+             ch->cd.race[ch->race].name, res.place, res.failed ? " (failed)" : res.aborted ? " (aborted)" : "",
              ch->outcome.reward.cash, ch->outcome.reward.rep, (long long)ch->st.bank, ch->st.rep, ch->st.stage,
              ch->outcome.stage_after != ch->outcome.stage_before ? " (stage complete)" : "");
     return 1;
 }
 
+int32_t ch_on_outrun(CareerHost *ch, int won)
+{
+    if (!ch || !ch->active || ch->race >= 0 || !ch->st.intro_done) return 0;
+    CareerState before = ch->st;
+    int32_t delta = cr_apply_outrun(&ch->st, &ch->cd, won);
+    if ((delta || won) && !ch_save(ch)) {
+        ch->st = before;
+        return 0;
+    }
+    return delta;
+}
+
 int ch_return(CareerHost *ch, const char *car, GfLaunch *out)
 {
     if (!ch || !ch->active || !out) return 0;
-    if (ch->race >= 0 && !ch->resolved) ch_on_result(ch, 0, 0, 0, 1, 0.0);   /* left without a result: aborted */
+    if (ch->race >= 0 && !ch->resolved) ch_on_result(ch, (CrResult){.aborted = 1});   /* left without a result: aborted */
     ch->race = -1;
     free_roam_launch(car, out);
     memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
@@ -503,7 +552,7 @@ void ch_suspend(CareerHost *ch, float x, float y, float z, float heading)
 {
     if (!ch || !ch->active) return;
     if (ch->race >= 0) {
-        if (!ch->resolved) ch_on_result(ch, 0, 0, 0, 1, 0.0);
+        if (!ch->resolved) ch_on_result(ch, (CrResult){.aborted = 1});
     } else {
         ch->st.pose[0] = x; ch->st.pose[1] = y; ch->st.pose[2] = z; ch->st.pose[3] = heading;
     }
@@ -546,7 +595,7 @@ const char *ch_prompt(const CareerHost *ch, float x, float y, float kmh, const c
     }
     const CdRace *race = &ch->cd.race[r];
     /* label: the host's retail "Enter Race / Shop" caption; the name/purse layout is [inferred] */
-    snprintf(buf, (size_t)cap, "%s: %s  $%u", label && *label ? label : "Enter Race", race->name, race->purse);
+    snprintf(buf, (size_t)cap, "%s: %s  $%u", label && *label ? label : "Enter Race", race->name, cr_race_purse(&ch->st, &ch->cd, race));
     return buf;
 }
 
@@ -643,6 +692,19 @@ int ch_crib_done(CareerHost *ch, GfLaunch *out)
     return 1;
 }
 
+int ch_visual_buy(CareerHost *ch,int group,unsigned slot,uint32_t key)
+{
+    if (!ch || !ch->active || ch->race >= 0) return CR_PERF_E_ARG;
+    CareerState before = ch->st;
+    int rc = cr_visual_buy(&ch->st, &ch->cd, ch->at_shop, group, slot, key);
+    if (rc != CR_PERF_OK) return rc;
+    if (cr_save_file(ch->root, ch->profile, &ch->st) != ST_OK) {
+        ch->st = before;
+        return CR_VIS_E_SAVE;
+    }
+    return CR_PERF_OK;
+}
+
 int ch_shop_install(CareerHost *ch,const char *car,const GarageConfig *cfg)
 {
     if (!ch || !ch->active || ch->race >= 0 || !car || strcmp(car,ch->st.car)) return ST_E_ARG;
@@ -698,6 +760,40 @@ static const char *loan_slot(const PresetCar *pc, int off) {
     for (int i = 0; i < pc->nslot; i++) if (pc->slot[i].off == off) return pc->slot[i].name;
     return "";
 }
+/* The preset row's customisation uses retail encodings; the engine's are one step
+   off, so the same three conversions make every preset look readable here. */
+static void preset_look_apply(PresetCar *pc) {
+    int sp = pc->cfg.spoiler_style;   /* decoder: 101+nn; the spoiler library entry is 1000+nn (car_mod.h) */
+    if (pc->cfg.body_kit > 0) pc->cfg.body_kit -= 1;   /* decoder: 1+nn; the engine's kit number is nn */
+    pc->cfg.spoiler_style = 0;
+    if (sp >= 101) pc->cfg.parts[N2_PART_SPOILER] = 1000 + (sp - 101);
+    pc->cfg.widebody = pc->widebody >= 0 ? pc->widebody + 1 : 0;
+}
+const PresetCar *ch_preset_look(const char *dataroot, const char *preset) {
+    static PresetCar pc;
+    static char root[256], name[32];
+    static int state;   /* 0 not tried, 1 loaded, -1 failed */
+    if (!dataroot || !preset || !preset[0]) return NULL;
+    if (state == 0 || strcmp(root, dataroot) || strcmp(name, preset)) {
+        snprintf(root, sizeof root, "%s", dataroot);
+        snprintf(name, sizeof name, "%s", preset);
+        state = pc_load(dataroot, preset, &pc) ? 1 : -1;
+        if (state > 0) preset_look_apply(&pc);
+    }
+    return state > 0 ? &pc : NULL;
+}
+int ch_preset_row_zero(const char *dataroot, char car[32], char preset[32]) {
+    char names[1][32];
+    if (!dataroot || !car || !preset) return 0;
+    car[0] = preset[0] = 0;
+    /* pc_list keeps the table's stored order, so index 0 is the retail first row. */
+    if (pc_list(dataroot, names, 1) != 1) return 0;
+    PresetCar pc;
+    if (!pc_load(dataroot, names[0], &pc)) return 0;
+    snprintf(preset, 32, "%s", pc.preset[0] ? pc.preset : names[0]);
+    snprintf(car, 32, "%s", pc.car);
+    return car[0] ? 1 : 0;
+}
 const PresetCar *ch_loan_look(const CareerHost *ch, const char *car)
 {
     static PresetCar pc;
@@ -708,13 +804,7 @@ const PresetCar *ch_loan_look(const CareerHost *ch, const char *car)
     if (state == 0 || strcmp(root, ch->dataroot)) {
         snprintf(root, sizeof root, "%s", ch->dataroot);
         state = pc_load(ch->dataroot, "DDAY_PLAYER_CAR", &pc) ? 1 : -1;
-        if (state > 0) {
-            int sp = pc.cfg.spoiler_style;   /* decoder: 101+nn; the spoiler library entry is 1000+nn (car_mod.h) */
-            if (pc.cfg.body_kit > 0) pc.cfg.body_kit -= 1;   /* decoder: 1+nn; the engine's kit number is nn */
-            pc.cfg.spoiler_style = 0;
-            if (sp >= 101) pc.cfg.parts[N2_PART_SPOILER] = 1000 + (sp - 101);
-            pc.cfg.widebody = pc.widebody >= 0 ? pc.widebody + 1 : 0;
-        }
+        if (state > 0) preset_look_apply(&pc);
     }
     if (state < 0 || strcasecmp(car, pc.car)) return NULL;
     return &pc;
@@ -725,4 +815,19 @@ const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap)
              pc->preset, pc->cfg.body_kit, pc->widebody, loan_slot(pc, 328), loan_slot(pc, 332),
              pc->cfg.spoiler_style ? pc->cfg.spoiler_style - 101 : pc->cfg.parts[N2_PART_SPOILER] - 1000);
     return buf;
+}
+
+
+int ch_award_confirm(CareerHost *ch, CrAwardFlow *flow, int choice)
+{
+    if (!ch->active || ch->race >= 0) return 0;
+    CareerState before = ch->st;
+    CrAwardFlow next = *flow;
+    if (!cr_award_confirm(&next, &ch->st, &ch->cd, choice)) return 0;
+    if (next.page != CR_AWARD_PREVIEW && !ch_save(ch)) {
+        ch->st = before;
+        return 0;
+    }
+    *flow = next;
+    return 1;
 }

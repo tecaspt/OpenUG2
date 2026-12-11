@@ -30,6 +30,34 @@ SfxGame *volatile g_sfx_game = NULL;   /* M8: retail effects; NULL = synthesized
 volatile int g_sfx_gear = 0;
 volatile float g_sfx_master = 1.0f;
 SfxFe *volatile g_sfx_fe = NULL;       /* AQ: menu sounds; NULL = silent menus */
+Speech *g_speech[SPEECH_CUE_COUNT];
+volatile float g_speech_volume = 1.0f;
+static unsigned speech_pending;
+
+void audio_speech_request(SDL_AudioDeviceID device, unsigned cues)
+{
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    speech_pending |= cues;
+    SDL_UnlockAudioDevice(device);
+}
+
+void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues)
+{
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    speech_pending &= ~cues;
+    for (int cue = 0; cue < SPEECH_CUE_COUNT; ++cue)
+        if (cues & (1u << cue)) speech_stop(g_speech[cue]);
+    SDL_UnlockAudioDevice(device);
+}
+
+static void audio_speech_mix(int16_t *out, int frames)
+{
+    for (int cue = 0; cue < SPEECH_CUE_COUNT; ++cue)
+        speech_render(g_speech[cue], out, frames);
+}
+
 /* While a menu is open (front end, pause, SMS) the device keeps running but only the menu sounds
  * play; pausing the device here would also silence them. */
 static volatile int g_audio_menu_only = 0;
@@ -51,6 +79,28 @@ void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink) {
     else g_audio_sink.fill = NULL;
     SDL_UnlockAudioDevice(adev);
 }
+
+/* The one place the movie host asks whether the device is running, so the answer is one place a
+ * test can pin. audio_test_pause_for(n) withholds it for the next n reads — that is the state an
+ * AVAudioSession interruption leaves on iOS, where SDL keeps a queue it never restarts (see
+ * docs/parity/M3-VP6.md "iOS note"). No game code arms it. */
+static volatile int g_test_status_block;
+static volatile unsigned g_test_status_reads;
+int audio_device_playing(SDL_AudioDeviceID adev) {
+    if (!adev) return 0;
+    if (g_test_status_reads != 0xFFFFFFFFu) g_test_status_reads++;
+    if (g_test_status_block > 0) { g_test_status_block--; return 0; }
+    return SDL_GetAudioDeviceStatus(adev) == SDL_AUDIO_PLAYING;
+}
+void audio_test_pause_for(int frames) { g_test_status_block = frames > 0 ? frames : 0; }
+unsigned audio_test_status_reads(void) { return g_test_status_reads; }
+
+/* Set by a test to have the callback weigh the buffer a sink just filled (see
+ * audio_test_sink_probe below). Zero for every game run, so the mix costs nothing for it. */
+volatile int g_audio_sink_probe;
+volatile long g_audio_sink_frames;
+volatile double g_audio_sink_energy;
+volatile long g_audio_sink_peak;
 
 /* Frames the callback has produced since the device opened. The movie host paces its last
  * pictures against the device position, so it is the one number the callback has to publish
@@ -113,6 +163,66 @@ void eng_gearbox_step(float speed_frac, float throttle, float dt,
     if (rpm > ENG_REDLINE_RPM) rpm = ENG_REDLINE_RPM;
     g_engine.target_rpm = rpm;
     g_engine.load = throttle > 0.0f ? 1.0f : 0.0f;
+}
+
+typedef struct {
+    uint16_t rpm;
+    uint8_t throttle_pct;
+} NisEngineKnot;
+
+/* Retail 0x7f0238, including the endpoint used by the final span. */
+static const NisEngineKnot nis_engine_enter[] = {
+    {1043, 30}, {2001, 100}, {3655, 100}, {4835, 100}, {4770, 100},
+    {4414, 100}, {4190, 100}, {4109, 100}, {4168, 100}, {4376, 100},
+    {4737, 100}, {5253, 100}, {5823, 100}, {6056, 40}, {5799, 0},
+    {5503, 0}, {5208, 0}, {4915, 0}, {4628, 0}, {4347, 0},
+    {4069, 0}, {3795, 0}, {3527, 0}, {3262, 0}, {3002, 0},
+    {2746, 0}, {2494, 0},
+};
+
+/* Retail 0x7f02a8, including the endpoint used by the final span. */
+static const NisEngineKnot nis_engine_exit[] = {
+    {3682, 48}, {3711, 48}, {3746, 49}, {3782, 49}, {3819, 49},
+    {3845, 45}, {3833, 40}, {3805, 39}, {3776, 39}, {3711, 26},
+    {3557, 16}, {3364, 5}, {3107, 0}, {2850, 0}, {2600, 0},
+    {2357, 0}, {2117, 0}, {1989, 27}, {2019, 42}, {2059, 42},
+    {2099, 42}, {2140, 42}, {2179, 23}, {2217, 23}, {2114, 0},
+    {1874, 0}, {1634, 0}, {1394, 0}, {1154, 0}, {1001, 0},
+    {1000, 0},
+};
+
+int audio_nis_engine_step(unsigned pattern, unsigned update) {
+    const NisEngineKnot *knots;
+    unsigned spans;
+    switch (pattern) {
+    case 3:
+        knots = nis_engine_enter;
+        spans = sizeof nis_engine_enter / sizeof *nis_engine_enter - 1;
+        break;
+    case 4:
+        knots = nis_engine_exit;
+        spans = sizeof nis_engine_exit / sizeof *nis_engine_exit - 1;
+        break;
+    default:
+        return 0;
+    }
+
+    /* Retail evaluates phase 1 on the cue update and exits before evaluating
+       phase 4 of the final span. That update republishes phase 3. */
+    unsigned last = spans * 4 - 2;
+    unsigned phase = (update < last ? update : last) + 1;
+    const NisEngineKnot *a = &knots[phase / 4], *b = a + 1;
+    float t = (phase % 4) * 0.25f;
+    float rpm = a->rpm + t * (b->rpm - a->rpm);
+    float throttle = a->throttle_pct + t * (b->throttle_pct - a->throttle_pct);
+    if (update > last + 1) {
+        float decay = (float)(update - (last + 1));
+        rpm -= 500.0f * decay;
+        throttle -= 15.0f * decay;
+    }
+    g_engine.target_rpm = fmaxf(ENG_IDLE_RPM, rpm);
+    g_engine.load = fmaxf(0.0f, throttle) * 0.01f;
+    return 1;
 }
 
 /* per-band harmonic recipe: {multiple of the fundamental, amplitude} pairs.
@@ -468,11 +578,29 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     g_audio_produced += n;
     if (g_audio_sink.fill) {         /* a movie owns the output: nothing else plays over it */
         g_audio_sink.fill(g_audio_sink.user, out, n);
+        if (g_audio_sink_probe) {   /* test-only: what did that fill actually put out? */
+            int k; long peak = 0; double e = 0;
+            for (k = 0; k < n; k++) {
+                long v = out[k], a = v < 0 ? -v : v;
+                e += (double)v * (double)v;
+                if (a > peak) peak = a;
+            }
+            g_audio_sink_frames += n;
+            g_audio_sink_energy += e;
+            if (peak > g_audio_sink_peak) g_audio_sink_peak = peak;
+        }
+        speech_pending = 0;
         return;
     }
+    for (int cue = 0; cue < SPEECH_CUE_COUNT; ++cue) {
+        if (speech_pending & (1u << cue))
+            speech_play(g_speech[cue], g_speech_volume);
+    }
+    speech_pending = 0;
     if (g_audio_menu_only) {
         memset(stream, 0, (size_t)len);
         if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);
+        audio_speech_mix(out, n);
         return;
     }
     static float hp = 0.0f; static double sq = 0.0;
@@ -657,6 +785,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     }
     if (sg) sfg_render(sg, &sfx_in, out, n);
     if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);   /* AQ: drains the menu-event ring */
+    audio_speech_mix(out, n);
 }
 
 /* asserts the crossfade math: pure bands at the centers, 50/50 at the
@@ -703,11 +832,48 @@ void audio_selftest(void) {
     g_engine.target_rpm = ENG_IDLE_RPM; g_engine.load = 0.0f;   /* reset */
 }
 
+/* The device spec as it reads on the log line. SDL_GetAudioFormatName() is SDL3-only, so the
+ * name is built from the format macros, which every SDL2 understands. */
+static void audio_spec_text(const SDL_AudioSpec *s, char *out, size_t cap) {
+    snprintf(out, cap, "%d Hz %d-ch %d-bit%s", s->freq, s->channels,
+             (int)SDL_AUDIO_BITSIZE(s->format),
+             SDL_AUDIO_ISFLOAT(s->format) ? " float"
+             : SDL_AUDIO_ISUNSIGNED(s->format) ? " u" : " s");
+}
+
+/* What a sink has to write into the callback buffer. audio_init() fixes it at 44100 Hz mono S16
+ * and SDL keeps that spec for the callback whatever the hardware took (see the note in
+ * audio_init), so it is published here — the one place that decides it — instead of being
+ * guessed at the sink's end. SDL2 has no call that reads a format back out of a live device id:
+ * SDL_GetAudioDeviceSpec() takes a list *index* and reports what a device would prefer before
+ * anything is opened, not what an open device's callback is handed. */
+static SDL_AudioSpec g_audio_callback_spec;
+const char *audio_sink_format_text(void) {
+    static char text[64];
+    if (!g_audio_callback_spec.freq) return "format unknown";
+    audio_spec_text(&g_audio_callback_spec, text, sizeof text);
+    return text;
+}
+
 SDL_AudioDeviceID audio_init(void) {
-    SDL_AudioSpec want; SDL_memset(&want, 0, sizeof want);
+    SDL_AudioSpec want, got; SDL_memset(&want, 0, sizeof want); SDL_memset(&got, 0, sizeof got);
     want.freq = 44100; want.format = AUDIO_S16SYS; want.channels = 1;
     want.samples = 1024; want.callback = audio_cb;
-    SDL_AudioDeviceID adev = SDL_OpenAudioDevice(NULL, 0, &want, NULL, 0);
-    if (adev) SDL_PauseAudioDevice(adev, 0);
+    /* allowed_changes stays 0, so this changes nothing about the open: SDL copies `want` into
+     * `got` either way (SDL_audio.c open_audio_device() substitutes its own struct when
+     * obtained is NULL) and converts to the hardware format after the callback. The point of
+     * taking `got` is only to be able to say both specs out loud on the device log; the
+     * callback still runs at want's 44100 mono S16 whatever the hardware took. */
+    SDL_AudioDeviceID adev = SDL_OpenAudioDevice(NULL, 0, &want, &got, 0);
+    if (adev) {
+        SDL_PauseAudioDevice(adev, 0);
+        g_audio_callback_spec = want;   /* the spec audio_cb is invoked in; see above */
+    }
+    char want_txt[64], got_txt[64];
+    audio_spec_text(&want, want_txt, sizeof want_txt);
+    audio_spec_text(&got, got_txt, sizeof got_txt);
+    printf("audio: driver=%s wanted %s, device took %s; callback runs at %s\n",
+           SDL_GetCurrentAudioDriver() ? SDL_GetCurrentAudioDriver() : "none",
+           want_txt, got_txt, want_txt);
     return adev;
 }

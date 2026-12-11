@@ -227,6 +227,8 @@ typedef struct {
        curves and four transmissions are source data; category ownership/save
        data is a separate player-profile concern. */
     int perf_source_available;
+    float shift_window_scale;
+    float hud_tach_rpm;
     int perf_power_level, perf_transmission_level; /* 0 stock, 1..3 upgrades */
     float perf_peak_kw[4], perf_final_drive[4];
     int perf_gears[4];

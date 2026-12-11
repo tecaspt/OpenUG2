@@ -10,36 +10,54 @@
 #include "hud.h"
 #include "hud_asset.h"
 
-/* Shift indicator (C3-2, amended by set 7 H). The spec leaves the shift RPM
- * to the host (H2: the HUD reads no car data; this policy reads none either,
- * only the virtual gearbox's own constant). The
- * virtual automatic gearbox upshifts the moment its computed RPM is strictly
- * above its upshift point and, in that same step, drops into the clutch window
- * without publishing that RPM, so the HUD's RPM never reaches the upshift
- * point itself in gears below top: an indicator keyed to it would only ever
- * light in top gear. The host therefore reports a shift RPM a fixed lead below
- * the automatic upshift point, the "shift now" band the gearbox is about to
- * act on. */
-#define HUD_HOST_SHIFT_LEAD_RPM 500.0f
-static inline float hud_host_shift_rpm(float auto_upshift_rpm) {
-    if (!isfinite(auto_upshift_rpm) || auto_upshift_rpm <= 0.0f) return 0.0f;
-    if (auto_upshift_rpm <= 2.0f * HUD_HOST_SHIFT_LEAD_RPM) return auto_upshift_rpm;
-    return auto_upshift_rpm - HUD_HOST_SHIFT_LEAD_RPM;
+/* Default forward entries of the fitted table built at 0x5ac90a. */
+static inline float hud_host_drag_shift_rpm(float redline, int gear, int top) {
+    return isfinite(redline) && redline > 100.0f && gear > 0 && gear < top
+        ? redline - 100.0f : 0.0f;
 }
 
-/* H3/H4 host inputs. The icon is default-on in the HUD, so the host decides
- * whether it can appear by supplying (or withholding) the shift RPM: an
- * invalid upshift point is withheld rather than supplied as 0, which would
- * only produce the D5 diagnostic. No top-gear exclusion (H3 item 4: none is
- * specified; this host supplies the RPM in every gear). The transmission mode
- * is reported honestly: the free-roam virtual gearbox shifts by itself
- * (automatic); the drag drivetrain is shifted by the player (manual), so its
- * supplied shift point is used directly, without an automatic shift lead. */
-static inline void hud_host_shift(HudState *s, float auto_upshift_rpm, int manual) {
-    float rpm = manual ? (isfinite(auto_upshift_rpm) && auto_upshift_rpm>0 ? auto_upshift_rpm : 0) : hud_host_shift_rpm(auto_upshift_rpm);
-    s->have_shift_rpm = rpm > 0.0f;
-    s->shift_rpm = rpm;
-    s->transmission = (unsigned char)(manual ? HA_TRANSMISSION_MANUAL : HA_TRANSMISSION_AUTOMATIC);
+/* 0x594f00 uses retail gear indices, with first gear at index two. */
+static inline float hud_host_shift_window(int performance_class, int gear, float scale) {
+    static const float windows[4][8] = {
+        {560, 360, 175, 160, 140, 140, 0, 0},
+        {600, 400, 230, 220, 160, 160, 0, 0},
+        {850, 550, 300, 250, 200, 180, 0, 0},
+        {1100, 750, 400, 325, 290, 230, 0, 0},
+    };
+    if (performance_class < 0 || performance_class > 3 || gear < 0 || gear > 7) return 0.0f;
+    float base=windows[performance_class][gear];
+    float window=base*scale;
+    return isfinite(window)&&window>=0.0f?window:base;
+}
+
+static inline void hud_host_tuned_shift(HudState *s, float optimal, int top,
+                                        int performance_class, float scale, int drag) {
+    s->have_shift_rpm = s->gear > 0 && s->gear < top && isfinite(optimal) && optimal > 0.0f;
+    s->shift_rpm = optimal;
+    s->have_shift_window = 1;
+    s->shift_window = hud_host_shift_window(performance_class, s->gear, scale);
+    s->transmission = drag ? HA_TRANSMISSION_MANUAL : HA_TRANSMISSION_AUTOMATIC;
+}
+
+/* 0x60177b converts the signed accepted score delta; 0x592640 applies
+ * it to the two segments and rounds the stored duration to timer ticks. */
+static inline float hud_host_style_nos(float remaining, float capacity, int points) {
+    if (!isfinite(remaining) || !isfinite(capacity) || capacity <= 0.0f || points == 0)
+        return remaining;
+    const double tick_seconds = 0.00025f;
+    double level = remaining / (double)capacity;
+    double next = fmin(2.0, fmax(0.0, level + points * (double)0.01f / 15.0));
+    if (next == level) return remaining;
+    return (float)fmin(2.0 * capacity, trunc(next * capacity * 4000.0 + 0.5) * tick_seconds);
+}
+
+/* 0x56ef44–0x56ef9d checks the clean-lap latch, row 19 of chunk 0x34a07. */
+static inline int hud_host_clean_lap(int *dirty, int contact, int lap_completed) {
+    *dirty |= !!contact;
+    if (!lap_completed) return 0;
+    int points = *dirty ? 0 : 500;
+    *dirty = 0;
+    return points;
 }
 
 /* Context input. The engine has no career layer, so the only context it can

@@ -4,6 +4,7 @@
 #ifndef OPENUG2_AUDIO_H
 #define OPENUG2_AUDIO_H
 
+#include "speech.h"
 #include <SDL.h>
 #include <stdint.h>
 
@@ -85,6 +86,12 @@ extern volatile int g_sfx_gear;                /* current gear for shift sounds 
 extern volatile float g_sfx_master;            /* FE master volume for effects */
 struct SfxFe;
 extern struct SfxFe *volatile g_sfx_fe;        /* task AQ menu sounds (sfx_fe.h); the callback drains its ring */
+/* Career clips are installed under the device lock and owned by the game. */
+extern Speech *g_speech[SPEECH_CUE_COUNT];
+extern volatile float g_speech_volume;
+/* A mask of 1u << SpeechCue lets a scene start layered cues on the same callback. */
+void audio_speech_request(SDL_AudioDeviceID device, unsigned cues);
+void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues);
 extern volatile float g_scrape;     /* quiet, continuous world-wall friction */
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt);
 
@@ -129,9 +136,38 @@ typedef struct {
     void *user;
 } AudioSink;
 void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink);
+/* The format a sink must write into the callback buffer (mono S16 at the rate audio_init asked
+ * for), as printable text. SDL2 cannot read a live device's format back, so audio_init publishes
+ * it; "format unknown" until a device is actually open. */
+const char *audio_sink_format_text(void);
+/* Test hook for the movie attach window (src/movie_screen.c ms_audio_try): while the countdown
+ * is positive, audio_device_playing() reports the device as not playing, whatever its real
+ * state — the state an AVAudioSession interruption leaves behind on iOS. The movie host has to
+ * ride that window out and attach when it clears. The counter advances once per status read, so
+ * it doubles as the count of retry attempts; frames = 0 clears a leftover simulation.
+ * Test scaffolding: nothing in the game calls it, and only a tool that asks for it ever runs the
+ * simulation (see reports/parity/cq). */
+int audio_device_playing(SDL_AudioDeviceID adev);
+void audio_test_pause_for(int frames);
+unsigned audio_test_status_reads(void);
+/* Second test hook: while g_audio_sink_probe is non-zero, the callback weighs the buffer a sink
+ * just wrote (frames, sum of squares, peak). Needed because SDL_RunAudio does not call the
+ * callback at all while the device is paused, so a driver's output file cannot tell "the sink
+ * produced silence" from "the sink never ran" — and because the movie's own fill() is static and
+ * cannot be called from a test. Zero in every game run. */
+extern volatile int g_audio_sink_probe;
+extern volatile long g_audio_sink_frames;
+extern volatile double g_audio_sink_energy;
+extern volatile long g_audio_sink_peak;
 /* Mono S16 frames the callback has produced since the device opened (audio-thread
  * bookkeeping a movie host paces its last frames against). */
 Sint64 audio_produced_frames(void);
+
+/* Game-thread NIS engine controls for event 13 patterns 3 and 4.
+ * Pass the number of audio updates since the cue (zero on its first update).
+ * Call after normal drivetrain controls while the scene owns the engine.
+ * Returns zero for unsupported patterns and leaves controls alone. */
+int audio_nis_engine_step(unsigned pattern, unsigned update);
 
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 

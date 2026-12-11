@@ -88,7 +88,7 @@
 #define UG_TUNE_SCENE_BILINEAR 1         /* 15.9: level 0, bilinear */
 #endif
 #ifndef UG_TUNE_TEX_MIPMAPS
-#define UG_TUNE_TEX_MIPMAPS 0            /* 15.9: level 0 with bilinear filtering; 1 = CPU box-filter mip chain */
+#define UG_TUNE_TEX_MIPMAPS 0            /* 15.9: generate a box-filter chain when authored mips are absent */
 #endif
 #ifndef UG_TUNE_EXIT_TIMEOUT_MS
 #define UG_TUNE_EXIT_TIMEOUT_MS 900.0f   /* viewer waits this long for "exit complete" */

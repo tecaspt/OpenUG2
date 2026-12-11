@@ -410,6 +410,17 @@ static float dead(float v) {
     return v < 0 ? -a : a;
 }
 
+int cx_showroom_orbit_active(const CxInput *c) {
+    for (int i = 0; i < CB_MAX_PADS; i++) {
+        SDL_GameController *pad = c->gc[i];
+        if (!c->b.pad[i].present || !pad) continue;
+        const float x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32768.0f;
+        const float y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32768.0f;
+        if (dead(x) || dead(y)) return 1;
+    }
+    return 0;
+}
+
 /* Pad axes. Steering: positive steering-axis output times its direction is right. Combined pedals: output
  * times the combined direction is brake when positive, throttle when negative (the capture stores the
  * direction that way, CONTROLS_SPEC 6.5). A separate pedal axis counts only past its rest side. */

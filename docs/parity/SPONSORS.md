@@ -1,6 +1,6 @@
 # Career sponsor contracts
 
-Clean-room evidence: retail data and source only. No executable code was inspected.
+See [Career payouts](CAREER-PAYOUTS.md) for executable addresses for the sponsor money fields.
 
 ## Contract table
 
@@ -11,11 +11,11 @@ reference five contract hashes each; stages 0–1 have none.
 | Offset | Type | Interpretation |
 |---|---|---|
 | 0 | u16 | [data] Name offset into `0x34A1D` |
-| 2 | u16 | [inferred] URL victory bonus; matches the authored "Each URL Victory" field |
+| 2 | u16 | [executable] Sponsor race purse |
 | 4–6 | three u8 | [data] Required race kinds: 1 circuit, 2 drift, 3 drag, 4 sprint, 5 Street X; independently matches all twenty `SPONSOR_INFO_NAME` texts |
 | 7 | u8 | [data] Zero; purpose unknown |
 | 8 | u32 | [data] Name hash, matches stage sponsor references |
-| 12 | u16 | [inferred] Signing bonus; increasing amounts match the authored bonus fields |
+| 12 | u16 | [executable] Signing bonus |
 | 14 | u16 | [inferred] Minimum average reputation; 0–275, ascending within each stage |
 
 [data] Names use `SPONSOR_NAME`, `SPONSOR_INFO_NAME` and
@@ -26,7 +26,7 @@ cannot be established from static data. The implementation compares lifetime
 reputation divided by entered attempts [inferred]. This uses existing career
 reputation; it does not fabricate a visual rating.
 
-| Stage | Sponsor | URL bonus | Signing | Threshold | Race selectors |
+| Stage | Sponsor | Race purse | Signing | Threshold | Race selectors |
 |---|---|---:|---:|---:|---|
 | 2 | STREETGLOW | 900 | 1275 | 0 | 1,1,1 |
 | 2 | EUROLITE | 875 | 1325 | 75 | 2,2,2 |
@@ -61,12 +61,12 @@ two retail sponsor screens and that retail offers only Back on them, which is
 consistent with our popup/choice split. It contains no eligibility, reward or
 table facts, so none of the contract rules above are [recomp].
 
-A later experiment tied eligibility to per-stage reputation averages and a
-per-offer world-win count (stage record bytes 0x1C..0x27). It was dropped: no
-source supports the byte meaning or the formula, so it would be an unverified
-invention and would add a save schema for derived data. The eligibility rule
-stays the [inferred] lifetime reputation per entered race, which needs no new
-persisted state; schema 6 and its migration are unchanged.
+[executable] The offer count at `0x500670` checks the current stage's
+world-win count (`0x5004D0`) against the signed halfwords starting at
+stage row `+0x1C`. It also compares the offer's `+0x0E` threshold with
+the previous stage's reputation average. The popup and choice callers get
+that average from `0x5005E0` at `0x4A465E` and `0x4C1576`.
+The port's eligibility calculation still uses its saved lifetime counters.
 
 ## Rules and persistence
 
@@ -81,10 +81,9 @@ there is no retroactive bonus. Unknown TLVs still round-trip.
 retail table order. This chooses exactly three events and avoids making all
 sponsor races available. Both category and unlock-mode gating apply, since
 many sponsor events use the ordinary stage unlock mode. Their first wins count
-toward existing sponsor/stage and performance-unlock counters. Sponsor races
-pay their existing race purse. First URL victories in the signed stage add the
-contract URL bonus to the existing reward, including the final URL before stage
-advance. Loss, failure, abort and replay pay no sponsor bonus.
+toward existing sponsor/stage and performance-unlock counters. A first sponsor
+victory pays the signed contract's purse. A first URL victory pays the event
+purse. The post-race screen displays the credited amount.
 
 DVD covers remain the career module's existing inferred satisfied condition;
 free-car capacity and promotional covers are outside this sponsor slice.
@@ -94,7 +93,7 @@ free-car capacity and promotional covers are outside this sponsor slice.
 All three packages have full runtime identity sets (hash, GUID, parent, type,
 resource) in `fe_binding.h`, appended to preserve existing binding indexes.
 The popup and choice use the in-game asset set, the reward uses FrontB.
-The name, signing bonus, URL bonus and contract lines replace authored examples;
+The name, signing bonus, URL purse, sponsor purse and contract lines replace authored examples;
 controller tokens and event-handler samples are suppressed. Contract text is
 measured and wrapped as one block in the authored column, using its retail font. The selected brand logo uses the
 runtime `DECAL_ICON_NAME` texture when present. The race description is the
@@ -104,8 +103,7 @@ directions/A/B, and touch left/centre/right plus Back share the menu input path.
 [inferred] Back defers the offer until the next career session; entering the
 next stage offers its new contract. Signing opens the reward summary before
 returning to free roam. Save failure reopens the unsigned choice, with bank
-and contract rolled back. The post-race cash total includes the bonus and its
-player caption separately identifies the sponsor amount when paid.
+and contract rolled back.
 
 ## Reproduction
 
@@ -164,8 +162,6 @@ both inside row-1 group `0x4335c029` (box y 46..78, 52x32 money cell
 `0x089440de`) [data]. An earlier build bound the race-description string to
 `0x4b7ead10` on page 2, which drew it across the row-1 box lower edge and the
 money cell (measured ink x 666..818, rows 246..270 at 1280x720). `fsp_sync`
-now binds the description to its authored slot on both pages and leaves the
-purse label/value slots blank: the 16-byte contract table carries no purse
-amount (race purses pay through the ordinary race reward) [data], so the row
-has no honest number to show. `tools/at_row_probe.c` (`make at-row-probe`)
-dumps the signed page's node census and render for this check.
+now binds the description to its authored slot on both pages. The purse
+value slot displays contract `+0x02`, and the URL field displays the first
+URL event purse for the stage. [Career payout trace](CAREER-PAYOUTS.md).

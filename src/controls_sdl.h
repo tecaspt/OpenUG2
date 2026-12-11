@@ -72,6 +72,7 @@ uint32_t cx_joy_edges(CxInput *c, const SDL_Event *e);
 /* Throttle +1 .. brake -1, steering +1 left .. -1 right; the digital actions win, the pad axes fill in. */
 float cx_throttle(const CxInput *c, const Uint8 *keys);
 float cx_steer(const CxInput *c, const Uint8 *keys);
+int cx_showroom_orbit_active(const CxInput *c);
 
 /* The same queries restricted to the sources in `mask` (CX_SRC_*). The legacy functions above are these with CX_SRC_ALL.
  * Scripted holds (synth_held) count as the keyboard / the pad they name. */

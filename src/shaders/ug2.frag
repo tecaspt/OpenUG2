@@ -10,6 +10,7 @@ uniform samplerCube uEnvCube; uniform float uEnvReady; uniform vec3 uEnvOrigin;
 uniform float uGloss; uniform float uFlipN;
 uniform float uWetness, uWeatherTime, uRainIntensity;
 uniform vec4 uWetLightPos[8],uWetLightColor[8];
+uniform float uPaintMask;
 uniform float uPaintLights;
 uniform float uRoadReflection; uniform vec4 uReflectionParams;
 uniform sampler2D uReflectionColor,uReflectionDepth; uniform mat4 uMVP;
@@ -25,6 +26,8 @@ uniform float uTextureAlpha;  /* >0.5: output alpha = texture2D(...).a *
 uniform float uEmissiveTex;  /* authored texture-backed unlit pass */
 uniform float uFresnel;  /* >0.5: glass -- fresnel drives alpha + reflection */
 uniform float uClearcoat;  /* >0: second tight specular lobe over the base coat */
+uniform vec4 uCarMat[7]; uniform float uCarModel;
+varying vec4 vCarD0; varying vec4 vCarD1; varying vec3 vCarEnv;
 uniform vec4 uHeadPos[2];
 uniform vec3 uHeadForward, uHeadRight, uHeadUp;
 uniform vec4 uHeadShape;  /* horizontal/vertical spread, downward slope, range */
@@ -105,6 +108,17 @@ void main(){
     gl_FragColor=vec4(vec3(vUV.x,vUV.y,0.2)*mix(0.35,1.0,grid),1.0); return;
   }
   float fog = clamp(exp(-pow(vDepth*uFogDensity, 2.0)), 0.0, 1.0);
+/* Retail IDI_CAR_FX PS (resource 0x3448): mul_x2 on the cube (0x358c), on texture x oD0 (0x35ac)
+   and on the alpha-weighted highlight (0x35bc). The driving cube is the world capture. */
+  if(uCarModel>0.5){
+    vec4 t=uUseTex>0.5?texture2D(uTex,vUV):vec4(1.0); if(uAlphaTest>0.5&&t.a<0.5) discard;
+    vec3 base=uDecal>0.5?mix(uColor,t.rgb,t.a):t.rgb*uColor; float ta=(uDecal>0.5||uUseTex<0.5)?uAlpha:t.a;
+    vec4 d=2.0*vec4(base,ta)*vCarD0;
+    vec3 env=uEnvReady>0.5?textureCube(uEnvCube,vCarEnv).rgb:vec3(0.0);
+    vec3 hl=2.0*env*(uCarMat[4].rgb+uCarMat[5].rgb*vCarD1.a)+vCarD1.rgb;
+    vec3 rgb=2.0*hl*d.a+d.rgb;
+    gl_FragColor=vec4(mix(uFogColor,rgb,fog),uFresnel>0.5||uTextureAlpha>0.5?d.a:uAlpha); return;
+  }
 /* M132-R2 vista path. The backdrops are authored as cut-out sheets: their
    DXT1 blocks carry one-bit transparency (up to 57.7% of texels fully
    clear) and their DXT3 blocks carry real gradients, all of which the
@@ -248,7 +262,8 @@ void main(){
 /* The city capture supplies the clear-coat shape; the night key light
    must not clip the hood to white and hide those reflected buildings. */
   if(uEnvReady>0.5 && uClearcoat>0.001){sp*=0.30;rim*=0.25;}
-  vec3 lit = base*d*1.35 + sp + rim;
+  float paintMask = uPaintMask>0.5 && uUseTex>0.5 ? t.a : 1.0;
+  vec3 lit = base*d*1.35 + sp*paintMask + rim*paintMask;
 /* World prelight uses MODULATE2X (0.5 neutral); textureless vehicle assets
    use the same byte slot as direct diffuse color for windows and trim. */
   if(uVColor>1.5) lit *= vColor.rgb;
@@ -275,7 +290,7 @@ void main(){
    determine a moving paint highlight in this same material draw. */
       if(uPaintLights*uClearcoat>0.001){
         float glint=0.3*uSpec*pow(reflected,max(uGloss,24.0))+0.65*uClearcoat*pow(reflected,96.0);
-        lit+=radiance*glint*uPaintLights*max(dot(N,toLight),0.0);
+        lit+=radiance*glint*paintMask*uPaintLights*max(dot(N,toLight),0.0);
       }
     }
   }
@@ -308,7 +323,7 @@ void main(){
     vec3 env = mix(vec3(0.025,0.025,0.035), vec3(0.10,0.14,0.24), up);
     float local=uEnvReady*(1.0-smoothstep(35.0,100.0,length(vPos-uEnvOrigin)));
     env=mix(env,textureCube(uEnvCube,R).rgb,local);
-    lit=mix(lit,env,clamp(uEnv*fres,0.0,0.85));
+    lit=mix(lit,env,clamp(uEnv*fres*paintMask,0.0,0.85));
   }
 /* lit alpha = uAlpha (1 everywhere but the blended glass pass), so
    translucent glass keeps its specular highlight. M135-R: authored

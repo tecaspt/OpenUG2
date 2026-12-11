@@ -206,7 +206,7 @@ static const float bar_y[7] = { -59.0f, -22.0f, 15.0f, 52.0f, 89.0f, 126.0f, 164
  * (y -114, z 51, flat; the list below is ascending in x). Two further 10-node layers of
  * U2_Reputation_Half_star_highlight.tga sit at the same positions and z: that alias resolves to no
  * texture in the shipped bundles, so showing them would trip the shown-image-without-texture rule
- * (gui_view.c fails the screen open) - the app hides them. cr_star_rating is an integer 1..10, so no
+ * (gui_view.c fails the screen open) - the app hides them. cr_star_rating is an integer 0..10, so no
  * half state is needed anyway. Retail lights a star by showing its node; an unlit star keeps its node
  * and reads at alpha 0 (the draw skips a fully transparent node, ugui_scene.c `wcolor.a == 0`). */
 static const uint32_t star_full[10] = {

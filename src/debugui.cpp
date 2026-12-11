@@ -309,7 +309,7 @@ extern "C" void dbgui_frame(void) {
             ImGui::SliderFloat("intensity", &g_dbg.neon_str, 0.0f, 1.5f);
         }
             ImGui::TextWrapped("Driving effects: hold L for high beams, J to flash, N for nitro. Beam preview and aiming are in Lighting & Environment.");
-            ImGui::TextWrapped("Not yet supported: custom gauges, doors, split hoods, hydraulics, engine/trunk neon, nitrous purge, spinners, window tint.");
+            ImGui::TextWrapped("Career shop previews cover custom gauges, doors, split hoods, hydraulics, engine/trunk neon, spinners and window tint. Nitrous purge remains unavailable.");
             ImGui::EndTabItem();
         }
         if (shop_tab("Graphics", ImVec4(1, 0.4f, 0.4f, 1))) {
@@ -398,6 +398,8 @@ extern "C" void dbgui_frame(void) {
                 ImGui::TextWrapped("Individual engine, ECU, turbo, intake, fuel and exhaust packages need verified product mapping. No separate effects are invented.");
             }
             if(ImGui::CollapsingHeader("Transmission",ImGuiTreeNodeFlags_DefaultOpen)){
+                ImGui::InputFloat("HUD tach override RPM", &g_dbg.hud_tach_rpm, 0, 0, "%.0f");
+                ImGui::InputFloat("Shift window multiplier", &g_dbg.shift_window_scale, 0, 0, "%.3f");
                 if(g_dbg.perf_source_available){
                     int t=stock_drive?0:g_dbg.perf_transmission_level;
                     ImGui::BeginDisabled(stock_drive);

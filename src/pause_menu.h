@@ -56,6 +56,9 @@ const char *pause_menu_text(const PauseMenu *p, uint32_t key, const char *fallba
  * it closes with FE_ACTION_RESUME from pause_menu_update, and pause_menu_take_confirm() then returns the
  * answer once (GdResult: 1 first button / Yes, 2 second / No / Back, 3 third row, 4 cancelled with Back on
  * a three-row or help dialog, 0 none). Returns 0 if the menu is already open. */
+/* Copies the spec. Its text must live until the answer is delivered. */
+struct GdSpec;
+int pause_menu_confirm_spec(PauseMenu *p, const struct GdSpec *spec);
 int pause_menu_confirm(PauseMenu *p, int kind);
 int pause_menu_take_confirm(PauseMenu *p);
 /* Confirmation dialog over the pause screen or the options screens (UI_InGameDialog.fng OK/Cancel,

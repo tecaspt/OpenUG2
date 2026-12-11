@@ -43,8 +43,9 @@ int rr_knockout_lap(RrKnockout *r,int lap,const float progress[RR_MAX_CARS]) {
     return last;
 }
 void rr_url_default_points(uint16_t out[RR_MAX_CARS]) {
-    const uint16_t provisional[RR_MAX_CARS]={8,6,4,3,2,1};
-    if(out)memcpy(out,provisional,sizeof provisional);
+    /* Retail PC 1.2, place indices 1–6 at 0x7f7b88. */
+    const uint16_t points[RR_MAX_CARS]={8,6,4,3,2,1};
+    if(out)memcpy(out,points,sizeof points);
 }
 int rr_url_init(RrUrl *r,int count,const int *events,int races,const uint16_t points[RR_MAX_CARS]) {
     if(!r || !events || count<1 || count>RR_MAX_CARS || races<1 || races>RR_MAX_URL_RACES)return 0;

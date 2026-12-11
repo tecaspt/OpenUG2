@@ -244,8 +244,12 @@ static void map_look(PresetCar *pc) {
     }
     pc->widebody = -1;
     s = slot_name(pc, 100); v = num_after(s, "_KITW"); if (v >= 0) pc->widebody = v;
+    pc->plate_style = num_after(slot_name(pc, 208), "LICENSE_PLATE_STYLE");
     pc->hood_decal = slot_hash(pc, 284) != 0;
     pc->tint = slot_hash(pc, 688);
+    /* The neon slots carry a design name (NEON_<style>), not a colour key, and the retail
+     * lighting model for the under-car pool is unknown; DDAY_PLAYER_CAR asks for NEON_NONE
+     * in all four, so nothing is rendered and no colour is invented here. */
     for (v = 0; v < 4; v++) pc->neon[v] = slot_hash(pc, 692 + 4 * v);
     pc->cabin_neon = slot_hash(pc, 708);
 }

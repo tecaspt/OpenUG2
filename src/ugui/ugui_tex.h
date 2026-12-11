@@ -1,5 +1,5 @@
 /* ugui_tex.h -- texture packs (SPEC 15): parsing, pixel decode, key lookup.
- * GL-free; the GL backend uploads the RGBA8 level-0 images produced here. */
+ * GL-free; the GL backend uploads the decoded RGBA8 images. */
 #ifndef UGUI_TEX_H
 #define UGUI_TEX_H
 
@@ -12,12 +12,16 @@ extern "C" {
 /* pixel formats (15.7) */
 enum { UG_PF_P8 = 0x08, UG_PF_BGRA8 = 0x20, UG_PF_DXT1 = 0x22, UG_PF_DXT3 = 0x24, UG_PF_DXT5 = 0x26 };
 
+enum { UG_TEX_BLEND_ADDITIVE = 2 };
+
 typedef struct {
     uint32_t key;              /* hash of the upper-case full name (15.4) */
     char source[640];          /* supplying runtime file; never copied asset bytes */
     char name[32];             /* stored name, truncated to 23 characters */
     int w, h, fmt, levels, palettized;
+    uint8_t blend;
     uint32_t data_off;         /* record field: relative to the pixel data base */
+    uint32_t data_size;        /* stored image extent, including mip levels */
     /* where the level-0 bytes live */
     const uint8_t *src;        /* level 0 pixel data */
     size_t src_len;            /* bytes available from src */
@@ -49,6 +53,11 @@ void ug_texlib_index(UgTexLib *l);
 int ug_texlib_find(const UgTexLib *l, uint32_t key);
 /* RGBA8 of level 0 (w*h*4), decoded on first call; NULL if undecodable. */
 const uint8_t *ug_texlib_pixels(UgTexLib *l, int idx);
+
+/* Visit available authored levels above level zero. Pixels are valid during
+ * the callback. The return value is the highest level supplied, or zero. */
+typedef void (*UgTexMipFn)(int level, int w, int h, const uint8_t *rgba);
+int ug_tex_mips(const UgTexture *t, UgTexMipFn upload);
 
 /* Decode one level of a surface to RGBA8 (exposed for tests). */
 int ug_tex_decode(int fmt, int w, int h, const uint8_t *src, size_t src_len,

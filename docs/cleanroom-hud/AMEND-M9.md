@@ -118,16 +118,11 @@ group with the lap texts; inferred: the gate].
 
 ### 1.8 Outrun (Getaway) bar
 
-While the host reports a live outrun with a finite lead and a positive goal,
-the `Getaway_Distance_Backing`, `_Lines` and `_Bar` nodes are drawn with
-authored placement and colours (bar 48,207,48) [data]. The bar is cut from the
-left to lead/goal clamped to 0..1 [inferred: direction and scale]. The label
-text node shows the whitelisted display string `Meters`, which equals its
-authored label [data]; the stored sample text is never displayed. The value
-node shows "+ N" / "- N" in whole metres [inferred format, after the node's
-authored sample shape]. Units do not follow the imperial setting [inferred]. An invalid lead or goal hides the group with a
-diagnostic. **Owner capture needed:** outrun in progress (lead near 0, mid,
-near goal) to confirm fill direction, the value's meaning and format.
+While the host reports a live outrun, the Getaway meter displays the
+unsigned distance in whole metres or feet. The colour reflects which car
+leads. The fill remaps the absolute gap relative to the escape threshold.
+See [retail Outrun evidence](../parity/OUTRUN.md) for executable addresses
+and the fill range.
 
 ### 1.9 Tach NOS label
 
@@ -139,7 +134,7 @@ drawn.
 
 ### 1.10 Whitelist addition
 
-* Display string `Meters` (outrun label, 1.8). Package image aliases
+* Display strings `Meters` and `Feet` (outrun labels, 1.8). Package image aliases
   `Minimap_Icon_Circuit.tga`, `Minimap_Icon_Safe_House.tga`,
   `Minimap_Icon_Cop_star.tga`, `Minimap_Icon_Start_Line.tga`,
   `Minimap_GPS_Selector.tga`, `icon_Wrongway.tga`, `3rdperson_BoxLaps.tga`,
@@ -174,7 +169,7 @@ any speed dependence await calibration from owner captures (stationary and
 1. Event-kind tints for sprint, drag, drift, street X, URL, outrun (five
    unassigned pooled tints, section 1.2).
 2. Map window and speed dependence (section 2).
-3. Wrong-way alpha/blink (1.6); outrun bar direction and value text (1.8).
+3. Wrong-way alpha/blink (1.6).
 4. Whether rivals and the start line rotate, and whether rivals clamp to the
    ring like POIs (1.3, 1.4).
 

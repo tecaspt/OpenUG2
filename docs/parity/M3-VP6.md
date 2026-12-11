@@ -208,3 +208,86 @@ what ties the two together (`mp_step()` decodes audio with the video and will no
 ring), and pacing the picture off the device's position instead cannot work, because a mono
 44.1 kHz device consumes a stereo 32 kHz reel at 0.73x and the picture would crawl. The last
 picture holds 0.25 s past the end of the reel.
+
+### iOS: the sink always sees 44.1 kHz mono, whatever the hardware took (task CQ)
+
+An iPad build (TestFlight) plays engine, menu and crash sounds and is silent for the career reels.
+The format theory that suggests itself here - iOS hands back 48 kHz stereo float and the sink above
+assumes 44.1 kHz mono - cannot be the cause, and reading the SDL the build pins (2.32.10,
+`ios/build-deps.sh`) is what settles it rather than reasoning about it:
+
+- The game's one device is opened with `allowed_changes = 0` (`audio_init()`, src/audio.c). In SDL2
+  that is not a request to refuse mismatched devices - it selects the software-conversion path:
+  `open_audio_device()` copies the *wanted* spec into the obtained spec and then sets
+  `device->callbackspec = *obtained` (SDL_audio.c:1444-1476), and `SDL_RunAudio()` calls
+  `callback(udata, data, device->callbackspec.size)` (SDL_audio.c:1613) and converts to the
+  hardware format afterwards, through `device->stream`. So the application callback, and with it
+  `audio_attach_sink()` and `ms_audio_fill()`, is fed 44100 Hz / mono / S16 on every backend, iOS
+  included. A sink written to the obtained spec instead would be wrong on the device.
+- The 48 kHz stereo float the Apple backend reports is real, and it is what the *backend* is opened
+  with (`CoreAudio_OpenAudioDevice()`: the session's `sampleRate` after `setPreferredSampleRate:`,
+  SDL_coreaudio.m:1085-1099) - it lives in `device->spec`, which the callback never sees.
+- `SDL_GetAudioDeviceSpec()` reads the *device list* at an index, not a live device id, so a device
+  log has to record both specs itself. `audio_init()` now does, at launch, with the wanted and
+  obtained specs side by side and the callback spec named as the one the sink must match:
+
+```
+audio: driver=<driver> wanted 44100 Hz 1-ch 16-bit s, device took <what the hardware took>; callback runs at 44100 Hz 1-ch 16-bit s
+```
+
+  On the iPad the middle pair is whatever the audio session settles on - 48000 Hz 2-ch 32-bit f is
+  what SDL's CoreAudio backend asks the session for, but the session can answer 44100 instead, and
+  that is exactly the ambiguity this line exists to remove from the TestFlight log rather than have
+  anyone reason about. It has not been captured on an iPad here; the line is the capture.
+
+What the silence can be, and what is fixed, is the attach window. `ms_audio()` used to sample
+`SDL_GetAudioDeviceStatus()` once, and a device that was not `SDL_AUDIO_PLAYING` at that one instant
+left the reel silent to its end. That status is only this process's own paused flag (SDL_audio.c:885
+reads `device->paused`), so anything still holding the device when the movie starts - an
+AVAudioSession interruption or route change during launch, or a host that paused the device while
+setting up - looks exactly like a dead sink, on iOS far more often than on a desktop, which has had
+the device running since well before the first reel. `src/movie_screen.c` now re-checks once per
+frame until the attach lands, says so on stdout, and says so when it never lands:
+
+```
+movie: audio Scene01_en attached, sink at device frame 256000 (44100 Hz 1-ch 16-bit s, source 32000 Hz stereo)
+movie: Scene01_en plays silent (the game's audio device is not running)
+```
+
+The attach has to do one more thing, and missing it is what actually made reels silent: it must not
+resume the sink where a previous position left it. `pcm_head` and `pcm_tail` count samples of the
+reel's own 32 kHz stream from the first one the host ever pulled, while the ring is only
+MS_RING_FRAMES (128 ms) deep and `ms_audio_pump()` indexes it `% MS_RING_FRAMES`; so if `pcm_tail`
+is ever ahead of `pcm_head`, `ms_audio_fill()`'s "nothing decoded yet" test is true for every sample
+of every buffer and the sink returns zeros for the whole reel - picture, ring and attach all
+healthy. `ms_audio_fill()` now clamps its start to the head, which bites once at the attach because
+the head only grows.
+
+Do not "fix" this by seeding the tail from the device instead. `audio_produced_frames()` counts
+*device* frames at 44.1 kHz and the tail counts *reel* samples at 32 kHz - a factor of 1.378 - and
+writing one into the other manufactures the very `tail > head` condition above. Measured, that
+mistake alone reproduces the silence: 187392 frames produced at RMS 0.0, peak 0. `ms_audio_try()`
+therefore prints the device frame and nothing else, and the two scales stay apart.
+
+`reports/parity/cq/movie_screen_test.c` drives the disk driver with the state withheld on demand
+(`audio_device_playing()` / `audio_test_pause_for()` in src/audio.c, test hooks nothing in the game
+calls) and asserts the soundtrack reaches the sink in all three shapes: attaches at once, attaches
+late and is audible from then on, or stays silent while the pictures keep playing. Weighed inside the
+callback (`g_audio_sink_probe`) as well as in the driver's file, because a paused device never calls
+the callback at all, so an empty file cannot tell a dead sink from a refused attach. Clamping the
+sink's start is what the first shape tests: without it the reel produces 187392 frames at RMS 0.0
+and the capture is 99.6 % exact zeros; with it the same run reads RMS ~830 in the callback and
+RMS ~800 in the file, and the pre-fix build's own `movie: audio ... attached` line is printed by
+both, which is why the sink counters - not the attach message - are the evidence.
+
+Two things remain outside the movie host's reach, and neither is testable here:
+
+- SDL's own interruption handling: `interruption_begin()` pauses the queue and
+  `pause_audio_devices()` / `resume_audio_devices()` skip any queue already flagged `interrupted`
+  (SDL_coreaudio.m:329-350, :293-322), so a queue SDL did not start again stays silent however
+  often the app un-pauses it. If a device log shows the callback's frame counter frozen, that is
+  SDL's, not the movie host's.
+- With no `SDL_HINT_AUDIO_CATEGORY` and no audio keys in `ios/`'s Info.plist, SDL opens the session
+  as `Playback` with `MixWithOthers|DuckOthers` (SDL_coreaudio.m:378-380, :424-427): a reel loses
+  mixing priority, and ducking is inaudible on a silent background. Worth deciding separately; a
+  movie app wants `Play` without that option.

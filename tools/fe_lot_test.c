@@ -1,5 +1,5 @@
 /* fe_lot_test -- synthetic checks of the M6 Car Lot (fe_lot.c) and its FeMenu wiring (fe_menu.c):
- * browsing + preview debounce, must_buy Back block, the two-step buy, owned car, roam requests from
+ * browsing + preview debounce, must_buy Back block, the purchase modal, owned car, roam requests from
  * the lot and from the career Garage. No retail data: the menu runs logic-only (no package).
  *
  * The retail block at the bottom walks the installed-car catalogue and asserts every model the lot
@@ -14,6 +14,7 @@
 #include "ugui/ugui_bundle.h"
 #include "ugui/ugui_core.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,19 +50,24 @@ static void synthetic_checks(void) {
     fel_input(&l, FES_IN_RIGHT); fel_input(&l, FES_IN_RIGHT);
     CK(l.sel == 3 && !l.preview[0], "right stops at the last car, preview reset");
     CK(fel_input(&l, FES_IN_BACK) == FEL_EV_NONE && l.msg == FEL_MSG_MUST_BUY, "must_buy blocks Back");
-    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.confirm && l.msg == FEL_MSG_CONFIRM, "first Accept asks");
-    CK(fel_input(&l, FES_IN_BACK) == FEL_EV_NONE && !l.confirm && l.msg == FEL_MSG_NONE, "Back cancels the question");
+    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.purchase.open && l.purchase.focus == 1, "first Accept asks with No focused");
+    fel_purchase_text(&l, NULL);
+    CK(!strcmp(l.purchase.spec.message, "Do you want this stock 240SX?"), "formats the selected car into the template");
+    CK(fel_input(&l, FES_IN_BACK) == FEL_EV_NONE && l.purchase.closing, "Back cancels the question");
+    CK(fel_advance(&l, 1) == FEL_EV_NONE && !l.purchase.open, "cancel leaves the lot open");
     fel_input(&l, FES_IN_ACCEPT);
-    CK(fel_input(&l, FES_IN_LEFT) == FEL_EV_NONE && !l.confirm && l.sel == 2, "browsing cancels the question");
-    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE, "ask again");
-    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_BUY && !strcmp(fel_selected(&l), "COROLLA"), "second Accept buys");
+    CK(fel_input(&l, FES_IN_LEFT) == FEL_EV_NONE && l.purchase.open && l.purchase.focus == 0 && l.sel == 3, "Left selects Yes without browsing");
+    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.purchase.closing, "Yes starts the exit");
+    CK(fel_advance(&l, .05f) == FEL_EV_NONE, "no purchase during the exit");
+    CK(fel_advance(&l, 1) == FEL_EV_BUY && !strcmp(fel_selected(&l), "240SX"), "Yes buys the selected car");
+    CK(fel_advance(&l, 1) == FEL_EV_NONE, "purchase is delivered once");
     fel_open(&l, cars, 4, 0, 1234);
     CK(fel_input(&l, FES_IN_BACK) == FEL_EV_LEAVE && l.bank == 1234, "Back leaves when not must_buy");
     cars[0].owned = 1;
     fel_open(&l, cars, 4, 0, 0);
     CK(l.sel == 1, "opens on the first car not owned");
     fel_input(&l, FES_IN_LEFT);
-    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.msg == FEL_MSG_SAME_CAR && !l.confirm, "owned car: SAME_CAR");
+    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.msg == FEL_MSG_SAME_CAR && !l.purchase.open, "owned car: SAME_CAR");
     CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE, "owned car never buys");
     cars[0].owned = 0;
     fel_open(&l, NULL, 0, 1, 0);
@@ -78,9 +84,15 @@ static void synthetic_checks(void) {
     key(m, SDLK_ESCAPE); FemRequest r = step(m, 2);
     CK(r.kind == FEM_REQ_NONE && fem_screen(m) == FEM_SCR_CAREER_LOT, "must_buy: Back stays on the lot");
     key(m, SDLK_RETURN); r = step(m, 2);
-    CK(r.kind == FEM_REQ_NONE, "first Accept only asks");
+    CK(r.kind == FEM_REQ_NONE && fem_lot_confirming(m), "first Accept only asks");
     key(m, SDLK_RETURN); r = step(m, 2);
-    CK(r.kind == FEM_REQ_LOT_BUY && !strcmp(r.car, "FOCUS"), "second Accept requests the buy");
+    CK(r.kind == FEM_REQ_NONE && fem_lot_confirming(m), "default No is closing");
+    r = step(m, 8);
+    CK(r.kind == FEM_REQ_NONE && !fem_lot_confirming(m), "default No preserves the lot");
+    key(m, SDLK_RETURN); step(m, 2);
+    key(m, SDLK_LEFT); step(m, 2);
+    key(m, SDLK_RETURN); r = step(m, 8);
+    CK(r.kind == FEM_REQ_LOT_BUY && !strcmp(r.car, "FOCUS"), "Yes requests the selected car");
     key(m, SDLK_RETURN); r = step(m, 2);
     CK(r.kind == FEM_REQ_NONE, "locked after the request");
     fem_open_lot(m, cars, 4, 0, 500);
@@ -198,6 +210,99 @@ static int retail_check(const char *root) {
     return missing ? 1 : 0;
 }
 
+/* Retail runtime rating captures (0x5b53a0 / 0x5b6a20 / 0x5b5490),
+ * recorded in docs/parity/CAREER-LOT-CAMERA.md. */
+static void retail_selection_check(FeLot *lot, GvScreen *screen) {
+    static const float expected[][3] = {
+        {0.093f, 0.030f, 0.405f}, /* MIATA */
+        {0.249f, 0.275f, 0.509f}, /* SKYLINE */
+    };
+    static const uint32_t fills[] = {0x30cf3780u, 0x164274cbu, 0x4ff66e8du};
+    static const uint32_t handles[] = {0xdb1ce262u, 0xd14c1fcdu, 0x1b13da4fu};
+    static const float starts[] = {-284.3158f, -82.32f, 115.68f};
+    static const char *const logos[] = {
+        "CARSELECT_MANUFACTURER_MAZDA", "CARSELECT_MANUFACTURER_NISSAN",
+    };
+    UgScene *scene = &screen->scene;
+    int logo = ug_scene_find_name(scene, 0x3e01ad1du);
+    int group = ug_scene_find_name(scene, 0xf5a9d520u);
+    CK(logo >= 0 && group >= 0, "lot logo and ratings group bind");
+    if (logo < 0 || group < 0) return;
+    const UgNode *image = &scene->nodes[logo];
+    const UgFngObject *authored = image->obj;
+    CK(fabsf(authored->pos[0] + 158.f) < 0.01f &&
+       fabsf(authored->pos[1] + 145.f) < 0.01f &&
+       fabsf(authored->pos[2] - 6.f) < 0.01f &&
+       fabsf(authored->size[0] - 128.f) < 0.01f &&
+       fabsf(authored->size[1] - 64.f) < 0.01f,
+       "manufacturer image has the retail FNG bounds");
+    const UgProps image_props = image->props;
+    for (int car = 0; car < 2; car++) {
+        if (car) fel_input(lot, FES_IN_RIGHT);
+        fel_sync(lot, screen);
+        CK(lot->car[car].rated, lot->car[car].name);
+        CK(!scene->nodes[group].app_hidden, "selected stock car shows ratings");
+        for (int bar = 0; bar < 3; bar++) {
+            CK(fabsf(lot->car[car].rating[bar] - expected[car][bar]) <= 0.00051f,
+               "stock rating matches the retail capture");
+            int fill = ug_scene_find_name(scene, fills[bar]);
+            CK(fill >= 0 && fabsf(scene->nodes[fill].props.w[UG_P_SIZE] -
+                                  164.f * expected[car][bar]) <= 0.084f,
+               "fill width matches the retail rating on the 164-unit track");
+            int handle = ug_scene_find_name(scene, handles[bar]);
+            CK(handle >= 0 && fabsf(scene->nodes[handle].we -
+                                    (starts[bar] + 164.f * expected[car][bar])) <= 0.1f,
+               "handle follows the retail rating on the 164-unit track");
+        }
+        uint32_t key = ug_hash_upper(logos[car]);
+        int tex = image->tex_override;
+        CK(!image->app_hidden && tex > 0 && screen->assets->tex.t[tex - 1].key == key,
+           "manufacturer texture follows selection");
+        CK(memcmp(&image_props, &image->props, sizeof image_props) == 0,
+           "swapping the logo preserves the evaluated FNG properties");
+    }
+}
+
+static void retail_fade_check(const char *root) {
+    UgAssets assets = {0};
+    char status[256] = "";
+    int loaded = ug_assets_open(&assets, root, NULL, status, sizeof status);
+    CK(loaded, status);
+    if (!loaded) return;
+    FeLotCar cars[] = {{.name = "MIATA"}, {.name = "SKYLINE"}};
+    FeLot lot;
+    fel_open(&lot, cars, 2, 0, 0);
+    GvScreen screen = {0};
+    int bound = fel_bind(&lot, &screen, &assets);
+    CK(bound, screen.status);
+    if (bound) {
+        const uint32_t fade = 0x5b0d9106u;
+        int target = -1;
+        for (int i = 0; i < screen.scene.n; i++) {
+            UgNode *node = &screen.scene.nodes[i];
+            if (node->pl.cur && node->pl.cur->id == fade) {
+                target = i;
+                break;
+            }
+        }
+        CK(target >= 0, "Init -> CALL starts FadeIn at screen load");
+        if (target >= 0) {
+            UgNode *node = &screen.scene.nodes[target];
+            gv_screen_update(&screen, 40);
+            CK(node->props.w[UG_P_COLOR + 3] == 0, "transparent at 40 ms");
+            gv_screen_update(&screen, 70);
+            float midpoint = node->props.w[UG_P_COLOR + 3];
+            CK(midpoint > 0 && !screen.enter_done, "fading at 110 ms");
+            gv_screen_update(&screen, 70);
+            CK(node->props.w[UG_P_COLOR + 3] > midpoint, "final opacity at 180 ms");
+            CK(screen.enter_done, "CALL posts INIT_COMPLETE at 180 ms");
+        }
+    }
+    if (bound) retail_selection_check(&lot, &screen);
+    gv_screen_free(&screen);
+    ug_assets_close(&assets);
+}
+
 int main(void) {
     synthetic_checks();
     const char *root = getenv("OPENUG2_DATA");
@@ -206,6 +311,7 @@ int main(void) {
         printf("fe_lot_test: %s (%d checks, %d failed) + retail SKIPPED\n", fails ? "FAIL" : "PASS", checks, fails);
         return fails ? 1 : 77;
     }
+    retail_fade_check(root);
     int bad = retail_check(root);
     checks++;
     if (bad) fails++;

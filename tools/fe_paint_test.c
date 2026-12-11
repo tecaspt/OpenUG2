@@ -45,6 +45,19 @@ int main(void) {
  fem_paint_refresh(m,&shop,FPT_MSG_SAVE);key(m,SDLK_ESCAPE);CK(!fem_paint_preview(m,0));
  CK(key(m,SDLK_ESCAPE).kind==FEM_REQ_CAREER_ROAM);
  fem_close(m);CK(!fem_paint_preview(m,0));fem_destroy(m);
+ shop.visual=1;
+ fpt_open(&p,&shop);
+ CK(fpt_input(&p,FES_IN_ACCEPT)==FPT_EV_PAGE && !fpt_selected(&p));
+ fpt_input(&p,FES_IN_RIGHT);
+ fpt_input(&p,FES_IN_RIGHT);
+ CK(fpt_input(&p,FES_IN_ACCEPT)==FPT_EV_VISUAL && fpt_visual_target(&p)==69);
+ CK(fpt_input(&p,FES_IN_BACK)==FPT_EV_PAGE);
+ fpt_input(&p,FES_IN_RIGHT);
+ CK(fpt_input(&p,FES_IN_ACCEPT)==FPT_EV_VINYL);
+ fpt_input(&p,FES_IN_RIGHT);
+ CK(fpt_input(&p,FES_IN_ACCEPT)==FPT_EV_VISUAL && fpt_visual_target(&p)==-1);
+ CK(fpt_input(&p,FES_IN_BACK)==FPT_EV_LEAVE);
+ shop.visual=0;
  const char *data=getenv("OPENUG2_DATA");
  if(data) {
   static UgAssets assets;GvScreen screen={0};char error[256];
@@ -68,7 +81,21 @@ int main(void) {
   for(int i=0;i<screen.scene.n;i++)if(screen.scene.nodes[i].obj->name_hash==0x23a43844u) {
    CK(screen.scene.nodes[i].visible && screen.scene.nodes[i].wcolor.a>0);
   }
-  gv_screen_free(&screen);ug_assets_close(&assets);
+  gv_screen_free(&screen);
+  static const char *packages[]={
+   "UI_ChooseCustomizeCategory.fng","UI_ICEMAIN.fng","UI_CustomNeonMain.fng",
+   "UI_DecalMain.fng","UI_ChooseSpinner.fng","UI_GenericParts_Browser.fng"
+  };
+  for(unsigned i=0;i<sizeof packages/sizeof packages[0];i++) {
+   GuiCarousel carousel;
+   GvCarousel view;
+   gc_init(&carousel,GC_RAIL_PAUSE);
+   CK(gv_screen_load(&screen,&assets,packages[i]));
+   CK(i==5?gv_carousel_bind_parts(&view,&screen,&carousel):gv_carousel_bind(&view,&screen,&carousel));
+   if(i==3) CK(view.nslots==8);
+   gv_screen_free(&screen);
+  }
+  ug_assets_close(&assets);
  }
  printf("fe_paint_test: %d checks, %d failures\n",checks,fails);return fails?1:0;
 }

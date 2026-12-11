@@ -32,7 +32,7 @@ layout(set = 0, binding = 0, std140) uniform UG2Params {
     vec3 uHeadRight;   float uSpec;
     vec3 uHeadUp;      float uDecal;
     float uAmbient, uDiffuse, uEnv, uUVCheck, uGloss, uFlipN;
-    float uWetness, uWeatherTime, uRainIntensity, uPaintLights, uRoadReflection;
+    float uWetness, uWeatherTime, uRainIntensity, uPaintLights, uRoadReflection, uPaintMask;
     float uRimTint, uVista, uAlphaTest, uTextureAlpha, uEmissiveTex, uFresnel, uClearcoat;
     float uHeadGain, uHeadLow, uHeadShadow;
     /* Sampler-unit ints: kept here to preserve std140 offsets (a byte copy of
@@ -40,6 +40,7 @@ layout(set = 0, binding = 0, std140) uniform UG2Params {
        with the sampler objects below; the body never reads them. */
     int uTex_unit, uEnvCube_unit, uReflectionColor_unit, uReflectionDepth_unit;
     int uHeadShadowMap0_unit, uHeadShadowMap1_unit;
+    vec4 uCarSH[10]; vec4 uCarMat[7]; vec4 uCarEye; vec4 uCarView[3]; float uCarModel;
 } u;
 
 /* Separate sampler descriptors. binding = (sampler unit from render.c) + 1:
@@ -57,6 +58,9 @@ layout(location = 1) in vec3  vN;
 layout(location = 2) in float vDepth;
 layout(location = 3) in vec3  vPos;
 layout(location = 4) in vec4  vColor;
+layout(location = 5) in vec4  vCarD0;
+layout(location = 6) in vec4  vCarD1;
+layout(location = 7) in vec3  vCarEnv;
 
 layout(location = 0) out vec4 oColor;
 
@@ -133,6 +137,17 @@ void main(){
     oColor=vec4(vec3(vUV.x,vUV.y,0.2)*mix(0.35,1.0,grid),1.0); return;
   }
   float fog = clamp(exp(-pow(vDepth*u.uFogDensity, 2.0)), 0.0, 1.0);
+  /* Retail IDI_CAR_FX pixel stage, as src/shaders/ug2.frag. */
+  if (u.uCarModel > 0.5) {
+    vec4 t = u.uUseTex > 0.5 ? texture(uTex, vUV) : vec4(1.0); if (u.uAlphaTest > 0.5 && t.a < 0.5) discard;
+    vec3 base = u.uDecal > 0.5 ? mix(u.uColor, t.rgb, t.a) : t.rgb * u.uColor;
+    float ta = (u.uDecal > 0.5 || u.uUseTex < 0.5) ? u.uAlpha : t.a;
+    vec4 d = 2.0 * vec4(base, ta) * vCarD0;
+    vec3 env = u.uEnvReady > 0.5 ? texture(uEnvCube, vCarEnv).rgb : vec3(0.0);
+    vec3 hl = 2.0 * env * (u.uCarMat[4].rgb + u.uCarMat[5].rgb * vCarD1.a) + vCarD1.rgb;
+    vec3 rgb = 2.0 * hl * d.a + d.rgb;
+    oColor = vec4(mix(u.uFogColor, rgb, fog), (u.uFresnel > 0.5 || u.uTextureAlpha > 0.5) ? d.a : u.uAlpha); return;
+  }
 /* M132-R2 vista path. The backdrops are authored as cut-out sheets: their
    DXT1 blocks carry one-bit transparency (up to 57.7% of texels fully
    clear) and their DXT3 blocks carry real gradients, all of which the
@@ -272,7 +287,8 @@ void main(){
 /* The city capture supplies the clear-coat shape; the night key light
    must not clip the hood to white and hide those reflected buildings. */
   if(u.uEnvReady>0.5 && u.uClearcoat>0.001){sp*=0.30;rim*=0.25;}
-  vec3 lit = base*d*1.35 + sp + rim;
+  float paintMask = u.uPaintMask>0.5 && u.uUseTex>0.5 ? t.a : 1.0;
+  vec3 lit = base*d*1.35 + sp*paintMask + rim*paintMask;
 /* World prelight uses MODULATE2X (0.5 neutral); textureless vehicle assets
    use the same byte slot as direct diffuse color for windows and trim. */
   if(u.uVColor>1.5) lit *= vColor.rgb;
@@ -299,7 +315,7 @@ void main(){
    determine a moving paint highlight in this same material draw. */
       if(u.uPaintLights*u.uClearcoat>0.001){
         float glint=0.3*u.uSpec*pow(reflected,max(u.uGloss,24.0))+0.65*u.uClearcoat*pow(reflected,96.0);
-        lit+=radiance*glint*u.uPaintLights*max(dot(N,toLight),0.0);
+        lit+=radiance*glint*paintMask*u.uPaintLights*max(dot(N,toLight),0.0);
       }
     }
   }
@@ -332,7 +348,7 @@ void main(){
     vec3 env = mix(vec3(0.025,0.025,0.035), vec3(0.10,0.14,0.24), up);
     float local=u.uEnvReady*(1.0-smoothstep(35.0,100.0,length(vPos-u.uEnvOrigin)));
     env=mix(env,texture(uEnvCube,R).rgb,local);
-    lit=mix(lit,env,clamp(u.uEnv*fres,0.0,0.85));
+    lit=mix(lit,env,clamp(u.uEnv*fres*paintMask,0.0,0.85));
   }
 /* lit alpha = u.uAlpha (1 everywhere but the blended glass pass), so
    translucent glass keeps its specular highlight. M135-R: authored

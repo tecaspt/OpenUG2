@@ -125,6 +125,17 @@ void sfx_clip_free(SfxClip *c)
     c->rate = 0;
 }
 
+int sfx_clip_from_pcm(SfxClip *c, int16_t *pcm, uint32_t frames, uint32_t out_rate)
+{
+    if (c) { c->pcm = NULL; c->frames = 0; c->rate = 0; }
+    if (!c || !pcm || !out_rate || !frames) return 0;
+    if (frames > 0x40000000u) return 0;      /* keeps a caller's frames*2 inside uint32 */
+    c->pcm = pcm;
+    c->frames = frames;
+    c->rate = out_rate;
+    return 1;
+}
+
 SfxPlayer *sfx_player_create(uint32_t out_rate)
 {
     SfxPlayer *p;

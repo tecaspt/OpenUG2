@@ -19,9 +19,13 @@ typedef struct {
     int map_heading_explicit;
     double map_heading_clockwise, map_window_world;
     /* --- drivetrain readouts --- */
-    float speed_kmh;          /* REAL: PHYS_KMH(speed) */
+    float speed_kmh;          /* legacy consumers */
+    float speed_mps;
+    unsigned char have_speed_mps;
     int imperial_units;      /* display only: 0 = KMH, nonzero = MPH */
-    float rpm, rpm_redline;   /* PROVISIONAL: the virtual AUDIO gearbox */
+    float rpm, rpm_redline;   /* live drivetrain RPM and redline */
+    float replay_rpm, tach_debug_rpm;
+    unsigned char have_replay_rpm; /* host has an eligible replay sample */
     float rpm_maximum;        /* limiter/upper bound, separate from redline;
                                 0 retains the provisional redline fallback */
     int   gear;               /* <0 reverse, 0 neutral, 1..n forward */
@@ -36,7 +40,7 @@ typedef struct {
     unsigned char have_nitro_tank;
     unsigned char have_boost;
     unsigned char have_money;
-    float nitro_tank;         /* 0..1, meaningful only if have_nitro_tank */
+    float nitro_tank;         /* 0..1 bottle, 1..2 with reserve; requires have_nitro_tank */
     float boost;              /* 0..1, meaningful only if have_boost */
     long  money;              /* meaningful only if have_money */
 
@@ -50,7 +54,8 @@ typedef struct {
     float drift_score,drift_chain,engine_heat;
     float drift_multiplier;          /* M7 P3: x1..x5 */
     int shift_ready,engine_failed;
-    int shift_quality;               /* M7 P2: RR_SHIFT_* of the last drag shift */
+    unsigned char drag_late_shift;    /* retail signed shift sample was negative */
+    unsigned drag_shift_serial;      /* accepted forward-shift sample */
     uint32_t shift_quality_key;      /* installed language key of its grade caption, 0 = hide */
     float shift_quality_seconds;     /* remaining feedback time */
     const char *shift_quality_text;  /* M9: host-resolved retail caption for shift_quality_key, NULL = hide */
@@ -97,7 +102,7 @@ typedef struct {
     int wrong_way;            /* host wrong-way predicate: icon_Wrongway */
     int have_outrun;          /* free-roam outrun live: Getaway_Distance group */
     float outrun_lead_m;      /* current lead in metres (negative = behind) */
-    float outrun_goal_m;      /* lead that wins the outrun; bar fill = lead/goal */
+    float outrun_goal_m;      /* escape threshold in metres */
 
     /* --- capture-amendment inputs (approved SPEC capture sets 1-3) ---
        Explicit "supplied" flags: an absent value hides the opt-in element
@@ -105,14 +110,16 @@ typedef struct {
     unsigned char have_redline_rpm; /* rpm_redline is a real host value */
     unsigned char have_shift_rpm;   /* shift_rpm is a real host value */
     float shift_rpm;                /* host shift-up RPM for the indicator */
+    unsigned char have_shift_window;
+    float shift_window;             /* tuned retail RPM window, before the HUD cutoff */
     /* Capture set 6 (F1). Optional host input "gear change in progress",
        true for the host's own gear-change interval; zero (the default, i.e.
        absent) means not in progress. With it set, forward gears use the
        gear-colour setting; gear 1 at standstill uses it regardless.
        Capture set 5: clock_ms is the monotonic host clock (ms) shared with
-       hud_nos_glow_event(); read while the opt-in glow sequence runs and
-       while the shift icon is shown (set 7, H3 item 5). */
+       HUD style awards and the shift icon flash. */
     unsigned char gear_change_in_progress;
+    unsigned char gear_clutch_locked;  /* retail gauge tint input */
     double clock_ms;
     /* Capture set 7 (H3/H4): clock_ms also times the shift-icon flash.
        Optional transmission mode, HA_TRANSMISSION_* (0 = absent). */
@@ -140,35 +147,33 @@ typedef struct {
  * N2O glow are opt-in and default off; the shift icon is default on (set 7,
  * H3 item 1) and still needs a host shift RPM (hud_default_settings). */
 typedef struct {
-    unsigned char gear_colour[3];      /* C1-3/E1, F1: gear change in progress, or gear 1 at standstill: 255,128,64 */
+    unsigned char gear_colour[3];      /* standard gear RGB while clutch is unlocked */
     unsigned char highlight_colour[4]; /* D2 right-arrow highlight RGBA: 255,190,50,255 */
-    unsigned char shift_colour[3];     /* H3 item 6 shift-up icon RGB: 202,244,138 */
-    int inferred_redline;              /* C1-5 trimmed redline, default 0 */
-    int inferred_nos_level;            /* C3-4 NOS level arc, default 0 */
+    unsigned char shift_colour[3];     /* shift-up icon RGB override, white by default */
+    int inferred_redline;              /* C1-5 trimmed fallback, default 0 */
+    int inferred_nos_level;            /* C3-4 NOS fallback without mask, default 0 */
     int shift_indicator;               /* H3 item 1 shift-up icon, default 1 */
-    int shift_flash;                   /* H3 item 5 flash, default 1 (0 = steady lit) */
+    int shift_flash;                   /* H3 capture-based flash, default 0 */
     int shift_icon_automatic;          /* H4 icon with an automatic transmission, default 1 (guessed) */
     double nos_a0_degrees, nos_a1_degrees; /* C3-4 dial span: 91, 239 */
     double gear_standstill_mps;        /* F1 gear-1 standstill threshold: 0.5 (guessed) */
-    int nos_glow;                      /* E3 N2O glow label, default 0 (hidden) */
     double glow_ms_per_unit;           /* E3 fitted time unit: 0.82 ms per unit; also the H1 shift flash unit */
     int glyph_half_texel_inset;        /* set 8 G6 item 4 compatibility setting, default 0:
                                           glyphs are sampled edge to edge (no inset) */
     int fit_policy;                    /* project widescreen policy (not original behaviour),
                                           HA_FIT_WIDE (default, 0) or HA_FIT_43; see hud_asset.h */
-    /* M9 minimap. map_window_m: world metres across the authored map width,
-       used when the host does not set HudState.map_window_world; default 500
-       (the provisional SPEC window). With map_window_points > 0 the window
-       follows the piecewise-linear table over speed (m/s, ascending) instead
-       (hud_minimap_window); default 0 = flat. icon_ring: clamp radius of
-       off-window icons in logical 640x480 units around the map centre
-       (default 70, observed); scaled to output pixels when drawn. */
+    /* Minimap width in world metres. Zero selects the retail TrackInfo crop.
+       A positive map_window_m or a speed table overrides that default.
+       The host's explicit map_window_world takes precedence. icon_ring is in
+       logical 640x480 units (default 70), scaled to output pixels. */
     double map_window_m;
 #define HUD_MAP_WINDOW_POINTS 8
     int map_window_points;
     double map_window_speed_mps[HUD_MAP_WINDOW_POINTS], map_window_world_m[HUD_MAP_WINDOW_POINTS];
     double icon_ring;
 } HudSettings;
+
+double hud_map_window(const HudState *state, const HudSettings *settings, double extent, double scale);
 
 /* Opaque GL-side resources. */
 typedef struct Hud Hud;
@@ -234,11 +239,9 @@ void hud_draw(Hud *h, const RProg *rp, GpuMesh *quad,
 void hud_default_settings(HudSettings *out);
 void hud_configure(Hud *h, const HudSettings *settings);
 
-/* E3: host "NOS glow" event. Starts the opt-in glow sequence at `now_ms` (the
- * same clock as HudState.clock_ms). Returns 1 when a sequence started; 0 when
- * the setting is off, the clock or time unit is invalid, or one is already
- * running (a new event while running is ignored; guessed). */
-int hud_nos_glow_event(Hud *h, double now_ms);
+/* Queue a signed style award for the authored Gamebreaker response. */
+void hud_style_award(Hud *h, int points, double now_ms);
+void hud_reset_style(Hud *h);
 
 /* Retained preview request flag; telemetry is never fabricated by this HUD. */
 void hud_set_preview(Hud *h, int on);

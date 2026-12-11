@@ -24,9 +24,8 @@ typedef enum {
     GD_CONTROLS_RESET,                                            /* same package: OK / Cancel (CONTROLS_SPEC 4.6) */
     GD_ENGAGE_RACE,                                               /* M6: same package, Yes / No: "Would you like to race this event?" */
     GD_ENGAGE_BODY, GD_ENGAGE_PAINT, GD_ENGAGE_PERF, GD_ENGAGE_SPECIALTY,
-    GD_ENGAGE_SHOP,                                               /* M6: same package, Yes / No: ASK_ENTER_CAR_LOT.
-                                                                   * Every kind above keeps the frame it always used;
-                                                                   * gd_frame_fit() picks a retail frame by text. */
+    GD_ENGAGE_SHOP,                                               /* car lot entry via UI_EngageShopDialog.fng */
+    GD_LOT_PURCHASE,                                              /* GenericDialog_SMALL.fng, Yes / No */
     GD_DELETE_PROFILE,                                            /* GenericDialog_ThreeButton.fng: three rows.
                                                                    * The retail PC frontend has no three-button
                                                                    * host; this is the profile-delete question the
@@ -97,7 +96,7 @@ typedef struct GdSpec {
     const char *package;          /* "UI_InGameDialog.fng" / "GenericDialog_SMALL.fng" / "GenericDialog_ThreeButton.fng" / "HelpDialog_MED.fng" */
     uint32_t package_key;
     const GdFrame *frame;         /* the retail frame `package` names; NULL when no table frame matches */
-    uint32_t title_key;           /* help sheet title (T); 0 for the other kinds */
+    uint32_t title_key;           /* help sheet title (T) or shop header */
     const char *title;            /* English text of that key (fallback when the table lacks it) */
     uint32_t message_key;
     const char *message;          /* English text of that key (fallback when the table lacks it) */
@@ -161,8 +160,8 @@ void gd_update(GuiDialog *d, float seconds);
 /* Exactly-once result, after the 140 ms exit; the dialog is closed when it is returned. */
 GdResult gd_poll(GuiDialog *d);
 /* Button extents (centred coordinates, edges inclusive): x0,y0,x1,y1.
- * Two-button kinds (unchanged): the authored pill boxes, x149 wide around +/-150 (GenericDialog_
- * SMALL family) or +/-151, y 53..95, shifted with the frame's button row.
+ * Generic two-button kinds use the authored pills at x ±150 or ±151, y 53..95,
+ * shifted with the frame's button row. Shop entry uses its own authored pill extents.
  * Three-button and help: gd_spec_button_extent below. `button` indexes the frame's buttons. */
 void gd_button_extent(GdKind kind, int button, float e[4]);
 /* Extent of one button of any frame family, derived from the spec's retail frame [data]:

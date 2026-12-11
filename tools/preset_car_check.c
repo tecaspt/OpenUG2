@@ -80,6 +80,11 @@ int main(int argc, char **argv) {
     CHECK(pc.cfg.body_kit == 1 && pc.cfg.spoiler_style == 103 && pc.cfg.hood_style == 0 && pc.widebody == 2);
     CHECK(pc.paint[0] == cd_hash("METAL_L2_COLOR10") && pc.vinyl[0].design == cd_hash("ART_F_6") && pc.vinyl[1].design == 0);
     CHECK(pc.hood_decal == 1);
+    /* row 0 carries no vinyl colour and no neon: the 16 colour words are zero in the data, so the
+     * decoder must leave the layer colours empty rather than invent a default (task CG). */
+    CHECK(pc.vinyl[0].colour[0] == 0 && pc.vinyl[0].colour[1] == 0 && pc.vinyl[0].colour[2] == 0);
+    CHECK(pc.neon[0] == cd_hash("NEON_NONE") && pc.neon[3] == cd_hash("NEON_NONE"));
+    CHECK(pc.plate_style == 1);
     for (k = 0; k < n; k++) rows_ok += pc_load(root, names[k], &junk) && junk.row == k && junk.nslot > 20;
     CHECK(rows_ok == 32);
 

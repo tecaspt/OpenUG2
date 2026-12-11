@@ -224,6 +224,9 @@ integration document. The front-end rows are not claimed enabled in this branch 
 
 ## Priority 6: per-place reward payload
 
+The following describes the original test payload. The current career host
+uses the executable-derived rules in [Career payouts](CAREER-PAYOUTS.md).
+
 [inferred] RrRewardTable supplies six per-place cash/reputation entries with UNKNOWN/DATA/INFERRED
 provenance. Unknown tables and invalid successful places yield unavailable; DNF/failure awards zero.
 Calculation is immutable, contains no account/save access and never applies mode/difficulty multipliers.

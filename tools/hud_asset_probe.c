@@ -70,7 +70,10 @@ int main(int argc,char**argv){
  if(probe_window<0||!isfinite(probe_window)){fprintf(stderr,"--window: positive metres\n");return 2;}
  if(argc>=4&&!strcmp(argv[1],"--catalog")){
   FILE*f=fopen(argv[2],"rb");if(!f)return 2;fseek(f,0,SEEK_END);long n=ftell(f);rewind(f);if(n<0)return 2;unsigned char*d=malloc((size_t)n);if(!d||fread(d,1,(size_t)n,f)!=(size_t)n)return 2;fclose(f);
-  for(int i=3;i<argc;i++)printf("%d%s",hud_catalog_has(d,(size_t)n,(uint32_t)strtoul(argv[i],NULL,10)),i+1==argc?"\n":" ");free(d);return 0;
+  for(int i=3;i<argc;i++)
+   printf("%d%s",hud_catalog_has(d,(size_t)n,(uint32_t)strtoul(argv[i],NULL,10)),i+1==argc?"\n":" ");
+  free(d);
+  return 0;
  }
 if(argc<3){fprintf(stderr,"usage: hud_asset_probe [--window M] [--icons] DATA_ROOT OUTPUT_DIR [east north]\n");return 2;}if(SDL_Init(SDL_INIT_VIDEO)){fprintf(stderr,"SDL: %s\n",SDL_GetError());return 2;}SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION,2);SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION,1);SDL_Window*window=SDL_CreateWindow("Native HUD probe",0,0,1280,720,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);if(!window){fprintf(stderr,"window: %s\n",SDL_GetError());return 2;}SDL_GLContext context=SDL_GL_CreateContext(window);if(!context){fprintf(stderr,"GL: %s\n",SDL_GetError());return 2;}printf("GL renderer: %s\n",glGetString(GL_RENDERER));Hud*h=hud_init(argv[1]);if(!h)return 2;HudAudit audit;hud_audit(h,&audit);printf("nodes=%u images=%u texts=%u groups=%u resources=%u fonts=%u atlases=%u gauge=%d map=%d metadata=%d\n",audit.nodes,audit.images,audit.texts,audit.groups,audit.resources,audit.fonts,audit.original_atlases,audit.gauge_targets,audit.map_targets,audit.track_metadata);
  HudState s={0};s.speed_kmh=137;s.rpm=4050;s.rpm_maximum=8100;s.gear=4;s.have_rpm=1;s.map_heading_explicit=1;s.map_window_world=500;s.car_x=argc>3?(float)atof(argv[3]):0;s.car_y=argc>4?(float)atof(argv[4]):0;
@@ -79,12 +82,12 @@ if(argc<3){fprintf(stderr,"usage: hud_asset_probe [--window M] [--icons] DATA_RO
  unsigned resolved=0,drawn=0;for(int skin=0;skin<=10;skin++){s.skin_index=skin;s.gear=skin==0?0:skin==1?-1:4;s.imperial_units=skin%2;s.map_heading_clockwise=skin*.25;int w=skin==10?1280:640,ht=skin==10?720:480;glViewport(0,0,w,ht);glClearColor(.04f,.05f,.07f,1);glClear(GL_COLOR_BUFFER_BIT);hud_draw(h,NULL,NULL,&s,w,ht);char path[4096];snprintf(path,sizeof path,"%s/hud-skin-%02d.png",argv[2],skin);capture(path,w,ht);hud_audit(h,&audit);resolved|=audit.resource_resolved;drawn|=audit.resource_drawn;printf("skin %02d: resource resolved mask=0x%x drawn mask=0x%x\n",skin,audit.resource_resolved,audit.resource_drawn);GLenum err=glGetError();if(err){fprintf(stderr,"GL error skin %d: 0x%x\n",skin,err);return 1;}}
  /* Capture-amendment states: career idle (gear 1, widget state A, bank 0) and
     an opt-in moving state (gear 2, pending message, bank 25, inferred
-    redline/NOS level/shift indicator enabled) and the opt-in N2O glow at
-    unit 410 with a gear change in progress (gear colour). Values are probe inputs only. */
+    redline/NOS level/shift indicator enabled), then a race style award
+    sampled during the authored Gamebreaker glow. Values are probe inputs only. */
  {HudSettings cfg;hud_default_settings(&cfg);HudState c=s;c.skin_index=0;c.imperial_units=1;c.career_context=1;c.have_money=1;c.money=0;c.gear=1;c.speed_kmh=0;c.rpm=900;c.rpm_maximum=9500;
   const char*names[]={"hud-career-idle.png","hud-amendments-optin.png","hud-nos-glow.png"};
-  for(int k=0;k<3;k++){if(k==2){cfg.nos_glow=1;c.gear_change_in_progress=1;c.clock_ms=1000+410*cfg.glow_ms_per_unit;}if(k==1){cfg.inferred_redline=cfg.inferred_nos_level=cfg.shift_indicator=1;c.money=25;c.gear=2;c.speed_kmh=96.56f;c.rpm=7600;c.message_waiting=1;c.have_nos=1;c.have_nitro_tank=1;c.nitro_tank=.05f;c.have_redline_rpm=1;c.rpm_redline=7600;c.have_shift_rpm=1;c.shift_rpm=7500;}
-   hud_configure(h,&cfg);if(k==2)hud_nos_glow_event(h,1000);glViewport(0,0,1280,720);glClear(GL_COLOR_BUFFER_BIT);hud_draw(h,NULL,NULL,&c,1280,720);char path[4096];snprintf(path,sizeof path,"%s/%s",argv[2],names[k]);capture(path,1280,720);hud_audit(h,&audit);resolved|=audit.resource_resolved;drawn|=audit.resource_drawn;printf("%s: resource resolved mask=0x%x drawn mask=0x%x\n",names[k],audit.resource_resolved,audit.resource_drawn);GLenum err=glGetError();if(err){fprintf(stderr,"GL error amendment state %d: 0x%x\n",k,err);return 1;}}
+  for(int k=0;k<3;k++){if(k==2){c.racing=1;c.career_context=0;c.race_kind=N2_RACE_CIRCUIT;c.gear_change_in_progress=1;c.clock_ms=1000;}if(k==1){cfg.inferred_redline=cfg.inferred_nos_level=cfg.shift_indicator=1;c.money=25;c.gear=2;c.speed_kmh=96.56f;c.rpm=7600;c.message_waiting=1;c.have_nos=1;c.have_nitro_tank=1;c.nitro_tank=.05f;c.have_redline_rpm=1;c.rpm_redline=7600;c.have_shift_rpm=1;c.shift_rpm=7500;}
+   hud_configure(h,&cfg);if(k==2){hud_style_award(h,500,1000);hud_draw(h,NULL,NULL,&c,1280,720);c.clock_ms+=16;hud_draw(h,NULL,NULL,&c,1280,720);c.clock_ms+=1100;}glViewport(0,0,1280,720);glClear(GL_COLOR_BUFFER_BIT);hud_draw(h,NULL,NULL,&c,1280,720);char path[4096];snprintf(path,sizeof path,"%s/%s",argv[2],names[k]);capture(path,1280,720);hud_audit(h,&audit);resolved|=audit.resource_resolved;drawn|=audit.resource_drawn;printf("%s: resource resolved mask=0x%x drawn mask=0x%x\n",names[k],audit.resource_resolved,audit.resource_drawn);GLenum err=glGetError();if(err){fprintf(stderr,"GL error amendment state %d: 0x%x\n",k,err);return 1;}}
   hud_default_settings(&cfg);hud_configure(h,&cfg);}
  /* Same handle switches between all event packages and returns to free roam. */
  {const int kinds[]={N2_RACE_CIRCUIT,N2_RACE_SPRINT,N2_RACE_STREETX,N2_RACE_DRAG,N2_RACE_DRIFT};

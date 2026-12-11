@@ -52,7 +52,8 @@
 16800:key=Return
 16801:wait=CAREER_LOT
 16900:key=Return
-16914:key=Return
+16924:key=Left             # focus Yes on the stock purchase dialog
+16926:key=Return
 16961:wait=LOADING
 17240:tdown=gas
 17300:tup=gas

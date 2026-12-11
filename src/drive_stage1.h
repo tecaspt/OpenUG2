@@ -9,6 +9,26 @@
 #include "physics.h"
 #include "body_response.h"
 #include "drive_session.h"
+/* TASK-BS rest hold: the largest forward body speed still counted as standstill.
+ * The forward channel both call sites read is a body velocity in m/s - ct_export
+ * projects CtPose.velocity, which the dynamic path fills from Drivetrain.body.velocity,
+ * and the ordinary adapter projects the same velocity onto the body basis - so this
+ * bound is m/s too, and it has to sit between two other speeds of the same policy:
+ * above the 0.067 m/s (0.24 km/h) a car reaches under reverse idle thrust when the
+ * hold first takes it, so idle thrust can never carry the car out of the window and
+ * back out of the brake; and below the 0.3 m/s the braking term already recognises,
+ * so a held pedal is never left with neither a brake nor a rest hold. 0.1 m/s is
+ * 0.36 km/h, inside the 0.5 km/h the HUD already rounds to 0.00. Measured across the
+ * candidate bounds in reports/parity/bs/ceiling.c: 0.025 m/s and lower lose the car to
+ * idle thrust (it reaches 19.5 m/s on the held pedal), and 0.5 m/s and above open the
+ * gap against the braking term. */
+#define DRV_REST_SPEED 0.1f
+/* How long the brake pedal must hold a genuinely still car before it is allowed
+ * to hand off to reverse. The original car needs a deliberate hold on the
+ * pedal to back off from a stop; 0.25 s of standstill is that deliberateness.
+ * This gates the gear *command* only, never the brake itself, so the hold does
+ * not lapse out from under a parked car. */
+#define DRV_REST_REVERSE_S 0.25f
 struct Stage1Drive;
 typedef void (*StageBodyObserve)(void *user,const struct Stage1Drive *state,float h,int preparation);
 typedef struct Stage1Drive {
@@ -21,6 +41,11 @@ typedef struct Stage1Drive {
     CtPose contact_pose;float contact_force[4][3],contact_moment[4][3];
     float contact_event,contact_v0,contact_s0; /* explicit U5-3 supplied host channels */
     int ready,reverse,prepared;
+    /* TASK-BS seconds the brake pedal has been holding the car genuinely still
+     * (see drive_stage1_rest); 0 while the car moves or the pedal is released.
+     * Once it passes DRV_REST_REVERSE_S the pedal is allowed to select reverse
+     * instead of only braking; the hold itself never expires while held. */
+    float rest_hold;
     ResCar resistance_car;
     ResInput resistance_input;
     ResBody body;
@@ -44,6 +69,11 @@ typedef struct Stage1Drive {
 } Stage1Drive;
 /* Read only approved stock S1-1 fields via independent GLOBALB framing. */
 int stage1_car_read(const unsigned char *data,long length,const char *name,DrvCar *out);
+/* TASK-BS: nonzero while the body is genuinely still, i.e. travelling slowly
+ * enough that a held service brake is what the car should be doing rather than
+ * launching backwards. `forward` is the exported forward body velocity in m/s
+ * (see DRV_REST_SPEED). */
+int drive_stage1_rest(float forward,const DrvCar *car);
 /* Career performance upgrades applied while reading (fractions 0..1 from cr_perf_fraction, levels 0..3);
  * NULL or all-zero = stock: every upgraded reader then returns exactly the stock reader's bytes. Decoded effects
  * (docs/parity/PERF-PAINT.md): weight (mass, centre.x, yaw scale), transmission (gearbox block by level), nitrous
@@ -54,6 +84,7 @@ int stage1_car_read(const unsigned char *data,long length,const char *name,DrvCa
 typedef struct DrvUpgrade {
     float engine; int ecu_level; int gear_level; float tires; float suspension;
     float weight,turbo,brakes,ecu,nitrous,sway,steer; int governor_off;
+    unsigned unique;
 } DrvUpgrade;
 /* Retail level rounding (int)(clamp(u,0,1)*3+0.5), not cr_perf_level_of. */
 int drv_upgrade_level(float u);

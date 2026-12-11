@@ -54,32 +54,29 @@ int main(int argc,char **argv) {
     CK(req.kind==FEM_REQ_SPONSOR_SIGN && req.sponsor_index==0);
     CK(cr_sponsor_choose(&state,&cd,req.sponsor_index));
     fem_sponsor_signed(menu,state.bank);draw(menu,argv[2],"render-signed");
-    /* Reward-page slots: the race description sits in its authored node and the
-       "Sponsor Race Purse:" label/value stay bound blank (the contract table
-       carries no purse amount). Node roles: docs/parity/SPONSORS.md. */
-    {
-        static const unsigned bound[]={0xf25b6bbau,0x7d8e1791u}; /* signing, URL value */
-        for(unsigned k=0;k<2;k++){const char*t=fem_sponsor_bound_text(menu,bound[k]);CK(t&&t[0]=='$'&&t[1]>='0'&&t[1]<='9');}
-        const char*r=fem_sponsor_bound_text(menu,0xf13cef3fu);
-        CK(r&&strstr(r,"Circuit"));                          /* description in its slot */
-        const char*p=fem_sponsor_bound_text(menu,0x4b7ead10u);CK(!p||!p[0]);  /* purse label blanked */
-        const char*m=fem_sponsor_bound_text(menu,0x195d8d22u);CK(!m||!m[0]);  /* purse value blanked */
-    }
+    const char *signing = fem_sponsor_bound_text(menu,0xf25b6bbau);
+    const char *url = fem_sponsor_bound_text(menu,0x7d8e1791u);
+    const char *purse = fem_sponsor_bound_text(menu,0x195d8d22u);
+    CK(signing && !strcmp(signing,"$1275"));
+    CK(url && !strcmp(url,"$1100"));
+    CK(purse && !strcmp(purse,"$900"));
+    const char *description = fem_sponsor_bound_text(menu,0xf13cef3fu);
+    CK(description && strstr(description,"Circuit"));
     CK(state.bank==2525);CK(tap(menu,win,480,360).kind==FEM_REQ_CAREER_ROAM);
     fem_destroy(menu);
     PostRace *post=pr_create(argv[1]);CK(post);
     PostRaceInfo info={.kind=N2_RACE_CIRCUIT,.career=1,.finish_place=1,.seconds=60,
-        .reward={.available=1,.cash=1900,.reputation=100}};strcpy(info.car,"GOLF");
-    pr_open(post,&info);pr_sponsor_reward(post,900);
+        .reward={.available=1,.cash=900,.reputation=100}};strcpy(info.car,"GOLF");
+    pr_open(post,&info);
     SDL_Event e={0};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_RETURN;
     pr_event(post,&e,win);pr_update(post,0);CK(pr_screen(post)==PR_SCREEN_REWARD);
     for(int f=0;f<60;f++) {
         pr_update(post,1.f/30);rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(post,960,720);
-        if(f==59){char path[768];snprintf(path,sizeof path,"%s/render-url-bonus.png",argv[2]);save(path,960,720);}
+        if(f==59){char path[768];snprintf(path,sizeof path,"%s/render-sponsor-purse.png",argv[2]);save(path,960,720);}
         rhi_frame_end();CK(!pr_status(post)[0]);
     }
-    CK(!strcmp(pr_bound_text(post,0x18d97a24u),"1900"));
-    CK(!strcmp(pr_bound_text(post,0xeb406fecu),"Sponsor +$900"));
+    CK(!strcmp(pr_bound_text(post,0x18d97a24u),"900"));
+    CK(!strcmp(pr_bound_text(post,0xeb406fecu),"GOLF"));
     pr_destroy(post);rhi_device_destroy();SDL_DestroyWindow(win);SDL_Quit();
     printf("sponsor_render_check: %d checks PASS (240 rendered frames)\n",checks);return 0;
 }

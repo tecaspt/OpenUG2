@@ -32,4 +32,6 @@ void ug_gl_render_overlay(UgGL *g, const UgCanvas *cv, int win_w, int win_h) {
 
 void ug_gl_set_texlib(UgGL *g, UgTexLib *lib) { (void)g; (void)lib; }
 
+void ug_gl_forget_texture(UgGL *g, int index) { (void)g; (void)index; }
+
 int ug_gl_errors(const char *tag) { (void)tag; return 0; }

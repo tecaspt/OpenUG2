@@ -15,9 +15,8 @@
 #define PR_DNF_RANK_SHIFT 18.0f
 struct PostRace {
     UgAssets assets;UgSkin skin;UgGL *gl;UgCanvas canvas;UgCtx ui;
-    GvScreen result,menu,family,mapbase;FeWorldMap map;GvCarousel view;GuiCarousel carousel;GvEntry entries[3];PostRaceInfo info;
-    int open,visual,pending,pressed,phase,flow[7],flow_count,flow_at;
-    int32_t sponsor_bonus;
+    GvScreen result,menu,family,mapbase;FeWorldMap map;GvCarousel view;GuiCarousel carousel;GvEntry entries[6];PostRaceInfo info;
+    int open,visual,pending,pressed,phase,flow[7],flow_count,flow_at,stats_from_menu;
     char values[12][64];
     char status[256],place[16],time[32],title[384];
     char row_points[RR_MAX_CARS][32],row_places[RR_MAX_CARS][16],row_times[RR_MAX_CARS][32];
@@ -105,10 +104,7 @@ static void family_open(PostRace *p) {
         snprintf(p->values[0],64,"%u",info->reward.reputation);
         snprintf(p->values[1],64,"%u",info->reward.cash);
         hash_text(s,0x18d97a23u,p->values[0]);hash_text(s,0x18d97a24u,p->values[1]);
-        if(p->sponsor_bonus>0) {
-            snprintf(p->values[2],64,"%s +$%d",gv_text(&p->assets,0x34e6adbau,"Sponsor"),(int)p->sponsor_bonus);
-            hash_text(s,0xeb406fecu,p->values[2]);
-        } else hash_text(s,0xeb406fecu,info->car);
+        hash_text(s,0xeb406fecu,info->car);
     } else if(p->phase==PR_SCREEN_STATS) {
         /* [data] The stats package stores its reusable rows below the viewport.
          * [inferred] Bring only measured player rows into its authored frame. */
@@ -203,7 +199,6 @@ PostRace *pr_create(const char *root) {
 void pr_open(PostRace *p,const PostRaceInfo *info) {
     if(!p || !info)return;
     gv_screen_free(&p->result);p->info=*info;p->info.car[31]=0;
-    p->sponsor_bonus=0;
     p->title[0]=0;
     p->flow_count=pr_flow(info,p->flow);p->flow_at=0;p->phase=p->flow[0];p->open=1;p->pending=0;p->pressed=0;p->visual=0;
     if(!p->gl){snprintf(p->status,sizeof p->status,"postrace: renderer unavailable");return;}
@@ -301,19 +296,34 @@ static int pointer_hit(const PostRace *p,float x,float y) {
     if(p->phase==PR_SCREEN_MENU)action=y<400?(x<220?10:x>420?11:12):0;
     return action;
 }
-/* [data] UI_postrace.fng authors no action caption (fng_dump: 7 text nodes, none of them
- * Restart/Continue/Quit), so the row content is an executable decision. [inferred] Only a
- * race that has somewhere to continue to shows Continue: career returns to the city and a URL
- * tournament advances to its next round; Quick Race has neither, so it offers Restart + Quit. */
-static int menu_actions(const PostRace *p,int actions[3]) {
-    static const int full[]={PR_ACT_RESTART,PR_ACT_CONTINUE,PR_ACT_QUIT_MAIN};
-    static const int quick[]={PR_ACT_RESTART,PR_ACT_QUIT_MAIN};
-    int career=p->info.career || p->info.have_url_standings;
-    for(int i=0;i<(career?3:2);i++)actions[i]=career?full[i]:quick[i];
-    return career?3:2;
+/* Retail post-race carousel (UI_PostRace.fng): builder 0x4bee10 inserts, in order,
+ *   Next Race      0x23f359b8/0x12bb5ea2  a following heat exists (0x513fa0), 0x4bee6f
+ *   Explore Mode   0xc3e5bcdc/0x62aa0df6  career ([0x850078]==1, 0x4bee26), 0x4beeb8
+ *   World Map      0x5e670a9e/0x3109913c  career + map-launched race ([0x85ba67]), 0x4bef17
+ *   Restart        0x80833fc2/0xb295a6b6  0x4bef64
+ *   Race Stats     0xf82df37e/0x70bb9626  0x4befb1
+ *   Replay         0x7840428a/0x84d1d864  a recorded replay exists, 0x4bf01c
+ *   Quit           0xc7e1420c/0x4c9e34e6  0x4bf065
+ * and centres the first entry (0x4d71e5 -> 0x538a30). OpenUG2 tracks neither a map-launched
+ * race nor replays, so those two entries are absent (their retail conditions are false). */
+enum { PRE_NEXT, PRE_EXPLORE, PRE_RESTART, PRE_STATS, PRE_QUIT, PRE_COUNT };
+static int menu_entries(const PostRace *p,int kinds[6]) {
+    int n=0;
+    if(p->info.have_url_standings && p->info.url_round<p->info.url_rounds)kinds[n++]=PRE_NEXT;
+    if(p->info.career)kinds[n++]=PRE_EXPLORE;
+    kinds[n++]=PRE_RESTART;kinds[n++]=PRE_STATS;kinds[n++]=PRE_QUIT;
+    return n;
+}
+static int entry_action(int kind){
+    return kind==PRE_RESTART?PR_ACT_RESTART:kind==PRE_QUIT?PR_ACT_QUIT_MAIN:kind==PRE_STATS?PR_ACT_STATS:PR_ACT_CONTINUE;
+}
+static int menu_actions(const PostRace *p,int actions[6]) {
+    int kinds[6],n=menu_entries(p,kinds);
+    for(int i=0;i<n;i++)actions[i]=entry_action(kinds[i]);
+    return n;
 }
 static int menu_activate(const PostRace *p) {
-    int actions[3],n=menu_actions(p,actions);
+    int actions[6],n=menu_actions(p,actions);
     int cur=p->carousel.cur;
     /* gc_step never leaves [0,n-1] once gc_set_entries ran; cur outside that range means the
      * menu never got its focus (no package), where the select key pages on like any page. */
@@ -321,7 +331,7 @@ static int menu_activate(const PostRace *p) {
     return actions[cur];
 }
 /* Test hook: the number of action-menu entries a completed race offers. */
-int pr_menu_entries(const PostRace *p){int a[3];return p?menu_actions(p,a):0;}
+int pr_menu_entries(const PostRace *p){int a[6];return p?menu_actions(p,a):0;}
 void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
     if(!p || !p->open || p->pending)return;
     if(e->type==SDL_KEYDOWN && !e->key.repeat) {
@@ -365,13 +375,20 @@ int pr_update(PostRace *p,float seconds) {
     if(!p || !p->open)return 0;
     int action=p->pending;p->pending=0;
     if(action==-1) {p->phase=p->flow[--p->flow_at];family_open(p);return 0;}
+    if(action==PR_ACT_STATS && p->phase==PR_SCREEN_MENU) {   /* Race Stats: the stats page, then back */
+        p->stats_from_menu=1;p->phase=PR_SCREEN_STATS;family_open(p);return 0;
+    }
+    if(p->stats_from_menu && p->phase==PR_SCREEN_STATS && (action==PR_ACT_CONTINUE || action==-1 || action==PR_ACT_QUIT_MAIN)) {
+        p->stats_from_menu=0;p->phase=PR_SCREEN_RESULTS;action=PR_ACT_CONTINUE;   /* falls into the menu rebuild below */
+        p->flow_at=p->flow_count-1;
+    }
     if(action==PR_ACT_CONTINUE && p->phase!=PR_SCREEN_MENU) {
         if(p->flow_at+1<p->flow_count) p->phase=p->flow[++p->flow_at];
         if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_RESULTS) {family_open(p);return 0;}
         gv_screen_free(&p->menu);
         /* The entry count is decided before the art loads: it depends only on where the
          * race can go next, never on whether the package is present. */
-        int actions[3],n=menu_actions(p,actions);
+        int kinds[6],n=menu_entries(p,kinds);
         gc_init(&p->carousel,GC_RAIL_PAUSE);gc_set_entries(&p->carousel,n,NULL);
         action=0;
         int valid=gv_screen_load(&p->menu,&p->assets,"UI_postrace.fng");
@@ -387,12 +404,12 @@ int pr_update(PostRace *p,float seconds) {
         p->phase=PR_SCREEN_MENU;p->flow_at=p->flow_count-1;
         /* Art is authored per action, so it is looked up by action, never by row: the
          * Quick Race row takes the quit icon straight from the career third slot. */
-        const uint32_t icons[PR_ACT_QUIT_MAIN+1]={0,0xb295a6b6,0x62aa0df6,0x4c9e34e6};
-        const uint32_t labels[PR_ACT_QUIT_MAIN+1]={0,0x80833fc2,0xde02cf84,0xc7e1420c};
-        const char *fallback[PR_ACT_QUIT_MAIN+1]={"","Restart","Continue","Quit to Main Menu"};
+        static const uint32_t icons[PRE_COUNT]={0x12bb5ea2,0x62aa0df6,0xb295a6b6,0x70bb9626,0x4c9e34e6};
+        static const uint32_t labels[PRE_COUNT]={0x23f359b8,0xc3e5bcdc,0x80833fc2,0xf82df37e,0xc7e1420c};
+        static const char *fallback[PRE_COUNT]={"Next Race","Return to Explore Mode","Restart","Race Stats","Quit to Main Menu"};
         for(int i=0;i<n;i++) {
-            p->entries[i].tex=gv_texture(&p->assets,icons[actions[i]]);
-            p->entries[i].label=gv_text(&p->assets,labels[actions[i]],fallback[actions[i]]);
+            p->entries[i].tex=gv_texture(&p->assets,icons[kinds[i]]);
+            p->entries[i].label=gv_text(&p->assets,labels[kinds[i]],fallback[kinds[i]]);
         }
     }
     if(action){p->open=0;return action;}
@@ -453,5 +470,3 @@ void pr_draw(PostRace *p,int w,int h) {
 int pr_is_open(const PostRace *p){return p && p->open;}
 const char *pr_status(const PostRace *p){return p?p->status:"postrace allocation unavailable";}
 void pr_destroy(PostRace *p){if(!p)return;gv_screen_free(&p->result);gv_screen_free(&p->menu);gv_screen_free(&p->family);gv_screen_free(&p->mapbase);fwm_destroy(&p->map);ug_gl_destroy(p->gl);ug_cv_free(&p->canvas);ug_assets_close(&p->assets);free(p);}
-
-void pr_sponsor_reward(PostRace *p,int32_t bonus) { if(p)p->sponsor_bonus=bonus>0?bonus:0; }

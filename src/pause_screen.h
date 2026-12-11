@@ -30,6 +30,7 @@ typedef enum {
     PS_EV_RESTART,       /* restart the race (confirmed) */
     PS_EV_EXPLORE,       /* leave the race to explore mode (confirmed) */
     PS_EV_WORLD_MAP,     /* leave the race to the career world map (confirmed) */
+    PS_EV_CAREER_STATUS, PS_EV_CAREER_MAGAZINES,
     PS_EV_GARAGE         /* jump to the garage (confirmed; never offered by the retail PC game) */
 } PsEvent;
 

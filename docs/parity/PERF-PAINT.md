@@ -70,7 +70,7 @@ on, Ton += kappa x nos_torque x shape(rpm) x throttle, kappa = 1/1.4/1.7, shape 
 scaling and not multiplied by G or the 1.05 bonus; every wheel grip multiplier is also scaled by kappa. The
 bottle is in seconds, filled when the car is built and when a race starts (respawn keeps it); a press starts a
 burn when shut and fuel is left, it burns 1 s/s while held and stops on release or empty. Levels 2 and 3 need
-overfill from style points, which OpenUG2 lacks, so the level is 1. Input: CB_ACT_NITROUS / touch TC_NOS; the
+overfill from style points. Clean laps award reserve on the fitted drivetrain. Input: CB_ACT_NITROUS / touch TC_NOS; the
 legacy (non-Stage-1) top-speed boost is unchanged. Race kinds without NOS (Street X, drift) still block it.
 HUD: have_nos = bottle > 0 and allowed, nitro tank gauge = remaining fraction, have_turbo only with a bought turbo kit.
 

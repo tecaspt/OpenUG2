@@ -885,16 +885,32 @@ static int dialog_bind(GvDialog *v, const GuiDialog *d) {
     int help = fr && fr->help;
     int three = fr && fr->buttons == 3;
     int bad = 0;
-    v->msg = find(s, hn("message_blurb"), &bad);
-    v->b1 = find(s, hn("button1"), &bad);
-    v->b2 = find(s, hn("Button2"), &bad);
-    v->b3 = find(s, hn("button3"), &bad);
-    v->lbl1 = find(s, 0xDA473D2Fu, &bad);
-    v->lbl2 = find(s, 0xDA473D30u, &bad);
-    v->lbl3 = find(s, 0xDA473D31u, &bad);
-    v->title = find(s, 0x426C7B4Du, &bad);                  /* help title T */
-    v->back = find(s, 0x426C7B4Eu, &bad);                   /* help back caption B */
-    v->glyph = find(s, 0x35E8F0B2u, &bad);                  /* "$JOY_EVENT_FENG_CANCEL$": console hint */
+    int shop = d->spec.kind >= GD_ENGAGE_BODY && d->spec.kind <= GD_ENGAGE_SHOP;
+    if (shop) {
+        v->msg = find(s, 0x04A04E7Cu, &bad);
+        v->title = find(s, 0x02EDBDE5u, &bad);
+        v->lbl1 = find(s, 0xD72F002Au, &bad);
+        v->lbl2 = find(s, 0x63857DE0u, &bad);
+        v->b1 = find(s, 0x949F4947u, &bad);
+        v->b2 = find(s, 0x949F4948u, &bad);
+        v->b3 = v->lbl3 = -1;
+        s->scene.hide_hint_text = 0;
+        hide(sc, find(s, 0xB1000CC8u, NULL), 1);          /* unused single-button pill */
+        hide(sc, find(s, 0xB8A7C6CEu, NULL), 1);          /* its OK caption */
+        if (v->title < 0 || find(s, 0x188301DDu, &bad) < 0) bad = 1;
+        settext(sc, v->title, gv_text(s->assets, d->spec.title_key, d->spec.title));
+    } else {
+        v->msg = find(s, hn("message_blurb"), &bad);
+        v->b1 = find(s, hn("button1"), &bad);
+        v->b2 = find(s, hn("Button2"), &bad);
+        v->b3 = find(s, hn("button3"), &bad);
+        v->lbl1 = find(s, 0xDA473D2Fu, &bad);
+        v->lbl2 = find(s, 0xDA473D30u, &bad);
+        v->lbl3 = find(s, 0xDA473D31u, &bad);
+        v->title = find(s, 0x426C7B4Du, &bad);                  /* help title T */
+        v->back = find(s, 0x426C7B4Eu, &bad);                   /* help back caption B */
+        v->glyph = find(s, 0x35E8F0B2u, &bad);                  /* "$JOY_EVENT_FENG_CANCEL$": console hint */
+    }
     if (bad || v->msg < 0) {
         snprintf(s->status, sizeof s->status, "%s: authored dialog binding unavailable (message, buttons or labels missing)", s->name);
         return 0;
@@ -913,6 +929,10 @@ static int dialog_bind(GvDialog *v, const GuiDialog *d) {
         if (v->b1 < 0 || v->b2 < 0 || v->lbl1 < 0 || v->lbl2 < 0 || (three && (v->b3 < 0 || v->lbl3 < 0))) {
             snprintf(s->status, sizeof s->status, "%s: authored dialog binding unavailable (message, buttons or labels missing)", s->name);
             return 0;
+        }
+        if (d->spec.kind == GD_LOT_PURCHASE) {
+            hide(sc, v->title, 1);
+            hide(sc, find(s, 0xC26A8D5Cu, NULL), 1);          /* Memory Card icon in the generic sample */
         }
         settext(sc, v->msg, gv_text(s->assets, d->spec.message_key, d->spec.message));
         settext(sc, v->lbl1, gv_text(s->assets, d->spec.label_key[0], d->spec.label[0]));
@@ -956,12 +976,23 @@ int gv_dialog_attach(GvDialog *v, const UgFngPackage *pk, const UgAssets *assets
 
 void gv_dialog_sync(GvDialog *v, const GuiDialog *d, float dt_ms) {
     if (!v->bound) return;
+    int entered = v->scr.enter_done;
     gv_screen_update(&v->scr, dt_ms);
-    if (d->focus != v->seen_focus) {                         /* authored focus responses run as data */
+    int focus_changed = d->focus != v->seen_focus;
+    if (focus_changed) {                                    /* authored focus responses run as data */
         int node = d->focus < 0 ? -1 : d->focus == 2 ? v->b3 : d->focus == 1 ? v->b2 : v->b1;
         ug_scene_set_focus(&v->scr.scene, node);
         if (v->seen_focus != -2) nav_emit(GV_NAV_MOVE);      /* AQ; -2 at bind = first sight is not a move */
         v->seen_focus = d->focus;
+    }
+    if (!d->closing && v->scr.enter_done && (!entered || focus_changed) &&
+        (d->spec.kind == GD_LOT_PURCHASE ||
+         (d->spec.kind >= GD_ENGAGE_BODY && d->spec.kind <= GD_ENGAGE_SHOP))) {
+        UgScene *sc = &v->scr.scene;
+        int selected = d->focus == 0 ? v->lbl1 : v->lbl2;
+        int other = d->focus == 0 ? v->lbl2 : v->lbl1;
+        ug_scene_post(sc, UG_MSG_FOCUS_GAINED, sc->nodes[selected].obj->guid);
+        ug_scene_post(sc, UG_MSG_FOCUS_LOST, sc->nodes[other].obj->guid);
     }
     if (d->closing && !v->exit_sent) { v->exit_sent = 1; gv_screen_exit(&v->scr); }
     ug_scene_relayout(&v->scr.scene);
@@ -1063,3 +1094,51 @@ void gv_touch_back(UgCanvas *cv,const UgAssets *assets) {
     }
     ug_cv_pop(cv);
 }
+
+/* PC help bar (UI_PC_Help_Bar.fng, GLOBALB) as the retail main menu shows it: player panel bottom
+ * left, pills in the right column (centre x 223; upper row y 203, lower row y 226 - package dump).
+ * Other columns, all glows and the arrow strip are hidden; the retail main-menu frame shows neither
+ * (reports/parity/retail-emu/ref-retail-mainmenu.png). A NULL label hides that pill. */
+void gv_helpbar_main(GvScreen *s,const char *upper,const char *lower,const char *name,const char *cash) {
+    gv_helpbar(s,NULL,NULL,upper,lower,name,cash);
+}
+/* Optional upper pills at x -72 (Customize) and x 76 (Back). */
+void gv_helpbar(GvScreen *s,const char *left,const char *mid,const char *upper,const char *lower,const char *name,const char *cash) {
+    static const uint32_t off[]={0x62376d1cu,0x62376d1du,
+        0xb8a7c6d0u,0xb8a7c6d1u,
+        0xa444d16eu,0xa444d16fu,0xa444d170u,0xa444d171u,0xa444d172u,0xe0ae8220u,
+        0xe8e1e297u,0xe8e1e298u,0xe8e1e29au,0x5145a2bcu,0x5145a2bdu,0x5145a2bfu};
+    UgScene *sc=&s->scene;
+    for(int i=0;i<sc->n;i++) {
+        uint32_t h=sc->nodes[i].obj->name_hash;
+        for(size_t k=0;k<sizeof off/sizeof *off;k++)if(h==off[k])sc->nodes[i].app_hidden=1;
+        if(h==0x62376d1bu)sc->nodes[i].app_hidden=!left;
+        if(h==0xb8a7c6cfu){sc->nodes[i].app_hidden=!left;sc->nodes[i].text_override=left;}
+        if(h==0x62376d19u)sc->nodes[i].app_hidden=!upper;
+        if(h==0x62376d1au)sc->nodes[i].app_hidden=!mid;
+        if(h==0xb8a7c6ceu){sc->nodes[i].app_hidden=!mid;sc->nodes[i].text_override=mid;}
+        if(h==0xb8a7c6cdu){sc->nodes[i].app_hidden=!upper;sc->nodes[i].text_override=upper;}
+        if(h==0x62376d18u)sc->nodes[i].app_hidden=!lower;
+        if(h==0xb8a7c6ccu){sc->nodes[i].app_hidden=!lower;sc->nodes[i].text_override=lower;}
+        if(h==0xeb406fecu){sc->nodes[i].text_override=name;sc->nodes[i].app_hidden=!name;}
+        if(h==0xeb3a688au) {
+            UgNode *node=&sc->nodes[i];
+            if(cash && !node->text_override) {
+                /* Init chains to Hide. Retail selects Fade_In when showing cash.
+                 * This footer is composed at its settled state. */
+                if(ug_scene_start_script(sc,i,hn("Fade_In")))
+                    ug_player_update(&node->pl,node->pl.cur->length,&node->props);
+            }
+            node->text_override=cash;
+            node->app_hidden=!cash;
+        }
+    }
+}
+
+int gv_carousel_idle(const GvCarousel *v) {
+    if (!v->bound) return 0;
+    for (int i = 0; i < v->nslots; i++) if (ug_scene_script_id(&v->scr->scene, v->slot[i])) return 0;
+    return 1;
+}
+/* Forget the written alphas so the next apply writes every slot again. */
+void gv_carousel_rewrite(GvCarousel *v) { for (int i = 0; i < GC_MAX; i++) v->last_alpha[i] = -1; }

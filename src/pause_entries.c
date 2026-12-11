@@ -27,6 +27,9 @@ static const Proto P_RESUME_RACE  = { PE_RESUME_RACE, PE_ACT_RESUME_RACE, 1, 0x1
 static const Proto P_RESTART      = { PE_RESTART, PE_ACT_CONFIRM_RESTART, 1, 0xB295A6B6u, 0x80833FC2u, "INGAME_ICON_RESTART_RACE", "Restart", 0 };
 static const Proto P_EXPLORE_RACE = { PE_EXPLORE_RACE, PE_ACT_CONFIRM_EXPLORE, 1, ICON_EXPLORE, 0xDB4E3C0Du, "INGAME_ICON_EXPLORE", "Return to Explore Mode", 0 };
 
+static const Proto P_STATUS = { PE_CAREER_STATUS, PE_ACT_CAREER_STATUS, 0, 0xB8038AC0u, 0, "SHOP_ICON_CRIB", "Career Status", 0 };
+static const Proto P_MAGAZINES = { PE_CAREER_MAGAZINES, PE_ACT_CAREER_MAGAZINES, 0, 0xB8038AC0u, 0, "SHOP_ICON_CRIB", "Magazine Covers", 0 };
+
 void pe_context_default(PauseContext *c) {
     memset(c, 0, sizeof *c);
     c->mode = PE_MODE_CAREER;
@@ -66,6 +69,8 @@ int pe_build(const PauseContext *c, PauseEntry out[PE_MAX]) {
         if (career && c->garage_flag) n = add(out, n, &P_GARAGE, c);
         if (c->options_ok) n = add(out, n, &P_OPTIONS, c);
         if (replay_mode) n = add(out, n, &P_REPLAY, c);
+        if (career && c->career_status) n = add(out, n, &P_STATUS, c);
+        if (career && c->career_magazines) n = add(out, n, &P_MAGAZINES, c);
         n = add(out, n, quit_proto(c), c);
         return n;
     }
@@ -94,6 +99,8 @@ const char *pe_id_name(PeId id) {
     case PE_WORLD_MAP: return "world_map";
     case PE_RESUME_RACE: return "resume_race";
     case PE_RESTART: return "restart";
+    case PE_CAREER_STATUS: return "career_status";
+    case PE_CAREER_MAGAZINES: return "career_magazines";
     case PE_EXPLORE_RACE: return "explore_race";
     }
     return "?";
@@ -108,6 +115,8 @@ const char *pe_action_name(PeAction a) {
     case PE_ACT_CONFIRM_RESTART: return "confirm:restart";
     case PE_ACT_CONFIRM_EXPLORE: return "confirm:explore";
     case PE_ACT_CONFIRM_WORLD_MAP: return "confirm:world_map";
+    case PE_ACT_CAREER_STATUS: return "open:UI_Status_Master.fng";
+    case PE_ACT_CAREER_MAGAZINES: return "open:UI_MagazineSelect.fng";
     case PE_ACT_CONFIRM_GARAGE: return "confirm:garage";
     }
     return "?";

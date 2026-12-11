@@ -26,6 +26,7 @@ void ha_free(HaPackage *p);
 int ha_font(const unsigned char *data,size_t len,HaFont *font);
 void ha_point(const HaPackage *p,size_t node,const float in[3],float out[3],float added_angle);
 int ha_speed(double mps,int metric,char out[32]);
+int ha_retail_speed(double mps,int metric,int drag,char out[32]);
 int ha_gear(int gear,char out[32]);
 int ha_fit(int width,int height,float x,float y,float out[3]);
 /* Project policy (not original behaviour): HUD fitment policy, selected at run
@@ -53,6 +54,16 @@ int ha_fit_parse(const char *name);
 const char *ha_fit_name(int policy);
 int ha_scale(double maximum);
 double ha_rpm_angle(double rpm,double maximum,double initial);
+/* Retail standard driving dial and its matching redline texture suffix. */
+int ha_retail_redline(double maximum,double redline);
+int ha_retail_tach_scale(double maximum,int redline_art);
+int ha_retail_drag_scale(int redline_art);
+double ha_retail_tach_angle(double rpm,double maximum,int scale);
+double ha_retail_nos_mask_angle(double level);
+double ha_retail_drag_nos_crop(double level,int reserve,int texture_height,int split);
+int ha_retail_shift_visible(double rpm,double threshold);
+void ha_retail_gear(int gear,int locked,int drag,const unsigned char orange[3],
+                    const unsigned char authored[4],char text[32],unsigned char rgba[4]);
 int ha_needle_calibrate(HaNode *node);
 int ha_skin(int skin);
 int ha_cash(int career,int supplied,int suppressed,int64_t balance,char separator,char out[64]);

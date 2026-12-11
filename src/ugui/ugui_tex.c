@@ -155,11 +155,13 @@ static void read_record(UgTexture *t, const uint8_t *r) {
     set_name(t, r + 12);
     t->key = rd32(r + 36);
     t->data_off = rd32(r + 48);
+    t->data_size = rd32(r + 56);
     t->w = (int)rd16(r + 68);
     t->h = (int)rd16(r + 70);
     t->fmt = r[74];
     t->palettized = r[77];
     t->levels = r[78];
+    t->blend = r[86];
 }
 
 typedef struct {
@@ -323,4 +325,43 @@ const uint8_t *ug_texlib_pixels(UgTexLib *l, int idx) {
         t->failed = 1;
     }
     return t->rgba;
+}
+
+int ug_tex_mips(const UgTexture *t, UgTexMipFn upload) {
+    if (t->levels <= 1 || !t->rgba) return 0;
+    const uint8_t *src = t->src, *pal = t->pal;
+    size_t size = t->src_len;
+    uint8_t *slot = NULL;
+    if (t->comp) {
+        char err[64];
+        if (ug_decompress(t->comp, t->comp_len, &slot, &size, err, sizeof err) != 1) return 0;
+        if (size < REC_SIZE + DESC_SIZE) {
+            free(slot);
+            return 0;
+        }
+        size -= REC_SIZE + DESC_SIZE;
+        src = slot;
+        if (t->fmt == UG_PF_P8) {
+            uint32_t offset = rd32(slot + size + 52);
+            pal = offset <= size && size - offset >= 1024 ? slot + offset : NULL;
+        }
+    }
+    if (t->data_size < size) size = t->data_size;
+    int w = t->w, h = t->h, level = 0;
+    size_t offset = level_bytes(t->fmt, w, h);
+    while (level + 1 < t->levels && (w > 1 || h > 1) && offset < size) {
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+        size_t bytes = level_bytes(t->fmt, w, h);
+        if (!bytes || bytes > size - offset) break;
+        uint8_t *rgba = malloc((size_t)w * h * 4);
+        if (!rgba) break;
+        int decoded = ug_tex_decode(t->fmt, w, h, src + offset, bytes, pal, rgba);
+        if (decoded) upload(++level, w, h, rgba);
+        free(rgba);
+        if (!decoded) break;
+        offset += bytes;
+    }
+    free(slot);
+    return level;
 }

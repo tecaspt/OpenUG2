@@ -75,7 +75,7 @@ ID_ZONES_IN = 0x80034147          # the container 0x3414A may be nested in (cd_p
 # CD_MAX_* / CD_*_BYTES / CD_*_ZONE_MAX, src/career_data.h.
 MAX_RACES = 256
 MAX_STAGES = 8
-MAX_ZONES = 192
+MAX_ZONES = 256
 MAX_MARKERS = 64
 MAX_SHOPS = 32
 MAX_UNLOCKS = 48

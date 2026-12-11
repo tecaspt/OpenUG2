@@ -67,3 +67,25 @@ data, checks bound values and captures each page in three presentation fixtures.
 round order from cumulative standings. Host race scripts supply separate live
 career and quick-race evidence. Evidence and exact final check counts are recorded
 in the external task log; no data files or workstation paths belong in this tree.
+
+## Action carousel entries (2026-12-10)
+
+The post-race carousel (`UI_PostRace.fng`, InGameRace.bun chunk 0x4dc80) is built by retail builder `0x4bee10` (factory 0x7f8a60 → 0x4f3940 → 0x4e94c0 → 0x4d7160). It inserts entries in this order:
+
+| Entry | Label | Icon | Condition / site |
+|---|---|---|---|
+| Next Race | 0x23f359b8 | 0x12bb5ea2 | a following heat exists (0x513fa0), 0x4bee6f |
+| Return to Explore Mode | 0xc3e5bcdc | 0x62aa0df6 | career ([0x850078]==1, 0x4bee26), 0x4beeb8 |
+| Return to World Map | 0x5e670a9e | 0x3109913c | career and map-launched race ([0x85ba67]), 0x4bef17 |
+| Restart | 0x80833fc2 | 0xb295a6b6 | 0x4bef64 |
+| Race Stats | 0xf82df37e | 0x70bb9626 | 0x4befb1 |
+| Replay | 0x7840428a | 0x84d1d864 | recorded replay exists, 0x4bf01c |
+| Quit to Main Menu | 0xc7e1420c | 0x4c9e34e6 | 0x4bf065 |
+
+The first entry is centred (`0x4d71e5` → `0x538a30`). The retail video (11:16) shows Return to Explore Mode centred and selected, with Restart to its right and no left arrow.
+
+"Continue" (`0xde02cf84`) is the **footer** button text, not a carousel entry. `0x4983cd` writes it into the `CAR_STATS` object named at `0x78f864`. The footer flags are 0x30404 (`0x7f8a68`, applied at `0x4d7233`): Button1 Continue (`0x9f1b2c7a`), Button2 Back (`0x1c0787e6`).
+
+OpenUG2 (`postrace.c` `menu_entries`) now follows this order. Next Race uses `url_round < url_rounds`. Race Stats reopens the stats page and returns to the carousel. Return to World Map and Replay are absent because OpenUG2 tracks neither a map-launched race nor replays, so their retail conditions are false.
+
+**Open:** the in-panel PC footer pills (Back / Continue) replacing the free-standing Back control.

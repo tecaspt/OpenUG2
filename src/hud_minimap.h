@@ -31,6 +31,14 @@ static inline int hud_minimap_place(const HaMapFrame *f, double wx, double wy, d
     return r;
 }
 
+/* Retail crop across the road quad, from TrackInfo extent and minimap scale.
+ * The retail HUD applies this directly each frame at every speed. */
+static inline double hud_minimap_retail_window(double extent, double scale) {
+    if (!isfinite(extent) || extent <= 0 || !isfinite(scale) || scale <= 0)
+        return 500;
+    return extent * 0.3f / scale;
+}
+
 /* Piecewise-linear window over ascending (spd, win); clamped; n<=0 -> 500. */
 static inline double hud_minimap_window(const double *spd, const double *win, int n, double mps) {
     if (n <= 0 || !spd || !win) return 500.0;

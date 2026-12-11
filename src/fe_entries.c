@@ -27,7 +27,7 @@ static const Proto k_mode[] = {
 };
 
 static const Proto k_career[] = {
-    { FE_CAREER_RESUME, "MAIN_ICON_LOAD_CAREER", "RESUME_CAREER", "Resume Career" },
+    { FE_CAREER_RESUME, "CRIB_ICON_RESUME_CAREER", "RESUME_CAREER", "Resume Career" },
     { FE_CAREER_NEW,    "MAIN_ICON_NEW_CAREER",  "NEW_CAREER",    "Start New Career" },
 };
 
@@ -38,14 +38,16 @@ static void fill(FeEntry *e, const Proto *p, int disabled) {
     e->icon_name = p->icon;
     e->label = p->label;
     e->disabled = disabled;
+    e->inert = 0;
 }
 
 int fe_main_entries(FeEntry out[GC_MAX], unsigned enabled_mask) {
     int n = (int)(sizeof k_main / sizeof k_main[0]);
     if (!out) return 0;
     for (int i = 0; i < n; i++) {
-        int on = (enabled_mask >> k_main[i].id & 1u) && k_main[i].id != FE_MAIN_GO_ONLINE && k_main[i].id != FE_MAIN_LAN;
-        fill(&out[i], &k_main[i], !on);
+        int net = k_main[i].id == FE_MAIN_GO_ONLINE || k_main[i].id == FE_MAIN_LAN;
+        fill(&out[i], &k_main[i], !net && !(enabled_mask >> k_main[i].id & 1u));
+        out[i].inert = net;
     }
     return n;
 }
@@ -78,4 +80,26 @@ int fe_mode_race_kind(int mode) {
     case FE_MODE_URL: return N2_RACE_URL;
     default: return -1;
     }
+}
+
+/* [RE 0x4af820] label key, icon key. Icon names recovered by hash; the Performance icon name is unknown. */
+static const struct { int id; uint32_t label, icon; const char *icon_name, *text; } k_crib[] = {
+    { FE_CRIB_EXPLORE,    0x194efa7au, 0xa230cd88u, "CRIB_ICON_RESUME_CAREER", "Return to Explore Mode" },
+    { FE_CRIB_WORLD_MAP,  0x9c07ca52u, 0x22f2ceabu, "CRIB_ICON_WORLD_MAP",     "World Map" },
+    { FE_CRIB_CAR_SELECT, 0x451879e2u, 0xa964095bu, "CRIB_ICON_CAR_SELECT",    "Car Select" },
+    { FE_CRIB_PARTS,      0xabb24bbcu, 0x511f9d75u, "CRIB_ICON_CHANGE_PARTS",  "Change Parts" },
+    { FE_CRIB_PERF,       0x8513f2c0u, 0x7a9b397au, "(0x7a9b397a)",            "Performance Tuning" },
+    { FE_CRIB_REWARDS,    0xce62c0bfu, 0x49d2e3deu, "CRIB_ICON_REWARDS",       "View Rewards" },
+    { FE_CRIB_SAVE,       0x03ec7395u, 0x8ada6fd4u, "CRIB_ICON_SAVE_LOAD",     "Save" },
+    { FE_CRIB_MAIN_MENU,  0x046e7d84u, 0xfc39853fu, "CRIB_ICON_MAIN_MENU",     "Back to Main Menu" },
+};
+
+int fe_crib_entries(FeEntry out[GC_MAX]) {
+    if (!out) return 0;
+    for (int i = 0; i < FE_CRIB_COUNT; i++) {
+        FeEntry *e = &out[i];
+        e->id = k_crib[i].id; e->label_key = k_crib[i].label; e->icon_key = k_crib[i].icon;
+        e->icon_name = k_crib[i].icon_name; e->label = k_crib[i].text; e->disabled = 0; e->inert = 0;
+    }
+    return FE_CRIB_COUNT;
 }

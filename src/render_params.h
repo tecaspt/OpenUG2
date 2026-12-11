@@ -63,10 +63,17 @@ typedef struct UG2Params {
     float uHeadRight[3],   uSpec;
     float uHeadUp[3],      uDecal;
     float uAmbient, uDiffuse, uEnv, uUVCheck, uGloss, uFlipN;
-    float uWetness, uWeatherTime, uRainIntensity, uPaintLights, uRoadReflection;
+    float uWetness, uWeatherTime, uRainIntensity, uPaintLights, uRoadReflection, uPaintMask;
     float uRimTint, uVista, uAlphaTest, uTextureAlpha, uEmissiveTex, uFresnel, uClearcoat;
     float uHeadGain, uHeadLow, uHeadShadow;
     int32_t uTex, uEnvCube, uReflectionColor, uReflectionDepth, uHeadShadowMap[2];
+    /* Retail car lighting (front-end showroom; car_lighting.h): 10 SH terms in object space,
+     * material min/range rows {diffuse min, diffuse range, spec min, spec range, env min, env range,
+     * powers (x spec, y env)}, object-space eye (retail clamp), object->view rotation rows for the
+     * envmap lookup, and the switch selecting this model in the showroom shader. */
+    _Alignas(16) float uCarSH[10][4];   /* std140: vec4 arrays start on 16 bytes */
+    float uCarMat[7][4], uCarEye[4], uCarView[3][4];
+    float uCarModel;
 } UG2Params;
 
 extern const RhiParamLayout ug2_params_layout;

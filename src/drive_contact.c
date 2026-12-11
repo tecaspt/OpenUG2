@@ -1,6 +1,7 @@
 /* Stage5 contact composition: dynamic BR body or explicit prescribed-pose
  * fixture. Both paths apply each wheel contribution once. */
 #include "drive_stage1.h"
+#include "car_rating.h"
 #include <math.h>
 #include <string.h>
 int stage5_car_read(const unsigned char*data,long length,const char*name,CtCar*out){return stage5_car_read_upgraded(data,length,name,NULL,out);}
@@ -23,6 +24,11 @@ int stage5_car_read_upgraded(const unsigned char*data,long length,const char*nam
   c.mass=drv_upgrade_mass(c.mass,r[0],u);
   if(isfinite(r[1]))c.centre[0]+=r[1]*u;
   if(isfinite(r[2])&&r[2]>0)c.yaw_scale=lp(c.yaw_scale,r[2],u);
+ }
+ if (up && (up->unique & CRAT_UNIQUE_WEIGHT)) {
+  float reduction;
+  memcpy(&reduction, data + row + 0x3c0, sizeof reduction);
+  c.mass *= 1.0f - reduction;
  }
  if(up&&(up->suspension>0||up->sway>0)){
   float c0=cl01(up->suspension),c1=cl01(up->sway),z[3],raise[2];
@@ -170,17 +176,37 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
  for(int i=0;i<4;i++)s->body_surface[i]=ct_surface(c->exported_surface[i])->body_drag;
  res_frame_inputs(r,s->state_code,s->alternate_movement,s->disable_stabilize,c->exported_mask,s->body_surface);
  d->tune.torque_scale=r->scale;d->tune.torque_bonus=r->bonus;
- float forward=c->exported_forward;if(pedal<0&&forward<=.3f)s->reverse=1;if(pedal>0&&forward>=-.3f)s->reverse=0;
+ float forward=c->exported_forward;
+ /* TASK-BS: a stopped car must stay stopped. `forward` is the exported forward
+  * body velocity in m/s (ct_export projects CtPose.velocity), and below
+  * DRV_REST_SPEED the HUD has already read 0.00 km/h. What the old policy did
+  * there was reinterpret the *held* brake pedal as a reverse launch: the
+  * deadband below only recognised braking above 0.3 m/s, so once the car
+  * crossed zero the service brake fell to 0, full throttle was fed into a
+  * gearbox already latched to reverse, and idle thrust rocked the car back and
+  * forth by half a millimetre a frame. That sub-pixel creep, chased by the
+  * camera, is the shimmer. A held brake now stays a brake for as long as the
+  * pedal is down and the car is still, which is what physically holds it; the
+  * pedal only takes over as a reverse request after DRV_REST_REVERSE_S of
+  * standstill, and letting go returns the car to the ordinary rules. */
+ int rest=pedal<0&&drive_stage1_rest(forward,&d->car);
+ if(rest)s->rest_hold+=dt;
+ else s->rest_hold=0;
+ if(pedal<0&&forward<=.3f&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S))s->reverse=1;
+ if(pedal>0&&forward>=-.3f)s->reverse=0;
  /* Independent keyboard policy (U3-1/U5-4): oppose actual motion with the
   * service brake, and hold the accelerator until both actual and pending
   * gears agree with the requested direction. The pending target matters when
   * an interrupted handoff changes gear during this tick. Keep this as a raw
   * frame input: shaping, selector/clutch progress and all frame consumers
   * retain their usual cadence, with no shaft/wheel/lock/force resets. */
- int braking=(pedal<0&&forward>.3f)||(pedal>0&&forward<-.3f);
+ int braking=(pedal<0&&forward>.3f)||(pedal>0&&forward<-.3f)||rest;
  int opposite=s->reverse?(d->gear>DRV_GEAR_N||d->target_gear>DRV_GEAR_N):
      (d->gear==DRV_GEAR_R||d->target_gear==DRV_GEAR_R);
- DrvInput input={.throttle=braking||opposite?0:fabsf(pedal),.brake=braking?fabsf(pedal):0,.handbrake=hb?1:0,.gear_cmd=s->reverse?DRV_GEAR_R:DRV_CMD_AUTO};
+ /* While rest is still withholding reverse, the gearbox stays where it is; once
+  * the pedal has earned the gear, `opposite` keeps the throttle out of it. */
+ int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
+ DrvInput input={.throttle=braking||opposite?0:fabsf(pedal),.brake=braking?fabsf(pedal):0,.handbrake=hb?1:0,.gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
  /* Distribution reads the exported frame snapshot. Shaping/exclusivity occurs
   * once inside drv_frame_begin, before hb/grip, and never in each substep. */
  if(s->dynamic_body){

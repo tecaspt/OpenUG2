@@ -31,6 +31,7 @@ typedef struct PresetCar {
     /* decoded but with no OpenUG2 equivalent yet */
     int      widebody;                     /* KITWnn number of the widebody door/body parts, -1 = none */
     int      hood_decal;                   /* a hood decal slot is set */
+    int      plate_style;                  /* LICENSE_PLATE_STYLEnn number, -1 when the slot is unset */
     uint32_t tint, neon[4], cabin_neon;    /* window tint and neon hashes */
     uint32_t paint_hose, paint_aux;
 } PresetCar;

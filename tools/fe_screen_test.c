@@ -31,13 +31,14 @@ static void test_entries(void) {
         CHECK(!strcmp(e[i].icon_name, icon[i]));
         CHECK(e[i].label && e[i].label[0]);
     }
-    CHECK(e[FE_MAIN_GO_ONLINE].disabled && e[FE_MAIN_LAN].disabled);       /* never enabled, even by the mask */
+    CHECK(!e[FE_MAIN_GO_ONLINE].disabled && !e[FE_MAIN_LAN].disabled);     /* focusable, as retail */
+    CHECK(e[FE_MAIN_GO_ONLINE].inert && e[FE_MAIN_LAN].inert && !e[FE_MAIN_CAREER].inert);
     CHECK(!e[FE_MAIN_CAREER].disabled && !e[FE_MAIN_QUICK_RACE].disabled && !e[FE_MAIN_OPTIONS].disabled);
     n = fe_main_entries(e, 1u << FE_MAIN_QUICK_RACE);
     CHECK(n == 7);
-    for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_QUICK_RACE));
+    for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_QUICK_RACE && i != FE_MAIN_GO_ONLINE && i != FE_MAIN_LAN));
     fe_main_entries(e, 0);
-    for (int i = 0; i < 7; i++) CHECK(e[i].disabled);
+    for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_GO_ONLINE && i != FE_MAIN_LAN));
     CHECK(fe_main_entries(NULL, 0) == 0);
 
     static const char *const micon[] = { "TRACK_ICON_CIRCUIT", "TRACK_ICON_SPRINT", "TRACK_ICON_DRAG", "TRACK_ICON_DRIFT",
@@ -47,7 +48,7 @@ static void test_entries(void) {
     n = fe_career_entries(e, 0, 0);
     CHECK(n == 2 && e[0].id == FE_CAREER_RESUME && e[1].id == FE_CAREER_NEW);
     CHECK(e[0].disabled && !e[1].disabled);
-    CHECK(e[0].icon_key == ug_hash_upper("MAIN_ICON_LOAD_CAREER") && e[1].icon_key == ug_hash_upper("MAIN_ICON_NEW_CAREER"));
+    CHECK(e[0].icon_key == ug_hash_upper("CRIB_ICON_RESUME_CAREER") && e[1].icon_key == ug_hash_upper("MAIN_ICON_NEW_CAREER"));
     CHECK(e[0].label_key == ug_hash_upper("RESUME_CAREER") && e[1].label_key == ug_hash_upper("NEW_CAREER"));
     fe_career_entries(e, 1, 0);
     CHECK(!e[0].disabled && e[1].label_key == ug_hash_upper("NEW_CAREER"));
@@ -132,11 +133,18 @@ static void test_disabled(void) {
     CHECK(s.car.cur == FE_MAIN_QUICK_RACE);
     fes_input(&s, FES_IN_LEFT);                       /* disabled entries are skipped */
     CHECK(s.car.cur == FE_MAIN_QUICK_RACE);
+    fes_input(&s, FES_IN_RIGHT);                      /* Go Online is focusable but inert */
+    CHECK(s.car.cur == FE_MAIN_GO_ONLINE);
+    fes_input(&s, FES_IN_ACCEPT);
+    CHECK(!s.exiting);
     fes_input(&s, FES_IN_RIGHT);
-    CHECK(s.car.cur == FE_MAIN_QUICK_RACE);
+    CHECK(s.car.cur == FE_MAIN_LAN);
+    fes_input(&s, FES_IN_ACCEPT);
+    CHECK(!s.exiting);
     /* every entry disabled: accept does nothing at all */
     n = fe_main_entries(e, 0);
     fes_open(&s, e, n, FE_MAIN_CAREER, 562.0f);
+    CHECK(s.car.cur == FE_MAIN_GO_ONLINE);            /* only the inert entries remain focusable */
     fes_input(&s, FES_IN_ACCEPT);
     CHECK(!s.exiting);
     run_exit(&s);

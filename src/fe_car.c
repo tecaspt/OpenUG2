@@ -1,10 +1,16 @@
+#include "fe_rating_bars.h"
 #include "fe_menu.h"
 #include "fe_binding.h"
+#include "car_region.h"
 #include <stdio.h>
 #include <string.h>
 int fec_open(FeChoice *c,GvScreen *s,const UgAssets *a) {
     c->ncars=0;
-    if(c->cat)for(int i=0;i<c->cat->ncar;i++)if(!c->cat->car[i].traffic)c->cars[c->ncars++]=i;
+    CarRegion region = car_region_from_root(a ? a->dir : NULL);
+    if (c->cat) for (int i = 0; i < c->cat->ncar; i++) {
+        const GcCar *car = &c->cat->car[i];
+        if (!car->traffic && car_region_allows(region, car->name)) c->cars[c->ncars++] = i;
+    }
     if(!c->ncars){snprintf(s->status,sizeof s->status,"no player cars in catalogue");return 0;}
     int found=0;for(int i=0;i<c->ncars;i++)if(c->cars[i]==c->car_index)found=1;
     if(!found)c->car_index=c->cars[0];
@@ -12,6 +18,16 @@ int fec_open(FeChoice *c,GvScreen *s,const UgAssets *a) {
     if(!gv_screen_load(s,a,"UI_QRCarSelect.fng"))return 0;
     for(int i=0;i<fe_binding_sets[3].count;i++)if(fe_identity_find(s->pk,&fe_binding_sets[3].identity[i])<0){
         snprintf(s->status,sizeof s->status,"car selection identity mismatch");return 0;
+    }
+    FeLot logos = {0};
+    for (int start = 0; start < c->ncars; start += logos.n) {
+        logos.n = c->ncars - start;
+        if (logos.n > FEL_MAX) logos.n = FEL_MAX;
+        for (int i = 0; i < logos.n; i++)
+            memcpy(logos.car[i].name, c->cat->car[c->cars[start + i]].name, sizeof logos.car[i].name);
+        fel_make_logos(&logos, a);
+        for (int i = 0; i < logos.n; i++)
+            c->make_logo[c->cars[start + i]] = logos.make_logo[i];
     }
     return 1;
 }
@@ -31,18 +47,23 @@ void fec_sync(FeChoice *c,GvScreen *s,float seconds) {
         UgNode *n=&s->scene.nodes[i];
         /* [inferred] Runtime car name replaces the authored default-string field. */
         if(n->obj->guid==0xdcc1b){n->text_override=name;n->app_hidden=0;float alpha=255;ug_scene_app_write(&s->scene,i,UG_P_COLOR+3,1,&alpha);}
-        if(n->obj->guid==0xe694b)n->text_override=name;
+        if(n->obj->guid==0xe694b)n->text_override=gv_text(s->assets,0x6b68362cu,"All Cars");
         /* Unimplemented stats: hide the whole group rather than show authored example values. */
-        if(n->obj->guid==0xe12b4)n->app_hidden=1;
-        if(n->obj->guid==0xdcac4 || n->obj->guid==0xe1f56)n->app_hidden=1;
+        if(n->obj->guid==0xe12b4)n->app_hidden=!c->cat->car[c->car_index].rated;
+        if(n->obj->guid==0xe1f56)n->app_hidden=1;
+        if(n->obj->guid==0xdcac4) {
+            int tex=gv_texture(s->assets,c->make_logo[c->car_index]);
+            n->tex_override=tex;
+            n->app_hidden=!tex;
+        }
         if(n->obj->guid==0xdcac7) {
             char key[80];snprintf(key,sizeof key,"SECONDARY_LOGO_%s",name);
             int tex=gv_texture(s->assets,ug_hash_upper(key));
             n->tex_override=tex;n->app_hidden=!tex;
             if(!tex)snprintf(c->car_status,sizeof c->car_status,"car model logo unavailable: %.31s",name);
-            if(tex){float white[4]={255,255,255,255};ug_scene_app_write(&s->scene,i,UG_P_COLOR,4,white);}
         }
         if(n->obj->guid==0xe1e52)n->text_override=gv_text(s->assets,ug_hash_upper("QR_CAR_SELECT_TITLE"),"Quick Race Car Select");
     }
+    if(c->cat->car[c->car_index].rated)fe_rating_bars(s,c->cat->car[c->car_index].rating);
     ug_scene_relayout(&s->scene);
 }

@@ -231,9 +231,10 @@ void ug_text_draw(UgCanvas *cv, const char *s, float x, float y, float scale,
                 if (!g || !g->w || !g->h || face->atlas_w <= 0 || face->atlas_h <= 0) continue;
                 float aw = (float)face->atlas_w, ah = (float)face->atlas_h;
                 float x0 = px + (float)g->xoff * scale, y0 = ltop + (float)g->yoff * scale;
+                /* Retail font quads sample half a texel outside the glyph bounds. */
                 ug_cv_image(cv, x0, y0, x0 + (float)g->w * scale, y0 + (float)g->h * scale,
-                            (float)g->x / aw, (float)g->y / ah,
-                            (float)(g->x + g->w) / aw, (float)(g->y + g->h) / ah, face->tex, c);
+                            (g->x - 0.5f) / aw, (g->y - 0.5f) / ah,
+                            (g->x + g->w + 0.5f) / aw, (g->y + g->h + 0.5f) / ah, face->tex, c);
             }
         }
     }

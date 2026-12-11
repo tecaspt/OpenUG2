@@ -2,6 +2,7 @@
  * (carousel pages). Language keys and texture keys are retail data; their names are given where known. */
 #include "fe_perf.h"
 #include "fe_binding.h"
+#include "fe_rating_bars.h"
 #include "fe_screen.h"
 #include "ugui/ugui_core.h"
 #include "ugui/ugui_canvas.h"
@@ -316,7 +317,9 @@ int fpr_sync(FePerf *p, GvScreen *s, float ms) {
         hide_at(s, 0xe52dfu, 1);
         text_at(s, 0xe504au, p->cash);
         hide_at(s, 0xe5049u, 1);
-        hide_at(s, 0xe1240u, 1);                             /* unimplemented stats: hidden rather than example values */
+        hide_at(s, 0xe1240u, !p->shop.rated);
+        if (p->shop.rated)
+            fe_rating_bars_preview(s, p->shop.rating, L && L->rated ? L->rating : p->shop.rating);
         hide_at(s, 0xe0f41u, !L);                            /* package contents: not for "Choose Individual Parts" */
         static const uint32_t name_g[FEP_PARTS] = { 0xe067bu, 0xe067eu, 0xe0681u, 0xe0684u };
         static const uint32_t price_g[FEP_PARTS] = { 0xe06e0u, 0xe06e1u, 0xe06e2u, 0xe06e3u };

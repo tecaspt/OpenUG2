@@ -14,10 +14,13 @@ static const char *const n2_part_labels[N2_PART_COUNT] = {
 
 /* Zero part values follow the kit preset. Local overrides encode KITnn as
  * 1+nn and STYLEnn as 101+nn. Library choices are catalog values >=1000. */
+enum { N2_CARBON_KIT = 1u << N2_PART_COUNT, N2_CARBON_TRUNK = N2_CARBON_KIT << 1 };
+
 typedef struct {
     int body_kit, hood_style, spoiler_style, wheel_style_id;
     int parts[N2_PART_COUNT];
     int widebody;   /* KITWnn widebody body/doors/panels/sills as 1+nn, 0 = the KIT00 ones (not stored in saves) */
+    unsigned showroom_carbon; /* transient material/model overrides */
 } N2CarConfig;
 
 typedef struct { int value; char label[48]; } N2PartOption;

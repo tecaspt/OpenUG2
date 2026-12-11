@@ -83,9 +83,9 @@ static void n2_mod_catalog(const char *root,const unsigned char *data,long len,
 /* Append complete material slices at the car's named socket. Spoilers/scoops
  * use source XYZ; exhaust tips use the same axis conversion as stock exhausts.
  * Painted library objects have empty texture packs and use material colours.
- * Carbon variants are excluded until their shared texture binding is supported. */
+ * Carbon variants use the authored material slices in the shared library. */
 static int n2_mod_attach(const char *root,const unsigned char *data,long len,
-                         int slot,int value,N2Scene *car) {
+                         int slot,int value,int carbon,N2Scene *car) {
     int lib=value/1000,variant=value%1000/100,style=value%100;
     if(!root || lib<1 || lib>5 || !style || variant>2 ||
        (lib<=3 && slot!=N2_PART_SPOILER) || (lib==4 && slot!=N2_PART_EXHAUST) ||
@@ -103,13 +103,14 @@ static int n2_mod_attach(const char *root,const unsigned char *data,long len,
     snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,n2_mod_libraries[lib]);
     unsigned char *d=n2_read_file(path,&bytes);if(!d)return 0;
     N2CarConfig cfg={.hood_style=style};cfg.parts[N2_PART_EXHAUST]=101+style;
-    N2Scene part={0};n2_walk_car(d,0,bytes,&part,NULL,0,&cfg,0);
+    const uint32_t carbon_key=N2_TEX_CARBONFIBRE;
+    N2Scene part={0};n2_walk_car(d,0,bytes,&part,&carbon_key,carbon?1:0,&cfg,0);
     int kept=0;
     for(int i=0;i<part.count;i++) {
         N2Mesh *m=part.meshes+i;char name[64];long off=m->car_source;
         n2_car_mesh_name(d,off,off+n2_u32(d+off-4),name);
         int v=strstr(name,"_DUAL")?1:strstr(name,"_OFFSET")?2:0;
-        if(strstr(name,"_CF") || v!=variant) {free(m->verts);free(m->idx);continue;}
+        if((strstr(name,"_CF")!=NULL)!=carbon || v!=variant) {free(m->verts);free(m->idx);free(m->vcol);continue;}
         part.meshes[kept++]=*m;
     }
     part.count=kept;free(d);n2_car_dedupe_lod(&part);
@@ -120,6 +121,8 @@ static int n2_mod_attach(const char *root,const unsigned char *data,long len,
     for(int k=0;k<ns;k++)for(int i=0;i<part.count;i++) {
         N2Mesh *src=part.meshes+i,*dst=car->meshes+car->count++;
         *dst=*src;dst->car_source=0;dst->famkey=0;dst->car_part=(unsigned char)(slot+1);
+        if(carbon && (dst->car_material==N2_MAT_CARBONFIBRE || dst->car_material==0xb57aef2eu))
+            dst->texkey=N2_TEX_CARBONFIBRE;
         dst->verts=(float *)malloc((size_t)src->nverts*(src->authored_normals?8:5)*sizeof(float));
         dst->idx=(uint16_t *)malloc((size_t)src->nidx*sizeof(uint16_t));dst->vcol=NULL;
         if(!dst->verts || !dst->idx){n2_free_scene(&part);return 0;}
@@ -264,7 +267,7 @@ static int n2_mod_assemble(const char *root,const unsigned char *data,long len,
                            const N2CarConfig *cfg,N2Scene *car) {
     for(int p=0;p<N2_PART_COUNT;p++) {
         int value=cfg->parts[p];if(!value)continue;
-        if(value>=1000) {if(!n2_mod_attach(root,data,len,p,value,car))return 0;}
+        if(value>=1000) {if(!n2_mod_attach(root,data,len,p,value,(cfg->showroom_carbon>>p)&1u,car))return 0;}
         else {
             if(value<1 || value>200)return 0;
             int found=0;

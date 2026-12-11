@@ -45,9 +45,75 @@ uint32_t ha_texture_hash(const char*alias){if(!strcmp(alias,"Track4000_map.tga")
 void ha_free(HaPackage*p){for(size_t i=0;i<p->count;i++)free(p->nodes[i].sample);for(size_t i=0;i<p->resource_count;i++)free(p->resources[i].name);free(p->nodes);free(p->resources);memset(p,0,sizeof *p);}
 int ha_font(const unsigned char*d,size_t n,HaFont*f){memset(f,0,sizeof *f);if(n<640||!memchr(d,0,256)||!memchr(d+256,0,256)||memcmp(d+512,"FNTF",4))return 0;memcpy(f->name,d,256);memcpy(f->texture,d+256,256);const unsigned char*h=d+512;size_t count=u16(h+10);if(count>(n-640)/16||u32(h+24)!=128+16*count||u32(h+28)!=n-512)return 0;f->inv_w=f32(h+64);f->inv_h=f32(h+68);f->line=u32(h+36);if(!isfinite(f->inv_w)||!isfinite(f->inv_h)||f->inv_w<=0||f->inv_h<=0)return 0;f->glyphs=calloc(count,sizeof *f->glyphs);if(!f->glyphs)return 0;f->count=count;for(size_t i=0;i<count;i++){const unsigned char*g=h+128+i*16;f->glyphs[i]=(HaGlyph){u16(g),u16(g+4),u16(g+6),u16(g+14),g[2],g[3],g[10],(int8_t)g[9]};}return 1;}
 void ha_point(const HaPackage*p,size_t index,const float in[3],float out[3],float angle){memcpy(out,in,12);int i=(int)index;for(unsigned depth=0;i>=0&&depth<HA_DEPTH;depth++,i=p->nodes[i].parent){const HaNode*n=p->nodes+i;float v[3];for(int j=0;j<3;j++)v[j]=(out[j]-n->pivot[j])*(n->kind==5?n->size[j]:1);float x=n->quaternion[0],y=n->quaternion[1],z=n->quaternion[2],w=n->quaternion[3],norm=x*x+y*y+z*z+w*w;float a=norm>0?2/norm:0;float r[3]={ (1-a*(y*y+z*z))*v[0]+a*(x*y-z*w)*v[1]+a*(x*z+y*w)*v[2],a*(x*y+z*w)*v[0]+(1-a*(x*x+z*z))*v[1]+a*(y*z-x*w)*v[2],a*(x*z-y*w)*v[0]+a*(y*z+x*w)*v[1]+(1-a*(x*x+y*y))*v[2]};if(depth==0&&angle){float c=cosf(angle),sn=sinf(angle),rx=r[0];r[0]=c*rx-sn*r[1];r[1]=sn*rx+c*r[1];}for(int j=0;j<3;j++)out[j]=n->position[j]+n->pivot[j]+r[j];}}
-int ha_speed(double v,int metric,char out[32]){out[0]=0;v=fabs(v)*(metric?3.6:2.237);if(!isfinite(v)||v>INT_MAX)return 0;snprintf(out,32,"%d",(int)v);return 1;}
+int ha_retail_speed(double mps,int metric,int drag,char out[32]){
+ out[0]=0;
+ double speed=(float)((drag?mps:fabs(mps))*(metric?3.6f:2.237f));
+ if(!isfinite(speed)||speed<INT_MIN||speed>=INT_MAX+1.0)return 0;
+ snprintf(out,32,"%3d",(int)speed);
+ return 1;
+}
+int ha_speed(double mps,int metric,char out[32]){
+ if(!ha_retail_speed(mps,metric,0,out))return 0;
+ size_t padding=strspn(out," ");
+ memmove(out,out+padding,strlen(out+padding)+1);
+ return 1;
+}
 int ha_scale(double m){int scales[]={7500,8500,9500,10500};if(isfinite(m)&&m>0)for(int i=0;i<4;i++)if(m<=scales[i])return scales[i];return 10500;}
 double ha_rpm_angle(double rpm,double maximum,double initial){int scale=ha_scale(maximum);double bound=isfinite(maximum)&&maximum>0?maximum:scale;if(!isfinite(rpm))rpm=0;(void)initial;return 235*fmin(bound,fmax(0,rpm))/scale;}
+
+int ha_retail_redline(double maximum,double redline){
+ if(!isfinite(maximum)||maximum<=0||!isfinite(redline)||redline<=0)return 0;
+ if(maximum>=9000&&redline>=8500)return redline>=9000?9000:8500;
+ if(maximum>=8000&&redline>=7500)return redline>=8000?8000:7500;
+ if(maximum>=7000&&redline>=6500)return redline>=7000?7000:6500;
+ return redline>=6000?6000:5500;
+}
+
+int ha_retail_tach_scale(double maximum,int redline_art){
+ return redline_art?7500+1000*((redline_art-5500)/1000):ha_scale(maximum);
+}
+
+int ha_retail_drag_scale(int redline_art){
+ return redline_art?7000+1000*((redline_art-5500)/1000):10000;
+}
+
+double ha_retail_tach_angle(double rpm,double maximum,int scale){
+ if(!isfinite(rpm)||scale<=0)return 0;
+ double limit=isfinite(maximum)&&maximum>0?maximum:scale;
+ double angle=235*(limit/scale)*fmin(1,fmax(0,rpm/limit));
+ return fmod(angle,360);
+}
+
+double ha_retail_nos_mask_angle(double level){
+ if(!isfinite(level))return -180;
+ return -180+152*fmin(1,fmax(0,level>1?level-1:level));
+}
+
+double ha_retail_drag_nos_crop(double level,int reserve,int texture_height,int split){
+ int empty_inset=split?64:45,full_inset=split?64:-9;
+ if(!isfinite(level)||texture_height<=empty_inset+full_inset)return 1;
+ level-=reserve!=0;
+ if(level<=0)return 1;
+ double empty=1-(double)empty_inset/texture_height;
+ double full=(double)full_inset/texture_height;
+ return empty+fmin(level,1)*(full-empty);
+}
+
+int ha_retail_shift_visible(double rpm,double threshold){
+ return isfinite(rpm)&&isfinite(threshold)&&threshold>0&&rpm>threshold;
+}
+
+void ha_retail_gear(int gear,int locked,int drag,const unsigned char orange[3],
+                    const unsigned char authored[4],char text[32],unsigned char rgba[4]){
+ static const char digits[]="ARN1234567";
+ text[0]=gear>=-2&&gear<=7?digits[gear+2]:'X';
+ text[1]='\0';
+ if(locked&&drag){memcpy(rgba,authored,4);return;}
+ if(locked)memset(rgba,195,3);
+ else if(drag){rgba[0]=255;rgba[1]=128;rgba[2]=0;}
+ else memcpy(rgba,orange,3);
+ rgba[3]=255;
+}
 int ha_skin(int s){return s>=0&&s<=10?s:0;}
 int ha_cash(int career,int supplied,int suppressed,int64_t b,char sep,char out[64]){out[0]=0;if(!career||!supplied||suppressed||b<0)return 0;char raw[32];snprintf(raw,sizeof raw,"%lld",(long long)b);size_t n=strlen(raw),k=0;for(size_t i=0;i<n;i++){out[k++]=raw[i];if(sep&&i+1<n&&(n-i-1)%3==0)out[k++]=sep;}out[k]=0;return 1;}
 int ha_map(double ox,double oy,double e,double x,double y,double h,double window,double out[3]){if(!isfinite(ox)||!isfinite(oy)||!isfinite(e)||e<=0||!isfinite(x)||!isfinite(y)||!isfinite(h)||!isfinite(window)||window<=0)return 0;out[0]=(x-ox)/e;out[1]=(oy-y)/e;out[2]=window/e;return isfinite(out[0])&&isfinite(out[1])&&isfinite(out[2]);}

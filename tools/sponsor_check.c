@@ -12,7 +12,7 @@ static void stage_two(CareerState *s) {
     for (int guard=0;s->stage==1 && guard<CD_MAX_RACES;guard++) {
         int list[CD_MAX_RACES],n=cr_list(s,&host.cd,list,CD_MAX_RACES);
         if(!n)break;
-        CrResult r={host.cd.race[list[0]].name_hash,1,4,0,0,20};
+        CrResult r={.race_hash=host.cd.race[list[0]].name_hash,.place=1,.ncars=4,.seconds=20};
         cr_apply(s,&host.cd,&r,NULL,NULL,NULL);
     }
 }

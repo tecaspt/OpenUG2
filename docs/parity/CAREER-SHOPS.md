@@ -53,10 +53,9 @@ ICE is a data-backed specialty alias; it is not a performance category.
 [data] The 0x34A15 table has 30 records of 380 bytes, with header domains
 0..9, 1..3 and 1..4 and four possible 92-byte descriptors. Other undecoded
 career leaves include 0x34A1A/1C/1E. These cannot establish the absence of
-prices or unlock rules. No decoded part-price or stage-unlock table is
-available. [inferred] The price hook returns 0 pending a reliable decode;
-no fabricated stage tiers are imposed. Geometry catalogue validity remains
-separate from retail unlock eligibility.
+prices or unlock rules. The original geometry price hook returns zero. The later visual part
+flow uses decoded price and unlock rows. See [additional visual part
+selection](#additional-visual-part-selection).
 
 ## Application policy
 
@@ -82,10 +81,9 @@ Replacing the career car resets its configuration rather than importing a
 Quick Race configuration. The host restores state if persistence fails;
 the frontend then requests restoration of the previous rendered config.
 
-[inferred] Body and graphics use their retail question text/hash pairs;
-performance and specialties currently use the generic retail shop question.
-Every question starts focused on No; Back cancels. A shop's filtered
-category page returns directly to free roam on Back. Part selection keeps
+Shop entry uses the authored `UI_EngageShopDialog.fng` sheet with Enter Shop and Cancel.
+The type header and the shop's `_BODY` lookup are described in [Career purchase and shop entry](DIALOGS.md#career-purchase-and-shop-entry).
+Cancel has initial focus and Back cancels. A shop's filtered category page returns directly to free roam on Back. Part selection keeps
 the existing preview / acknowledgement / Keep / restoration protocol.
 
 ## Remaining fidelity limits
@@ -181,3 +179,118 @@ executable research and cannot supply the missing data-only proof.
 Paint palette identity, finish mapping and per-stage vinyl eligibility
 also remain unresolved. Purchases, save extensions and cold-start proof
 for these two shop types remain unimplemented; no purchase pass is claimed.
+
+## Additional visual part selection
+
+Addresses are PC 1.2 virtual addresses in `speed2.nocd12.exe`. Package
+offsets are chunk offsets in `FRONTEND/FrontB.lzc`.
+
+| Retail menu | Executable evidence | Package and order |
+| --- | --- | --- |
+| Body | `0x53CCAD`, `0x54FAFB`, `0x545B50–0x545C70` | `UI_ChooseCustomizeCategory.fng` at `0x510100`. Front bumper, rear bumper, skirts, spoilers, hoods, roof scoops, headlights, taillights, mirrors, muffler tips, rims, carbon fibre, widebody. |
+| Carbon fibre | `0x545D30–0x545FAD` | Hoods, spoilers, roof scoops, mirrors, trunk and kits. Trunk and kit labels change to revert actions when the corresponding treatment is installed. |
+| Specialties | `0x559730–0x5599F2` | `UI_ICEMAIN.fng` at `0x534E00`. Gauges, neon, tint, headlight bulbs, nitrous purge, hydraulics, trunk audio, spinners, split hoods, doors. `UI_ChooseSpinner.fng` is at `0x529600`. |
+| Gauges | `0x559734–0x55974B`, `0x564108`, `0x50F650–0x50F70E` | `UI_ChooseCustomHUD.fng` at `0x511680` and `UI_CustomHUDOverlay.fng` at `0x53E200`. Slots 163–166 hold the style, backing, needle and character colours. |
+| Neon | `0x548010–0x54805B`, `0x56A5AC` | `UI_CustomNeonMain.fng` at `0x539600`. The builder inserts undercar, engine and trunk. The installed-slot table at `0x802DEC` also names cabin colour and frame slots 156 and 158. |
+| Trunk audio | `0x559544–0x5595D8`, `0x55965F–0x5596CC` | Layout and components. The component menu iterates slots 35–46 and checks whether each mount is available. |
+| Graphics | `0x548200–0x548389` | `UI_ChoosePaintCategory.fng` at `0x51CC00`. Paints, Vinyls, Decals. The row label hashes are `0x6A4C46A6`, `0x78DEEA1C`, `0x4E933E83`. |
+| Paint targets | `0x53BE64–0x53C106` | Body, spoiler, roof scoop, mirror, rim, spinner, brake, engine, exhaust. `0x530872–0x53088C` filters by GROUP. The table at `0x50F61C` maps spoiler, roof and mirrors to GLOSS, and rims and spinners to RIM. Audio paint (slot 72) has no group in this table. |
+| Decals | `0x546A00–0x546E66`, `0x56017A` | `UI_DecalMain.fng` at `0x52CD80` uses OPTION_1 through OPTION_8. The root inserts windshield, rear window, left and right doors, then left and right quarters. Door branches enumerate six placements. Quarter branches select one or two according to layout. Hood branches enumerate four or eight placements. |
+| Part browser | `0x4A5DB4`, `0x55EF6A` | `UI_GenericParts_Browser.fng` at `0x50B580`. Header `0x42ADB44C`, option title `0x6C9E933E`, bank `0xEB3A688A`, invoice total `0x2F5E7DA3`. |
+
+`0x514280–0x5142DD` obtains the category from the selected slot and
+part and extracts the level from part byte `+5`. For levels 1–3 it reads
+the signed price at category row offsets `+6`, `+0x12` and `+0x1E`
+in `0x34A1C`. Minus one and level 4 return zero. Examples are $100 for
+level-1 tint (category 32), $25 for a decal (76), $750 for level-1
+hydraulics (36), $2,000 for doors (35), and $150/$300/$1,000 for trunk
+layouts (30). Spinner rows in `0x34604` use type 28 and GROUP
+`0xC8D1A75E`. Size variants share a style label. The browser presents one
+offer per style.
+
+`0x529D60–0x529E21` applies level and category eligibility to browsable
+parts. `0x5153A2–0x51544D` obtains the unlock row and checks its shop
+reference or stage win count. Types 2, 3 and 4 use the ordinary race, sponsor and URL win counters
+at `0x5004D0`, `0x500520` and `0x5005A0` for the named stage. The port checks saved
+wins for visual purchases even after advancing. It uses the existing
+shop opening stage as its shop-discovery proxy.
+
+Widebody is a level-4 unique separate from the price table. The `0x34A1B`
+row at `GLOBALB.BUN:0x7619B4` has Stage 5 at `+4`, outrun trigger 2 at
+`+6`, threshold 11 at `+7`, unique action 1 at `+0x14` and category 22
+at `+0x15`. The payout handler increments the stage's outrun win field
+at `0x5413E5`. `0x533AD4–0x533AFA` compares the current stage and
+its win count against that row. The threshold opens the widebody
+invitation. Outrun wins are stored in optional career TLV 13.
+Earlier saves start with zero recorded outrun wins.
+
+The new rows use the existing carousel and generic part browser. Graphics
+target and decal screens return to the originating graphics row. The
+transaction rechecks the shop, slot, stock/installed state, price and gate,
+then saves cash and the selected slot together. A failed write restores
+the previous career state. The browser uses parts-table names and retail
+language keys. Zero clears an installed selection. The showroom applies browsed and installed selections using the geometry
+and material paths described in [Career shop showroom parts](CAREER-SHOWROOM-PARTS.md).
+
+The port uses the existing mesh flow for legacy body and rim rows.
+The cabin options, audio paint via GLOSS, hood decal zone and fixed decal
+placement counts expose catalogue entries beyond the retail root builders
+listed above. The existing rating includes slots 3 and 4, whose parts-table
+types contain no selectable rows. Separate inventory for uninstalled parts and exact
+decal layout selection remain outside the shop flow.
+
+
+## Unique award destinations
+
+The eight outrun opportunity rows in `0x34A1B` use the same start
+trigger and integer timer fields as magazines. Their award hashes at
+`+0x0C` identify shops in `0x34A12`. `0x515082–0x515095`
+looks up the hash through `0x4FFE20`, which compares shop `+0x38`,
+then resolves the destination trigger from shop `+0x3C`.
+`0x54CC71–0x54CC8A` compares that shop hash to the active
+opportunity, sets activity state 4 and calls the reward-list builder.
+
+| Shop record in GLOBALB.BUN | Shop hash | Zone hash | Zone hash offset in PathsFreeRoam.bin |
+|---|---|---|---|
+| `CC_BODYSHOP_1` at `0x75BB7C` | `0x2033AE7C` | `0xAA78B90F` | `0xD200` |
+| `CC_GRAPHICS` at `0x75B8FC` | `0xCB1B31D5` | `0x95667BA8` | `0xD390` |
+| `CC_PERF_SHOP` at `0x75BF3C` | `0x4E79CD0A` | `0x622E513D` | `0xD458` |
+
+`0x533D4D–0x533DA9` reads action at opportunity `+0x14` and
+the reward category bytes beginning at `+0x15`. The visual list
+uses action 1 and the performance list uses action 2. The chooser
+package is `UI_ChooseUniquePart.fng` in
+`FRONTEND/FrontB.lzc:0x523400`. Its confirmation path at
+`0x561810–0x561870` writes the selected reward and calls
+`0x5419C0`, which marks the event-name record complete and clears
+the active opportunity. Multiple invitations can share a destination
+shop while retaining distinct completion records.
+
+The runtime starts the timed unique drive at the invitation zone and
+opens the chooser on arrival at the associated shop zone. The
+performance branch translates the category byte through the jump
+table at `0x502290` and skips flags already set, as at
+`0x5340D8–0x5340F5`. The confirm call at `0x561826` reaches
+`0x521448`, which sets the selected performance flag. The other
+confirm branch passes the visual slot and selection at
+`0x561837–0x56185C`.
+
+Visual choices use level-four rows. `0x534060–0x5340B8` enumerates
+the installed slot returned by the table at `0x50214C`. The category
+13 wheel branch uses slot 29 at `0x533E4C`. It groups multiple
+size records at `0x533E97–0x534030`. The port matches the
+nominal `15_23` records to the existing wheel style selector.
+The category 62 branch enumerates slot 64 and filters the variant
+and level bits at `0x533DCE–0x533DFF`. Spoiler families come
+from the slot-12 default and per-car overrides in
+`GLOBALB.BUN:0x6E0424` (chunk `0x34607`).
+
+Confirmation installs the selected part on the active car for zero
+cash and records the invitation hash. Career schema 10, TLV 14,
+persists unique completion hashes and per-car performance flags.
+The supported performance flags feed the existing car rating and
+drivetrain readers using the record fields documented at
+`0x5997E0` in [Rating upgrades](RATING-UPGRADES.md#unique-flags).
+The installed-data unit test drives the state machine through all
+eight destinations, including expiry, invalid selection, completion
+and save round trips.

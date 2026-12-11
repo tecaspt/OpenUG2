@@ -1,4 +1,5 @@
 /* world.c — OpenUG2 World module implementation. */
+#include "shop_door.h"
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -68,6 +69,7 @@ static Knockdown *world_prop_find(uint64_t id) {
 }
 
 static int world_prop_impact(const N2Scene *scene,int mesh,const float velocity[2],float nx,float ny) {
+    if(scene->meshes[mesh].prop_door)return 0;   /* doors animate, they do not break */
     if(!velocity || !isfinite(velocity[0]) || !isfinite(velocity[1]) || !isfinite(nx) || !isfinite(ny))return 0;
     float speed=-(velocity[0]*nx+velocity[1]*ny);
     float length=hypotf(velocity[0],velocity[1]);
@@ -207,6 +209,7 @@ static void world_scene_free(N2Scene *scene) {
 
 void world_neighborhood_free(WorldNeighborhood *neighborhood) {
     if (!neighborhood) return;
+    shop_door_forget(neighborhood->scene.meshes, neighborhood->scene.count);   /* only this scene's panels */
     ug2_track_collision_free(&neighborhood->track_collision);
     world_ground_grid_free(&neighborhood->grid);
     world_scene_free(&neighborhood->scene);
@@ -1400,7 +1403,7 @@ int world_load_events(World *w, const char *troot) {
                 e->circuit = b[3];
                 e->len100m = b[5];
                 if (e->id < 4000 || e->npoly < 3 || e->npoly > WORLD_EVPOLY) continue;
-                snprintf(e->reg, sizeof e->reg, "%s", stem);
+                snprintf(e->reg, sizeof e->reg, "%.*s", (int)sizeof e->reg - 1, stem);
                 e->bb[0] = e->bb[2] = 1e30f; e->bb[1] = e->bb[3] = -1e30f;
                 for (int k = 0; k < e->npoly; k++) {
                     memcpy(&e->poly[k][0], b + 8 + k*8,     4);
@@ -1449,7 +1452,7 @@ int world_load_events(World *w, const char *troot) {
         }
         free(data);
         if(match.kind && !ambiguous) {
-            e->info=match;snprintf(e->info.name,sizeof e->info.name,"%s route variant %d",n2_race_name(match.kind),e->id);known++;
+            e->info=match;e->info.allows_reverse=0;snprintf(e->info.name,sizeof e->info.name,"%s route variant %d",n2_race_name(match.kind),e->id);known++;
         }
     }
     free(global);

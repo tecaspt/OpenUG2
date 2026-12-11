@@ -226,8 +226,10 @@ class TestParse(Fixture):
         """The small container parses to the rows the C layout says it should."""
         with tempfile.TemporaryDirectory() as tmp:
             cd = self.load(self.dataroot(tmp))
+            # The fixture omits GLOBALB chunk 0x34A17, so the SMS count is zero
+            # (docs/parity/SMS-TABLE.md section 6).
             self.assertEqual(cd.counts(), {"races": 2, "stages": 1, "zones": 2, "markers": 1,
-                                           "shops": 1, "unlocks": 2})
+                                           "shops": 1, "unlocks": 2, "sms": 0})
             a, b = cd.races
             self.assertEqual(a["name"], "RACE_A")
             self.assertEqual(a["name_hash"], self.hash["RACE_A"])
@@ -437,10 +439,11 @@ class TestDump(Fixture):
             with open(target, encoding="utf-8") as handle:
                 data = json.load(handle)
             self.assertEqual(sorted(data), ["counts", "language", "markers", "races",
-                                            "races_per_stage", "shops", "stages", "unlocks",
+                                            "races_per_stage", "shops", "sms", "stages", "unlocks",
                                             "zones"])
             self.assertEqual(data["counts"], {"races": 2, "stages": 1, "zones": 2, "markers": 1,
-                                              "shops": 1, "unlocks": 2})
+                                              "shops": 1, "unlocks": 2, "sms": 0})
+            self.assertEqual(data["sms"], [])
             self.assertEqual(sorted(data["races"][0]), [
                 "category", "category_name", "heat", "hidden", "index", "kind", "locator",
                 "locator_hash", "nai", "name", "name_hash", "nheat", "preset_hash", "preset_ref",

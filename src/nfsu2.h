@@ -92,10 +92,13 @@ typedef struct {
        keep/drop one whole tier's slice set atomically instead of resolving
        each split slice independently. 0 = not a car mesh / not tier-tracked. */
     uint32_t tierid;
+    uint16_t car_material_flags; /* Authored IDI_CAR_FX gate bits. */
+    unsigned char car_material_flags_valid;
     uint32_t car_material; /* trusted 0x134013 hash; 0 for absent/mixed/invalid data */
     long car_source; /* payload offset of the owning car object, for its attachments */
     unsigned char car_mount; /* N2_MOUNT_*; shared by every slice of a car part */
     unsigned char car_part; /* independent modification slot + 1, or zero */
+    unsigned char showroom_panel; /* explicit moving panel + 1 for a showroom attachment */
     unsigned char car_under; /* hood underside, retained beneath replacement skins */
     /* Optional gameplay boundary derived after world placement. Rendering and
        ground queries retain the original mesh. Owned by this scene member. */
@@ -114,6 +117,7 @@ typedef struct {
     float prop_offset[3]; /* Applied debris translation, relative to the source placement. */
     unsigned prop_revision;
     unsigned char prop_broken;
+    unsigned char prop_door; /* animated shop-door panel (src/shop_door.c); never a knockdown */
 } N2Mesh;
 
 static int n2_world_body_disabled(const N2Mesh *m) {
@@ -396,6 +400,8 @@ static int n2_event_info(const unsigned char *data,long len,int id,N2EventInfo *
                 flags&8 ? N2_RACE_DRIFT : flags&2 ? N2_RACE_DRAG :
                 flags&1 ? N2_RACE_CIRCUIT : flags&4 ? N2_RACE_SPRINT : N2_RACE_UNKNOWN;
             info.downhill=info.kind==N2_RACE_DRIFT && n2_u32(b+128)==1;
+            /* The retail FE looks up the signed track ID at +0x8a and tests +0x86. */
+            info.allows_reverse=b[134]==1 && (b[138] | b[139]<<8)==id;
             *out=info;return 1;
         }
     }
@@ -1099,7 +1105,12 @@ static void n2_m102_note(int why, const char *anm, int cat, int nslot, int nsub,
 
 /* Declared here because n2_walk_meshes' per-submesh road path (M101) needs
  * them; the definitions stay with the car material code further down. */
-typedef struct { uint32_t start, count, mat, matid; } N2Sub;
+enum {
+    N2_CAR_MAT_LIGHTING = 0x80,
+    N2_CAR_MAT_ENVIRONMENT = 0x100,
+    N2_CAR_MAT_GATES = N2_CAR_MAT_LIGHTING | N2_CAR_MAT_ENVIRONMENT,
+};
+typedef struct { uint32_t start, count, mat, matid; uint16_t material_flags; } N2Sub;
 static int n2_mesh_submeshes(const unsigned char *d, long beg, long end,
                              N2Sub *out, int cap);
 static int n2_mesh_texslots(const unsigned char *d, long beg, long end,
@@ -2127,6 +2138,7 @@ static int n2_mesh_submeshes(const unsigned char *d, long beg, long end,
         out[i].mat   = n2_u32(q + 28);
         out[i].matid = n2_u32(q + 32);
         out[i].start = n2_u32(q + 52);
+        out[i].material_flags = n2_u32(q + 56) & N2_CAR_MAT_GATES;
     }
     return n;
 }
@@ -2238,6 +2250,8 @@ static int n2_mesh_matslots(const unsigned char *d, long beg, long end,
 #define N2_MAT_CLEARPLASTIC    0x33a26cb6u
 #define N2_MAT_ALUMINUM        0x2e65e067u
 #define N2_MAT_CARBONFIBRE     0x721aff7cu
+#define N2_MAT_CARBONFIBER     0x721afddcu
+#define N2_TEX_CARBONFIBRE     0x721aff7cu
 
 /* Driver and DECAL cards need holes with depth write. Some DECAL atlases
  * carry pixel alpha despite opaque TPK flags. CARSKIN stays paint coverage. */
@@ -2361,6 +2375,7 @@ typedef struct {
     int nkeys;
     const N2CarConfig *cfg;
     int prelight;
+    int exact_object;
 } N2CarWalk;
 static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,void *context) {
     N2CarWalk *walk=(N2CarWalk *)context;
@@ -2371,7 +2386,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
     long s=end-ds;
     if(tag==0x80134010u) {
         int vkind = 0, vnum = 0; uint32_t vfam = 0;
-        if (n2_car_is_variant(d, ds, ds + s, cfg, &vkind, &vnum, &vfam)) return 0;
+        if (!walk->exact_object && n2_car_is_variant(d, ds, ds + s, cfg, &vkind, &vnum, &vfam)) return 0;
         int cat = n2_car_category(d, ds, ds + s);
         char part[64]; n2_car_mesh_name(d, ds, ds + s, part);
         int part_slot=n2_car_part(part);
@@ -2435,7 +2450,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
            nsub > 1", scoped to the case that's actually safe). */
         int trust_cls = nsub == 1 || part_ok;
         uint32_t subtex[32], submat[32]; int matcls[32] = {0};
-        int differ = 0, clsdiffer = 0, matdiffer = 0, big = 0;
+        int differ = 0, clsdiffer = 0, matdiffer = 0, gates_differ = 0, big = 0;
         for (int k = 0; k < (trust_cls ? nsub : 0); k++) {
             subtex[k] = sub[k].mat < (uint32_t)nslot
                       ? (brake ? slots[sub[k].mat]
@@ -2445,6 +2460,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                 subtex[k] = n2_car_skin_key(slots[sub[k].mat], mh);
             submat[k] = mh;
             if (submat[k] != submat[0]) matdiffer = 1;
+            if (sub[k].material_flags != sub[0].material_flags) gates_differ = 1;
             matcls[k] = n2_mat_class(mh, cat);
             if (subtex[k] != subtex[0]) differ = 1;
             if (matcls[k] != matcls[0]) clsdiffer = 1;
@@ -2469,7 +2485,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
            atomically instead of resolving each split slice on its own. */
         static uint32_t g_car_tierid_next = 1;
         uint32_t tierid = g_car_tierid_next++;
-        if (part_ok && nsub > 1 && (differ || clsdiffer || matdiffer)) {
+        if (part_ok && nsub > 1 && (differ || clsdiffer || matdiffer || gates_differ)) {
             for (int k = 0; k < nsub; k++) {
                 int before = scene->count;
                 n2_add_pair(d, vtx[0], idx[0], matcls[k], scene, 36, 28,
@@ -2479,6 +2495,8 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                 if (scene->count > before) {
                     scene->meshes[before].trim = trim;
                     scene->meshes[before].car_material = submat[k];
+                    scene->meshes[before].car_material_flags = sub[k].material_flags;
+                    scene->meshes[before].car_material_flags_valid = 1;
                     scene->meshes[before].car_source = ds;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
@@ -2510,6 +2528,10 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                 if (scene->count > before) {
                     scene->meshes[before].trim = trim;
                     scene->meshes[before].car_material = trust_cls && nsub && !matdiffer ? submat[0] : 0;
+                    if (trust_cls) {
+                        scene->meshes[before].car_material_flags = sub[0].material_flags;
+                        scene->meshes[before].car_material_flags_valid = 1;
+                    }
                     scene->meshes[before].car_source = ds;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
@@ -2529,14 +2551,14 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
 static void n2_walk_car(const unsigned char *d, long beg, long end, N2Scene *scene,
                         const uint32_t *keys, int nkeys, const N2CarConfig *cfg,
                         int prelight) {
-    N2CarWalk walk={scene,keys,nkeys,cfg,prelight};
+    N2CarWalk walk={scene,keys,nkeys,cfg,prelight,0};
     asset_chunks_walk(d,beg,end,n2_car_chunk,&walk);
 }
 /* A socket is owned by a retained source object. Material slices and LOD
  * copies may repeat it; disagreeing transforms reject the attachment. */
 static int n2_car_socket_frame(const unsigned char *d,long len,const N2Scene *s,
                                uint32_t key,float out[16],int scaled) {
-    int found=0,from_wide=0;
+    int found=0,from_wide=0,from_bumper=0;float wide_x=0;
     for(int i=0;i<s->count;i++) {
         long off=s->meshes[i].car_source;
         if(off<8 || off>len)continue;
@@ -2547,6 +2569,8 @@ static int n2_car_socket_frame(const unsigned char *d,long len,const N2Scene *s,
          * another object's socket, the widebody's wins instead of the whole lookup being ambiguous. */
         char objname[64];n2_car_mesh_name(d,off,off+size,objname);
         int wide=strstr(objname,"_KITW")!=NULL;
+        /* The plate rides the rear bumper that is drawn: its socket outranks a widebody body's. */
+        int bumper=key==0xc805f7e0u && strstr(objname,"_REAR_BUMPER")!=NULL;
         N2Leaf leaf[4];int nl=0;n2_find_leaves(d,off,off+size,0x0013401au,leaf,&nl,4);
         for(int l=0;l<nl;l++) {
             const unsigned char *p=d+leaf[l].off;long bytes=leaf[l].size;
@@ -2569,13 +2593,22 @@ static int n2_car_socket_frame(const unsigned char *d,long len,const N2Scene *s,
                 if(found) {
                     int same=1;for(int a=0;a<16;a++)if(fabsf(out[a]-m[a])>1e-5f)same=0;
                     if(same)continue;
-                    if(wide)memcpy(out,m,sizeof m),from_wide=1;
+                    if(bumper) {
+                        if(from_bumper)return -1;
+                        memcpy(out,m,sizeof m);from_bumper=1;
+                    }
+                    else if(from_bumper){if(wide)wide_x=m[12],from_wide=1;continue;}
+                    else if(wide)memcpy(out,m,sizeof m),from_wide=1;
                     else if(!from_wide)return -1;
+                    if(wide)wide_x=m[12];
                 }
-                else {memcpy(out,m,sizeof m);found=1;from_wide=wide;}
+                else {memcpy(out,m,sizeof m);found=1;from_wide=wide;from_bumper=bumper;wide_x=m[12];}
             }
         }
     }
+    /* The bumper's height and attitude win, but a wider body's rear skin can sit behind the stock bumper's
+     * mount: keep the plate in front of whichever is rearmost. */
+    if(found>0 && from_bumper && from_wide && wide_x<out[12])out[12]=wide_x;
     return found;
 }
 static int n2_car_socket(const unsigned char *d,long len,const N2Scene *s,
@@ -3639,7 +3672,7 @@ static int n2_car_tex_name_by_key(const unsigned char *d, long len, uint32_t key
    ramp the moment it decodes. Returns 0 when the slot is missing, is not
    HUFF-wrapped, or fails record validation. */
 typedef struct { uint32_t key; char name[25]; int w, h; int kind; long bytes;
-                 unsigned char bg; } N2SlotHdr;
+                 unsigned char bg; int has_palette; unsigned char palette[1024]; } N2SlotHdr;
 static int n2_car_slot_header(const unsigned char *d, long len, uint32_t key, N2SlotHdr *o);
 
 /* The w*h raw indices of one design slot (caller frees). NULL when the slot is
@@ -3750,10 +3783,9 @@ static int n2_load_car_tex_from_slots(const unsigned char *d,long len,
                     free(raw); return 1;
                 }
                 if (n + 144 <= dec) {
-                    /* palette indices (vinyls). The palette ships ALL-ZERO —
-                       the game recolors vinyls from the player's colours —
-                       so synthesize a dark cut-vinyl look: most-frequent
-                       index = transparent background. */
+                    /* Debug texture preview uses a synthetic grey ramp. The
+                       preset compositor reads the authored palette separately.
+                       Most-frequent index = transparent background. */
                     long hist[256] = {0};
                     for (long i = 0; i < n; i++) hist[raw[i]]++;
                     int bg = 0;
@@ -3840,14 +3872,9 @@ static int n2_load_car_tex_by_key(const unsigned char*d,long len,uint32_t key,N2
 /* ---- vinyl design layers (raw 8-bit indices) ----
  *
  * The 144-byte record at the tail of a slot's HUFF payload describes a w x h
- * 8-bit index image (format code 0x29) whose base block is exactly w*h bytes;
- * whatever follows it up to the record is the mip chain. Measured over all 1783
- * SKYLINE slots: every slot decodes to 350748 bytes and every one of them is a
- * 512x512 image, so the base block is 262144 and the stored chain is the fixed
- * 88460 bytes between it and the record -- NOT a full 8-bit pyramid (that would
- * need 349525, and no square size satisfies the identity). The chain size is
- * therefore a constant of the format and is only bounds-checked here; the base
- * level is all this decoder reads. `kind` classifies the block without
+ * 8-bit index image (format code 0x29) whose base block is exactly w*h bytes.
+ * The trailing record gives the image-data size; a 64-byte header and the
+ * indexed BGRA palette follow that block. Both are bounds-checked below. `kind` classifies the block without
  * converting a pixel:
  *   N2_SLOT_PAL    a real design layer
  *   N2_SLOT_BLANK  every byte is the same index -- a placeholder, not an image
@@ -3873,7 +3900,8 @@ static int n2_car_slot_header(const unsigned char *d, long len, uint32_t key, N2
     int w = rec[0x38] | rec[0x39] << 8, h = rec[0x3a] | rec[0x3b] << 8;
     long n = (long)w * h;
     int ok = n2_u32(rec + 0x18) == key && w >= 8 && h >= 8 && w <= 2048 && h <= 2048
-             && n + 144 <= dec && rec[0] >= 'A' && rec[0] <= 'Z';
+             && n + 144 <= dec && ((rec[0] >= 'A' && rec[0] <= 'Z') ||
+                                   (rec[0] >= '0' && rec[0] <= '9'));
     if (ok) {
         long hist[256] = {0};
         for (long k = 0; k < n; k++) hist[raw[k]]++;
@@ -3882,6 +3910,14 @@ static int n2_car_slot_header(const unsigned char *d, long len, uint32_t key, N2
         o->kind = nd == 1 ? N2_SLOT_BLANK : N2_SLOT_PAL;
         o->bg = (unsigned char)bg;
         o->key = key; o->w = w; o->h = h; o->bytes = dec;
+        /* The indexed texture's data-size field precedes a 64-byte header and
+         * its 256 BGRA entries. The trailing 144-byte record is separate. */
+        uint32_t pal = n2_u32(rec + 0x2c);
+        if (n2_u32(rec + 0x84) == 0x29 && pal >= (uint32_t)n &&
+            (uint64_t)pal + 64 + sizeof o->palette <= (uint64_t)dec - 144) {
+            memcpy(o->palette, raw + pal + 64, sizeof o->palette);
+            o->has_palette = 1;
+        }
         memcpy(o->name, rec, 24); o->name[24] = 0;
         for (int c = 0; c < 24; c++)
             if (o->name[c] && (o->name[c] < 32 || o->name[c] > 126)) { o->name[c] = 0; break; }
@@ -3896,7 +3932,7 @@ static unsigned char *n2_car_slot_indices(const unsigned char *d, long len,
                                           const N2SlotHdr *hdr) {
     uint32_t sz; const unsigned char *p = n2_tpk_slots(d, len, &sz);
     long n = (long)hdr->w * hdr->h;
-    if (!p || hdr->kind != N2_SLOT_PAL || n <= 0) return NULL;
+    if (!p || (hdr->kind != N2_SLOT_PAL && !hdr->has_palette) || n <= 0) return NULL;
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18)
         if (n2_u32(p + i) == hdr->key) {
             int absoff = (int)n2_u32(p + i + 4), enc = (int)n2_u32(p + i + 8),

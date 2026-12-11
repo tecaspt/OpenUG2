@@ -89,7 +89,7 @@ static void test_tvg07(void) {
     n = pe_build(&ctx, e);
     CHECK(n == 4, "no garage entry outside career mode");
     /* an invalid context still yields a bounded list */
-    PauseContext crazy = { 0xFFFFFFFFu, -5, 1, 99, 1, 1, 1, 1, 1 };
+    PauseContext crazy = { 0xFFFFFFFFu, -5, 1, 99, 1, 1, 1, 1, 1, 0, 0 };
     n = pe_build(&crazy, e);
     CHECK(n >= 1 && n <= PE_MAX, "bounded list for odd context values");
     CHECK(pe_build(NULL, e) == 0, "NULL context");
@@ -386,13 +386,13 @@ static void test_tvg10(void) {
     CHECK(en.label_key[0] == 0x0000F770u && en.label_key[1] == 0x0000061Cu, "engage buttons Yes/No");
     { float a[4], b[4]; gd_button_extent(GD_ENGAGE_RACE, 0, a); gd_button_extent(GD_DEFAULTS, 0, b);
       CHECK(!memcmp(a, b, sizeof a), "engage buttons share the small dialog extents"); }
-    GdSpec sh;   /* M6 shop engage: same package and buttons, ASK_ENTER_CAR_LOT */
-    gd_spec(&sh, GD_ENGAGE_SHOP, NULL);
-    CHECK(!strcmp(sh.package, "GenericDialog_SMALL.fng") && sh.message_key == 0x0AAB553Eu &&
-          !strcmp(sh.message, "Do you want to enter the car lot?") && sh.initial_focus == 1, "shop engage dialog spec");
-    CHECK(sh.label_key[0] == 0x0000F770u && sh.label_key[1] == 0x0000061Cu, "shop engage buttons Yes/No");
-    { float a[4], b[4]; gd_button_extent(GD_ENGAGE_SHOP, 1, a); gd_button_extent(GD_DEFAULTS, 1, b);
-      CHECK(!memcmp(a, b, sizeof a), "shop engage buttons share the small dialog extents"); }
+    GdSpec purchase;
+    gd_spec(&purchase, GD_LOT_PURCHASE, NULL);
+    CHECK(!strcmp(purchase.package, "GenericDialog_SMALL.fng") && purchase.message_key == 0xDA8F3E96u &&
+          purchase.initial_focus == 1, "stock purchase uses the small Yes/No frame");
+    CHECK(purchase.label_key[0] == 0xF770u && purchase.label_key[1] == 0x61Cu &&
+          purchase.result_msg[0] == 0xD05FC3A3u && purchase.back_msg == 0x34DC1BCFu,
+          "stock purchase button labels and results");
     jfree(j);
 
     /* state machine */
@@ -819,6 +819,24 @@ static void test_dialog_frames(void) {
     CHECK(gd_spec_fit(&spec, GD_FAM_GENERIC)->size == GD_SIZE_MED, "explicit frame retained when it fits");
 }
 
+static void test_cover_viewer_pause(void) {
+    PauseContext context;
+    PauseScreen screen = {0};
+    pe_context_default(&context);
+    context.career_status = context.career_magazines = 1;
+    const PsEvent actions[] = {PS_EV_CAREER_STATUS, PS_EV_CAREER_MAGAZINES};
+    const PeId entries[] = {PE_CAREER_STATUS, PE_CAREER_MAGAZINES};
+    for (int i = 0; i < 2; i++) {
+        ps_ready(&screen, &context);
+        for (int j = 0; j < 2 + i; j++) ps_input(&screen, PS_IN_RIGHT);
+        const PauseEntry *entry = ps_entry(&screen, ps_selected(&screen));
+        CHECK(entry && entry->id == entries[i], "cover viewer entry");
+        ps_input(&screen, PS_IN_ACCEPT);
+        ps_update(&screen, 0.4f);
+        CHECK(drain(&screen) == actions[i], "cover viewer opens from career pause");
+    }
+}
+
 int main(int argc, char **argv) {
     test_dialog_frames();
     if (argc > 1) g_dir = argv[1];
@@ -829,6 +847,7 @@ int main(int argc, char **argv) {
     test_tvg10();
     test_tvg11();
     test_pause_screen();
+    test_cover_viewer_pause();
     printf("gui_art_test: %d checks, %d failed\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

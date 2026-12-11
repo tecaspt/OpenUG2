@@ -39,7 +39,7 @@ static void begin_exit(FeCarouselScreen *s, int reason) {
 
 static void accept(FeCarouselScreen *s) {
     int c = s->car.cur;
-    if (s->n <= 0 || c < 0 || c >= s->n || s->e[c].disabled) return;   /* cannot be chosen */
+    if (s->n <= 0 || c < 0 || c >= s->n || s->e[c].disabled || s->e[c].inert) return;   /* cannot be chosen */
     s->chosen = s->e[c].id;
     begin_exit(s, FES_IN_ACCEPT);
 }

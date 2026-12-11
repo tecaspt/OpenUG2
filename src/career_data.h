@@ -12,12 +12,13 @@
  * Clean room: derived from data files only, never from the game executable. */
 #ifndef OPENUG2_CAREER_DATA_H
 #define OPENUG2_CAREER_DATA_H
+#include "car_region.h"
 #include <stddef.h>
 #include <stdint.h>
 
 #define CD_MAX_RACES   256
 #define CD_MAX_STAGES  8
-#define CD_MAX_ZONES   192
+#define CD_MAX_ZONES   256      /* retail race, shop and award zones total 196 */
 #define CD_MAX_MARKERS 64
 #define CD_RACE_BYTES  136
 #define CD_STAGE_BYTES 80
@@ -36,6 +37,7 @@ enum { CD_UNLOCK_SCRIPTED = 0, CD_UNLOCK_STAGE = 1, CD_UNLOCK_SPONSOR = 2, CD_UN
 enum { CD_CAT_INTRO = 0, CD_CAT_SPONSOR = 1, CD_CAT_URL = 2, CD_CAT_WORLD = 3 };
 /* race type (+0x0F) 3 = scripted story event (DDAY_EVENT_A/B): no locator zone, resolved by a shop visit */
 #define CD_TYPE_SCRIPTED 3
+#define CD_TYPE_DRIFT 5
 /* shop type (+0x50) [inferred names] */
 enum { CD_SHOP_CRIB = 0, CD_SHOP_PAINT = 1, CD_SHOP_BODY = 2, CD_SHOP_PERF = 3, CD_SHOP_CAR_LOT = 4,
        CD_SHOP_SPECIALTY = 5, CD_SHOP_UNIQUES = 6 };
@@ -46,7 +48,7 @@ typedef struct CdRace {
     uint32_t name_hash, locator_hash;    /* +0x08 / +0x28 (ug_hash of the names) */
     uint32_t unlock_arg;                 /* +0x10 */
     uint32_t purse;                      /* +0x30 cash */
-    uint32_t rep_base;                   /* +0x14 [inferred] reputation base */
+    uint32_t rep_base;                   /* +0x14 raw field, unused by retail race reputation */
     uint32_t preset_hash;                /* +0x2C ug_hash of a preset car (DDAY_EVENT_A: DDAY_PLAYER_CAR), else 0 */
     uint32_t shop_hash;                  /* +0x3C ug_hash of the shop that resolves a scripted event, else 0 */
     uint8_t  unlock_mode, suv, type, category, stage, nai, hidden, nheat;   /* +0x0C +0x0D +0x0F +0x34 +0x37 +0x7C +0x7F */
@@ -59,11 +61,13 @@ typedef struct CdRace {
 typedef struct CdSponsor {
     char name[32];
     uint32_t hash;
-    uint16_t url_bonus, signing, reputation;
+    uint16_t race_purse, signing, reputation;
     uint8_t race[3], raw[CD_SPONSOR_BYTES];
 } CdSponsor;
 typedef struct CdStage {
     uint8_t  index, nsponsors, req_total, req_sponsor, req_url, req_dvd;     /* +0 +1 +0x42 ? +0x2E +0x2F */
+    int16_t photo_multiplier;                                               /* +0x04 */
+    uint16_t outrun_stake;                                                    /* +0x02 */
     uint32_t sponsor[5];                                                       /* +0x08 hashes */
     uint32_t final_race;                 /* +0x28 race hash [inferred] the stage's final event (0 = none) */
     uint8_t  raw[CD_STAGE_BYTES];
@@ -125,7 +129,10 @@ enum { CD_ULK_NEVER = 0, CD_ULK_SHOP = 1, CD_ULK_WINS = 2, CD_ULK_SPONSOR_WINS =
 #define CD_MAX_PAINT 512
 enum { CD_PAINT_GLOSS = 0, CD_PAINT_METAL, CD_PAINT_PEARL, CD_PAINT_RIM, CD_PAINT_CALIPER, CD_PAINT_MUFFLER,
        CD_PAINT_HOSE, CD_PAINT_VINYL, CD_PAINT_GROUPS };
-typedef struct CdPaint { uint32_t key; uint8_t group, level, rgb[3], gloss; char name[32]; } CdPaint;
+/* material: light-material hash from attribute 0x6BA02C05 (e.g. GLOSS_L1_COLOR01 -> REGPAINTGRAY) [data]; 0 if absent */
+typedef struct CdPaint { uint32_t key, material; uint8_t group, level, rgb[3], gloss; char name[32]; } CdPaint;
+typedef struct CdVinylPart { uint32_t key; int remap; char texture[32]; } CdVinylPart;
+int cd_parse_vinyl_parts(CdVinylPart *parts, int capacity, const uint8_t *buf, size_t len);
 typedef struct CdZone   { uint32_t hash; float cx, cy, poly[4][2]; } CdZone;           /* hash = locator hash */
 typedef struct CdMarker { uint32_t hash; float x, y, z, heading; } CdMarker;
 /* Scripted race cars (GLOBALB chunk 0x80030220, 824-byte records): a race's preset_hash names one of these and
@@ -137,7 +144,49 @@ typedef struct CdMarker { uint32_t hash; float x, y, z, heading; } CdMarker;
 #define CD_PRESET_CAR  0x08
 #define CD_PRESET_NAME 0x28
 typedef struct CdPreset { char car[32], name[32]; uint32_t car_hash, name_hash; } CdPreset;
+#define CD_MAG_COVERS 20
+#define CD_DVD_COVERS 10
+#define CD_UNIQUE_OPPORTUNITIES 8
+typedef struct CdAwardDestination {
+    uint32_t award_hash, zone_hash;
+    uint8_t presentation;
+} CdAwardDestination;
+typedef struct CdInvitation {
+    uint32_t event_hash, start_zone_hash, seconds;
+} CdInvitation;
+typedef struct CdUniqueOpportunity {
+    CdInvitation invitation;
+    CdAwardDestination destination;
+    uint32_t sms_hash;
+    uint8_t stage, wins, action;
+    int8_t categories[3];
+} CdUniqueOpportunity;
+typedef struct CdMagazine {
+    CdInvitation invitation;
+    CdAwardDestination destination;
+    uint32_t sms_hash, title_key;
+    uint8_t stage, wins;
+    int16_t photo_cash;
+} CdMagazine;
+#define CD_MAX_VISUAL_PARTS 16384
+#define CD_VISUAL_CATEGORIES 86
+#define CD_VISUAL_SLOTS 170
+enum { CD_VISUAL_WIDEBODY = 6 };
+typedef struct { uint8_t rgba[4], rgba2[4]; } CdNeonColour;
+typedef struct CdVisualPart {
+    uint32_t key, group, texture, material, spinner_texture;
+    uint32_t model_a[2]; /* model keys for the two highest-LOD objects */
+    uint32_t family; /* parts-table prefix, even for direct model keys */
+    CdNeonColour neon;
+    uint8_t rgb[3];              /* bulb and gauge colour attributes */
+    uint8_t hud_index;
+    uint16_t order; /* original parts-database row */
+    uint8_t slot, level, variant; /* slot is the parts-table type byte */
+    uint8_t carbon, texture_length, spinner, anim_style, vertical_split;
+    char name[40]; /* display name from 0x34606 */
+} CdVisualPart;
 typedef struct CareerData {
+    CarRegion car_region;
     CdSponsor sponsor[CD_MAX_SPONSORS]; int nsponsor;
     CdRace   race[CD_MAX_RACES];   int nrace;
     CdStage  stage[CD_MAX_STAGES]; int nstage;
@@ -152,9 +201,33 @@ typedef struct CareerData {
     CdUnlock   ulk[CD_MAX_ULK];      int nulk;
     CdPaint    paint[CD_MAX_PAINT];  int npaint;           /* 0 when the parts database is missing */
     CdPreset   preset[CD_MAX_PRESET]; int npreset;         /* 0 when the table is missing */
+    CdMagazine magazine[CD_MAG_COVERS]; int nmagazine;
+    CdUniqueOpportunity unique[CD_UNIQUE_OPPORTUNITIES]; int nunique;
+    CdAwardDestination dvd_destination[CD_DVD_COVERS];
+    CdVisualPart visual_part[CD_MAX_VISUAL_PARTS]; int nvisual_part;
+    int16_t visual_points[CD_VISUAL_CATEGORIES + 1][3];
+    uint8_t widebody_stage, widebody_wins;
+    struct { uint32_t car, paint; float suspension[2]; uint8_t type; } stock_paint[64]; int nstock_paint;
+    uint32_t mirror_default;
+    struct { uint32_t car, family; } mirror_family[64], spoiler_family[64];
+    int nmirror_family, nspoiler_family;
+    uint32_t spoiler_default;
+    int16_t dvd_cash[CD_DVD_COVERS];
+    uint32_t dvd_required;
+    uint8_t dvd_stage[CD_DVD_COVERS];     /* indexed by stars minus one; 0 = absent */
     char     error[96];
 } CareerData;
 int cd_find_ulk(const CareerData *cd, uint32_t id);   /* index into ulk[] or -1 */
+int cd_parse_paint(CdPaint paint[CD_MAX_PAINT], const uint8_t *buf, size_t len);
+uint32_t cd_spoiler_family(const CareerData *cd, const char *car);
+uint32_t cd_mirror_family(const CareerData *cd, const char *car);
+const CdVisualPart *cd_mirror_part(const CareerData *cd, const char *car, uint32_t key);
+const char *cd_mirror_library(uint32_t family);
+const CdVisualPart *cd_visual_part(const CareerData *cd, uint32_t key);
+/* Additional installed slots use retail slot IDs. Returns the scoring category
+ * for a compatible catalogue entry, or zero. Pass NULL part to query slot support. */
+int cd_extra_visual_category(unsigned slot, const CdVisualPart *part);
+const CdVisualPart *cd_extra_visual_part(const CareerData *cd, unsigned slot, uint32_t key);
 int cd_find_paint(const CareerData *cd, uint32_t key); /* index into paint[] or -1 */
 int cd_find_preset(const CareerData *cd, uint32_t name_hash); /* index into preset[] or -1 */
 
@@ -168,11 +241,13 @@ int cd_parse_zones(CareerData *cd, const uint8_t *paths_freeroam, size_t len);
 int cd_parse_markers(CareerData *cd, const uint8_t *trackpos, size_t len);
 /* Loads all three files under dataroot (career city L4RA). 1 ok (races, stages and zones all > 0), 0 error. */
 int cd_load(CareerData *cd, const char *dataroot);
+int cd_car_type(const CareerData *cd, const char *car);
 int cd_find(const CareerData *cd, uint32_t name_hash);          /* race index or -1 */
 int cd_find_zone(const CareerData *cd, uint32_t locator_hash);  /* zone index or -1 */
 int cd_find_marker(const CareerData *cd, uint32_t hash);        /* marker index or -1 */
 int cd_find_shop(const CareerData *cd, uint32_t hash);          /* shop index (by name hash) or -1 */
 int cd_find_sms(const CareerData *cd, uint32_t name_hash);      /* sms index (by cd_hash(name)) or -1; the empty
                                                                  * name's hash never matches */
+uint32_t cd_hash_continue(uint32_t hash,const char *s);
 uint32_t cd_hash(const char *s);                                /* ug_hash of the upper-cased string */
 #endif

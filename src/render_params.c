@@ -42,6 +42,7 @@ static const RhiParamField ug2_params_fields[] = {
     {"uRainIntensity", RHI_PARAM_FLOAT, offsetof(UG2Params, uRainIntensity), 1},
     {"uPaintLights", RHI_PARAM_FLOAT, offsetof(UG2Params, uPaintLights), 1},
     {"uRoadReflection", RHI_PARAM_FLOAT, offsetof(UG2Params, uRoadReflection), 1},
+    {"uPaintMask", RHI_PARAM_FLOAT, offsetof(UG2Params, uPaintMask), 1},
     {"uRimTint", RHI_PARAM_FLOAT, offsetof(UG2Params, uRimTint), 1},
     {"uVista", RHI_PARAM_FLOAT, offsetof(UG2Params, uVista), 1},
     {"uAlphaTest", RHI_PARAM_FLOAT, offsetof(UG2Params, uAlphaTest), 1},
@@ -58,6 +59,11 @@ static const RhiParamField ug2_params_fields[] = {
     {"uReflectionDepth", RHI_PARAM_INT, offsetof(UG2Params, uReflectionDepth), 1},
     {"uHeadShadowMap0", RHI_PARAM_INT, offsetof(UG2Params, uHeadShadowMap[0]), 1},
     {"uHeadShadowMap1", RHI_PARAM_INT, offsetof(UG2Params, uHeadShadowMap[1]), 1},
+    {"uCarSH", RHI_PARAM_VEC4, offsetof(UG2Params, uCarSH), 10},
+    {"uCarMat", RHI_PARAM_VEC4, offsetof(UG2Params, uCarMat), 7},
+    {"uCarEye", RHI_PARAM_VEC4, offsetof(UG2Params, uCarEye), 1},
+    {"uCarView", RHI_PARAM_VEC4, offsetof(UG2Params, uCarView), 3},
+    {"uCarModel", RHI_PARAM_FLOAT, offsetof(UG2Params, uCarModel), 1},
 };
 const RhiParamLayout ug2_params_layout = {
     ug2_params_fields, (uint32_t)(sizeof ug2_params_fields / sizeof ug2_params_fields[0]),

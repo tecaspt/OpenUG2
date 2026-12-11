@@ -6,6 +6,7 @@
  * at 16:9. Each case below fails under the specific mistake it guards.
  */
 #include "../src/hud.h"
+#include "../src/hud_race.h"
 #include "../src/hud_asset.h"
 #include "../src/hud_host.h"
 #include "../src/hud_baseline.h"
@@ -23,6 +24,222 @@
 #define ENG_UPSHIFT_RPM_FOR_TEST ENG_UPSHIFT_RPM
 #define PI 3.14159265358979323846f
 static int near(float a, float b, float eps) { return fabsf(a - b) <= eps; }
+
+static void test_retail_gauges(void) {
+    char text[32];
+    assert(ha_speed(-10,1,text)&&!strcmp(text,"36"));
+    assert(ha_speed(-10,0,text)&&!strcmp(text,"22"));
+    assert(ha_retail_speed(-10,0,1,text)&&!strcmp(text,"-22"));
+    assert(ha_retail_speed(-1,1,1,text)&&!strcmp(text," -3"));
+    assert(ha_retail_speed(-1,1,0,text)&&!strcmp(text,"  3"));
+    assert(ha_retail_speed(0,0,0,text)&&!strcmp(text,"  0"));
+    assert(ha_retail_speed(30,1,0,text)&&!strcmp(text,"108"));
+    assert(ha_speed(.1,1,text)&&!strcmp(text,"0"));
+
+    const struct { int maximum, redline, art, scale; } dials[]={
+        {6999,6500,6000,7500}, {7000,6499,6000,7500},
+        {7000,6500,6500,8500}, {7999,7000,7000,8500},
+        {8000,7500,7500,9500}, {8999,8000,8000,9500},
+        {9000,8499,8000,9500}, {9000,8500,8500,10500},
+        {9600,9000,9000,10500}, {6500,5999,5500,7500},
+    };
+    for(size_t i=0;i<sizeof dials/sizeof dials[0];i++){
+        int art=ha_retail_redline(dials[i].maximum,dials[i].redline);
+        assert(art==dials[i].art);
+        int scale=ha_retail_tach_scale(dials[i].maximum,art);
+        assert(scale==dials[i].scale);
+        assert(ha_retail_drag_scale(art)==scale-500);
+        double maximum=dials[i].maximum;
+        double end=235*maximum/scale;
+        assert(fabs(ha_retail_tach_angle(maximum+2000,maximum,scale)-end)<1e-9);
+        assert(ha_retail_tach_angle(-100,maximum,scale)==0);
+        assert(fabs(ha_retail_tach_angle(maximum/2,maximum,scale)-end/2)<1e-9);
+        assert(ha_retail_tach_angle(0,maximum,scale)==0);
+    }
+    assert(!ha_retail_redline(9000,NAN)&&!ha_retail_redline(0,8000));
+    assert(ha_retail_tach_angle(INFINITY,8000,9500)==0);
+    assert(near(hud_race_drag_angle(14000,7000),43*PI/180,1e-6f));
+    assert(near(hud_race_drag_angle(-1,7000),-43*PI/180,1e-6f));
+    assert(hud_race_drag_angle(3500,7000)==0);
+
+    const unsigned char orange[]={255,128,64}, authored[]={88,99,111,200};
+    unsigned char rgba[4];
+    ha_retail_gear(1,0,0,orange,authored,text,rgba);
+    assert(!strcmp(text,"1")&&!memcmp(rgba,(unsigned char[]){255,128,64,255},4));
+    ha_retail_gear(1,1,0,orange,authored,text,rgba);
+    assert(!strcmp(text,"1")&&!memcmp(rgba,(unsigned char[]){195,195,195,255},4));
+    ha_retail_gear(-1,1,0,orange,authored,text,rgba);
+    assert(!strcmp(text,"R")&&!memcmp(rgba,(unsigned char[]){195,195,195,255},4));
+    ha_retail_gear(0,1,1,orange,authored,text,rgba);
+    assert(!strcmp(text,"N")&&!memcmp(rgba,authored,4));
+    ha_retail_gear(7,0,1,orange,authored,text,rgba);
+    assert(!strcmp(text,"7")&&!memcmp(rgba,(unsigned char[]){255,128,0,255},4));
+    ha_retail_gear(8,0,0,orange,authored,text,rgba);
+    assert(!strcmp(text,"X"));
+
+    assert(!ha_retail_shift_visible(6300,6300)&&ha_retail_shift_visible(6300.1,6300));
+    assert(!ha_retail_shift_visible(NAN,6300)&&!ha_retail_shift_visible(6300,0));
+    assert(ha_retail_nos_mask_angle(0)==-180&&ha_retail_nos_mask_angle(1)==-28);
+    assert(ha_retail_nos_mask_angle(.5)==-104&&ha_retail_nos_mask_angle(1.5)==-104);
+    assert(ha_retail_drag_nos_crop(0,0,256,0)==1);
+    assert(ha_retail_drag_nos_crop(.5,0,256,0)==101.0/256);
+    assert(ha_retail_drag_nos_crop(1.5,0,256,0)==-9.0/256);
+    assert(ha_retail_drag_nos_crop(1,1,256,0)==1);
+    assert(ha_retail_drag_nos_crop(1.5,1,256,0)==101.0/256);
+    assert(ha_retail_drag_nos_crop(2,1,256,0)==-9.0/256);
+    assert(ha_retail_drag_nos_crop(.5,0,256,1)==.5);
+    assert(ha_retail_drag_nos_crop(2,1,256,1)==.25);
+    puts("  retail gauges and shift boundaries                     PASS");
+}
+
+static void test_retail_shift_scripts(void) {
+    HudState state={.have_rpm=1,.gear=1,.rpm=6500};
+    unsigned char rest[4]={204,244,138,255},tint[4];
+    assert(hud_host_shift_window(0,1,1.0f)==360.0f);
+    assert(hud_host_shift_window(1,2,1.0f)==230.0f);
+    assert(hud_host_shift_window(2,3,1.0f)==250.0f);
+    assert(hud_host_shift_window(3,4,0.5f)==145.0f);
+
+    hud_host_tuned_shift(&state,7000,6,0,1.0f,0);
+    assert(!hud_race_shift_visible(&state));
+    hud_host_tuned_shift(&state,7000,6,0,2.0f,0);
+    assert(hud_race_shift_visible(&state));
+    hud_host_tuned_shift(&state,7000,6,0,0.0f,0);
+    state.rpm=7000;
+    assert(!hud_race_shift_visible(&state));
+    state.rpm=nextafterf(7000,INFINITY);
+    assert(hud_race_shift_visible(&state));
+
+    hud_host_tuned_shift(&state,7000,6,0,1.0f,1);
+    state.rpm=6499;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_OFF);
+    state.rpm=6500; /* inclusive 500 RPM floor */
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_BLUE);
+    assert(!memcmp(rest,tint,4));
+    state.rpm=6800;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_BLUE);
+    assert(!memcmp(tint,(unsigned char[]){185,233,142,255},4));
+    state.rpm=6900;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_GREEN);
+    assert(!memcmp(tint,(unsigned char[]){0,255,0,255},4));
+    state.rpm=7017;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_GREEN);
+    state.rpm=7019;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_RED);
+    assert(!memcmp(tint,(unsigned char[]){128,0,0,255},4));
+    state.gear_change_in_progress=1;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_OFF);
+    state.gear_change_in_progress=0;
+    state.gear=6;
+    hud_host_tuned_shift(&state,7000,6,0,2.0f,1);
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_OFF);
+
+    state.have_redline_rpm=1;
+    state.rpm_redline=7000;
+    assert(!hud_race_drag_blink(&state,0));
+    state.drag_late_shift=1;
+    assert(hud_race_drag_blink(&state,0));
+    assert(hud_race_drag_blink(&state,0));
+    assert(!hud_race_drag_blink(&state,1));
+    state.rpm=7000;
+    assert(!hud_race_drag_blink(&state,0));
+    state.rpm=7019;
+    state.drag_late_shift=0;
+    assert(!hud_race_drag_blink(&state,0));
+
+    /* Retail Drag pulse edge and blink/reset keys. */
+    UgKey pulse_keys[]={{.t=0},{.t=320},{.t=340,.v={0,0,0,-255}},{.t=600,.v={0,0,0,-255}}};
+    UgTrack pulse={.type=UG_VT_COLOR,.prop=UG_P_COLOR,.has_base=1,
+                   .base={.v={0,255,0,255}},.keys=pulse_keys,.nkeys=4};
+    UgKey blink_keys[]={{.t=0},{.t=140},{.t=160,.v={-105}},{.t=600,.v={-105}}};
+    UgTrack blink={.type=UG_VT_COLOR,.prop=UG_P_COLOR,.has_base=1,
+                   .base={.v={255,0,0,150}},.keys=blink_keys,.nkeys=4};
+    UgTrack init={.type=UG_VT_COLOR,.prop=UG_P_COLOR,.has_base=1,.base={.v={117,11,11,200}}};
+    UgScript scripts[]={
+        {.id=ug_hash_upper("PulseGreen"),.length=600,.tracks=&pulse,.ntracks=1},
+        {.id=ug_hash_upper("Blink"),.length=600,.flags=UG_SCRIPT_LOOP,.tracks=&blink,.ntracks=1},
+        {.id=ug_hash_upper("Init"),.tracks=&init,.ntracks=1},
+    };
+    UgPlayer player;
+    UgProps props={0};
+    ug_player_init(&player,scripts,3,NULL,NULL);
+    assert(ug_player_start(&player,scripts[0].id,&props));
+    ug_player_update(&player,330,&props);
+    assert(props.w[3]==128&&props.w[1]==255);
+    ug_player_update(&player,270,&props);
+    assert(!player.running&&props.w[3]==0);
+    assert(ug_player_start(&player,scripts[1].id,&props));
+    ug_player_update(&player,160,&props);
+    assert(props.w[0]==150);
+    ug_player_update(&player,440,&props);
+    assert(player.running&&props.w[0]==255);
+    assert(ug_player_start(&player,scripts[2].id,&props));
+    assert(props.w[0]==117&&props.w[3]==200);
+    puts("  retail shift windows, Drag pulse and over-rev          PASS");
+}
+
+static void test_retail_style_nos(void) {
+    int dirty=0;
+    assert(hud_host_clean_lap(&dirty,0,1)==500);
+    assert(!hud_host_clean_lap(&dirty,1,0));
+    assert(!hud_host_clean_lap(&dirty,0,1));
+    assert(hud_host_clean_lap(&dirty,0,1)==500);
+    assert(near(hud_host_style_nos(2,4,750),4.0f,0.00025f));
+    assert(near(hud_host_style_nos(3.5f,4,375),4.5f,0.00025f));
+    assert(near(hud_host_style_nos(4.5f,4,-375),3.5f,0.00025f));
+    assert(hud_host_style_nos(7,4,1500)==8.0f);
+    assert(hud_host_style_nos(1,4,-1500)==0.0f);
+    assert(hud_host_style_nos(0,0,1500)==0.0f);
+    assert(hud_host_style_nos(1,4,0)==1.0f);
+
+    /* HUD_SingleRace.fng caption messages and the label's response bindings. */
+    UgEvent events[]={{.target=0x000e0cd7,.msg=0x033b7534,.t_ms=900},
+                      {.target=0x000e0cd7,.msg=0xbfed9ea5,.t_ms=900}};
+    UgScript fades[]={
+        {.id=ug_hash_upper("fadeout"),.length=900,.events=events,.nevents=1},
+        {.id=ug_hash_upper("fadeoutCrash"),.length=900,.events=events+1,.nevents=1},
+    };
+    UgTrack tracks[]={
+        {.type=UG_VT_COLOR,.prop=UG_P_COLOR,.has_base=1,.base={.v={204,244,138,255}}},
+        {.type=UG_VT_COLOR,.prop=UG_P_COLOR,.has_base=1,.base={.v={114,16,29,255}}},
+    };
+    UgScript glows[]={
+        {.id=ug_hash_upper("GLOW"),.length=800,.tracks=tracks,.ntracks=1},
+        {.id=ug_hash_upper("GLOW_2"),.length=800,.tracks=tracks+1,.ntracks=1},
+    };
+    UgFngCmd commands[]={{.id=UG_CMD_START_SCRIPT,.arg=glows[0].id},
+                         {.id=UG_CMD_START_SCRIPT,.arg=glows[1].id}};
+    UgFngResponse responses[]={{.msg=events[0].msg,.cmds=commands,.ncmds=1},
+                               {.msg=events[1].msg,.cmds=commands+1,.ncmds=1}};
+    UgFngObject caption={.scripts=fades,.nscripts=2};
+    UgFngObject label={.guid=events[0].target,.scripts=glows,.nscripts=2,.resp=responses,.nresp=2};
+    UgProps props={0};
+    for(int crash=0;crash<2;crash++){
+        HudStyleScript style=hud_race_style_script(&caption,&label,crash);
+        assert(style.script==glows+crash&&style.delay_ms==900);
+        assert(!hud_race_style_sample(style,899,&props));
+        assert(hud_race_style_sample(style,900,&props));
+        assert(props.w[0]==(crash?114:204));
+        assert(!hud_race_style_sample(style,1700,&props));
+        assert(!hud_race_style_sample(style,NAN,&props));
+    }
+    HudStyleScript styles[]={hud_race_style_script(&caption,&label,0),
+                            hud_race_style_script(&caption,&label,1)};
+    HudStyleQueue queue={0};
+    double elapsed;
+    hud_race_style_enqueue(&queue,500,0);
+    assert(!hud_race_style_next(&queue,styles,0,&elapsed).script);
+    assert(hud_race_style_next(&queue,styles,16,&elapsed).script==glows && elapsed==0);
+    hud_race_style_enqueue(&queue,-20,800);
+    assert(hud_race_style_next(&queue,styles,916,&elapsed).script==glows && elapsed==900);
+    assert(!hud_race_style_next(&queue,styles,1716,&elapsed).script);
+    assert(hud_race_style_next(&queue,styles,1732,&elapsed).script==glows+1 && elapsed==0);
+    hud_race_style_enqueue(&queue,10,1733);
+    assert(!hud_race_style_next(&queue,styles,3432,&elapsed).script);
+    label.guid++;
+    assert(!hud_race_style_script(&caption,&label,0).script);
+    puts("  retail style credit, reserve bounds and label events   PASS");
+}
 
 static void test_speed_readout(void) {
     assert(hud_speed_value(137.9f, 0) == 137);
@@ -352,8 +569,8 @@ static void test_host_normal_free_roam_fabricates_nothing(void) {
 
 static void test_host_preview_shows_every_free_roam_element(void) {
     HudState s; memset(&s, 0, sizeof s);
-    s.have_nos = 1; s.have_shift_rpm = 1; s.shift_rpm = hud_host_shift_rpm(7000.0f);
-    s.gear = 3; s.rpm = 6800; s.rpm_maximum = 8000;
+    s.have_nos = 1; s.have_shift_rpm = 1; s.shift_rpm = hud_host_drag_shift_rpm(7000.0f,2,6);
+    s.gear = 3; s.rpm = 7000; s.rpm_maximum = 8000;
     hud_host_context(&s);
     hud_host_preview_apply(&s, HUD_PREVIEW_TANK_START);
     int bank, nos, shift; HaWidget w;
@@ -399,42 +616,46 @@ static void test_host_preview_tank_drains_and_refills(void) {
     printf("  host: preview tank drains on N and refills slowly      PASS\n");
 }
 
-static void test_host_shift_rpm_is_reachable_before_the_automatic_upshift(void) {
-    float shift = hud_host_shift_rpm(ENG_UPSHIFT_RPM_FOR_TEST);
-    assert(shift > 0 && shift < ENG_UPSHIFT_RPM_FOR_TEST);
-    assert(near(shift, ENG_UPSHIFT_RPM_FOR_TEST - HUD_HOST_SHIFT_LEAD_RPM, 1e-3f));
-    /* the gearbox upshifts at an RPM strictly above its point and never
-       publishes it, so the HUD can only see RPM up to that point */
-    HudState s; memset(&s, 0, sizeof s);
-    s.have_shift_rpm = 1; s.shift_rpm = shift; s.gear = 2; s.rpm_maximum = 8000;
-    s.rpm = ENG_UPSHIFT_RPM_FOR_TEST - 1; assert(ha_shift(1, 1, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum) == 1);
-    s.rpm = shift - 1;                     assert(ha_shift(1, 1, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum) == 0);
-    s.gear = 0; s.rpm = 7000;              assert(ha_shift(1, 1, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum) == 0);
-    assert(hud_host_shift_rpm(NAN) == 0.0f && hud_host_shift_rpm(-1) == 0.0f);
-    assert(hud_host_shift_rpm(800.0f) == 800.0f);
-    printf("  host: shift RPM sits below the automatic upshift       PASS\n");
+static void test_retail_rpm_source_and_shift_points(void) {
+    HudState s={.rpm=6500,.tach_debug_rpm=100};
+    assert(hud_race_tach_rpm(&s)==6500);
+    s.tach_debug_rpm=101;
+    assert(hud_race_tach_rpm(&s)==101);
+    s.have_replay_rpm=1;s.replay_rpm=4200;
+    assert(hud_race_tach_rpm(&s)==4200);
+    s.replay_rpm=NAN;
+    assert(hud_race_tach_rpm(&s)==101);
+    assert(hud_host_drag_shift_rpm(6500,1,5)==6400);
+    assert(hud_host_drag_shift_rpm(8000,5,6)==7900);
+    assert(hud_host_drag_shift_rpm(8000,5,5)==0);
+    assert(hud_host_drag_shift_rpm(NAN,1,5)==0);
+    assert(hud_race_drag_grade_key(0.5f)==0x27d2dd45u);
+    assert(hud_race_drag_grade_key(0.85f)==0x0598b065u);
+    assert(hud_race_drag_grade_key(0)==0x2303d76cu);
+    assert(hud_race_drag_grade_key(-1)==0x27d75cd8u);
 }
 
-/* Set 7 H: the shift icon is default on, flashes, defaults to the authored
+/* Set 7 H: the shift icon is default on, defaults to the authored
  * lit colour, and the host supplies its RPM and transmission mode. */
 static void test_shift_icon_defaults_and_host_inputs(void) {
     HudSettings d; hud_default_settings(&d);
-    assert(d.shift_indicator == 1 && d.shift_flash == 1 && d.shift_icon_automatic == 1);
-    assert(d.shift_colour[0] == 202 && d.shift_colour[1] == 244 && d.shift_colour[2] == 138);
-    assert(d.inferred_redline == 0 && d.inferred_nos_level == 0 && d.nos_glow == 0);
+    assert(d.shift_indicator == 1 && d.shift_flash == 0 && d.shift_icon_automatic == 1);
+    assert(d.shift_colour[0] == 255 && d.shift_colour[1] == 255 && d.shift_colour[2] == 255);
+    assert(d.inferred_redline == 0 && d.inferred_nos_level == 0);
     HudState s; memset(&s, 0, sizeof s);
     s.gear = 3; s.rpm = 6800; s.rpm_maximum = 8000;
-    hud_host_shift(&s, ENG_UPSHIFT_RPM_FOR_TEST, 0);
+    hud_host_tuned_shift(&s, 6500, 6, 0, 1, 0);
     assert(s.have_shift_rpm && s.transmission == HA_TRANSMISSION_AUTOMATIC);
     assert(ha_shift_mode(d.shift_indicator, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm,
                          s.rpm_maximum, s.transmission, d.shift_icon_automatic) == 1);
     s.gear = 6;                                   /* no top-gear exclusion (H3 item 4) */
     assert(ha_shift_mode(1, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum, s.transmission, 1) == 1);
     assert(ha_shift_mode(1, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum, s.transmission, 0) == 0);
-    hud_host_shift(&s, ENG_UPSHIFT_RPM_FOR_TEST, 1);
+    s.gear=3;
+    hud_host_tuned_shift(&s, ENG_UPSHIFT_RPM_FOR_TEST, 6, 0, 1, 1);
     assert(s.transmission == HA_TRANSMISSION_MANUAL && s.shift_rpm==ENG_UPSHIFT_RPM_FOR_TEST);
     assert(!ha_shift_mode(1,s.have_shift_rpm,s.shift_rpm,3,ENG_UPSHIFT_RPM_FOR_TEST-1,8000,s.transmission,1));
-    hud_host_shift(&s, NAN, 0);                   /* withheld, not supplied as 0 */
+    hud_host_tuned_shift(&s, NAN, 6, 0, 1, 0);                   /* withheld, not supplied as 0 */
     assert(!s.have_shift_rpm && ha_shift_mode(1, s.have_shift_rpm, s.shift_rpm, 3, 7000, 8000, s.transmission, 1) == 0);
     printf("  shift icon: default on, authored colour, host inputs   PASS\n");
 }
@@ -545,25 +766,42 @@ static void test_widescreen_policy_engine_items_and_pick(void) {
     printf("  widescreen policy: engine items, default, pick inverts PASS\n");
 }
 
-/* M9: the new settings default to today's output (500 m flat window, no
- * table) and every new HudState input defaults to "absent". */
-static void test_m9_defaults_keep_output(void) {
+/* Retail TrackInfo crop by default, with optional settings overrides. */
+static void test_minimap_defaults(void) {
     HudSettings d; hud_default_settings(&d);
-    assert(d.map_window_m == 500 && d.map_window_points == 0 && d.icon_ring == 70);
-    assert(hud_minimap_window(d.map_window_speed_mps, d.map_window_world_m, d.map_window_points, 40) == 500);
+    assert(d.map_window_m == 0 && d.map_window_points == 0 && d.icon_ring == 70);
     HudState s; memset(&s, 0, sizeof s);
     assert(!s.map_icons && !s.map_icon_n && !s.opponent_heading && !s.wrong_way && !s.have_outrun);
-    /* a two-point table interpolates; the clamp holds at both ends */
-    d.map_window_points = 2; d.map_window_speed_mps[0] = 0; d.map_window_speed_mps[1] = 50;
-    d.map_window_world_m[0] = 500; d.map_window_world_m[1] = 1500;
-    assert(hud_minimap_window(d.map_window_speed_mps, d.map_window_world_m, d.map_window_points, 25) == 1000);
-    assert(hud_minimap_window(d.map_window_speed_mps, d.map_window_world_m, d.map_window_points, 99) == 1500);
-    printf("  M9 defaults: 500 m flat window, ring 70, inputs absent PASS\n");
+    /* TrackInfo rows 4000 (city) and 4201 (race) at the same speeds. */
+    const float speeds[] = {-40, 0, 60, 120, 240, 360};
+    for(size_t i=0;i<sizeof speeds/sizeof speeds[0];i++){
+        s.speed_kmh=speeds[i];
+        assert(fabs(hud_map_window(&s,&d,5633.16015625,1.5)-1126.632076)<1e-5);
+        assert(fabs(hud_map_window(&s,&d,3881.679931640625,2.0)-582.252013)<1e-5);
+    }
+    assert(hud_map_window(&s,&d,5633.16015625,0)==500);
+    d.map_window_m=600;
+    assert(hud_map_window(&s,&d,5633.16015625,1.5)==600);
+    d.map_window_points=2;
+    d.map_window_speed_mps[0]=0;
+    d.map_window_speed_mps[1]=50;
+    d.map_window_world_m[0]=500;
+    d.map_window_world_m[1]=1500;
+    s.speed_kmh=90;
+    assert(hud_map_window(&s,&d,5633.16015625,1.5)==1000);
+    s.speed_kmh=360;
+    assert(hud_map_window(&s,&d,5633.16015625,1.5)==1500);
+    s.map_window_world=700;
+    assert(hud_map_window(&s,&d,5633.16015625,1.5)==700);
+    printf("  minimap: retail window by track across speeds, override priority PASS\n");
 }
 
 int main(void) {
     printf("hud_test:\n");
     test_speed_readout();
+    test_retail_gauges();
+    test_retail_shift_scripts();
+    test_retail_style_nos();
 
     test_tachometer_uses_current_bounded_sample();
     test_angle_delta_takes_the_short_way();
@@ -577,11 +815,11 @@ int main(void) {
     test_host_normal_free_roam_fabricates_nothing();
     test_host_preview_shows_every_free_roam_element();
     test_host_preview_tank_drains_and_refills();
-    test_host_shift_rpm_is_reachable_before_the_automatic_upshift();
+    test_retail_rpm_source_and_shift_points();
     test_shift_icon_defaults_and_host_inputs();
     test_glyph_sampling_defaults_and_gutter();
     test_widescreen_policy_engine_items_and_pick();
-    test_m9_defaults_keep_output();
+    test_minimap_defaults();
     printf("hud_test: PASS\n");
     return 0;
 }
