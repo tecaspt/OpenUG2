@@ -30,6 +30,7 @@ typedef struct GuiCarousel {
     float t;                         /* seconds into the tween */
     int tweening;
     int fade;                        /* edge fade enabled (3.3) */
+    int focus_disabled;              /* allow navigation onto disabled entries */
 } GuiCarousel;
 
 void gc_init(GuiCarousel *c, float rail_w);

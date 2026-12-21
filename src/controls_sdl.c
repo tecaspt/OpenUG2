@@ -1,6 +1,7 @@
 /* controls_sdl.c -- see controls_sdl.h. */
 #include "controls_sdl.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -410,15 +411,20 @@ static float dead(float v) {
     return v < 0 ? -a : a;
 }
 
-int cx_showroom_orbit_active(const CxInput *c) {
+int cx_showroom_orbit(const CxInput *c, float *vertical) {
+    int active = 0;
+    *vertical = 0;
     for (int i = 0; i < CB_MAX_PADS; i++) {
         SDL_GameController *pad = c->gc[i];
         if (!c->b.pad[i].present || !pad) continue;
-        const float x = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32768.0f;
-        const float y = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32768.0f;
-        if (dead(x) || dead(y)) return 1;
+        const float x = dead(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTX) / 32768.0f);
+        const float y = dead(SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY) / 32768.0f);
+        if (x || y) active = 1;
+        /* SDL down is positive; retail's analog callback negates the axis
+         * at 0x4a5807–0x4a5822. Pick the strongest available pad. */
+        if (fabsf(y) > fabsf(*vertical)) *vertical = -y;
     }
-    return 0;
+    return active;
 }
 
 /* Pad axes. Steering: positive steering-axis output times its direction is right. Combined pedals: output

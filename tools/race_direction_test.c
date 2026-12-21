@@ -9,7 +9,7 @@
 static unsigned hash(const char *s){unsigned h=~0u;while(*s)h=h*33+(unsigned char)*s++;return h;}
 static void word(unsigned char *b,int at,unsigned x){memcpy(b+at,&x,4);}
 int main(void) {
-    char root[]="/tmp/m7-direction-XXXXXX",dir[256],file[280];assert(mkdtemp(root));
+    char root[192],dir[256],file[280];snprintf(root,sizeof root,"%.140s/m7-direction-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");assert(mkdtemp(root));
     snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!mkdir(dir,0700));
     snprintf(file,sizeof file,"%s/TrackPosMarkersAll.bin",dir);
     unsigned char data[112]={0};word(data,0,0x34146);word(data,4,104);memset(data+8,0x11,8);

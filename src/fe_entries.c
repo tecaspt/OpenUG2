@@ -1,5 +1,6 @@
 /* fe_entries.c -- see fe_entries.h. */
 #include "fe_entries.h"
+#include <string.h>
 
 #include "race.h"
 #include "ugui/ugui_core.h"
@@ -93,6 +94,28 @@ static const struct { int id; uint32_t label, icon; const char *icon_name, *text
     { FE_CRIB_SAVE,       0x03ec7395u, 0x8ada6fd4u, "CRIB_ICON_SAVE_LOAD",     "Save" },
     { FE_CRIB_MAIN_MENU,  0x046e7d84u, 0xfc39853fu, "CRIB_ICON_MAIN_MENU",     "Back to Main Menu" },
 };
+
+/* 0x4afbc0–0x4afcd1 inserts all three categories in this order and
+ * sets their availability byte when the corresponding count is zero. The
+ * label keys are resolved through the active language table by the menu. */
+static const struct { int id; uint32_t label, icon; const char *icon_name, *text; } k_reward[] = {
+    { FE_REWARD_MAGAZINES, 0xc7993f9au, 0xff293517u, "(0xff293517)", "View Magazines" },        /* handler 0x510d50 */
+    { FE_REWARD_DVD,       0x7647b08cu, 0x597df2a7u, "(0x597df2a7)", "View DVD Covers" },       /* handler 0x4afb20 */
+    { FE_REWARD_SPONSORS,  0xe0004602u, 0x0878ffdfu, "(0x0878ffdf)", "View Signed Sponsors" },  /* handler 0x4afb40 */
+};
+int fe_reward_entries(FeEntry out[GC_MAX], unsigned available) {
+    if (!out) return 0;
+    for (int i = 0; i < FE_REWARD_COUNT; i++) {
+        FeEntry *e = &out[i]; memset(e, 0, sizeof *e);
+        e->id = k_reward[i].id; e->label_key = k_reward[i].label; e->icon_key = k_reward[i].icon;
+        e->icon_name = k_reward[i].icon_name; e->label = k_reward[i].text;
+        /* 0x4afc04–0x4afcbd gates each category by its own count.
+         * TODO(0x51df00–0x51df31): the complete disabled presentation is
+         * unverified; the host uses the authored lock animation. */
+        e->disabled = !(available & (1u << e->id));
+    }
+    return FE_REWARD_COUNT;
+}
 
 int fe_crib_entries(FeEntry out[GC_MAX]) {
     if (!out) return 0;

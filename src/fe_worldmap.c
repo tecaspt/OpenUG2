@@ -93,7 +93,7 @@ int fwm_input(FeWorldMap *m,int in,FeMapDestination *out) {
   }
   return FWM_EV_NONE;
  }
- if(in==FES_IN_ACCEPT){if(m->selected<0||m->selected>=m->n||!out)return FWM_EV_NONE;FeMapIcon *q=&m->icon[m->selected];if(!visible(&m->projection,q->x,q->y))return FWM_EV_NONE;*out=(FeMapDestination){q->x,q->y,q->kind,q->id};return FWM_EV_DESTINATION;}
+ if(in==FES_IN_ACCEPT){if(m->selected<0||m->selected>=m->n||!out)return FWM_EV_NONE;FeMapIcon *q=&m->icon[m->selected];if(!visible(&m->projection,q->x,q->y))return FWM_EV_NONE;*out=(FeMapDestination){q->x,q->y,q->kind,q->id};return FWM_EV_CONFIRM;}
  if(in!=FES_IN_LEFT&&in!=FES_IN_RIGHT&&in!=5&&in!=6)return FWM_EV_NONE;
  if(m->selected<0||m->selected>=m->n)return FWM_EV_NONE;
  float sx,sy;if(!fwm_project(&m->projection,m->icon[m->selected].x,m->icon[m->selected].y,&sx,&sy))return FWM_EV_NONE;

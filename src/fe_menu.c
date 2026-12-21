@@ -1,15 +1,29 @@
 /* fe_menu.c -- see fe_menu.h. Structure follows pause_menu.c (assets, UgGL, canvas, GvScreen +
  * GvCarousel, pointer events) and pause_screen.c (exit timing: the choice fires after the exit). */
 #include "fe_menu.h"
+#include "fe_dyno_math.h"
+#include "fe_dyno_nos.h"
+#include "fe_dyno_nos_view.h"
+#include "fe_dyno_graph.h"
+#include "fe_dyno_scalar.h"
+#include "fe_dyno_gear.h"
+#include "fe_cover_art.h"
+#include "fe_dyno_style.h"
+#include "fe_cover_clock.h"
+#include "fe_cover_store.h"
+#include "fe_cover_tex.h"
+#include "fe_crib_save_view.h"
 
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <limits.h>
 #include <math.h>
 
 #include "fe_entries.h"
+#include "fe_rewards.h"
 #include "fe_screen.h"
 #include "fe_backdrop.h"
 #include "fe_garage.h"
@@ -55,9 +69,14 @@ struct FeMenu {
     int award_showcase;
     CrUniqueChoice award_choices[CR_UNIQUE_CHOICES];
     int award_choice, award_count, award_photo, award_photo_slot;
+    FeCoverArtSelection award_art;
+    int award_rng_ready, award_back_drawn, award_photo_has_back;
+    uint32_t award_rng;
+    char cover_root[1024], cover_profile[64];
     char award_title[96], award_cash[32];
     int showroom_drawn;
     GvScreen scr;
+    GvScreen cover_back;
     GvScreen gauges;
     int gauges_tried, gauge_imperial;
     float gauge_limiter, gauge_redline;
@@ -74,7 +93,13 @@ struct FeMenu {
     int locked;                  /* a request was issued: input is ignored until the host reacts */
     unsigned icon_warned;
     int career_focus, career_confirm;
-    int crib_focus;   /* M6 career start screen */
+    unsigned reward_available;
+    int crib_focus, reward_focus;   /* M6 career start screen */
+    struct { FeDynoNos nos; FeDynoScalar scalar[25]; FeDynoGraph graph[5][2]; FeDynoGear gear[5]; uint8_t records[5][41]; float slider[5][41]; uint32_t available; int page, selected, slot, category, row, first;
+             int (*save)(void *, const uint8_t *); int (*curve_source)(void *, const uint8_t *, float *);
+             void *user; GuiCarousel carousel; int bound, nos_graph_bound; char nos_title[96];
+             float base[9], curve[9], rpm_min, rpm_max, elapsed; FeDynoPoint points[32], previous[32]; size_t npoints, nprevious;
+             struct { unsigned held, fresh, repeated, ticks; } repeat[4]; } dyno;
     int main_focus, mode_focus;  /* last focused entry ids, restored when a screen is re-entered */
     char cur_car[32], cur_track[16];
     FeChoice choice;
@@ -120,7 +145,9 @@ struct FeMenu {
     unsigned apply_flags;
     int editing,profile_action,key_focus,key_nodes[96],nkeys,caps_lock,delete_confirm;
     GvDialog lot_purchase;
+    GuiDialog map_confirm; GvDialog map_confirm_v; FeMapDestination map_pending;
     GuiDialog prof_del; GvDialog prof_del_v;   /* retail three-button delete question (Task AT) */
+    FeCribSave crib_save; FeCribSaveView crib_save_v; int crib_save_open;
     int (*prof_del_run)(FeMenu *,const char *); /* host hook: 0 = deleted; the menu locks until fem_profile_delete_result */
     int prof_del_wait;
     GdResult prof_del_answer;    /* last answer the delete question gave (GD_RES_NONE until one is) */
@@ -131,12 +158,19 @@ struct FeMenu {
     char res_status[256];        /* why the resources are unavailable (set at creation) */
 };
 
+static int dyno_imperial(const FeMenu *m) {
+    return m->profile && m->profile->valid ?
+        m->profile->value.gameplay.speedo_units == 0 : m->gauge_imperial;
+}
+
 static const char *screen_name(FemScreen s) {
     switch (s) {
     case FEM_SCR_SPONSOR: return "SPONSOR";
     case FEM_SCR_SMS: return "SMS";
     case FEM_SCR_WORLD_MAP: return "WORLD_MAP";
     case FEM_SCR_CRIB: return "CRIB";
+    case FEM_SCR_CRIB_REWARDS: return "CRIB_REWARDS";
+    case FEM_SCR_DYNO: return "DYNO";
     case FEM_SCR_CAREER_STATUS: return "CAREER_STATUS";
     case FEM_SCR_MAGAZINE: return "MAGAZINE";
     case FEM_SCR_AWARD: return "AWARD";
@@ -162,6 +196,8 @@ static const char *package_of(FemScreen s) {
     case FEM_SCR_SPONSOR:return "UI_SponsorPopup.fng";
     case FEM_SCR_SMS:return "UI_SMS_Mailbox.fng";
     case FEM_SCR_WORLD_MAP:return "UI_CareerWorldMap.fng";
+    case FEM_SCR_CRIB_REWARDS: return "UI_CribRewardOptionsMain.fng";   /* [RE] pushed from the crib at 0x495c9e */
+    case FEM_SCR_DYNO: return "UI_PerformanceDyno_MAIN.fng";
     case FEM_SCR_CRIB: return "UI_CareerCrib.fng";   /* [RE] factory 0x4ed780 registered at 0x7f7f38 */
     case FEM_SCR_CAREER_STATUS:return "UI_Status_Master.fng";
     case FEM_SCR_MAGAZINE:return "UI_MagazineSelect.fng";
@@ -184,10 +220,18 @@ static const char *package_of(FemScreen s) {
 /* ---- views ------------------------------------------------------------------------------------ */
 
 static void drop_view(FeMenu *m) {
+    if (m->crib_save_open) {
+        fcsv_close(&m->crib_save_v);
+        m->crib_save_open = 0;
+        m->crib_save.page = FCS_CLOSED;
+    }
     gv_dialog_close(&m->opt_dialog);
     gv_dialog_close(&m->lot_purchase);
+    gv_dialog_close(&m->map_confirm_v);
+    memset(&m->map_confirm, 0, sizeof m->map_confirm);
     gv_dialog_close(&m->prof_del_v);
     if (m->scr.loaded) gv_screen_free(&m->scr);
+    if (m->cover_back.loaded) gv_screen_free(&m->cover_back);
     m->visual = 0;
     m->load_art_hidden = 0;
     m->back_pressed = m->quit_pressed = m->accept_pressed = 0;
@@ -263,6 +307,56 @@ static void build_screen(FeMenu *m) {
         snprintf(m->status, sizeof m->status, "%s: front-end resources unavailable (%.180s)", screen_name(m->screen), m->res_status);
         return;
     }
+    if (m->screen == FEM_SCR_DYNO) {
+        static const char *packages[] = {"UI_PerformanceDyno_MAIN.fng", "UI_PerformanceTuning_Setting.fng",
+            "UI_PerformanceTuning_Master.fng", "UI_PerformanceTuning_Sliders.fng",
+            "UI_PerformanceDyno_Chart.fng", "UI_PerformanceDyno_Results.fng"};
+        const char *name = packages[m->dyno.page];
+        if (m->dyno.page == 3 && m->dyno.category == 1 && (m->dyno.available & (1u << 10))) name = "UI_PerformanceTuning_Drivetrain.fng";
+        if (m->dyno.page == 3 && (m->dyno.category == 4 || m->dyno.category == 5)) name = "UI_PerformanceTuning_Graph.fng";
+        if (m->dyno.page == 3 && m->dyno.category == 6) name = "UI_PerformanceTuning_NOS.fng";
+        if (!ug_assets_load_tuning(&m->assets)) { set_status(m, "%s", "tuning bundle unavailable"); return; }
+        m->visual = gv_screen_load(&m->scr, &m->assets, name);
+        m->dyno.bound = 0;
+        m->dyno.nos_graph_bound = 0;
+        if (m->visual && m->dyno.page <= 2) {
+            gc_init(&m->dyno.carousel, rail_width(&m->scr, GC_RAIL_HUB));
+            gc_set_entries(&m->dyno.carousel, m->dyno.page == 0 ? 2 : m->dyno.page == 1 ? 5 : 7, NULL);
+            m->dyno.bound = gv_carousel_bind(&m->car_v, &m->scr, &m->dyno.carousel);
+            if (!m->dyno.bound) m->visual = 0;
+            else {
+                /* The filter text has no host binding yet. */
+                const uint32_t hidden[] = {0x242217c1u};
+                fem_hide_nodes(&m->scr, hidden, 1);
+                if (m->dyno.page != 2) {
+                    const uint32_t lock[] = {0xa2f11b13u};
+                    fem_hide_nodes(&m->scr, lock, 1);
+                }
+            }
+        } else if (m->visual) {
+            /* These editors require retail row/graph binding and physical value conversion. */
+            for (int i = 0; i < m->scr.scene.n; i++) m->scr.scene.nodes[i].app_hidden = 1;
+            if (m->dyno.page == 3 && m->dyno.category == 6 && m->dyno.nos.valid) {
+                m->dyno.nos_graph_bound = fe_dyno_nos_bind(&m->scr.scene);
+                if (m->dyno.nos_graph_bound) {
+                    const char *format=gv_text(&m->assets,0x38d548d2u,"Torque (%s)");
+                    int imperial = dyno_imperial(m);
+                    const char *unit=gv_text(&m->assets,imperial?0xacb8dff3u:0x5b81d613u,
+                                             imperial?"ft-lbs":"Nm");
+                    fe_dyno_nos_title(m->dyno.nos_title,sizeof m->dyno.nos_title,format,unit);
+                    fe_dyno_nos_captions(&m->scr.scene,
+                        gv_text(&m->assets,0x035c9376u,"Duration (s)"),m->dyno.nos_title);
+                }
+            }
+            ug_scene_relayout(&m->scr.scene);
+            if (m->dyno.nos_graph_bound && !gv_screen_ready(&m->scr)) {
+                for (int i=0;i<m->scr.scene.n;i++) m->scr.scene.nodes[i].app_hidden=1;
+                m->dyno.nos_graph_bound=0;
+                ug_scene_relayout(&m->scr.scene);
+            }
+        }
+        return;
+    }
     if(m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || award_ingame(m)) {
         if(!m->sms_assets_open) {
             m->sms_assets_open=ug_assets_open_ingame(&m->sms_assets,m->dataroot,NULL,m->status,sizeof m->status);
@@ -325,6 +419,13 @@ static void build_screen(FeMenu *m) {
                        m->award_choices[m->award_choice].name : "No available parts");
         } else if (m->visual) {
             award_text(&m->scr, 0xb8a7c6cfu, m->award_cash);
+            if (m->award_page == CR_AWARD_REWARD) {
+                fe_cover_art_bind(&m->scr.scene, m->award_art.layers + 1);
+                if (m->award_art.layers[0] && gv_screen_load(&m->cover_back, &m->assets, "UI_MagazineBack.fng")) {
+                    fe_cover_art_bind_back(&m->cover_back.scene, m->award_art.layers[0]);
+                    ug_scene_relayout(&m->cover_back.scene);
+                }
+            }
         }
         return;
     }
@@ -412,9 +513,11 @@ static void build_screen(FeMenu *m) {
         if(m->screen==FEM_SCR_PROFILE)profile_entries(m,e,&n);
         else if(m->screen==FEM_SCR_CAREER)n=fe_career_entries(e,m->career_save,m->career_confirm);
         else if(m->screen==FEM_SCR_CRIB)n=fe_crib_entries(e);
+        else if(m->screen==FEM_SCR_CRIB_REWARDS)n=fe_reward_entries(e, m->reward_available);
         else n = m->screen == FEM_SCR_MAIN ? fe_main_entries(e, m->main_enabled) : fe_mode_entries(e);
-        fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->mode_focus,
+        fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->mode_focus,
                  rail_width(&m->scr, GC_RAIL_PAUSE));
+        if (m->screen == FEM_SCR_CRIB_REWARDS) fes_focus_disabled(&m->fes, m->reward_focus);
         ok = gv_carousel_bind(&m->car_v, &m->scr, &m->fes.car);
         m->has_carousel = ok;
         if (ok) {                                            /* geometry of this package: rail and arrow boxes */
@@ -432,22 +535,24 @@ static void build_screen(FeMenu *m) {
 /* Logic-only carousel when the package cannot be bound: state and input still work. */
 static void ensure_logic(FeMenu *m) {
     if (m->has_carousel || (m->screen != FEM_SCR_MAIN && m->screen != FEM_SCR_QR_MODE &&
-                            m->screen != FEM_SCR_CAREER && m->screen != FEM_SCR_CRIB &&
+                            m->screen != FEM_SCR_CAREER && m->screen != FEM_SCR_CRIB && m->screen != FEM_SCR_CRIB_REWARDS &&
                             !(m->screen == FEM_SCR_PROFILE && !m->editing)))
         return;   /* the profile manager keeps its four rows logic-only too (Task AT) */
     FeEntry e[GC_MAX];
     int n = m->screen == FEM_SCR_MAIN ? fe_main_entries(e, m->main_enabled) :
             m->screen == FEM_SCR_CAREER ? fe_career_entries(e, m->career_save, m->career_confirm) :
             m->screen == FEM_SCR_CRIB ? fe_crib_entries(e) :
+            m->screen == FEM_SCR_CRIB_REWARDS ? fe_reward_entries(e, m->reward_available) :
             m->screen == FEM_SCR_PROFILE ? (profile_entries(m, e, &n), n) : fe_mode_entries(e);
-    fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->mode_focus,
+    fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->mode_focus,
              GC_RAIL_PAUSE);
+    if (m->screen == FEM_SCR_CRIB_REWARDS) fes_focus_disabled(&m->fes, m->reward_focus);
 }
 
-static int is_logic_screen(const FeMenu *m) { return m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CRIB || (m->screen==FEM_SCR_PROFILE && !m->editing && !m->prof_del.open); }
+static int is_logic_screen(const FeMenu *m) { return m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CRIB || m->screen==FEM_SCR_CRIB_REWARDS || (m->screen==FEM_SCR_PROFILE && !m->editing && !m->prof_del.open); }
 static void menu_input(FeMenu *m,int in) {
     if(is_logic_screen(m))fes_input(&m->fes,in);
-    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE || m->screen==FEM_SCR_AWARD)m->pending_input=in;
+    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE || m->screen==FEM_SCR_AWARD || m->screen==FEM_SCR_DYNO)m->pending_input=in;
     else if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR)m->pending_input=in;
 }
 
@@ -466,6 +571,7 @@ static void entries_to_view(FeMenu *m, GvEntry out[GC_MAX]) {
 static void views_update(FeMenu *m, float ms) {
     if (!m->visual || !m->scr.loaded) return;
     gv_screen_update(&m->scr, ms);
+    if (m->cover_back.loaded) gv_screen_update(&m->cover_back, ms);
     if(m->screen==FEM_SCR_SMS) {
         if(!fe_sms_showing(&m->sms))fe_sms_sync(&m->sms,&m->scr);
         else {
@@ -541,6 +647,10 @@ static void views_update(FeMenu *m, float ms) {
             ug_scene_start_script(&m->scr.scene, rim, 0x5a8e4ebeu);
         }
         gv_carousel_apply(&m->car_v, &m->fes.car, e, m->fes.n, hdr, 0, 0);
+        if (m->screen == FEM_SCR_CRIB_REWARDS && m->fes.car.cur >= 0 && m->fes.car.cur < m->fes.n) {
+            fe_reward_sync_lock(&m->scr.scene, m->fes.e[m->fes.car.cur].disabled);
+            ug_scene_relayout(&m->scr.scene);
+        }
         /* Retail boot closes its load/save dialog over the first main menu, which enables the edge
          * fade (SPEC_GUI_ART 3.3): slot alphas are then written by the application and rest at 255.
          * Our boot has no such dialog; enable the fade at the same point (FadeIn finished). */
@@ -620,8 +730,10 @@ void fem_destroy(FeMenu *m) {
 void fem_open(FeMenu *m, FemScreen screen) {
     if(m&&screen!=FEM_SCR_GARAGE&&feg_busy(m->garage))return;
     if (!m) return;
+    if (screen != FEM_SCR_QR_CAR) m->choice.owned_filter = NULL;
     if (screen == FEM_SCR_NONE) { fem_close(m); return; }
     m->pending_input=0;m->pressed=0;
+    memset(m->dyno.repeat, 0, sizeof m->dyno.repeat);
     m->qr_customize_pending=0;
     m->showroom_drawn=0;
     m->qr_garage=screen==FEM_SCR_GARAGE && m->screen==FEM_SCR_QR_CAR;
@@ -673,6 +785,7 @@ void fem_close(FeMenu *m) {
     if(m->screen==FEM_SCR_GARAGE)feg_input(m->garage,FES_IN_BACK);
     m->open = 0;
     m->screen = FEM_SCR_NONE;
+    m->choice.owned_filter = NULL;
     m->career_garage = 0;
     m->visual_return_paint = 0;
     m->vinyl_from_paint = 0;
@@ -1041,6 +1154,68 @@ static GdInput prof_del_input_of(int om_in) {
 }
 void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
     if (!fem_is_open(m) || m->screen==FEM_SCR_LOADING) return;
+    if (m->crib_save_open) {
+        int left = 0, right = 0, accept = 0;
+        if (e->type == SDL_KEYDOWN && !e->key.repeat) {
+            left = e->key.keysym.sym == SDLK_LEFT;
+            right = e->key.keysym.sym == SDLK_RIGHT;
+            accept = e->key.keysym.sym == SDLK_RETURN || e->key.keysym.sym == SDLK_KP_ENTER;
+        } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+            left = e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT;
+            right = e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+            accept = e->cbutton.button == SDL_CONTROLLER_BUTTON_A || e->cbutton.button == SDL_CONTROLLER_BUTTON_START;
+        } else if (win && e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_LEFT) {
+            int w, h; float x, y; SDL_GetWindowSize(win, &w, &h);
+            if (w > 0 && h > 0) {
+                pause_menu_to_virtual(pause_menu_transform(w,h), e->button.x, e->button.y, &x, &y);
+                int hit = fcsv_hit(&m->crib_save, x - 320, y - 240);
+                if (hit == 0) left = accept = 1;
+                else if (hit == 1) right = accept = 1;
+                else if (hit == 2) accept = 1;
+            }
+        }
+        if (left) fcs_direction(&m->crib_save, 0);
+        if (right) fcs_direction(&m->crib_save, 1);
+        if (accept) fcs_accept(&m->crib_save);
+        return;
+    }
+    if (m->screen == FEM_SCR_DYNO) {
+        int dir = -1, down = 0;
+        unsigned source = 0;
+        if ((e->type == SDL_KEYDOWN && !e->key.repeat) || e->type == SDL_KEYUP) {
+            if (e->key.keysym.sym == SDLK_LEFT) dir = 0;
+            if (e->key.keysym.sym == SDLK_RIGHT) dir = 1;
+            if (e->key.keysym.sym == SDLK_UP) dir = 2;
+            if (e->key.keysym.sym == SDLK_DOWN) dir = 3;
+            source = 1; down = e->type == SDL_KEYDOWN;
+        } else if (e->type == SDL_CONTROLLERBUTTONDOWN || e->type == SDL_CONTROLLERBUTTONUP) {
+            if (e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_LEFT) dir = 0;
+            if (e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_RIGHT) dir = 1;
+            if (e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_UP) dir = 2;
+            if (e->cbutton.button == SDL_CONTROLLER_BUTTON_DPAD_DOWN) dir = 3;
+            source = 2; down = e->type == SDL_CONTROLLERBUTTONDOWN;
+        }
+        if (dir >= 0) {
+            if (down && m->dyno.page == 3 && !m->locked) {
+                if (!m->dyno.repeat[dir].held) m->dyno.repeat[dir].fresh = 1;
+                m->dyno.repeat[dir].held |= source;
+            } else if (!down) {
+                m->dyno.repeat[dir].held &= ~source;
+                if (!m->dyno.repeat[dir].held)
+                    memset(&m->dyno.repeat[dir], 0, sizeof m->dyno.repeat[dir]);
+            }
+        }
+        if (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+            e->window.event == SDL_WINDOWEVENT_HIDDEN))
+            memset(m->dyno.repeat, 0, sizeof m->dyno.repeat);
+        if (e->type == SDL_CONTROLLERDEVICEREMOVED) {
+            for (int i = 0; i < 4; i++) {
+                m->dyno.repeat[i].held &= ~2u;
+                if (!m->dyno.repeat[i].held)
+                    memset(&m->dyno.repeat[i], 0, sizeof m->dyno.repeat[i]);
+            }
+        }
+    }
     if (m->screen == FEM_SCR_CAREER_LOT && m->lot.purchase.open &&
         (e->type == SDL_MOUSEWHEEL ||
          ((e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) &&
@@ -1054,6 +1229,29 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
                 gd_pointer_click(&m->lot.purchase, x - 320, y - 240);
             }
         }
+        return;
+    }
+    if (m->map_confirm.open || m->map_confirm.closing) {
+        GdInput in = GD_IN_NONE;
+        if (e->type == SDL_KEYDOWN && !e->key.repeat) {
+            switch (e->key.keysym.sym) {
+            case SDLK_LEFT: in=GD_IN_LEFT; break; case SDLK_RIGHT: in=GD_IN_RIGHT; break;
+            case SDLK_RETURN: case SDLK_KP_ENTER: in=GD_IN_ACCEPT; break;
+            case SDLK_ESCAPE: in=GD_IN_BACK; break; default: break;
+            }
+        } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+            switch (e->cbutton.button) {
+            case SDL_CONTROLLER_BUTTON_DPAD_LEFT: in=GD_IN_LEFT; break;
+            case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: in=GD_IN_RIGHT; break;
+            case SDL_CONTROLLER_BUTTON_A: in=GD_IN_ACCEPT; break;
+            case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_BACK: in=GD_IN_BACK; break;
+            default: break;
+            }
+        } else if (win && e->type==SDL_MOUSEBUTTONDOWN && e->button.button==SDL_BUTTON_LEFT) {
+            int w,h; float x,y; SDL_GetWindowSize(win,&w,&h);
+            if(w>0 && h>0) { pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y); gd_pointer_click(&m->map_confirm,x-320,y-240); }
+        } else if (e->type==SDL_MOUSEBUTTONDOWN && e->button.button==SDL_BUTTON_RIGHT) in=GD_IN_BACK;
+        if(in) gd_input(&m->map_confirm,in);
         return;
     }
     if (m->prof_del.open || m->prof_del.closing || m->prof_del_v.open ||   /* the question is modal, exit animation included */
@@ -1201,13 +1399,360 @@ static FemRequest mode_request(FeMenu *m, int mode) {
     return r;
 }
 
+/* Retail category and parameter IDs: docs/parity/CRIB-DYNO.md. */
+static const int dyno_rows[] = {9, 7, 2, 3, 9, 9, 2};
+static int dyno_param(int cat, int row) {
+    static const int suspension[] = {3, 7, 0, 4, 1, 5, 2, 6, 8};
+    static const int drivetrain[] = {10, 11, 12, 13, 14, 15, 9};
+    static const int tires[] = {19, 20, 18};
+    static const int base[] = {0, 9, 21, 18, 23, 24, 16};
+    if (cat == 0) return suspension[row];
+    if (cat == 1) return drivetrain[row];
+    if (cat == 3) return tires[row];
+    /* The fallback lists torque (17) and depletion (16); input edits depletion. */
+    if (cat == 6) return 17 - row;
+    return base[cat] + (cat == 4 || cat == 5 ? 0 : row);
+}
+static int dyno_offset(int cat, int row) {
+    int id = dyno_param(cat, row);
+    return id < 23 ? id : (id == 23 ? 23 : 32) + row;
+}
+static int dyno_row_available(const FeMenu *m, int cat, int row) {
+    return (m->dyno.available >> dyno_param(cat, row)) & 1u;
+}
+static int dyno_category_available(const FeMenu *m, int cat) {
+    for (int i = 0; i < dyno_rows[cat]; ++i)
+        if (dyno_row_available(m, cat, i)) return 1;
+    return 0;
+}
+static void dyno_draw_nos(FeMenu *m, UgCanvas *cv) {
+    FeDynoNosGraph g;
+    const FeDynoNos *n=&m->dyno.nos;
+    const uint8_t *record=m->dyno.records[m->dyno.slot];
+    if (!fe_dyno_nos_graph(n,record[16],record[17],&g)) return;
+    const UgColor guide={204,244,138,160}, range={26,149,175,255}, text={225,225,225,255};
+    ug_cv_line(cv,g.x0,g.y0,g.x1,g.y1,3,range);
+    ug_cv_flat_rect(cv,(UgRect){g.x-1.5f,g.y,3,122.f-g.y},guide);
+    ug_cv_flat_rect(cv,(UgRect){-148.f,g.y-1.5f,g.x+148.f,3},guide);
+    int icon=ug_scene_find_name(&m->scr.scene,0x9c90d375u);
+    if (icon>=0 && m->scr.scene.nodes[icon].tex)
+        ug_cv_image_rect(cv,(UgRect){g.x-8,g.y-8,16,16},m->scr.scene.nodes[icon].tex,UG_RGBA(255,255,255,255));
+    for (int i=0;i<10;i++) {
+        float value=(float)(i*2), x=-148.f+315.f*value/g.car_high[0];
+        if (x>167.f) break;
+        char label[16]; snprintf(label,sizeof label,"%d",i*2);
+        ug_text_draw(cv,label,x,128.f,.55f,text,0,0,0,UG_GLYPHS_MOUSE);
+    }
+    float scaled_max=g.car_high[1]*100.f;
+    int scale_int=scaled_max>1000000000.f?1000000000:(int)scaled_max;
+    int tick=scale_int/50<=4?50:scale_int/100<=4?100:200;
+    for (int i=1;i<=5;i++) {
+        int value=tick*i;
+        if (value*182.f>scaled_max*198.f) break;
+        float y=122.f-(float)value/scaled_max*182.f;
+        char label[16]; snprintf(label,sizeof label,"%d",value);
+        ug_text_draw(cv,label,-156.f,y,.55f,text,UG_J_RIGHT,0,0,UG_GLYPHS_MOUSE);
+    }
+    FeDynoNosView view;
+    float left, right, offset;
+    if (!fe_dyno_nos_view(n,record[16],record[17],&view) ||
+        !fe_dyno_slider_fill(m->dyno.slider[m->dyno.slot][16], view.input_low,
+                             view.input_high, view.display_low, view.display_high,
+                             &left, &right, &offset)) return;
+    float first=offset, current=offset+left, last=current+right;
+    int base=ug_scene_find_name(&m->scr.scene,0x654668ecu);
+    if (base<0 || !m->scr.scene.nodes[base].tex)
+        ug_cv_line(cv,-118.f,176.f,138.f,176.f,2.f,UG_RGBA(180,180,180,255));
+    ug_cv_flat_rect(cv,(UgRect){-114.f+248.f*first,173.f,248.f*(current-first),6.f},UG_RGBA(99,178,34,255));
+    ug_cv_flat_rect(cv,(UgRect){-114.f+248.f*current,173.f,248.f*(last-current),6.f},UG_RGBA(99,0,0,255));
+    int tab=ug_scene_find_name(&m->scr.scene,0x7b2dd6dbu);
+    if (tab>=0 && m->scr.scene.nodes[tab].tex)
+        ug_cv_image_rect(cv,(UgRect){-122.f+248.f*current,171.f,16,16},m->scr.scene.nodes[tab].tex,UG_RGBA(255,255,255,255));
+    else ug_cv_line(cv,-114.f+248.f*current,168.f,-114.f+248.f*current,184.f,3.f,UG_RGBA(255,255,255,255));
+}
+/* Host presentation until the retail editor widgets and units are decoded. */
+static void dyno_draw_editor(FeMenu *m, UgCanvas *cv) {
+    static const char *names[] = {
+        "Front springs", "Front shocks", "Front sway bar", "Front lowering",
+        "Rear springs", "Rear shocks", "Rear sway bar", "Rear lowering",
+        "Steering ratio", "Final drive", "First gear", "Second gear",
+        "Third gear", "Fourth gear", "Fifth gear", "Sixth gear",
+        "Nitrous depletion", "Nitrous torque", "Brake bias", "Front tire grip",
+        "Rear tire grip", "Front downforce", "Rear downforce", "ECU", "Turbo"
+    };
+    int cat = m->dyno.category;
+    unsigned available = 0;
+    for (int i = 0; i < dyno_rows[cat]; ++i)
+        if (dyno_row_available(m, cat, i)) available |= 1u << i;
+    int total=0;
+    for (int i=0;i<dyno_rows[cat];i++) if (available & (1u<<i)) total++;
+    int visible=cat==1?7:6;
+    if (cat<=3)
+        m->dyno.first=fe_dyno_window(m->dyno.first,fe_dyno_row_rank(available,m->dyno.row),total,visible);
+    float row_y=-165.f, row_step=36.f, name_x=-250.f;
+    if (cat<=3) fe_dyno_row_anchor(&m->scr.title_master,&name_x,&row_y,&row_step);
+    for (int i = 0; i < dyno_rows[cat]; i++) {
+        if (!dyno_row_available(m, cat, i)) continue;
+        int visual_row = fe_dyno_row_rank(available, i);
+        int widget_row = visual_row;
+        if (cat<=3) {
+            visual_row-=m->dyno.first;
+            if (visual_row<0 || visual_row>=visible) continue;
+        }
+        int id = dyno_param(cat, i);
+        uint32_t low_key=0, high_key=0;
+        int captions=fe_dyno_endpoint_keys(id,&low_key,&high_key);
+        FeDynoRowLayout layout={0};
+        int positioned=0;
+        if (cat<=3) {
+            int arrow=ug_scene_find_name(&m->scr.scene,0x7bcd6704u+widget_row);
+            int base=ug_scene_find_name(&m->scr.scene,0x654668ecu+widget_row);
+            float aw=arrow>=0?fabsf(m->scr.scene.nodes[arrow].obj->size[0]):18.f;
+            float bh=base>=0?fabsf(m->scr.scene.nodes[base].obj->size[1]):16.f;
+            positioned=fe_dyno_row_layout(&m->scr.title_master,&m->scr.data_master,aw,bh,
+                                           visual_row,captions,id==9?10.f:0.f,&layout);
+        }
+        int value = m->dyno.records[m->dyno.slot][dyno_offset(cat, i)] - 100;
+        char label[80], number[24];
+        const char *name=gv_text(&m->assets,fe_dyno_name_key(id),names[id]);
+        if (cat == 4 || cat == 5) snprintf(label, sizeof label, "%s %d", name, i + 1);
+        else snprintf(label, sizeof label, "%s", name);
+        float displayed = 0;
+        int gear_display = id >= 10 && id <= 15 &&
+            fe_dyno_gear_display(&m->dyno.gear[m->dyno.slot], id-10,
+                                 m->dyno.records[m->dyno.slot][id], dyno_imperial(m), &displayed);
+        int scalar_display = id < 23 && !gear_display &&
+            fe_dyno_scalar_display(&m->dyno.scalar[id], id, dyno_imperial(m),
+                                   m->dyno.records[m->dyno.slot][id], &displayed);
+        if (gear_display) snprintf(number, sizeof number, "%.1f", displayed);
+        else if (scalar_display)
+            snprintf(number, sizeof number, "%.2f", displayed);
+        else snprintf(number, sizeof number, "%+d%%", value);
+        if ((scalar_display && (id == 3 || id == 7)) || (gear_display && id == 10)) {
+            int imperial = dyno_imperial(m);
+            uint32_t key = id == 10 ? (imperial ? 0x8569ab44u : 0xcbbc8bf8u) :
+                                      (imperial ? 0x6382ece0u : 0x5e1f61eeu);
+            const char *fallback = id == 10 ? (imperial ? "MPH" : "KM/H") :
+                                              (imperial ? "in" : "cm");
+            snprintf(label, sizeof label, "%s (%s)", name, gv_text(&m->assets, key, fallback));
+        }
+        UgColor color = i == m->dyno.row ? (UgColor){255,220,80,255} : (UgColor){255,255,255,255};
+        float y = positioned ? layout.name_y : row_y + visual_row * row_step;
+        ug_text_draw(cv, label, positioned?layout.name_x:name_x, y, .7f, color, 0, 0, 0, UG_GLYPHS_MOUSE);
+        /* Sliders package objects 0x654668ec and 0x7b2dd6db; authored
+         * positions and final tab position remain UNVERIFIED (CRIB-DYNO.md). */
+        int bg = ug_scene_find_name(&m->scr.scene, 0x654668ecu + widget_row);
+        int tab = ug_scene_find_name(&m->scr.scene, 0x7b2dd6dbu + widget_row);
+        float left, right, offset;
+        float v = m->dyno.slider[m->dyno.slot][dyno_offset(cat, i)];
+        float input_low=0, input_high=200, display_low=0, display_high=200;
+        int gear_slider = id >= 10 && id <= 15 &&
+            fe_dyno_gear_slider(&m->dyno.gear[m->dyno.slot], id-10,
+                                m->dyno.records[m->dyno.slot][id], &v,
+                                &input_low, &input_high, &display_low, &display_high);
+        if (!gear_slider && id < 23)
+            fe_dyno_scalar_slider_bounds(&m->dyno.scalar[id], &input_low, &input_high,
+                                         &display_low, &display_high);
+        /* 0x5273a7-0x5273c2 handles a degenerate display interval before
+         * division. The exact exceptional-value behavior is still untraced;
+         * use an empty track when the host cannot form the fractions. */
+        if (!fe_dyno_slider_fill(v, input_low, input_high, display_low, display_high,
+                                 &left, &right, &offset))
+            left = right = offset = 0;
+        float bx=positioned?layout.base_x:35.f, by=positioned?layout.base_y:y+1.f;
+        float bw=positioned?layout.base_w:180.f, track=positioned?bw-8.f:bw, start=positioned?bx+4.f:bx;
+        if (bg >= 0 && m->scr.scene.nodes[bg].tex)
+            ug_cv_image_rect(cv,(UgRect){bx,by,bw,16},m->scr.scene.nodes[bg].tex,
+                             positioned?m->scr.scene.nodes[bg].obj->color:UG_RGBA(255,255,255,255));
+        else ug_cv_line(cv,bx,by+8,bx+bw,by+8,2,color);
+        if (positioned) {
+            ug_cv_flat_rect(cv,(UgRect){start+offset*track,by+5,left*track,5.75f},UG_RGBA(99,178,34,255));
+            ug_cv_flat_rect(cv,(UgRect){start+(offset+left)*track,by+5,right*track,5.75f},UG_RGBA(99,0,0,255));
+        } else ug_cv_flat_rect(cv,(UgRect){start+offset*track,by+6,left*track,4},color);
+        if (tab >= 0 && m->scr.scene.nodes[tab].tex)
+            ug_cv_image_rect(cv,(UgRect){start+(offset+left)*track-8,by,16,16},m->scr.scene.nodes[tab].tex,UG_RGBA(255,255,255,255));
+        else ug_cv_line(cv,start+(offset+left)*track,by+3,start+(offset+left)*track,by+13,3,color);
+        if (positioned && captions) {
+            const char *lo=gv_text(&m->assets,low_key,"");
+            const char *hi=gv_text(&m->assets,high_key,"");
+            ug_text_draw(cv,lo,layout.left_x,layout.caption_y,.5f,color,0,0,0,UG_GLYPHS_MOUSE);
+            ug_text_draw(cv,hi,m->scr.data_master.x+m->scr.data_master.w*.5f,
+                         layout.caption_y,.5f,color,UG_J_RIGHT,0,0,UG_GLYPHS_MOUSE);
+        }
+        if (positioned) {
+            int left_tex=gv_texture(&m->assets,id==18?0x9943d584u:0x374f6465u);
+            int right_tex=gv_texture(&m->assets,id==18?0x9943d584u:0x760bdc9du);
+            float aw=m->scr.data_master.w-(layout.right_x-layout.left_x);
+            if (left_tex) ug_cv_image_rect(cv,(UgRect){layout.left_x,layout.arrow_y,aw,aw},left_tex,UG_RGBA(255,255,255,150));
+            if (right_tex) ug_cv_image_rect(cv,(UgRect){layout.right_x,layout.arrow_y,aw,aw},right_tex,UG_RGBA(255,255,255,150));
+        }
+        ug_text_draw(cv,number,positioned?layout.value_x:230.f,positioned?layout.value_y:y,
+                     positioned?.65f:.7f,color,0,0,0,UG_GLYPHS_MOUSE);
+    }
+}
+static void dyno_page(FeMenu *m, int page) {
+    memset(m->dyno.repeat, 0, sizeof m->dyno.repeat);
+    if (page == 3) m->dyno.first=0;
+    m->dyno.page = page; m->dyno.selected = 0;
+    build_screen(m);
+}
+/* Frontend input repeat: 0x54dc74-0x54dd60 and 0x558cf0-0x558d7c.
+ * One event is produced per update; the elapsed excess is retained. */
+static int dyno_repeat(FeMenu *m, float seconds, int pending) {
+    if (m->screen != FEM_SCR_DYNO || m->dyno.page != 3 || m->locked) return pending;
+    unsigned delta = 0;
+    if (seconds > 0 && isfinite(seconds)) {
+        double frame = floor((double)seconds * 1800.0 + 0.5);
+        double elapsed = frame * (2.0 / 3.0);
+        delta = elapsed >= UINT_MAX ? UINT_MAX : (unsigned)elapsed;
+    }
+    for (int i = 0; i < 4; i++) {
+        if (!m->dyno.repeat[i].held) continue;
+        if (m->dyno.repeat[i].fresh) { m->dyno.repeat[i].fresh = 0; continue; }
+        unsigned *ticks = &m->dyno.repeat[i].ticks;
+        *ticks = delta > UINT_MAX - *ticks ? UINT_MAX : *ticks + delta;
+        unsigned threshold = m->dyno.repeat[i].repeated ? 120u : 320u;
+        if (m->dyno.repeat[i].ticks >= threshold) {
+            m->dyno.repeat[i].ticks -= threshold;
+            m->dyno.repeat[i].repeated = 1;
+            if (!pending) pending = i == 0 ? FES_IN_LEFT : i == 1 ? FES_IN_RIGHT : i == 2 ? 5 : 6;
+        }
+    }
+    return pending;
+}
+static void dyno_run(FeMenu *m) {
+    float curve[9];
+    m->dyno.nprevious = m->dyno.npoints;
+    memcpy(m->dyno.previous, m->dyno.points, sizeof m->dyno.previous);
+    int ok = m->dyno.curve_source &&
+             m->dyno.curve_source(m->dyno.user, m->dyno.records[m->dyno.slot], curve);
+    if (ok) for (int i=0;i<9;i++) if (!isfinite(curve[i])) { ok=0; break; }
+    if (!ok) fe_dyno_apply_ecu(m->dyno.base, &m->dyno.records[m->dyno.slot][23], curve);
+    memcpy(m->dyno.curve, curve, sizeof curve);
+    m->dyno.elapsed = 0;
+    m->dyno.npoints = fe_dyno_chart_points(curve, m->dyno.rpm_min, m->dyno.rpm_max,
+                                          dyno_imperial(m), m->dyno.points, 32);
+}
+static void dyno_input(FeMenu *m, int in) {
+    int page = m->dyno.page;
+    if (in == FES_IN_BACK) {
+        if (page == 0) {
+            if (m->dyno.save && m->dyno.save(m->dyno.user, &m->dyno.records[0][0]) != 0) {
+                set_status(m, "%s", "Could not save tuning"); return;
+            }
+            fem_open_crib(m);
+        } else if (page == 1 || page == 4) dyno_page(m, 0);
+        else if (page == 2) dyno_page(m, 1);
+        else if (page == 3) dyno_page(m, 2);
+        else dyno_page(m, 4);
+        return;
+    }
+    if (page == 3 && (m->dyno.category == 4 || m->dyno.category == 5)) {
+        if (in == FES_IN_LEFT || in == FES_IN_RIGHT) {
+            int delta = in == FES_IN_LEFT ? -1 : 1;
+            m->dyno.row = (m->dyno.row + delta + 9) % 9; /* 0x522eb0 wraps the graph list */
+        } else if (in == 5 || in == 6) {
+            int offset = dyno_offset(m->dyno.category, m->dyno.row);
+            uint8_t *v = &m->dyno.records[m->dyno.slot][offset];
+            FeDynoGraph *graph = &m->dyno.graph[m->dyno.slot][m->dyno.category - 4];
+            if (graph->valid) {
+                int start = dyno_offset(m->dyno.category, 0);
+                fe_dyno_graph_step(graph, m->dyno.row, in == 5 ? 1 : -1,
+                                   &m->dyno.records[m->dyno.slot][start]);
+                for (int i = 0; i < 9; ++i)
+                    m->dyno.slider[m->dyno.slot][start+i] = m->dyno.records[m->dyno.slot][start+i];
+            } else {
+                if (in == 5 && *v < 200) ++*v;
+                if (in == 6 && *v > 0) --*v;
+                m->dyno.slider[m->dyno.slot][offset] = *v;
+            }
+        }
+        return;
+    }
+    if (page == 3 && m->dyno.category == 6) {
+        if ((in == FES_IN_LEFT || in == FES_IN_RIGHT) && (m->dyno.available & (1u << 16))) {
+            uint8_t *v = &m->dyno.records[m->dyno.slot][16];
+            if (m->dyno.nos.valid) {
+                fe_dyno_nos_step(&m->dyno.nos, &m->dyno.slider[m->dyno.slot][16],
+                                 v, &m->dyno.records[m->dyno.slot][17],
+                                 in == FES_IN_LEFT ? -1 : 1);
+            } else {
+                if (in == FES_IN_LEFT && *v > 0) --*v;
+                if (in == FES_IN_RIGHT && *v < 200) ++*v;
+                m->dyno.slider[m->dyno.slot][16] = *v;
+            }
+        }
+        return;
+    }
+    if (page == 3 && (in == FES_IN_LEFT || in == FES_IN_RIGHT)) {
+        int offset = dyno_offset(m->dyno.category, m->dyno.row);
+        uint8_t *v = &m->dyno.records[m->dyno.slot][offset];
+        if (m->dyno.category <= 3) {
+            FeDynoGear *gear = &m->dyno.gear[m->dyno.slot];
+            if (offset >= 10 && offset <= 15 && gear->valid) {
+                if (fe_dyno_gear_step(gear, gear->final_drive, offset-10,
+                                      in == FES_IN_LEFT ? -1 : 1,
+                                      &m->dyno.records[m->dyno.slot][10]))
+                    for (int i=0;i<6;i++) m->dyno.slider[m->dyno.slot][10+i] = m->dyno.records[m->dyno.slot][10+i];
+                return;
+            }
+            float *value = &m->dyno.slider[m->dyno.slot][offset];
+            FeDynoScalar *scalar = &m->dyno.scalar[dyno_param(m->dyno.category, m->dyno.row)];
+            if (scalar->valid) {
+                float raw = fmaxf(scalar->low, fminf(scalar->high, *value +
+                    (in == FES_IN_LEFT ? -1.f : 1.f) * (100.f*0.03333333507180214f)));
+                if (fe_dyno_scalar_step(scalar, value, v, in == FES_IN_LEFT ? -1 : 1) && offset == 9)
+                    gear->final_drive = scalar->base + (raw-100.f)*.01f*scalar->width;
+            } else {
+                /* Fallback when the physical interval or display conversion is unknown. */
+                *value = fe_dyno_slider_move(*value, fe_dyno_slider_step(0, 200), 0, 200,
+                                             in == FES_IN_LEFT ? -1 : 1);
+                *v = (uint8_t)(*value + 0.5f);
+                *value = *v;
+                if (offset == 9) gear->valid = 0;
+            }
+        }
+        return;
+    }
+    if (in == FES_IN_LEFT || in == FES_IN_RIGHT || in == 5 || in == 6) {
+        int direction = (in == FES_IN_LEFT || in == 5) ? -1 : 1;
+        int count = page == 0 ? 2 : page == 1 ? 5 : page == 2 ? 7 : page == 3 ? dyno_rows[m->dyno.category] : 1;
+        int *selected = page == 3 ? &m->dyno.row : &m->dyno.selected;
+        int next = *selected + direction;
+        if (page == 3) while (next >= 0 && next < count && !dyno_row_available(m, m->dyno.category, next)) next += direction;
+        if (next >= 0 && next < count) *selected = next;
+        return;
+    }
+    if (in != FES_IN_ACCEPT) return;
+    if (page == 0) { if (m->dyno.selected) dyno_run(m); dyno_page(m, m->dyno.selected ? 4 : 1); }
+    else if (page == 1) { m->dyno.slot = m->dyno.selected; dyno_page(m, 2); }
+    else if (page == 2 && dyno_category_available(m, m->dyno.selected)) {
+        m->dyno.category = m->dyno.selected; m->dyno.row = 0;
+        while (!dyno_row_available(m, m->dyno.category, m->dyno.row)) ++m->dyno.row;
+        if (m->dyno.category == 6 && (m->dyno.available & (1u << 16))) m->dyno.row = 1;
+        dyno_page(m, 3);
+    }
+}
+
 FemRequest fem_update(FeMenu *m, float seconds) {
     FemRequest req;
     memset(&req, 0, sizeof req);
     if (!fem_is_open(m)) return req;
     float ms = seconds > 0 ? seconds * 1000.0f : 0.0f;
+    if (m->screen == FEM_SCR_DYNO && m->dyno.page == 4 && seconds > 0) m->dyno.elapsed += seconds;
     m->ui_ms += ms;
     m->ui.time_ms = m->ui_ms;
+    if (m->crib_save_open) {
+        if (m->crib_save.page == FCS_CLOSED) {
+            fcsv_close(&m->crib_save_v);
+            m->crib_save_open = 0;
+        } else {
+            if (fcs_take_write(&m->crib_save)) req.kind = FEM_REQ_CRIB_SAVE_WRITE;
+            fcsv_sync(&m->crib_save_v, &m->assets, &m->crib_save, ms);
+        }
+        views_update(m, ms);
+        return req;
+    }
     /* The profile-delete modal runs its own loop: the retail question (all input
      * through gd_*) and its exit animation, then the answer is polled out here.
      * m->locked keeps every other consumer away while the question is up or a
@@ -1226,6 +1771,16 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         views_update(m,ms);
         return req;
     }
+    if (m->map_confirm.open || m->map_confirm.closing) {
+        gd_update(&m->map_confirm,seconds);
+        if (!m->map_confirm.open && !m->map_confirm.closing) {
+            GdResult answer=gd_poll(&m->map_confirm);
+            gv_dialog_close(&m->map_confirm_v);
+            if(answer==GD_RES_FIRST) { req.kind=FEM_REQ_SET_DESTINATION; req.destination=m->map_pending; }
+        } else if(m->map_confirm_v.open) gv_dialog_sync(&m->map_confirm_v,&m->map_confirm,ms);
+        views_update(m,ms);
+        return req;
+    }
     if(m->screen==FEM_SCR_OPTIONS) {
         om_update(&m->options,seconds);
         if(om_take_apply_request(&m->options))m->apply_flags|=FEM_APPLY_GRAPHICS;
@@ -1238,6 +1793,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         if(m->screen==FEM_SCR_OPTIONS && m->opt_shown!=om_screen(&m->options))build_screen(m);
     }
     int in=m->pending_input;m->pending_input=0;
+    in = dyno_repeat(m, seconds, in);
     if(m->screen==FEM_SCR_SMS && in && !m->locked) {
         if(in==FES_IN_BACK) {
             if(fe_sms_showing(&m->sms)){fe_sms_close(&m->sms);build_screen(m);}
@@ -1260,7 +1816,14 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     }
     if(m->screen==FEM_SCR_WORLD_MAP && in && !m->locked) {
         int event=(m->visual || in==FES_IN_BACK)?fwm_input(&m->world_map,in,&req.destination):FWM_EV_NONE;
-        if(event==FWM_EV_DESTINATION){req.kind=FEM_REQ_SET_DESTINATION;m->locked=1;}
+        if(event==FWM_EV_CONFIRM){
+            GdSpec spec; m->map_pending=req.destination; gd_spec(&spec,GD_MAP_GPS,NULL);
+            gd_open(&m->map_confirm,&spec);
+            if(m->visual && !gv_dialog_open(&m->map_confirm_v,&m->assets,&m->map_confirm)) {
+                snprintf(m->status,sizeof m->status,"world map confirmation unavailable");
+                memset(&m->map_confirm,0,sizeof m->map_confirm);
+            }
+        }
         else if(event==FWM_EV_LEAVE){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
     }
     if(m->screen==FEM_SCR_GARAGE) {
@@ -1319,7 +1882,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         req.kind = FEM_REQ_QUIT;
         m->locked = 1;
     }
-    if (m->screen == FEM_SCR_QR_CAR && !m->locked) {
+    if (m->screen == FEM_SCR_QR_CAR && !m->choice.owned_filter && !m->locked) {
         if (in) m->qr_customize_pending = in == FEM_IN_CUSTOMIZE && m->visual;
         if (m->qr_customize_pending && fem_showroom_car_ready(m, m->cur_car)) {
             fem_open(m, FEM_SCR_GARAGE);
@@ -1328,11 +1891,13 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     }
     if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR && in) {
         if(in==FES_IN_BACK) {
-            if(m->screen==FEM_SCR_QR_OPTIONS && m->choice.options_page){m->choice.options_page=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
+            if(m->screen==FEM_SCR_QR_CAR && m->choice.owned_filter) { req.kind=FEM_REQ_CRIB_CAR; m->locked=1; }
+            else if(m->screen==FEM_SCR_QR_OPTIONS && m->choice.options_page){m->choice.options_page=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
             else fem_open(m,m->screen==FEM_SCR_QR_TRACK?FEM_SCR_QR_MODE:m->screen==FEM_SCR_QR_OPTIONS?FEM_SCR_QR_TRACK:FEM_SCR_QR_OPTIONS);
         }
         else if(in==FES_IN_ACCEPT && m->visual) {
-            if(m->screen==FEM_SCR_QR_CAR){req=mode_request(m,m->mode_focus);m->locked=req.kind!=0;}
+            if(m->screen==FEM_SCR_QR_CAR && m->choice.owned_filter){req.kind=FEM_REQ_CRIB_CAR;snprintf(req.car,sizeof req.car,"%s",m->choice.cat->car[m->choice.car_index].name);m->locked=1;}
+            else if(m->screen==FEM_SCR_QR_CAR){req=mode_request(m,m->mode_focus);m->locked=req.kind!=0;}
             else if(m->screen==FEM_SCR_QR_TRACK){m->choice.options_page=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
             else if(!m->choice.options_page){m->choice.options_page=1;m->choice.option=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
             else fem_open(m,FEM_SCR_QR_CAR);
@@ -1399,6 +1964,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         }
         else if(ev==FVT_EV_PAGE){fprintf(stderr,"fem: vinyl shop page %d\n",m->vinyl.page);build_screen(m);}
     }
+    if (m->screen == FEM_SCR_DYNO && in && !m->locked) dyno_input(m, in);
     if(m->screen==FEM_SCR_CAREER_PERF) {
         FepEvent ev=in && !m->locked?fpr_input(&m->perf,in):FEP_EV_NONE;
         if(ev==FEP_EV_BUY){req.kind=FEM_REQ_PERF_BUY;req.perf_cat=m->perf.buy_cat;req.perf_lvl=m->perf.buy_lvl;req.perf_comp=m->perf.buy_comp;m->locked=1;}
@@ -1429,6 +1995,8 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                 m->crib_focus = id;
                 if (id == FE_CRIB_MAIN_MENU) fem_open(m, FEM_SCR_MAIN);   /* [RE 0x495b82] crib -> UI_Main */
                 else { req.kind = FEM_REQ_CRIB; req.event_id = id; m->locked = 1; }
+            } else if (m->screen == FEM_SCR_CRIB_REWARDS) {
+                m->reward_focus = id; req.kind = FEM_REQ_CRIB_REWARD; req.event_id = id; m->locked = 1;
             } else if (m->screen == FEM_SCR_CAREER) {
                 m->career_focus = id;
                 if (id == FE_CAREER_NEW && m->career_save && !m->career_confirm) {
@@ -1487,7 +2055,8 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                 }
             }
         } else if (ev == FES_EV_BACK) {
-            if (m->screen == FEM_SCR_QR_MODE || m->screen==FEM_SCR_PROFILE || m->screen==FEM_SCR_CAREER) fem_open(m, FEM_SCR_MAIN);
+            if (m->screen == FEM_SCR_CRIB_REWARDS) fem_open_crib(m); /* shared back handler 0x543d30–0x54411d */
+            else if (m->screen == FEM_SCR_QR_MODE || m->screen==FEM_SCR_PROFILE || m->screen==FEM_SCR_CAREER) fem_open(m, FEM_SCR_MAIN);
             else if (m->allow_quit) { req.kind = FEM_REQ_QUIT; m->locked = 1; }
             else fem_open(m, FEM_SCR_MAIN);
         }
@@ -1570,6 +2139,54 @@ static void draw_gauges(FeMenu *m,UgCanvas *cv)
     gv_screen_draw(s,&m->ui,cv);
 }
 
+/* Entries from the retail builders at 0x53caae, 0x53cb08, 0x557410 and 0x557680. */
+static void dyno_apply_carousel(FeMenu *m) {
+    static const uint32_t icons[3][7] = {
+        {0xd4060fc4u,0xfe1e723eu},
+        {0xe9638d3eu,0xaaab31e9u,0x00119144u,0x13a4ceebu,0x3f6495c5u},
+        {0x178475e7u,0x01a29ffau,0x214db7cfu,0xd6dc23eeu,0x502abeedu,0x06ef789cu,0x9701bde4u}
+    };
+    static const uint32_t labels[3][7] = {
+        {0xa34e13bdu,0x18d5a136u},
+        {0x93fdee74u,0x35102edfu,0xd7162cfau,0x30da61e1u,0x75f903f4u},
+        {0xef3772c1u,0xe8da9e62u,0x7ed554d1u,0x6741bf48u,0x135bdd07u,0x5ae08536u,0x135c04dau}
+    };
+    GvEntry entries[7];
+    int page = m->dyno.page, count = page == 0 ? 2 : page == 1 ? 5 : 7;
+    if (!m->dyno.bound || page > 2) return;
+    for (int i = 0; i < count; i++) {
+        entries[i].tex = gv_texture(&m->assets, icons[page][i]);
+        entries[i].label = gv_text(&m->assets, labels[page][i], NULL);
+    }
+    if (page == 2) {
+        unsigned available = 0;
+        for (int i = 0; i < 7; ++i)
+            if (dyno_category_available(m, i)) available |= 1u << i;
+        fe_dyno_style(&m->dyno.carousel, &m->scr.scene, available, m->dyno.selected);
+    }
+    gc_snap_to(&m->dyno.carousel, m->dyno.selected);
+    gv_carousel_apply(&m->car_v, &m->dyno.carousel, entries, count, NULL, 0, 0);
+    if (m->car_v.title >= 0)
+        m->scr.scene.nodes[m->car_v.title].app_hidden = entries[m->dyno.selected].label == NULL;
+}
+
+int fem_boot_splash_open(FeMenu *m) {
+    return m && m->gl && m->compatible && gv_screen_load(&m->scr, &m->assets, "UG_LS_Splash.fng");
+}
+void fem_boot_splash_draw(FeMenu *m, int w, int h, float dt_ms) {
+    static const float black[4] = {0, 0, 0, 1};
+    if (!m || !m->scr.loaded) return;
+    rhi_cmd_clear_main(black, 1.0f);
+    gv_screen_update(&m->scr, dt_ms);
+    ug_cv_clear(&m->canvas);
+    const UgFace *face = ug_text_face();
+    ug_text_set_face(ug_assets_main_face(&m->assets));
+    if (gv_screen_draw(&m->scr, &m->ui, &m->canvas) && ug_cv_visual_status(&m->canvas) == UG_VIS_OK)
+        ug_gl_render_overlay(m->gl, &m->canvas, w, h);
+    ug_text_set_face(face);
+}
+void fem_boot_splash_close(FeMenu *m) { if (m && m->scr.loaded) gv_screen_free(&m->scr); }
+
 void fem_draw(FeMenu *m, int w, int h) {
     if (!fem_is_open(m) || w <= 0 || h <= 0) return;
     if (!m->showroom_drawn && m->screen != FEM_SCR_AWARD && m->screen != FEM_SCR_GARAGE && m->screen != FEM_SCR_CAREER_LOT && m->screen != FEM_SCR_CAREER_PAINT && m->screen != FEM_SCR_CAREER_PERF && m->screen != FEM_SCR_CAREER_VINYL) {   /* 3D car behind */
@@ -1594,6 +2211,12 @@ void fem_draw(FeMenu *m, int w, int h) {
         ug_cv_image(cv, -half_w, -half_h, half_w, half_h, 0, 0, 1, 1,
                     m->award_photo, UG_RGBA(255,255,255,255));
         ug_gl_render_overlay(m->gl, cv, w, h);
+        ug_cv_clear(cv);
+    }
+    if (m->screen == FEM_SCR_AWARD && m->award_page == CR_AWARD_REWARD && m->cover_back.loaded &&
+        (!m->award_photo || !m->award_photo_has_back)) {
+        if (gv_screen_draw(&m->cover_back, &m->ui, cv))
+            ug_gl_render_overlay(m->gl, cv, w, h);
         ug_cv_clear(cv);
     }
     if (m->screen == FEM_SCR_LOADING) {
@@ -1629,6 +2252,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         febd_draw_cover(cv, ug_assets_texture_for(&m->assets, "PC_load.tga") + 1, w, h, 150, 0.36f);
     }
     if (m->screen==FEM_SCR_GARAGE && m->visual)draw_gauges(m,cv);
+    if (m->screen == FEM_SCR_DYNO && m->visual && m->dyno.page <= 2) dyno_apply_carousel(m);
     if (m->visual && !gv_screen_draw(&m->scr, &m->ui, cv)) {
         m->visual = 0;
         snprintf(m->status, sizeof m->status, "%s", m->scr.status);
@@ -1645,7 +2269,57 @@ void fem_draw(FeMenu *m, int w, int h) {
      * sized for z = 1 and then zoomed by 1.333 shows 1.78x less of the sheet than a canonical cover. */
     if (m->screen == FEM_SCR_LOADING)
         febd_zoom_vertices(cv, 0, febd_cover_zoom(w, h), febd_cover_shift_y(w, h));
+    if (m->screen == FEM_SCR_DYNO && m->visual && m->dyno.page == 3) {
+        if (m->dyno.nos_graph_bound) dyno_draw_nos(m, cv);
+        else dyno_draw_editor(m, cv);
+    }
+    if (m->screen == FEM_SCR_DYNO && m->visual && m->dyno.page == 4) {
+        int complete;
+        float torque_max, power_max;
+        fe_dyno_chart_bounds(dyno_imperial(m), &torque_max, &power_max);
+        float marker = fe_dyno_reveal(m->dyno.elapsed, m->dyno.nprevious != 0, &complete);
+        float marker_x = marker * 320.0f;
+        for (int pass=0; pass<2; pass++) {
+            FeDynoPoint *p = pass ? m->dyno.points : m->dyno.previous;
+            size_t n = pass ? m->dyno.npoints : m->dyno.nprevious;
+            for (size_t i=1;i<n;i++) {
+                float x0,x1,t0,t1,p0,p1;
+                fe_dyno_axis_map(p[i-1].rpm,0,10000,-241,245,&x0);
+                fe_dyno_axis_map(p[i].rpm,0,10000,-241,245,&x1);
+                if (!complete && x0 > marker_x) break;
+                fe_dyno_axis_map(p[i-1].torque,0,torque_max,145,-167,&t0);
+                fe_dyno_axis_map(p[i].torque,0,torque_max,145,-167,&t1);
+                fe_dyno_axis_map(p[i-1].power,0,power_max,145,-167,&p0);
+                fe_dyno_axis_map(p[i].power,0,power_max,145,-167,&p1);
+                int partial = !complete && x1 > marker_x;
+                if (partial) {
+                    float fraction = (marker_x-x0)/(x1-x0);
+                    t1 = t0+(t1-t0)*fraction; p1 = p0+(p1-p0)*fraction; x1 = marker_x;
+                }
+                ug_cv_line(cv,x0,t0,x1,t1,1,(UgColor){170,128,0,pass?255:130});
+                ug_cv_line(cv,x0,p0,x1,p1,1,(UgColor){26,149,175,pass?255:130});
+                if (partial) break;
+            }
+        }
+        if (!complete) ug_cv_line(cv,marker_x,145,marker_x,-167,1,(UgColor){255,255,0,255});
+        else {
+            char tt[64], tr[64], pt[64], pr[64];
+            if (fe_dyno_readout(m->dyno.curve,m->dyno.rpm_min,m->dyno.rpm_max,dyno_imperial(m),tt,sizeof tt,tr,sizeof tr,pt,sizeof pt,pr,sizeof pr)) {
+                /* Submitted capture coordinates; glyph bearings and scale remain UNVERIFIED. */
+                UgColor white={255,255,255,255};
+                ug_text_set_face(ug_assets_face(draw_assets,"conduitmditc_tt21i"));
+                ug_text_draw(cv,"Max Torque:",-222.7f,-148.1f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_draw(cv,tt[0] ? tt : gv_text(draw_assets,0xa4c02484u,"--"),-35.2f,-155.8f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_draw(cv,tr,-41.3f,-136.3f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_draw(cv,"Max Power:",-222.7f,-103.2f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_draw(cv,pt[0] ? pt : gv_text(draw_assets,0xa4c02484u,"--"),-23.7f,-114.7f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_draw(cv,pr,-41.3f,-95.3f,1,white,0,0,0,UG_GLYPHS_MOUSE);
+                ug_text_set_face(ug_assets_main_face(draw_assets));
+            }
+        }
+    }
     if(m->screen==FEM_SCR_SPONSOR && m->visual)fsp_draw(&m->sponsor,&m->scr,cv);
+    if(m->screen==FEM_SCR_MAGAZINE && m->visual)fmag_draw(&m->magazine,&m->scr,cv);
     if(m->screen==FEM_SCR_SMS && m->visual && fe_sms_showing(&m->sms)) {
         /* Host text uses the retail dialog's body area and retail font. */
         float width=0,height=0,scale=.7f;
@@ -1659,18 +2333,25 @@ void fem_draw(FeMenu *m, int w, int h) {
         ug_cv_clear(cv);       /* fail closed, retaining only the reachable Back adaptation below */
     }
     if(m->screen==FEM_SCR_OPTIONS && m->opt_dialog.open)gv_screen_draw(&m->opt_dialog.scr,&m->ui,cv);
+    if(m->map_confirm_v.open)gv_screen_draw(&m->map_confirm_v.scr,&m->ui,cv);
     if(m->prof_del_v.open)gv_screen_draw(&m->prof_del_v.scr,&m->ui,cv);
-    if((m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_CAR) && !m->help_tried){
+    if(m->crib_save_open && m->crib_save_v.show)
+        gv_screen_draw(&m->crib_save_v.scr,&m->ui,cv);
+    if((m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_CAR || m->screen==FEM_SCR_DYNO) && !m->help_tried){
         m->help_tried=1;
         if(!gv_screen_load(&m->help,&m->assets,"UI_PC_Help_Bar.fng"))fprintf(stderr,"fem: help bar: %s\n",m->help.status);
         else m->help.scene.hide_hint_text=0;   /* this package IS the bottom strip: its labels are the content */
     }
     if (m->lot_purchase.open) {
         gv_screen_draw(&m->lot_purchase.scr, &m->ui, cv);
+    } else if(m->screen==FEM_SCR_DYNO && m->help.loaded) {
+        gv_helpbar(&m->help, NULL, gv_text(&m->assets, 0x1c0787e6u, NULL),
+                   gv_text(&m->assets, 0x9f1b2c7au, NULL), NULL, NULL, NULL);
+        gv_screen_update(&m->help, 0);
+        gv_screen_draw(&m->help, &m->ui, cv);
     } else if(m->screen==FEM_SCR_CAREER_LOT && m->help.loaded) {
         static char price[32];
-        long long v=m->lot.bank; char raw[24]; snprintf(raw,sizeof raw,"%lld",v);
-        int L=(int)strlen(raw),o=0; for(int i=0;i<L && o<(int)sizeof price-2;i++){ if(i && (L-i)%3==0)price[o++]=','; price[o++]=raw[i]; } price[o]=0;
+        fel_format_cash(price, sizeof price, m->lot.bank);
         gv_helpbar(&m->help,NULL,gv_text(&m->assets,0x1c0787e6u,"Back"),gv_text(&m->assets,0x9f1b2c7au,"Continue"),
                    m->allow_quit?gv_text(&m->assets,0x1c101778u,"Quit Game"):NULL,NULL,price);
         gv_screen_update(&m->help,0);
@@ -1796,6 +2477,7 @@ void fem_open_lot(FeMenu *m,const FeLotCar *cars,int n,int must_buy,long long ba
     m->career_garage=0;
     fem_open(m,FEM_SCR_CAREER_LOT);
 }
+void fem_lot_full(FeMenu *m) { if (m) m->lot.msg = FEL_MSG_FULL; }
 void fem_visual_context(FeMenu *m,const CareerState *s,const CareerData *cd,FegVisualBuyFn buy,void *user) {
     if(!m)return;
     m->visual_state=s;m->visual_data=cd;m->visual_buy=buy;m->visual_user=user;
@@ -1857,6 +2539,64 @@ void fem_vinyl_preview_colours(const FeMenu *m, uint32_t col[CR_VINYL_COLORS]) {
     fvt_preview(&m->vinyl, tok, (int)sizeof tok, tmp);
     for(int c=0;c<CR_VINYL_COLORS;c++) col[c]=tok[0] ? tmp[c] : 0;
 }
+void fem_open_dyno(FeMenu *m, const uint8_t records[5][41], uint32_t available, int (*save)(void *, const uint8_t *), void *user) {
+    if (!m || !records || feg_busy(m->garage)) return;
+    memset(&m->dyno, 0, sizeof m->dyno);
+    memcpy(m->dyno.records, records, sizeof m->dyno.records);
+    for (int slot = 0; slot < 5; ++slot)
+        for (int i = 0; i < 41; ++i)
+            m->dyno.slider[slot][i] = m->dyno.records[slot][i];
+    m->dyno.available = available & 0x1ffffffu;
+    m->dyno.save = save; m->dyno.user = user;
+    fem_open(m, FEM_SCR_DYNO);
+}
+void fem_dyno_nos_setup(FeMenu *m, float base0, float low0, float high0,
+                        float base1, float low1, float high1) {
+    if (!m || m->screen != FEM_SCR_DYNO || (m->dyno.available & (3u << 16)) != (3u << 16)) return;
+    if (!fe_dyno_nos_configure(&m->dyno.nos, base0, low0, high0, base1, low1, high1)) return;
+    for (int slot = 0; slot < 5; ++slot)
+        m->dyno.slider[slot][16] = fe_dyno_nos_position(&m->dyno.nos, m->dyno.records[slot][16]);
+}
+void fem_dyno_scalar_setup(FeMenu *m, int id, float base, float low, float high) {
+    if (!m || m->screen != FEM_SCR_DYNO || id < 0 || id >= 23 ||
+        !(m->dyno.available & (1u << id))) return;
+    FeDynoScalar *scalar = &m->dyno.scalar[id];
+    if (!fe_dyno_scalar_configure(scalar, base, low, high)) return;
+    for (int slot=0;slot<5;slot++)
+        m->dyno.slider[slot][id] = fe_dyno_scalar_position(scalar, m->dyno.records[slot][id]);
+}
+void fem_dyno_scalar_display_setup(FeMenu *m, int id, float car_low, float car_high,
+                                   float display_low, float display_high, int defaults) {
+    if (!m || m->screen != FEM_SCR_DYNO || id < 0 || id >= 23) return;
+    fe_dyno_scalar_display_configure(&m->dyno.scalar[id], car_low, car_high,
+                                     display_low, display_high, defaults);
+}
+void fem_dyno_graph_setup(FeMenu *m, int slot, int id, const float base[9], const float low[9],
+                          const float high[9], const float value[9]) {
+    if (!m || m->screen != FEM_SCR_DYNO || slot < 0 || slot >= 5 || id < 23 || id > 24 ||
+        !(m->dyno.available & (1u << id))) return;
+    FeDynoGraph *graph = &m->dyno.graph[slot][id-23];
+    if (fe_dyno_graph_configure(graph, base, low, high, value))
+        fe_dyno_graph_load(graph, &m->dyno.records[slot][id == 23 ? 23 : 32]);
+}
+void fem_dyno_gear_setup(FeMenu *m, int slot, int count, float numerator, float final_drive,
+                         const float base[6], const float value[6], const float low[6], const float high[6]) {
+    if (!m || m->screen != FEM_SCR_DYNO || slot < 0 || slot >= 5 ||
+        !isfinite(final_drive) || final_drive <= 0) return;
+    FeDynoGear *gear = &m->dyno.gear[slot];
+    if (fe_dyno_gear_configure(gear, count, numerator, base, value, low, high))
+        gear->final_drive = final_drive;
+}
+void fem_dyno_set_curve_source(FeMenu *m, int (*source)(void *, const uint8_t *, float *)) {
+    if (m && m->screen == FEM_SCR_DYNO) m->dyno.curve_source = source;
+}
+void fem_dyno_start(FeMenu *m, const float torque[9], float min_rpm, float max_rpm) {
+    if (!m || m->screen != FEM_SCR_DYNO || !torque) return;
+    memcpy(m->dyno.base, torque, sizeof m->dyno.base);
+    m->dyno.rpm_min=min_rpm; m->dyno.rpm_max=max_rpm;
+    dyno_run(m);
+    dyno_page(m, 4);
+}
 void fem_open_perf(FeMenu *m,const FePerfShop *shop) {
     if(!m || feg_busy(m->garage))return;
     fpr_open(&m->perf,shop);
@@ -1911,6 +2651,28 @@ void fem_open_sms(FeMenu *m,const CareerData *cd,const CareerState *st,int (*rea
     printf("career: sms mailbox opened received %d unread %d\n",n,fe_sms_unread(&m->sms));
 }
 
+int fem_open_sms_message(FeMenu *m,const CareerData *cd,const CareerState *st,
+                         int (*read)(void *,uint32_t),void *user,uint32_t hash)
+{
+    if (!m || !cd || !st || !read) return 0;
+    fem_open_sms(m,cd,st,read,user);
+    for (int i=0;i<m->sms.n;i++) {
+        FeSmsItem *it=&m->sms.item[i];
+        if (cd_hash(it->name)!=hash) continue;
+        if (!read(user,hash)) return 0;
+        m->sms.sel=i;
+        fe_sms_open(&m->sms);
+        char key[64]; snprintf(key,sizeof key,"%s_BODY",it->name);
+        snprintf(m->sms_body,sizeof m->sms_body,"%s",gv_text(&m->assets,ug_hash_upper(key),it->body));
+        snprintf(m->sms_subject,sizeof m->sms_subject,"%s",it->subject);
+        int at=cd_find_sms(cd,hash);
+        snprintf(m->sms_sender,sizeof m->sms_sender,"%s",at>=0?gv_text(&m->assets,cd->sms[at].sender,""):"");
+        build_screen(m);
+        return 1;
+    }
+    return 0;
+}
+
 /* Task AS: open the career Status family (UI_Status_Master/Career/Region/DVD). All three pointers
  * are borrowed by the state machine, so the caller must keep them valid until the family closes.
  * Reachable from the host wherever retail opens it (TASK-AS-LOG.md decision 8): the host route is
@@ -1932,18 +2694,28 @@ void fem_open_status(FeMenu *m,const CareerState *cs,const CareerData *cd,const 
     fstat_open(&m->status_scr,cs,cd,m->stat_name[0]?m->stat_name:NULL);
     fem_open(m,FEM_SCR_CAREER_STATUS);
 }
-/* Task AS: open the career magazine covers (UI_MagazineSelect/View). `photo` is the library index + 1
- * of the render texture substituted for the retail runtime cover photo (no cover art ships in the
- * data - TASK-AS-LOG.md decision 4, docs/parity/CAREER-STATUS.md). */
+/* Open the career magazine covers (UI_MagazineSelect/View). */
 void fem_open_magazines(FeMenu *m,const CareerState *cs,const CareerData *cd,int photo) {
     if(!m||!cs||!cd)return;
     m->stat_cs=cs;m->stat_cd=cd;
     fmag_open(&m->magazine,cs,cd,photo);
+    fmag_set_storage(&m->magazine,m->cover_root,m->cover_profile);
+    fem_open(m,FEM_SCR_MAGAZINE);
+}
+void fem_open_dvd_covers(FeMenu *m,const CareerState *cs,const CareerData *cd) {
+    if(!m||!cs||!cd)return;
+    m->stat_cs=cs;m->stat_cd=cd;
+    fmag_open_dvds(&m->magazine,cs,cd);
+    fmag_set_storage(&m->magazine,m->cover_root,m->cover_profile);
     fem_open(m,FEM_SCR_MAGAZINE);
 }
 void fem_open_sponsor(FeMenu *m,const CareerData *cd,const CareerState *s) {
     if(!m || !cd || !s)return;
     fsp_open(&m->sponsor,cd,s);fem_open(m,FEM_SCR_SPONSOR);
+}
+void fem_open_signed_sponsors(FeMenu *m,const CareerData *cd,const CareerState *s) {
+    if(!m || !cd || !s)return;
+    fsp_open_rewards(&m->sponsor,cd,s);fem_open(m,FEM_SCR_SPONSOR);
 }
 void fem_sponsor_signed(FeMenu *m,long long bank) {
     if(!m || m->screen!=FEM_SCR_SPONSOR)return;
@@ -1957,11 +2729,45 @@ const char *fem_sponsor_bound_text(const FeMenu *m, uint32_t hash) {
 }
 
 
+static uint32_t award_art_key(const CrAwardFlow *flow, const CareerData *cd) {
+    if (flow->award.kind == CR_AWARD_MAGAZINE && flow->award.index >= 0 && flow->award.index < cd->nmagazine)
+        return cd->magazine[flow->award.index].title_key;
+    if (flow->award.kind == CR_AWARD_DVD && flow->award.index >= 0 && flow->award.index < CD_DVD_COVERS)
+        return cd->dvd_title_key[flow->award.index];
+    return 0;
+}
+static int award_select_art(FeMenu *m, const CrAwardFlow *flow, const CareerData *cd) {
+    if (!m->award_rng_ready) {
+        m->award_rng = fe_cover_seed(SDL_GetPerformanceCounter(), SDL_GetPerformanceFrequency());
+        m->award_rng_ready = 1;
+    }
+    return fe_cover_art_select(&m->assets, award_art_key(flow, cd), &m->award_rng, &m->award_art);
+}
+void fem_award_back_draw(FeMenu *m, const CrAwardFlow *flow, const CareerData *cd, int w, int h) {
+    if (!m || !flow || !cd || !m->gl || !m->compatible || w <= 0 || h <= 0 ||
+        cr_award_has_preview(cd, flow->award)) return;
+    m->award_back_drawn = 0;
+    if (!award_select_art(m, flow, cd) || !m->award_art.layers[0]) return;
+    if (m->cover_back.loaded) gv_screen_free(&m->cover_back);
+    if (!gv_screen_load(&m->cover_back, &m->assets, "UI_MagazineBack.fng")) return;
+    fe_cover_art_bind_back(&m->cover_back.scene, m->award_art.layers[0]);
+    ug_scene_relayout(&m->cover_back.scene);
+    ug_cv_clear(&m->canvas);
+    if (gv_screen_draw(&m->cover_back, &m->ui, &m->canvas) && m->canvas.n > 0) {
+        ug_gl_render_overlay(m->gl, &m->canvas, w, h);
+        m->award_back_drawn = 1;
+    }
+    ug_cv_clear(&m->canvas);
+}
 void fem_open_award(FeMenu *m, const CrAwardFlow *flow, const CareerState *s, const CareerData *cd)
 {
     m->award_page = flow->page;
     m->award_showcase = cr_award_has_preview(cd, flow->award);
-    if (flow->page != CR_AWARD_REWARD) m->award_photo = 0;
+    if (flow->page != CR_AWARD_REWARD) {
+        m->award_photo = 0;
+        m->award_back_drawn = m->award_photo_has_back = 0;
+        memset(&m->award_art, 0, sizeof m->award_art);
+    }
     m->award_choice = 0;
     m->award_count = 0;
     const char *title = flow->award.kind == CR_AWARD_DVD ? "DVD Cover" : "Magazine Cover";
@@ -1969,6 +2775,7 @@ void fem_open_award(FeMenu *m, const CrAwardFlow *flow, const CareerState *s, co
         const CdMagazine *row = &cd->magazine[flow->award.index];
         title = gv_text(&m->assets, row->title_key, title);
     }
+    if (flow->page == CR_AWARD_REWARD) award_select_art(m, flow, cd);
     if (flow->page == CR_AWARD_CHOOSE) {
         title = "Choose Unique Part";
         m->award_count = cr_unique_choices(s, cd, flow->award.index, m->award_choices);
@@ -2006,11 +2813,63 @@ int fem_award_photo(FeMenu *m, const unsigned char *rgb, int width, int height)
     free(lib->t[index].rgba);
     lib->t[index] = (UgTexture){.w = width, .h = height, .fmt = UG_PF_BGRA8, .levels = 1, .rgba = rgba};
     m->award_photo = m->award_photo_slot;
+    m->award_photo_has_back = m->award_back_drawn;
     return 1;
+}
+int fem_award_capture_ready(const FeMenu *m) {
+    return m && m->screen == FEM_SCR_AWARD && m->award_page == CR_AWARD_REWARD && m->visual && m->award_photo;
+}
+void fem_set_cover_storage(FeMenu *m, const char *root, const char *profile) {
+    if (!m) return;
+    int n = snprintf(m->cover_root, sizeof m->cover_root, "%s", root ? root : "");
+    if (n < 0 || (size_t)n >= sizeof m->cover_root) m->cover_root[0] = 0;
+    n = snprintf(m->cover_profile, sizeof m->cover_profile, "%s", profile ? profile : "");
+    if (n < 0 || (size_t)n >= sizeof m->cover_profile) m->cover_profile[0] = 0;
+}
+static void cover_forget_gl(void *context, int index) { ug_gl_forget_texture(context, index); }
+void fem_cover_updated(FeMenu *m, CrAward award) {
+    if (!m) return;
+    fe_cover_texture_invalidate(&m->assets, m->cover_root, m->cover_profile, award, cover_forget_gl, m->gl);
+}
+
+void fem_open_crib_rewards(FeMenu *m, unsigned available) {
+    if (!m) return;
+    m->locked = 0;
+    m->reward_available = available;
+    /* TODO(0x4afbc0–0x4afcd1, 0x543d30–0x54411d): retail focus on
+     * return is unverified; retain the last chosen category on the host. */
+    fem_open(m, FEM_SCR_CRIB_REWARDS);
 }
 
 void fem_open_crib(FeMenu *m) {
     if (!m) return;
     m->locked = 0;
     fem_open(m, FEM_SCR_CRIB);
+}
+void fem_open_crib_save(FeMenu *m, const char *profile, int autosave, int exists) {
+    if (!m) return;
+    fem_open_crib(m);
+    if (m->screen != FEM_SCR_CRIB) return;
+    fcs_open(&m->crib_save, autosave, exists);
+    fcsv_open(&m->crib_save_v, &m->assets, profile);
+    m->crib_save_open = 1;
+    fcsv_sync(&m->crib_save_v, &m->assets, &m->crib_save, 0);
+}
+void fem_crib_save_result(FeMenu *m, int success) {
+    if (!m || !m->crib_save_open) return;
+    fcs_write_result(&m->crib_save, success);
+    fcsv_sync(&m->crib_save_v, &m->assets, &m->crib_save, 0);
+}
+int fem_crib_save_page(const FeMenu *m) {
+    return m && m->crib_save_open ? (int)m->crib_save.page : FCS_CLOSED;
+}
+
+void fem_open_crib_car(FeMenu *m, const CareerState *state) {
+    if (!m || !state) return;
+    m->locked = 0;
+    if (m->cat && state->active < state->nowned)
+        for (int i = 0; i < m->cat->ncar; i++)
+            if (!strcmp(m->cat->car[i].name, state->owned[state->active])) m->choice.car_index = i;
+    m->choice.owned_filter = state;
+    fem_open(m, FEM_SCR_QR_CAR);
 }

@@ -728,7 +728,7 @@ static void test_store(void) {
 
     /* the INI store of the game (D4): a file written by one run is read by the next */
     char path[256];
-    snprintf(path, sizeof path, "build/controls_test_tmp.ini");
+    snprintf(path, sizeof path, "build/scratch/controls_test_tmp.ini");
     remove(path);
     StRegStore f;
     CHECK(st_reg_open_ini(&f, path) == ST_OK, "open ini");

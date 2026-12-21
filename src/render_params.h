@@ -25,9 +25,10 @@
  *                batches, M135)
  *   uTextureAlpha >0.5: output alpha = texture alpha * uAlpha (N2_DRAW_BLEND/ADD
  *                world batches only, M135-R)
- *   uEmissiveTex >0.5: texture-backed unlit RGB/alpha (authored sky and
- *                point-light sprites)
- *   uFogColor, uFogDensity  exp^2 distance fog (matches the sky)
+ *   uEmissiveTex >0.5: texture-backed unlit RGB/alpha; 2 selects sky morph,
+ *                3 selects the ordinary sky's vertex-colour modulation
+ *   uFogColor, uFogDensity  exp^2 fog; a negative density selects track fog
+ *   uTrackFogStart, uTrackFogFloor  linear track-fog start and minimum visibility
  *   uCamPos      camera in world space
  *   uEnv         environment-reflection amount (cars only)
  *   uUVCheck     1 = show the diagnostic UV-coordinate visualization instead of
@@ -73,7 +74,11 @@ typedef struct UG2Params {
      * envmap lookup, and the switch selecting this model in the showroom shader. */
     _Alignas(16) float uCarSH[10][4];   /* std140: vec4 arrays start on 16 bytes */
     float uCarMat[7][4], uCarEye[4], uCarView[3][4];
-    float uCarModel;
+    float uCarModel, uTrackFogStart, uTrackFogFloor;
+    /* Retail world headlight (IDI_WORLDHEADLIGHT_FX PS: t0 * (pool * clip * HeadlightColor + v0)),
+     * see docs/parity/HEADLIGHT-POOL.md: projector frame of the pool, its colour and the sampler unit. */
+    float uPoolOn; int32_t uHeadPool; float uPoolPad;
+    _Alignas(16) float uPoolOrigin[4], uPoolFwd[4], uPoolRight[4], uPoolShape[4], uPoolColor[4];
 } UG2Params;
 
 extern const RhiParamLayout ug2_params_layout;

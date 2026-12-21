@@ -58,6 +58,21 @@ typedef struct {
  * level and array layer) is tracked by one `layout`: uploads/blits/readbacks
  * transition the full subresource range together, so it stays uniform. */
 typedef struct {
+    VkImage color, depth;
+    VkDeviceMemory color_mem, depth_mem, readback_mem;
+    VkImageView color_view, depth_view;
+    VkImageLayout color_layout, depth_layout;
+    VkBuffer readback;
+    int32_t width, height;
+} VkTargetState;
+
+typedef struct {
+    VkTargetState target;
+    RhiTexture color;
+    uint8_t live, generation;
+} VkScene;
+
+typedef struct {
     VkImage            img;         /* VK_NULL_HANDLE = free slot */
     VkDeviceMemory     mem;
     VkImageView        view;        /* default 2D/CUBE sampling (or depth) view */
@@ -151,6 +166,10 @@ static struct {
     VkCommandBuffer          cmd;        /* one primary buffer, re-used per frame */
     VkFence                  fence;      /* frame submit completion */
 
+    VkScene scenes[64];
+    RhiSceneTarget selected_scene;
+    VkTargetState physical_target;
+
     VkImage        color;                /* offscreen RGBA8 main target */
     VkDeviceMemory color_mem;
     VkImageView    color_view;           /* colour attachment view for dynamic rendering */
@@ -236,6 +255,8 @@ static struct {
     /* Like GL, a unit has separate 2D and CUBE bindings. */
     RhiTexture bound_2d[RHI_TEXTURE_SLOTS];
     RhiTexture bound_cube[RHI_TEXTURE_SLOTS];
+    int32_t    scissor[4];
+    int scissor_on;
     int32_t    viewport[4];              /* GL-convention x, y, w, h (origin bottom-left) */
 
     RhiCaps  caps;
@@ -464,9 +485,9 @@ static int ensure_rendering(void) {
     if (!g_vk.pass.active) {
         image_barrier(g_vk.color, VK_IMAGE_ASPECT_COLOR_BIT, g_vk.color_layout,
                       VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                      VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+                      VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT,
                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT,
-                      VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
+                      VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
         g_vk.color_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         /* Depth: carry the depth stages/access on BOTH sides so a scope resuming
          * after a transfer (e.g. read_pixels mid-frame) synchronises the previous
@@ -892,6 +913,7 @@ static void query_caps(RhiCaps *c) {
     const VkPhysicalDeviceLimits *lim = &props.limits;
     memset(c, 0, sizeof *c);
     c->backend = RHI_BACKEND_VULKAN;
+    c->scene_target = 1;
     /* One 2D image dimension bounds both the target and a texture. */
     c->max_viewport[0] = c->max_viewport[1] = (int32_t)lim->maxImageDimension2D;
     c->max_texture_size = (int32_t)lim->maxImageDimension2D;
@@ -1459,7 +1481,15 @@ fail:
 }
 
 void rhi_device_destroy(void) {
+    if (g_vk.selected_scene.id && g_vk.in_frame) {
+        if (g_vk.pass.active) rhi_cmd_end_pass();
+        rhi_cmd_unselect_scene_target();
+    }
     if (g_vk.device) vkDeviceWaitIdle(g_vk.device);
+    for (unsigned i = 0; i < 64; ++i) if (g_vk.scenes[i].live) {
+        RhiSceneTarget h = { ((uint32_t)g_vk.scenes[i].generation << VK_SLOT_BITS) | (i + 1) };
+        rhi_scene_target_destroy(h);
+    }
     /* Drain deferred buffer frees and release the per-frame UBO arena (Fixes 1 & 2). */
     drain_pending_frees();
     free(g_vk.pending_free.items);
@@ -1538,7 +1568,8 @@ void rhi_device_destroy(void) {
 /* Present mode: the window's current drawable size (what the next frame_begin will adopt). Offscreen:
  * the fixed target size. */
 void rhi_drawable_size(int32_t *width, int32_t *height) {
-    int w = g_vk.width, h = g_vk.height;
+    int w = g_vk.selected_scene.id ? g_vk.physical_target.width : g_vk.width;
+    int h = g_vk.selected_scene.id ? g_vk.physical_target.height : g_vk.height;
     if (g_vk.present) {
         int dw = 0, dh = 0;
         SDL_Vulkan_GetDrawableSize(g_vk.window, &dw, &dh);
@@ -1638,20 +1669,127 @@ static int present_frame(void) {
     return 1;
 }
 
-RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out) {
-    (void)w; (void)h; if (out) out->id = 0; return RHI_ERR_UNSUPPORTED;
+/* Swap all state used by main-target commands, including the readback buffer. */
+static void target_exchange(VkTargetState *t) {
+#define SWAP_TARGET(type, field) do { type tmp = g_vk.field; g_vk.field = t->field; t->field = tmp; } while (0)
+    SWAP_TARGET(VkImage, color); SWAP_TARGET(VkDeviceMemory, color_mem); SWAP_TARGET(VkImageView, color_view); SWAP_TARGET(VkImageLayout, color_layout);
+    SWAP_TARGET(VkImage, depth); SWAP_TARGET(VkDeviceMemory, depth_mem); SWAP_TARGET(VkImageView, depth_view); SWAP_TARGET(VkImageLayout, depth_layout);
+    SWAP_TARGET(VkBuffer, readback); SWAP_TARGET(VkDeviceMemory, readback_mem); SWAP_TARGET(int32_t, width); SWAP_TARGET(int32_t, height);
+#undef SWAP_TARGET
 }
-int rhi_scene_target_is_selected(RhiSceneTarget target) { (void)target; return 0; }
-RhiTexture rhi_scene_target_color(RhiSceneTarget target) { (void)target; return (RhiTexture){0}; }
-void rhi_scene_target_destroy(RhiSceneTarget target) { (void)target; }
-RhiResult rhi_cmd_select_scene_target(RhiSceneTarget target) { (void)target; return RHI_ERR_UNSUPPORTED; }
+static VkScene *scene_find(RhiSceneTarget h) {
+    uint32_t slot = h.id & VK_SLOT_MASK;
+    if (!slot || slot > 64) return NULL;
+    VkScene *s = &g_vk.scenes[slot - 1];
+    return s->live && s->generation == (uint8_t)(h.id >> VK_SLOT_BITS) ? s : NULL;
+}
+RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out) {
+    if (out) out->id = 0;
+    if (!out || !g_vk.device || w <= 0 || h <= 0) return RHI_ERR_INVALID;
+    if (w > g_vk.caps.max_texture_size || h > g_vk.caps.max_texture_size ||
+        w > g_vk.caps.max_viewport[0] || h > g_vk.caps.max_viewport[1]) return RHI_ERR_UNSUPPORTED;
+    unsigned i;
+    for (i = 0; i < 64; ++i) if (!g_vk.scenes[i].live && g_vk.scenes[i].generation != UINT8_MAX) break;
+    if (i == 64) return RHI_ERR_OUT_OF_MEMORY;
+    VkScene *s = &g_vk.scenes[i];
+    VkTargetState *t = &s->target;
+    memset(t, 0, sizeof *t);
+    RhiTextureDesc desc = { RHI_TEXTURE_2D, RHI_FORMAT_RGBA8, w, h, RHI_TEXTURE_SAMPLED | RHI_TEXTURE_COLOR_TARGET };
+    RhiSamplerDesc sd = { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP, 1.0f };
+    s->color = rhi_texture_create(&desc);
+    RhiVkTexture *color = texture_find(s->color);
+    if (!color) goto fail;
+    RhiSampler sampler = rhi_sampler_create(&sd);
+    if (!sampler.id || rhi_texture_set_sampler(s->color, sampler) != RHI_OK) goto fail;
+    t->color = color->img; t->color_view = texture_att_view(color, 0);
+    t->color_layout = color->layout; t->width = w; t->height = h;
+    if (!t->color_view || !make_image_ex(g_vk.depth_fmt, (uint32_t)w, (uint32_t)h, 1, 0,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+            &t->depth, &t->depth_mem)) goto fail;
+    VkImageViewCreateInfo dv = { VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, NULL, 0, t->depth,
+        VK_IMAGE_VIEW_TYPE_2D, g_vk.depth_fmt,
+        { VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY },
+        { VK_DS_ASPECT, 0, 1, 0, 1 } };
+    if (!vk_ok(vkCreateImageView(g_vk.device, &dv, NULL, &t->depth_view), "vkCreateImageView(scene depth)")) goto fail;
+    if (!make_buffer((VkDeviceSize)w * h * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, &t->readback, &t->readback_mem)) goto fail;
+    s->live = 1;
+    out->id = ((uint32_t)s->generation << VK_SLOT_BITS) | (i + 1);
+    return RHI_OK;
+fail:
+    if (t->depth_view) vkDestroyImageView(g_vk.device, t->depth_view, NULL);
+    if (t->depth) vkDestroyImage(g_vk.device, t->depth, NULL);
+    if (t->depth_mem) vkFreeMemory(g_vk.device, t->depth_mem, NULL);
+    if (t->readback) vkDestroyBuffer(g_vk.device, t->readback, NULL);
+    if (t->readback_mem) vkFreeMemory(g_vk.device, t->readback_mem, NULL);
+    if (s->color.id) rhi_texture_destroy(s->color);
+    s->color.id = 0; memset(t, 0, sizeof *t);
+    return RHI_ERR_OUT_OF_MEMORY;
+}
+int rhi_scene_target_is_selected(RhiSceneTarget h) { return h.id && h.id == g_vk.selected_scene.id && scene_find(h); }
+RhiTexture rhi_scene_target_color(RhiSceneTarget h) { VkScene *s = scene_find(h); return s ? s->color : (RhiTexture){0}; }
+RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
+    VkScene *s = scene_find(h);
+    if (!g_vk.in_frame || g_vk.pass.active || g_vk.selected_scene.id || !s) return RHI_ERR_INVALID;
+    RhiVkTexture *c = texture_find(s->color);
+    if (!c || !ensure_recording()) return RHI_ERR_INVALID;
+    end_rendering_if_active();
+    img_barrier(g_vk.cmd, c->img, VK_IMAGE_ASPECT_COLOR_BIT, 0, c->mip_levels, 0, 1,
+                c->layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+    c->layout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    s->target.color_layout = c->layout;
+    texture_touch(c);
+    target_exchange(&g_vk.physical_target);
+    target_exchange(&s->target);
+    g_vk.selected_scene = h;
+    g_vk.viewport[0] = g_vk.viewport[1] = 0; g_vk.viewport[2] = g_vk.width; g_vk.viewport[3] = g_vk.height;
+    return RHI_OK;
+}
 RhiResult rhi_cmd_unselect_scene_target(void) {
-    return g_vk.in_frame && !g_vk.pass.active ? RHI_OK : RHI_ERR_INVALID;
+    if (!g_vk.in_frame || g_vk.pass.active) return RHI_ERR_INVALID;
+    VkScene *s = scene_find(g_vk.selected_scene);
+    if (!s) return RHI_OK;
+    end_rendering_if_active();
+    RhiVkTexture *c = texture_find(s->color);
+    if (c) {
+        /* Level zero follows main-target transitions; other levels remain transfer source. */
+        img_barrier(g_vk.cmd, c->img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1,
+                    g_vk.color_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                    VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        if (c->mip_levels > 1) img_barrier(g_vk.cmd, c->img, VK_IMAGE_ASPECT_COLOR_BIT, 1, c->mip_levels - 1, 0, 1,
+                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+        c->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        texture_touch(c);
+        g_vk.color_layout = c->layout;
+    }
+    target_exchange(&s->target);
+    target_exchange(&g_vk.physical_target);
+    g_vk.selected_scene.id = 0;
+    g_vk.viewport[0] = g_vk.viewport[1] = 0; g_vk.viewport[2] = g_vk.width; g_vk.viewport[3] = g_vk.height;
+    return RHI_OK;
+}
+void rhi_scene_target_destroy(RhiSceneTarget h) {
+    VkScene *s = scene_find(h);
+    if (!s) return;
+    if (g_vk.selected_scene.id == h.id) {
+        if (g_vk.pass.active) rhi_cmd_end_pass();
+        rhi_cmd_unselect_scene_target();
+    }
+    defer_or_free(VK_NULL_HANDLE, s->target.depth_mem, s->target.depth, s->target.depth_view);
+    defer_or_free_buffer(s->target.readback, s->target.readback_mem);
+    rhi_texture_destroy(s->color);
+    s->live = 0; s->color.id = 0; memset(&s->target, 0, sizeof s->target);
+    if (s->generation != UINT8_MAX) ++s->generation;
 }
 
 RhiResult rhi_frame_end(void) {
     if (!g_vk.device || !g_vk.in_frame) return RHI_ERR_INVALID;
     if (g_vk.pass.active) rhi_cmd_end_pass();         /* a pass does not outlive its frame */
+    if (g_vk.selected_scene.id) rhi_cmd_unselect_scene_target();
     if (g_vk.rendering) end_rendering_if_active();   /* never submit an open render scope */
     int presented = present_frame();
     if (presented < 0 || (presented == 0 && !flush())) return RHI_ERR_DEVICE_LOST;   /* else: submit + fence wait, offscreen */
@@ -1671,6 +1809,7 @@ RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     if (!color || !g_vk.in_frame || g_vk.pass.active) return RHI_ERR_INVALID;
     if (!ensure_recording()) return RHI_ERR_DEVICE_LOST;
     end_rendering_if_active();   /* a clear is a transfer: not inside a render scope */
+    g_vk.scissor_on = 0;
     /* rhi.h: the viewport stays until rhi_cmd_clear_main, which (like GL) resets it
      * to the whole target. */
     g_vk.viewport[0] = 0; g_vk.viewport[1] = 0;
@@ -1708,6 +1847,18 @@ RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     VkClearDepthStencilValue cd = { depth, 0 };   /* stencil clears to 0 like GL's clear_main */
     vkCmdClearDepthStencilImage(g_vk.cmd, g_vk.depth, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cd, 1, &drange);
     g_vk.depth_layout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;   /* left for ensure_rendering */
+    return RHI_OK;
+}
+
+/* Clear only depth on the current main target, preserving colour and stencil. */
+RhiResult rhi_vk_clear_main_depth(float depth) {
+    if (!g_vk.in_frame || g_vk.pass.active) return RHI_ERR_INVALID;
+    if (!ensure_rendering()) return RHI_ERR_DEVICE_LOST;
+    VkClearAttachment attachment = {0};
+    attachment.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+    attachment.clearValue.depthStencil.depth = depth;
+    VkClearRect rect = {{{0, 0}, {(uint32_t)g_vk.width, (uint32_t)g_vk.height}}, 0, 1};
+    vkCmdClearAttachments(g_vk.cmd, 1, &attachment, 1, &rect);
     return RHI_OK;
 }
 
@@ -2551,6 +2702,13 @@ RhiSampler rhi_texture_sampler(RhiTexture tex) {
 }
 
 /* --- Shaders / param blocks (P11d) --- */
+RhiResult rhi_read_pass_rgba8(RhiTexture texture, int32_t width, int32_t height, void *dst) {
+    RhiVkTexture *t = texture_find(texture);
+    if (!g_vk.in_frame || !g_vk.pass.active || g_vk.pass.color.id != texture.id || !t || !dst ||
+        t->format != RHI_FORMAT_RGBA8 || width != t->width || height != t->height) return RHI_ERR_INVALID;
+    return rhi_vk_texture_readback(texture, g_vk.pass.face, 0, dst) ? RHI_OK : RHI_ERR_DEVICE_LOST;
+}
+
 /* std140 layout validation, identical to the GL backend (backend-neutral). */
 static uint32_t param_size(RhiParamType t) {
     switch (t) {
@@ -2604,6 +2762,37 @@ RhiResult rhi_param_layout_check(const RhiParamLayout *l) {
  * label (src/shaders/vk/), compiled to SPIR-V by the build; desc->label selects.
  * An unknown label is unsupported (the engine's shader set is fixed). */
 static const uint32_t *vk_shader_spirv(const char *label, int frag, size_t *bytes) {
+    if (label && !strcmp(label, "debugui")) {
+        if (frag) { *bytes = sizeof vk_debugui_frag; return vk_debugui_frag; }
+        *bytes = sizeof vk_debugui_vert; return vk_debugui_vert;
+    }
+    if (label && !strcmp(label, "ugui")) {
+        if (frag) { *bytes = sizeof vk_ugui_frag; return vk_ugui_frag; }
+        *bytes = sizeof vk_ugui_vert; return vk_ugui_vert;
+    }
+    if (label && !strcmp(label, "GPS marker")) {
+        if (frag) { *bytes = sizeof vk_gps_marker_frag; return vk_gps_marker_frag; }
+        *bytes = sizeof vk_gps_marker_vert; return vk_gps_marker_vert;
+    }
+    if (label && !strcmp(label, "showroom")) {
+        if (frag) { *bytes = sizeof vk_showroom_frag; return vk_showroom_frag; }
+        *bytes = sizeof vk_showroom_vert; return vk_showroom_vert;
+    }
+    if (label && !strcmp(label, "showroom overbright")) {
+        if (frag) { *bytes = sizeof vk_showroom_overbright_frag; return vk_showroom_overbright_frag; }
+        *bytes = sizeof vk_showroom_overbright_vert; return vk_showroom_overbright_vert;
+    }
+    if (label && (!strcmp(label, "scene composite") || !strcmp(label, "world screen tint") || !strcmp(label, "world post chain"))) {
+        if (!frag) { *bytes = sizeof vk_composite_vert; return vk_composite_vert; }
+        if (!strcmp(label, "world screen tint")) { *bytes = sizeof vk_screen_tint_frag; return vk_screen_tint_frag; }
+        if (!strcmp(label, "world post chain")) { *bytes = sizeof vk_post_chain_frag; return vk_post_chain_frag; }
+        *bytes = sizeof vk_composite_frag; return vk_composite_frag;
+    }
+    if (label && (!strcmp(label, "movie") || !strcmp(label, "rear mirror"))) {
+        if (!frag) { *bytes = sizeof vk_composite_vert; return vk_composite_vert; }
+        if (!strcmp(label, "rear mirror")) { *bytes = sizeof vk_rear_mirror_frag; return vk_rear_mirror_frag; }
+        *bytes = sizeof vk_composite_frag; return vk_composite_frag;
+    }
     if (label && !strcmp(label, "frontend")) {
         if (frag) { *bytes = sizeof vk_frontend_frag; return vk_frontend_frag; }
         *bytes = sizeof vk_frontend_vert; return vk_frontend_vert;
@@ -2630,7 +2819,7 @@ static const uint32_t *vk_shader_spirv(const char *label, int frag, size_t *byte
 /* Per-label samplerCube slots (bit n = texture slot n, binding n + 1). In ug2
  * slot 5 is uEnvCube (binding 6); every other slot is a sampler2D. */
 static uint32_t vk_shader_cube_mask(const char *label) {
-    if (label && !strcmp(label, "ug2")) return 1u << 5;
+    if (label && (!strcmp(label, "ug2") || !strcmp(label, "showroom"))) return 1u << 5;
     return 0u;
 }
 
@@ -2733,6 +2922,9 @@ RhiShader rhi_shader_create(const RhiShaderDesc *desc) {
     s->cube_mask = vk_shader_cube_mask(desc->label);
     s->attrib_count = desc->attribute_count < RHI_MAX_VERTEX_ATTRIBS ? desc->attribute_count
                                                                       : RHI_MAX_VERTEX_ATTRIBS;
+    /* The shared showroom descriptor lists four attributes; the filter uses only position. */
+    if (desc->label && !strcmp(desc->label, "showroom overbright") && s->attrib_count > 1)
+        s->attrib_count = 1;
     for (uint32_t i = 0; i < s->block_count; i++) {
         const RhiParamLayout *l = desc->param_blocks[i];
         RhiVkParamBlock *pb = &s->blocks[i];
@@ -3132,6 +3324,20 @@ static RhiVkPipeline *draw_begin(const char *what) {
     vkCmdSetViewport(g_vk.cmd, 0, 1, &vp);
     /* Scissor never clips beyond the viewport (rhi.h models no scissor state). */
     VkRect2D sc = { { 0, 0 }, { (uint32_t)target_width(), (uint32_t)target_height() } };
+    if (g_vk.scissor_on) {
+        int64_t x0 = g_vk.scissor[0], y0 = g_vk.scissor[1];
+        int64_t x1 = x0 + g_vk.scissor[2], y1 = y0 + g_vk.scissor[3];
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > target_width()) x1 = target_width();
+        if (y1 > target_height()) y1 = target_height();
+        if (x1 < x0) x1 = x0;
+        if (y1 < y0) y1 = y0;
+        if (x0 > target_width()) x0 = x1 = target_width();
+        if (y0 > target_height()) y0 = y1 = target_height();
+        sc.offset.x = (int32_t)x0; sc.offset.y = (int32_t)y0;
+        sc.extent.width = (uint32_t)(x1-x0); sc.extent.height = (uint32_t)(y1-y0);
+    }
     vkCmdSetScissor(g_vk.cmd, 0, 1, &sc);
     /* The pipeline variant for the current target's attachment formats; the
      * non-main ones are built on first use. */
@@ -3302,7 +3508,25 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
     if (d && (d->width < c->width || d->height < c->height)) return RHI_ERR_UNSUPPORTED;
     if (!ensure_recording()) return RHI_ERR_DEVICE_LOST;
     end_rendering_if_active();   /* close the main scope (it re-opens from the tracked layouts later) */
+    g_vk.scissor_on = 0;
 
+    /* A pass may sample the selected logical main target. Its whole sampled
+     * view must be readable while the pass is open. */
+    if (g_vk.selected_scene.id) {
+        VkScene *scene = scene_find(g_vk.selected_scene);
+        RhiVkTexture *main_color = scene ? texture_find(scene->color) : NULL;
+        if (main_color) {
+            img_barrier(g_vk.cmd, main_color->img, VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1,
+                        g_vk.color_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                        VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            if (main_color->mip_levels > 1) img_barrier(g_vk.cmd, main_color->img, VK_IMAGE_ASPECT_COLOR_BIT, 1, main_color->mip_levels - 1, 0, 1,
+                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                        VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_READ_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT);
+            main_color->layout = g_vk.color_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            texture_touch(main_color);
+        }
+    }
     g_vk.pass.active = 1;
     g_vk.pass.color = desc->color.texture;
     g_vk.pass.depth = d ? desc->depth.texture : (RhiTexture){0};
@@ -3340,6 +3564,7 @@ void rhi_cmd_end_pass(void) {
                         VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                         VK_PIPELINE_STAGE_TRANSFER_BIT | (sampled ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0));
             c->layout = rl;
+            texture_touch(c);
         }
         if (d) {   /* same layout: make the depth writes available to a following pass */
             img_barrier(g_vk.cmd, d->img, d->bar_aspect, 0, 1, 0, 1, d->layout, d->layout,
@@ -3347,6 +3572,17 @@ void rhi_cmd_end_pass(void) {
                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT);
+        }
+    }
+    if (g_vk.selected_scene.id && ensure_recording()) {
+        VkScene *scene = scene_find(g_vk.selected_scene);
+        RhiVkTexture *main_color = scene ? texture_find(scene->color) : NULL;
+        if (main_color && main_color->mip_levels > 1) {
+            img_barrier(g_vk.cmd, main_color->img, VK_IMAGE_ASPECT_COLOR_BIT, 1, main_color->mip_levels - 1, 0, 1,
+                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                        VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
+            texture_touch(main_color);
         }
     }
     memset(&g_vk.pass, 0, sizeof g_vk.pass);
@@ -3437,6 +3673,8 @@ typedef struct {
     int32_t    pipeline;                 /* index into pipelines, -1 = none */
     int32_t    viewport[4];
     RhiTexture tex2d[RHI_TEXTURE_SLOTS];
+    RhiBuffer vertex[RHI_MAX_VERTEX_STREAMS], index;
+    uint32_t vertex_offset[RHI_MAX_VERTEX_STREAMS];
 } RhiVkSnapshot;
 typedef char rhi_vk_snapshot_fits[sizeof(RhiVkSnapshot) <= sizeof(RhiStateSnapshot) ? 1 : -1];
 typedef char rhi_vk_snapshot_slots[RHI_TEXTURE_SLOTS <= RHI_STATE_TEXTURE_SLOTS ? 1 : -1];
@@ -3449,6 +3687,9 @@ void rhi_cmd_save_state(RhiStateSnapshot *out) {
     v.pipeline = g_vk.bound_pipeline;
     memcpy(v.viewport, g_vk.viewport, sizeof v.viewport);
     memcpy(v.tex2d, g_vk.bound_2d, sizeof v.tex2d);
+    memcpy(v.vertex, g_vk.bound_vertex, sizeof v.vertex);
+    memcpy(v.vertex_offset, g_vk.bound_vertex_offset, sizeof v.vertex_offset);
+    v.index = g_vk.bound_index;
     memset(out, 0, sizeof *out);
     memcpy(out, &v, sizeof v);
 }
@@ -3476,6 +3717,9 @@ void rhi_cmd_restore_state(const RhiStateSnapshot *state) {
     g_vk.bound_pipeline = v.pipeline;
     memcpy(g_vk.viewport, v.viewport, sizeof g_vk.viewport);
     memcpy(g_vk.bound_2d, v.tex2d, sizeof g_vk.bound_2d);
+    memcpy(g_vk.bound_vertex, v.vertex, sizeof v.vertex);
+    memcpy(g_vk.bound_vertex_offset, v.vertex_offset, sizeof v.vertex_offset);
+    g_vk.bound_index = v.index;
 }
 /* Stores the GL-convention rect (origin bottom-left); each draw uses it as a
  * VkViewport with y = gl_y (positive height). See the orientation note at
@@ -3583,4 +3827,9 @@ int rhi_timer_read(RhiTimer timer, uint64_t *ns) {
     uint64_t ticks = (r[2] - r[0]) & mask;
     *ns = (uint64_t)((double)ticks * (double)props.limits.timestampPeriod);
     return 1;
+}
+
+RhiResult rhi_cmd_set_scissor(int on, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w < 0 || h < 0) return RHI_ERR_INVALID;
+    g_vk.scissor_on = !!on; g_vk.scissor[0] = x; g_vk.scissor[1] = y; g_vk.scissor[2] = w; g_vk.scissor[3] = h; return RHI_OK;
 }

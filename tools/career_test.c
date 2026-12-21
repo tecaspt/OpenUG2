@@ -1,6 +1,7 @@
 /* career_test.c -- synthetic unit test for career.c (no retail data). */
 #include "career.h"
 #include "settings.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -166,9 +167,15 @@ static void test_lot(void)
     CHECK(s.won == 1 && s.entered == 1);             /* story events are not counted as race wins */
     n = cr_list(&s, &cd, list, CD_MAX_RACES);
     CHECK(n == 1 && list[0] == 3);
-    /* second car: one slot, replaced */
+    /* A purchase preserves the first car's installed parts. */
+    s.paint[0][0] = 1234;
+    s.tuning[0][2][17] = 173;
+    memset(s.tuning[1], 0, sizeof s.tuning[1]);
     CHECK(cr_lot_buy(&s, &cd, inst, 4, "CAR_V", &o) == CR_LOT_OK && o.first_win == 0 && o.stage_after == 1);
-    CHECK(s.nowned == 1 && !strcmp(s.owned[0], "CAR_V") && !strcmp(s.car, "CAR_V"));
+    CHECK(s.nowned == 2 && !strcmp(s.owned[0], "STARTER1") && !strcmp(s.owned[1], "CAR_V") && !strcmp(s.car, "CAR_V"));
+    CHECK(s.active == 1 && s.paint[0][0] == 1234 && s.paint[1][0] == 0);
+    CHECK(s.tuning[0][2][17] == 173 && s.tuning[1][0][0] == 100 && s.tuning[1][4][40] == 100);
+    CHECK(cr_lot_buy(&s, &cd, inst, 4, "STARTER1", &o) == CR_LOT_E_SAME);
     /* unlock race won -> CAR_U and CAR_W on sale (region A) */
     s.stage = 5;   /* shop 0x9103 opens at stage 5 */
     r = res(H_URL, 1, 0, 0);
@@ -176,6 +183,9 @@ static void test_lot(void)
     n = cr_lot_list(&s, &cd, inst, 4, lot, 16);
     CHECK(n == 4 && lot_has(lot, n, "CAR_U") >= 0 && !lot[lot_has(lot, n, "CAR_U")].starter);
     CHECK(cr_lot_buy(&s, &cd, inst, 4, "CAR_W", &o) == CR_LOT_OK && !strcmp(s.car, "CAR_W"));
+    t = s; t.nowned = CR_MAX_OWNED;
+    CHECK(cr_lot_buy(&t, &cd, inst, 4, "CAR_U", &o) == CR_LOT_E_FULL);
+    CHECK(t.nowned == CR_MAX_OWNED && !strcmp(t.car, "CAR_W") && t.paint[0][0] == 1234);
     CHECK(cr_shop_open(&s, &cd, 2));
     /* region B: CAR_V locked, CAR_U a starter */
     cr_new_stage0(&t, &cd, 1);
@@ -201,6 +211,9 @@ static void test_save2(void)
     CHECK(s.nowned == 1 && !strcmp(s.owned[0], "FIRST") && s.region == CR_REGION_UNKNOWN);
     strcpy(s.owned[1], "SECOND_CAR_WITH_A_31_CHAR_NAME_"); s.nowned = 2; s.active = 1; s.region = 1;
     strcpy(s.car, "SECOND_CAR_WITH_A_31_CHAR_NAME_");
+    s.paint[0][0] = 1234; s.paint[1][0] = 5678;
+    s.perf[0][0] = 1; s.perf[1][0] = 2;
+    s.vinyl[0][0].design = 44; s.extra_visual[1][161] = 55;
     s.stage = 0; s.bank = 12345;
     len = cr_serialize(&s, buf, sizeof buf);
     CHECK(len > 0);
@@ -330,6 +343,111 @@ static int state_eq(const CareerState *a, const CareerState *b)
         if (a->rec[i].hash != b->rec[i].hash || a->rec[i].best_place != b->rec[i].best_place ||
             a->rec[i].flags != b->rec[i].flags || a->rec[i].attempts != b->rec[i].attempts) return 0;
     return 1;
+}
+
+static int visual_key_order(const void *a, const void *b)
+{
+    const CdVisualPart *x = a, *y = b;
+    return (x->key > y->key) - (x->key < y->key);
+}
+
+static int mask_contains(uint32_t part, void *ctx)
+{
+    const uint32_t *mask = ctx;
+    return part < CD_PERF_COMPS && (mask[part >> 5] & (1u << (part & 31))) != 0;
+}
+
+static void test_aero_from_visual_parts(void)
+{
+    static CareerData data;
+    static CareerState state;
+    memset(&data, 0, sizeof data);
+    memset(&state, 0, sizeof state);
+    state.nowned = 1;
+    strcpy(state.owned[0], "TESTCAR");
+    const char *names[] = {"TESTCAR_KIT01_FRONT_BUMPER", "TESTCAR_KIT01_REAR_BUMPER",
+                           "TESTCAR_KIT01_SKIRT", "SPOILER_STYLE02", "TESTCAR_KITW01_BODY",
+                           "CARBON_SPOILER"};
+    const int levels[] = {1, 2, 3, 4, 1, 2};
+    const int slots[] = {1, 2, 11, 12, 6, 12};
+    for (int i = 0; i < 6; i++)
+        data.visual_part[i] = (CdVisualPart){.key = cd_hash(names[i]), .level = levels[i], .slot = slots[i]};
+    data.visual_part[5].carbon = 1;
+    data.nvisual_part = 6;
+    qsort(data.visual_part, 6, sizeof data.visual_part[0], visual_key_order);
+    for (int group = 0; group < 4; ++group) {
+        int first = 56 + group * 3;
+        for (int level = 0; level < 3; ++level) {
+            int part = first + level;
+            CdPerfComp *component = &data.perf_comp[part];
+            *component = (CdPerfComp){.valid = 1, .cat = 9, .excl = {-1,-1,-1,-1,-1}};
+            component->excl[0] = (int8_t)(first + (level + 1) % 3);
+            component->excl[1] = (int8_t)(first + (level + 2) % 3);
+            data.perf_pkg[9][level].comp[group] = (int8_t)part;
+            data.perf_pkg[9][level].n = 4;
+        }
+    }
+    /* A component can be listed by category 9 even if a later record gave it
+       a different category in the index. Clearing follows the package list. */
+    data.perf_comp[55] = (CdPerfComp){.valid = 1, .cat = 1, .excl = {-1,-1,-1,-1,-1}};
+    data.perf_pkg[9][0].comp[0] = 55;
+    data.perf_comp[57].excl[2] = 55;
+    data.perf_comp[56].axis[0] = 0.25f;
+    data.perf_comp[63].axis[1] = 0.5f;
+    data.perf_comp[67].axis[1] = 0.75f;
+    data.perf_comp[7] = (CdPerfComp){.valid = 1, .cat = 1, .axis = {0.4f}};
+    state.config[0].car.body_kit = 1;
+    state.config[0].car.spoiler_style = 2;
+    state.perf[0][0] = 1u << 7;
+    state.perf[0][1] = (1u << (57 - 32)) | (1u << (55 - 32)); /* stale aero must be rebuilt */
+    uint32_t mask[3];
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask[0] == (1u << 7));
+    CHECK(mask[1] == ((1u << (56 - 32)) | (1u << (61 - 32)) | (1u << (63 - 32))));
+    CHECK(mask[2] == (1u << (67 - 64)));
+    data.perf_comp[8] = (CdPerfComp){.valid = 1, .cat = 3, .excl = {-1,-1,-1,-1,-1}};
+    data.perf_pkg[3][0] = (CdPerfPkg){.n = 1, .comp = {8}};
+    uint32_t preview[3], saved[3];
+    memcpy(saved, state.perf[0], sizeof saved);
+    cr_perf_preview_effective_package(&state, &data, 3, 1, preview);
+    CHECK(preview[0] == (mask[0] | (1u << 8)) && preview[1] == mask[1] && preview[2] == mask[2]);
+    CHECK(memcmp(saved, state.perf[0], sizeof saved) == 0);
+    data.perf_comp[8].require[0] = 10; /* component 9 is absent */
+    cr_perf_preview_effective_package(&state, &data, 3, 1, preview);
+    CHECK(memcmp(preview, mask, sizeof mask) == 0);
+    data.perf_comp[8].require[0] = 0;
+    data.ntune_desc = 2;
+    data.tune_desc[0] = (CdTuneDesc){.part = 56, .id = 21, .grade = 1};
+    data.tune_desc[1] = (CdTuneDesc){.part = 66, .id = 22, .grade = 2};
+    CHECK(cd_tune_desc(&data, 21, mask_contains, mask) == &data.tune_desc[0]);
+    CHECK(cd_tune_desc(&data, 22, mask_contains, mask) == NULL);
+    float fractions[CD_PERF_CATS][4];
+    cr_perf_mask_fraction(&data, mask, fractions);
+    CHECK(fractions[1][0] == 0.4f && fractions[9][0] == 0.25f && fractions[9][1] == 1.0f);
+    state.extra_visual[0][12] = cd_hash("CARBON_SPOILER");
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask[2] == (1u << (66 - 64)));
+    CHECK(cd_tune_desc(&data, 22, mask_contains, mask) == &data.tune_desc[1]);
+    state.extra_visual[0][6] = cd_hash("TESTCAR_KITW01_BODY");
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask[1] == ((1u << (58 - 32)) | (1u << (61 - 32))));
+    CHECK(mask[2] == ((1u << (64 - 64)) | (1u << (67 - 64))));
+    data.perf_pkg[9][2].comp[0] = 55;
+    data.perf_comp[55].require[0] = 9; /* component 8 is absent */
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask_contains(57, mask) && !mask_contains(55, mask) && !mask_contains(58, mask));
+    CHECK(mask_contains(61, mask) && mask_contains(64, mask) && mask_contains(67, mask));
+    state.extra_visual[0][6] = 0;
+    data.perf_comp[56].require[0] = 9;
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(!mask_contains(56, mask));
+    state.perf[0][0] |= 1u << 8;
+    data.perf_comp[56].excl[2] = 7;
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask_contains(56, mask) && !mask_contains(7, mask));
+    state.nowned = 0;
+    cr_perf_effective_mask(&state, &data, mask);
+    CHECK(mask[0] == 0 && mask[1] == 0 && mask[2] == 0);
 }
 
 /* ---- performance shop (synthetic data) ---- */
@@ -774,7 +892,7 @@ static void test_covers(void)
      * already earned - that is the old-save migration. */
     {
         char root[96], path[192];
-        static const char *base = "build/career_test_cv_XXXXXX";
+        static const char *base = "build/scratch/career_test_cv_XXXXXX";
         char tpl[80];
         CHECK(mkdtemp(strcpy(tpl, base)) != NULL);
         snprintf(root, sizeof root, "%s", tpl);
@@ -1177,12 +1295,31 @@ static void test_visual_shop(void)
         32, CR_VIS_LEGACY+N2_PART_EXHAUST, CR_VIS_LEGACY+GARAGE_RIM, CR_VIS_CARBON, 6};
     const int specialties[] = {CR_VIS_GAUGES, CR_VIS_NEON, 153, 159, 162, 161, CR_VIS_AUDIO,
         31, 9, 160};
+    const int decals[] = {CR_VIS_WINDSHIELD, CR_VIS_REAR_WINDOW, CR_VIS_LEFT_DOOR,
+        CR_VIS_RIGHT_DOOR, CR_VIS_LEFT_QUARTER, CR_VIS_RIGHT_QUARTER};
     CHECK(cr_visual_menu(CR_VIS_BODY, menu) == (int)(sizeof body / sizeof body[0]));
     for (unsigned i = 0; i < sizeof body / sizeof body[0]; i++) CHECK(menu[i].id == body[i]);
     CHECK(cr_visual_menu(CR_VIS_SPECIALTY, menu) == (int)(sizeof specialties / sizeof specialties[0]));
     for (unsigned i = 0; i < sizeof specialties / sizeof specialties[0]; i++) CHECK(menu[i].id == specialties[i]);
     CHECK(cr_visual_menu(CR_VIS_CARBON, menu) == 6 && menu[0].id == 9 && menu[2].id == 7);
-    CHECK(cr_visual_menu(CR_VIS_DECALS, menu) == 7 && menu[0].id == CR_VIS_WINDSHIELD);
+    memset(&s, 0, sizeof s);
+    s.nowned = 1;
+    s.extra_visual[0][96] = 1;
+    CHECK(cr_visual_menu_state(CR_VIS_CARBON, &s, menu) == 6);
+    CHECK(menu[4].label == 0x1036e38eu && menu[4].fallback == NULL);
+    CHECK(menu[5].label == 0xb229fa7eu && menu[5].fallback == NULL);
+    s.extra_visual[0][96] = 0;
+    s.extra_visual[0][93] = 1;
+    cr_visual_menu_state(CR_VIS_CARBON, &s, menu);
+    CHECK(menu[4].label == 0xf8111a17u && menu[4].fallback == NULL);
+    CHECK(menu[5].label == 0xe170f115u && menu[5].fallback == NULL);
+    s.nowned = 0;
+    cr_visual_menu_state(CR_VIS_CARBON, &s, menu);
+    CHECK(menu[4].label == 0xf8111a17u && menu[5].label == 0xb229fa7eu);
+    CHECK(cr_visual_menu(CR_VIS_NEON, menu) == 3);
+    CHECK(menu[0].id == 154 && menu[1].id == 155 && menu[2].id == 157);
+    CHECK(cr_visual_menu(CR_VIS_DECALS, menu) == (int)(sizeof decals / sizeof decals[0]));
+    for (unsigned i = 0; i < sizeof decals / sizeof decals[0]; i++) CHECK(menu[i].id == decals[i]);
     CHECK(cr_visual_menu(CR_VIS_WINDSHIELD, menu) == 1 && menu[0].id == 105);
     CHECK(cr_visual_menu(CR_VIS_LEFT_DOOR, menu) == 6 && menu[5].id == 126);
     CHECK(cr_visual_menu(CR_VIS_AUDIO, menu) == 2 && menu[0].id == 34 && menu[1].id == CR_VIS_COMPONENTS);
@@ -1359,7 +1496,7 @@ static void test_retail_visual_parts(const CareerData *cd)
     CHECK(cr_visual_points(&t, cd) == 4940 && cr_dvd_won(&t, 9));
     const char *const installed[] = {"240SX", "COROLLA"};
     CHECK(cr_lot_buy(&t, cd, installed, 2, "COROLLA", NULL) == CR_LOT_OK);
-    CHECK(t.extra_visual[0][161] == 0 && cr_visual_points(&t, cd) == 0);
+    CHECK(t.extra_visual[0][161] == s.extra_visual[0][161] && t.extra_visual[1][161] == 0 && cr_visual_points(&t, cd) == 0);
 }
 
 static void test_retail_covers(const CareerData *cd)
@@ -1654,8 +1791,15 @@ int main(void)
     size_t len;
     char root[256], prof[300], path[400];
 
+    /* Event type byte -> saved tuning slot, from the race setup jump table. */
+    static const unsigned race_slots[] = {0, 0, 3, 0, 1, 2};
+    for (unsigned type = 0; type < sizeof race_slots / sizeof race_slots[0]; ++type)
+        CHECK(cr_race_tuning_slot(type) == race_slots[type]);
+    CHECK(cr_race_tuning_slot(6) == 0 && cr_race_tuning_slot(255) == 0);
+
     test_retail_payouts();
     test_sms();
+    test_aero_from_visual_parts();
     test_perf();
     test_vinyl();
     build_data();
@@ -1778,7 +1922,7 @@ int main(void)
 
     /* files */
     {
-        const char *tmpbase = "build/career_test_XXXXXX";
+        const char *tmpbase = "build/scratch/career_test_XXXXXX";
         char tpl[64];
         strcpy(tpl, tmpbase);
         CHECK(mkdtemp(tpl) != NULL);
@@ -1970,6 +2114,103 @@ int main(void)
         CHECK(!cr_intro_spawn(&rd, rd.zone, rd.nzone, NULL));
     }
 
+    {
+        static CareerState a, b;
+        static uint8_t bytes[16384];
+        static const int slots[]={0,0,3,0,1,2};
+        for (int type=0;type<6;type++) CHECK(cr_event_tuning_slot(type)==slots[type]);
+        CHECK(cr_event_tuning_slot(-1)==0 && cr_event_tuning_slot(6)==0);
+        cr_new(&a, &cd, "GOLF");
+        CHECK(cr_physics_tuning(&a) && cr_physics_tuning(&a)[4][40] == 100);
+        a.tuning[0][2][17] = 173;
+        a.nowned = 2; strcpy(a.owned[1], "CIVIC"); a.active = 1;
+        a.tuning[1][4][40] = 25;
+        size_t n = cr_serialize(&a, bytes, sizeof bytes);
+        CHECK(n && cr_parse(&b, bytes, n) == ST_OK && b.tuning[0][2][17] == 173);
+        CHECK(b.tuning[0][4][40] == 100 && b.tuning[1][4][40] == 25);
+        CHECK(cr_physics_tuning(&b) && cr_physics_tuning(&b)[4][40] == 25);
+        StContainerView v; uint8_t header[8], body[16384], legacy[16384];
+        CHECK(st_container_parse(bytes, n, &v) == ST_OK);
+        memcpy(header, v.a, 8); header[4] = 10;
+        memcpy(body, v.b, v.size_b);
+        size_t old_len = st_container_build(legacy, sizeof legacy, header, 8, body, v.size_b);
+        CHECK(old_len && cr_parse(&b, legacy, old_len) == ST_OK && b.tuning[0][2][17] == 100);
+        for (int i = 0; i < CR_MAX_OWNED; i++)
+            for (int j = 0; j < 5; j++)
+                for (int k = 0; k < 41; k++) CHECK(b.tuning[i][j][k] == 100);
+        a.tuning[0][2][17] = 201;
+        CHECK(cr_serialize(&a, bytes, sizeof bytes) == 0);
+    }
+
+    {
+        CrStageEvents events = {0};
+        CdRace event = {.name_hash = 11, .category = 3};
+        CHECK(cr_stage_event_count(&events) == 0 && cr_stage_event_count(NULL) == -1);
+        cr_stage_event_record(&events, &event);
+        cr_stage_event_record(&events, &event);
+        CHECK(events.world[0] == 11 && cr_stage_event_count(&events) == 1);
+        event.name_hash = 12; event.suv = 1;
+        cr_stage_event_record(&events, &event);
+        CHECK(cr_stage_event_count(&events) == 1);
+        event.suv = 2;
+        cr_stage_event_record(&events, &event);
+        CHECK(events.world[1] == 12 && cr_stage_event_count(&events) == 2);
+        events.world[0] = 0;
+        cr_stage_event_record(&events, &event);
+        CHECK(events.world[0] == 12 && events.world[1] == 12);
+        event.category = 1;
+        for (int i = 0; i < 5; ++i) {
+            event.name_hash = 20 + i;
+            cr_stage_event_record(&events, &event);
+        }
+        CHECK(events.sponsor[0] == 20 && events.sponsor[3] == 23);
+        event.category = 2; event.name_hash = 42;
+        cr_stage_event_record(&events, &event);
+        CHECK(events.url[0] == 42 && cr_stage_event_count(&events) == 7);
+        event.category = 0; event.name_hash = 99;
+        cr_stage_event_record(&events, &event);
+        CHECK(cr_stage_event_count(&events) == 7);
+    }
+    {
+        CdStage row = {.opponent_threshold = 5, .opponent_low = 3.0f, .opponent_high = 4.0f};
+        float value = -1.0f;
+        CHECK(cr_stage_opponent_value(&row, 0, &value) && value == 4.0f);
+        CHECK(cr_stage_opponent_value(&row, 4, &value) && value == 4.0f);
+        CHECK(cr_stage_opponent_value(&row, 5, &value) && value == 4.0f);
+        CHECK(cr_stage_opponent_value(&row, 10, &value) && value == 3.5f);
+        CHECK(cr_stage_opponent_value(&row, 49, &value) && fabsf(value - (3.0f + 5.0f/49.0f)) < 1e-6f);
+        CHECK(!cr_stage_opponent_value(&row, -1, &value) && !cr_stage_opponent_value(&row, 50, &value));
+        row.opponent_threshold = -5;
+        CHECK(cr_stage_opponent_value(&row, 10, &value) && value == 2.5f);
+        row.opponent_low = NAN;
+        CHECK(!cr_stage_opponent_value(&row, 1, &value));
+    }
+    {
+        CdStage row = {.index = 2, .final_race = 10};
+        CdRace events[] = {{.stage = 2, .name_hash = 11}, {.stage = 3, .name_hash = 12}};
+        CrRequiredAward awards[] = {{20, 2, 1}, {21, 2, 0}, {22, 3, 1}};
+        CrCompletionEntry entries[] = {{10, 1}, {20, 2}, {20, 1}, {11, 1}};
+        uint8_t complete = 0;
+        int current = 2;
+        CHECK(cr_stage_completion_step(&row, events, 2, awards, 3, NULL, 0, &complete, &current) == 0);
+        CHECK(cr_stage_completion_step(&row, events, 2, awards, 3, entries, 4, &complete, &current) == 0);
+        CHECK(!complete && current == 2); /* first matching entry has status 2 */
+        entries[1].status = 1;
+        CHECK(cr_stage_completion_step(&row, events, 2, awards, 3, entries, 4, &complete, &current) == 1);
+        CHECK(complete == 1 && current == 3);
+        current = 2;
+        CHECK(cr_stage_completion_step(&row, NULL, 0, NULL, 0, NULL, 0, &complete, &current) == 1 && current == 2);
+        complete = 0; row.final_race = 0;
+        CHECK(cr_stage_completion_step(&row, events, 2, awards, 3, entries, 4, &complete, &current) == 1);
+        CHECK(complete && current == 3); /* only stage 2 events are checked */
+        complete = 0; current = 4; entries[3].status = 2;
+        CHECK(cr_stage_completion_step(&row, events, 2, NULL, 0, entries, 4, &complete, &current) == 0);
+        entries[3].status = 1;
+        CHECK(cr_stage_completion_step(&row, events, 2, NULL, 0, entries, 4, &complete, &current) == 1 && current == 4);
+        CHECK(cr_stage_completion_step(&row, NULL, 1, NULL, 0, entries, 4, &complete, &current) == -1);
+        complete = 0; row.index = 255; current = -1;
+        CHECK(cr_stage_completion_step(&row, NULL, 0, NULL, 0, NULL, 0, &complete, &current) == 1 && current == 0);
+    }
     printf("career_test: %d checks, %d failures\n", checks, fails);
     printf(fails ? "FAIL\n" : "PASS\n");
     return fails != 0;

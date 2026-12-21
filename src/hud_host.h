@@ -9,11 +9,27 @@
 #include <math.h>
 #include "hud.h"
 #include "hud_asset.h"
+#include "drivetrain.h"
+
+/* Retail 0x4f7027 tests the maximum of the fitted secondary torque curve. */
+static inline int hud_host_turbo_present(const DrvCar *car) {
+    if (!car) return 0;
+    for (int i = 0; i < DRV_TORQUE_SAMPLES; ++i)
+        if (car->torque_secondary[i] > 0.0f) return 1;
+    return 0;
+}
 
 /* Default forward entries of the fitted table built at 0x5ac90a. */
 static inline float hud_host_drag_shift_rpm(float redline, int gear, int top) {
     return isfinite(redline) && redline > 100.0f && gear > 0 && gear < top
         ? redline - 100.0f : 0.0f;
+}
+
+/* The last fitted shift-table entry is limiter + 500 (0x5ac96b). */
+static inline float hud_host_gauge_shift_rpm(float forward, float limiter, int gear, int top) {
+    if (top > 0 && gear == top)
+        return isfinite(limiter) && limiter > 0.0f ? limiter + 500.0f : 0.0f;
+    return forward;
 }
 
 /* 0x594f00 uses retail gear indices, with first gear at index two. */
@@ -32,7 +48,7 @@ static inline float hud_host_shift_window(int performance_class, int gear, float
 
 static inline void hud_host_tuned_shift(HudState *s, float optimal, int top,
                                         int performance_class, float scale, int drag) {
-    s->have_shift_rpm = s->gear > 0 && s->gear < top && isfinite(optimal) && optimal > 0.0f;
+    s->have_shift_rpm = s->gear > 0 && s->gear <= top && isfinite(optimal) && optimal > 0.0f;
     s->shift_rpm = optimal;
     s->have_shift_window = 1;
     s->shift_window = hud_host_shift_window(performance_class, s->gear, scale);

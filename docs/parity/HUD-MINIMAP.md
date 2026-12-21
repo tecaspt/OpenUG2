@@ -148,3 +148,21 @@ for case in ("a", "b"):
     print(track, mask.getbbox(), changed, outside)
     assert changed and outside == 0
 ```
+
+## GPS route draw evidence gap
+
+In `SPEED2.1`, driving frames 1700 and 1800 contain the mask as a
+four-vertex triangle fan at calls 17663489 and 22707652, respectively.
+The following fans, calls 17663544 and 22707707, use texture handle
+107014560 generation 2 (512×512, unnamed in the texture inventory) with
+changing UVs. The mask handle 110258784 is `MINIMAP_MASK`; handle 110400768
+is `MINIMAP_ICON_CAR`. At frame 1800 its player icon is call 22710402.
+The map fan's first UV changes from (0.8107, 0.6411) to (0.8157, 0.6200)
+between the two frames. These facts identify the moving map and icons, not a
+route line. Texture handles must be resolved by generation and frame.
+
+The UP vertex records also contain world-space geometry; screen-coordinate
+filtering alone cannot identify every possible minimap draw. A route draw,
+its colour, width, alpha, extent and clipping remain unverified. In particular,
+a map texture or an icon is not evidence that a GPS route is active. See
+`BLOCKED.md` for the evidence needed before implementing the free-roam overlay.

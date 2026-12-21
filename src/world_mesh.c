@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* world_mesh.c — see world_mesh.h. Pure C99, GL 2.1, no VAO. */
 #include "world_mesh.h"
 #include "generated_world_debug_shaders.h"   /* make-embedded shader byte arrays */
@@ -89,7 +90,7 @@ void destroy_world_mesh_batch(WorldMeshBatch *b) {
 
 /* ---- GLSL 1.20 program loader (file-based; GLSL ES 1.00 under N2_GLES) ---- */
 static char *wm_read_text(const char *path) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n < 0) { fclose(f); return NULL; }

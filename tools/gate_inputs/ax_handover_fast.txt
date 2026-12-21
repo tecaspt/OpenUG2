@@ -1,0 +1,20 @@
+# ax_handover_fast: visual-check variant of ax_intro. Same keys and hand-over path; the prologue drive
+# is ended after ~0.4 s of throttle instead of ~86 s, so every event from the throttle release on is
+# shifted 4800 frames earlier. Not a gate replacement: the m1 gate keeps ax_intro.
+10:key=Left
+20:key=Return
+40:key=Return
+120:hold=kb:throttle
+300:shot=ax-0300-prologue-grid.png
+480:rel=kb:throttle
+600:key=Escape
+601:wait=PAUSE
+690:key=Right
+780:key=Right
+870:key=Return
+960:key=Left
+1050:key=Return
+1051:wait=SMS
+1061:key=Return
+2130:shot=ax-6930-handover.png
+2131:quit

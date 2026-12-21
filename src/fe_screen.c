@@ -18,6 +18,16 @@ void fes_open(FeCarouselScreen *s, const FeEntry *entries, int n, int focus_id, 
         if (s->e[i].id == focus_id && !s->e[i].disabled) { gc_snap_to(&s->car, i); break; }
 }
 
+void fes_focus_disabled(FeCarouselScreen *s, int focus_id) {
+    /* 0x51fa23–0x51fb37 navigates using a different flag from the
+     * acceptance gate at 0x543da3–0x543ddb. */
+    s->car.focus_disabled = 1;
+    int focus = 0;
+    for (int i = 0; i < s->n; i++)
+        if (s->e[i].id == focus_id) { focus = i; break; }
+    gc_snap_to(&s->car, focus);
+}
+
 void fes_set_arrows(FeCarouselScreen *s, float left_x, float right_x, float y) {
     s->arrow_x[0] = left_x; s->arrow_x[1] = right_x; s->arrow_y = y;
 }

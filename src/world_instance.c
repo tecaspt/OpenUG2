@@ -277,6 +277,7 @@ static void winst_collect_model(WInstLibrary *library, const unsigned char *data
     N2Scene local;
     memset(&local, 0, sizeof local);
     int cat = n2_mesh_category(data, begin, end);
+    uint32_t solid_flags = n2_world_solid_flags(data, begin, end);
     char name[40];
     uint32_t model_key = winst_model_identity(data, begin, end, name, sizeof name);
     int scen = n2_scen_class(name);
@@ -384,6 +385,7 @@ static void winst_collect_model(WInstLibrary *library, const unsigned char *data
         }
     }
     for (int i = 0; i < local.count; i++) {
+        local.meshes[i].world_solid_flags = solid_flags;
         local.meshes[i].world_model_key = model_key;
         local.meshes[i].scen = (unsigned char)scen;
         snprintf(local.meshes[i].sname, sizeof local.meshes[i].sname, "%.31s", name);

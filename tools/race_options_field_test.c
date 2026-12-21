@@ -21,7 +21,7 @@ static void fixture(const char *root) {
     }
 }
 int main(void) {
-    char root[]="/tmp/m7-field-XXXXXX",dir[512],file[560];assert(mkdtemp(root));
+    char root[192],dir[512],file[560];snprintf(root,sizeof root,"%.140s/m7-field-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");assert(mkdtemp(root));
     snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!mkdir(dir,0700));fixture(root);
     float floor[]={-30,-30,0,0,0,230,-30,0,0,0,230,30,0,0,0,-30,30,0,0,0};
     uint16_t idx[]={0,1,2,0,2,3};N2Mesh mesh={.verts=floor,.nverts=4,.idx=idx,.nidx=6,.cat=N2_ROAD};

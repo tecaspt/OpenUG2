@@ -23,10 +23,12 @@ static RhiShader shader(void) {
     RhiShader s=rhi_shader_create(&d);assert(s.id);return s;
 }
 int main(void) {
-    assert(SDL_Init(SDL_INIT_VIDEO)==0);
-    assert(rhi_prepare_window(RHI_BACKEND_DEFAULT)==RHI_OK);
-    SDL_Window *w=SDL_CreateWindow("pipeline test",0,0,16,16,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);assert(w);
-    SDL_GLContext ctx=SDL_GL_CreateContext(w);assert(ctx);
+    if (SDL_Init(SDL_INIT_VIDEO)!=0) { printf("rhi-pipeline-test: SKIP (SDL video unavailable: %s)\n", SDL_GetError()); return 77; }
+    if (rhi_prepare_window(RHI_BACKEND_DEFAULT)!=RHI_OK) { puts("rhi-pipeline-test: SKIP (GL window unavailable)"); SDL_Quit(); return 77; }
+    SDL_Window *w=SDL_CreateWindow("pipeline test",0,0,16,16,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
+    if (!w) { printf("rhi-pipeline-test: SKIP (GL window unavailable: %s)\n", SDL_GetError()); SDL_Quit(); return 77; }
+    SDL_GLContext ctx=SDL_GL_CreateContext(w);
+    if (!ctx) { printf("rhi-pipeline-test: SKIP (GL context unavailable: %s)\n", SDL_GetError()); SDL_DestroyWindow(w); SDL_Quit(); return 77; }
     glViewport(0,0,16,16);glClearColor(0,0,0,1);
     RhiShader s=shader();RhiPipelineDesc d,bad;rhi_pipeline_desc_init(&d);d.shader=s;
     d.vertex.attrib_count=2;

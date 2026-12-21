@@ -25,6 +25,7 @@ typedef enum {
     GD_ENGAGE_RACE,                                               /* M6: same package, Yes / No: "Would you like to race this event?" */
     GD_ENGAGE_BODY, GD_ENGAGE_PAINT, GD_ENGAGE_PERF, GD_ENGAGE_SPECIALTY,
     GD_ENGAGE_SHOP,                                               /* car lot entry via UI_EngageShopDialog.fng */
+    GD_MAP_GPS,                                                   /* map GPS confirmation */
     GD_LOT_PURCHASE,                                              /* GenericDialog_SMALL.fng, Yes / No */
     GD_DELETE_PROFILE,                                            /* GenericDialog_ThreeButton.fng: three rows.
                                                                    * The retail PC frontend has no three-button

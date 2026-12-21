@@ -2,6 +2,7 @@
 #include <string.h>
 #include "drive_stage1.h"
 #include "car_rating.h"
+#include "tune_range.h"
 
 static int valid_car(const DrvCar *c) {
     if(!c || !isfinite(c->mass) || c->mass<=0 ||
@@ -30,6 +31,143 @@ static int valid_car(const DrvCar *c) {
 
 static float unit(float u){return u>0.0f?(u>1.0f?1.0f:u):0.0f;}
 static float lerpf(float v,float t,float x){return (t-v)*x+v;}
+
+/* Scalar tuning uses the installed descriptor and captured composed baseline. */
+static int tune_scalar(const unsigned char *row,const DrvUpgrade *up,int id,
+                       const TuneBaseline *base,float current,float *out) {
+    if(!up || !up->tune || !up->tune_desc || up->ntune_desc<=0)return 0;
+    const DrvTuneDesc *best=NULL;
+    for(int i=0;i<up->ntune_desc;i++) {
+        const DrvTuneDesc *d=&up->tune_desc[i];
+        if(d->id==id && (!best || d->grade>best->grade))best=d;
+    }
+    if(!best)return 0;
+    CdTuneDesc d={best->part,best->grade,best->id,best->rule,best->a,best->b};
+    TuneRange range;
+    if(!tune_range_car(row,0x890,base,&d,0,0,&range) || range.low>range.high)return 0;
+    float n=((float)up->tune[id]-100.0f)*.01f;
+    if(n>1)n=1;
+    float x=current+n*(range.high-range.low);
+    *out=fminf(range.high,fmaxf(range.low,x));
+    return 1;
+}
+/* IDs 16 and 17 share a trade-off: each saved value is applied in ID
+ * order against the captured baseline, and moves the other by the ratio of
+ * their descriptor interval widths (0x5b48f5, 0x5b3100). */
+static void tune_nitrous(const unsigned char *row,const DrvUpgrade *up,DrvCar *car) {
+    if(!up || !up->tune || !up->tune_desc || up->ntune_desc<=0)return;
+    const DrvTuneDesc *best[2]={NULL,NULL};
+    for(int i=0;i<up->ntune_desc;i++) {
+        const DrvTuneDesc *d=&up->tune_desc[i];
+        if(d->id<16 || d->id>17)continue;
+        int j=d->id-16;
+        if(!best[j] || d->grade>best[j]->grade)best[j]=d;
+    }
+    if(!best[0] || !best[1])return;
+    TuneBaseline base={0};TuneRange range[2];
+    base.scalar[16]=car->nos_capacity;base.scalar[17]=car->nos_torque;
+    for(int j=0;j<2;j++) {
+        const DrvTuneDesc *p=best[j];
+        CdTuneDesc d={p->part,p->grade,p->id,p->rule,p->a,p->b};
+        if(!tune_range_car(row,0x890,&base,&d,0,0,&range[j]) ||
+           !(range[j].high>range[j].low))return;
+    }
+    float v[2]={car->nos_capacity,car->nos_torque};
+    for(int j=0;j<2;j++) {
+        float n=fminf(1.0f,fmaxf(-1.0f,((float)up->tune[16+j]-100.0f)*.01f));
+        float width=range[j].high-range[j].low;
+        float x=fminf(range[j].high,fmaxf(range[j].low,base.scalar[16+j]+n*width));
+        v[j]=x;
+        v[1-j]=base.scalar[17-j]-(x-base.scalar[16+j])*
+            (range[1-j].high-range[1-j].low)/width;
+    }
+    car->nos_capacity=v[0];car->nos_torque=v[1];
+}
+/* 0x5b2ed0: carry an unmet clamp through adjacent forward gears. */
+static float tune_gear_set(float r[6],const float lo[6],const float hi[6],int i,float x) {
+    float old=r[i], bounded=fmaxf(lo[i],fminf(hi[i],x));
+    if(x==old)return 0;
+    float residual=x-bounded;
+    int next=x>old?i-1:i+1;
+    if(next>=0 && next<6) {
+        float target=next<i?fmaxf(r[next],x+.05f):fminf(r[next],x-.05f);
+        if(target!=r[next])residual+=tune_gear_set(r,lo,hi,next,target);
+    }
+    r[i]=x-residual;
+    return residual;
+}
+
+/* The six descriptors are needed even when fewer gears are installed: the
+ * retail recursion can visit unused slots before clearing them. */
+static void tune_gears(const DrvUpgrade *up,DrvCar *car) {
+    if(!up || !up->tune || !up->tune_desc || up->ntune_desc<=0)return;
+    if(car->gear_count<1 || car->gear_count>6)return;
+    const DrvTuneDesc *desc[6]={0};
+    for(int j=0;j<up->ntune_desc;j++) {
+        const DrvTuneDesc *d=up->tune_desc+j;
+        if(d->id>=10 && d->id<=15) {
+            int i=d->id-10;
+            if(!desc[i] || d->grade>desc[i]->grade)desc[i]=d;
+        }
+    }
+    for(int i=0;i<6;i++)if(!desc[i])return;
+    float share=car->rear_share, radius=share<.2f?car->wheel_radius[1]:
+        share>.8f?car->wheel_radius[2]:(1-share)*car->wheel_radius[1]+share*car->wheel_radius[2];
+    if(!isfinite(radius) || !isfinite(share) || !isfinite(car->shift_rpm) ||
+       !isfinite(car->final_front) || car->final_front<=0 || radius<=0)return;
+    float speed=(car->shift_rpm*0.10471966862678528f)/car->final_front;
+    float low=(speed*radius)/111.75682f, high=(speed*radius)/1.1175681f;
+    float base[6],ratios[6],lo[6],hi[6];
+    for(int i=0;i<6;i++) {
+        base[i]=i<car->gear_count?car->ratio[i+2]:0;
+        ratios[i]=car->ratio[i+2];
+        CdTuneDesc d={desc[i]->part,desc[i]->grade,desc[i]->id,desc[i]->rule,desc[i]->a,desc[i]->b};
+        if(!tune_range_apply(&d,low,high,base[i],&lo[i],&hi[i]) || (i<car->gear_count && lo[i]>hi[i]))return;
+    }
+    for(int pass=0;pass<2;pass++)for(int i=0;i<car->gear_count;i++) {
+        float n=((float)up->tune[i+10]-100.f)*.01f;
+        if(n>1)n=1;
+        float x=base[i]+n*(hi[i]-lo[i]);
+        if(pass)x=fmaxf(lo[i],fminf(hi[i],x));
+        tune_gear_set(ratios,lo,hi,i,x);
+        for(int j=car->gear_count;j<6;j++)ratios[j]=0;
+    }
+    memcpy(car->ratio+2,ratios,sizeof ratios);
+}
+
+static void tune_tires(const unsigned char *row,const DrvUpgrade *up,DrvCar *car) {
+    if(!up || !up->tune || !up->tune_desc || up->ntune_desc<=0)return;
+    for(int axle=0;axle<2;axle++) {
+        int id=19+axle;const DrvTuneDesc *best=NULL;
+        for(int i=0;i<up->ntune_desc;i++) {
+            const DrvTuneDesc *d=&up->tune_desc[i];
+            if(d->id==id && (!best || d->grade>best->grade))best=d;
+        }
+        if(!best)continue;
+        CdTuneDesc d={best->part,best->grade,best->id,best->rule,best->a,best->b};
+        TuneBaseline base={0};TuneRange mean,a,b;
+        base.scalar[id]=(car->mu_peak[axle]+car->mu_slide[axle])*.5f;
+        if(!tune_range_car(row,0x890,&base,&d,0,1,&mean) ||
+           !tune_range_car(row,0x890,&base,&d,0,0,&a) ||
+           !tune_range_car(row,0x890,&base,&d,1,0,&b) ||
+           mean.low>mean.high || mean.car_high<=mean.car_low)continue;
+        float n=((float)up->tune[id]-100.0f)*.01f;if(n>1)n=1;
+        float x=fminf(mean.high,fmaxf(mean.low,base.scalar[id]+n*(mean.high-mean.low)));
+        float fraction=(fminf(mean.car_high,fmaxf(mean.car_low,x))-mean.car_low)/(mean.car_high-mean.car_low);
+        car->mu_peak[axle]=a.car_low+(a.car_high-a.car_low)*fraction;
+        car->mu_slide[axle]=b.car_low+(b.car_high-b.car_low)*fraction;
+    }
+}
+void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount[4][3]) {
+    TuneBaseline base={0};float source[4];
+    for(int i=0;i<4;i++)memcpy(&source[i],row+0x128+0x30*i,4);
+    base.scalar[3]=source[0]-mount[0][2];base.scalar[7]=source[2]-mount[2][2];
+    for(int axle=0;axle<2;axle++) {
+        int id=axle?7:3;float value;
+        if(tune_scalar(row,up,id,&base,base.scalar[id],&value))
+            for(int i=2*axle;i<2*axle+2;i++)mount[i][2]=source[i]-value;
+    }
+}
 
 /* TASK-BS: a stopped car must stay stopped. The forward channel is a body
  * velocity in m/s, so a body inside DRV_REST_SPEED travels under half a
@@ -133,6 +271,46 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             if(isfinite(add) && add>=0.0f && add<5.0f)c.engine_brake[k]+=e*add;
         }
     }
+    /* Tuning getters temporarily remove unique parts before capturing the baseline. */
+    tune_nitrous(data+row,up,&c);
+    /* Saved curve tuning operates on composed primary and secondary before
+     * unique additions; the port stores primary without secondary. */
+    if (up && up->tune && up->tune_desc && up->ntune_desc>0) {
+        TuneBaseline baseline={0}; float primary[9], secondary[9];
+        const DrvTuneDesc *selected[2]={NULL,NULL};
+        for (int i=0;i<up->ntune_desc;i++) {
+            const DrvTuneDesc *d=&up->tune_desc[i];
+            if (d->id>=23 && d->id<=24 &&
+                (!selected[d->id-23] || d->grade>selected[d->id-23]->grade))
+                selected[d->id-23]=d;
+        }
+        for (int i=0;i<9;i++) {
+            secondary[i]=c.torque_secondary[i];
+            primary[i]=c.torque_primary[i]+secondary[i];
+            baseline.curve[0][i]=primary[i]-secondary[i];
+            baseline.curve[1][i]=secondary[i];
+        }
+        float target=tune_curve_sum(primary);
+        for (int j=0;j<2;j++) if (selected[j]) {
+            const DrvTuneDesc *s=selected[j];
+            CdTuneDesc d={s->part,s->grade,s->id,s->rule,s->a,s->b};
+            for (unsigned i=0;i<9;i++) {
+                TuneRange range;
+                if (tune_curve_range(data+row,0x890,&baseline,&d,i,c.idle_rpm,c.max_rpm,&range) && range.low<=range.high) {
+                    float n=fmaxf(-1.f,fminf(1.f,((float)up->tune[23+9*j+i]-100.f)*.01f));
+                    float requested=(float)((long double)range.baseline+(long double)n*((long double)range.high-range.low));
+                    tune_curve_set(primary,secondary,23+j,i,requested,range.low,range.high);
+                }
+            }
+        }
+        if (selected[0] || selected[1]) {
+            tune_curve_correct(primary,target);
+            for (int i=0;i<9;i++) {
+                c.torque_secondary[i]=secondary[i];
+                c.torque_primary[i]=primary[i]-secondary[i];
+            }
+        }
+    }
     /* Unique flags in the retail upgrade builder at 0x5997e0. */
     unsigned unique = up ? up->unique : 0;
     if (unique & CRAT_UNIQUE_WEIGHT) {
@@ -164,6 +342,14 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             else c.torque_primary[i] += add;
         }
     }
+    {
+        TuneBaseline base={0}; float value;
+        base.scalar[9]=c.final_front;
+        if(tune_scalar(data+row,up,9,&base,c.final_front,&value))
+            c.final_front=c.final_rear=value;
+    }
+    tune_gears(up,&c);
+    tune_tires(data+row,up,&c);
     /* Suspension, brakes and weight-inertia act on the Stage 3/4/5 readers. */
 #undef READ
     if(!valid_car(&c) || drv_car_finalize(&c))return 0;
@@ -181,6 +367,23 @@ int stage2_car_read_upgraded(const unsigned char *data,long length,const char *n
     ResCar c;
     memcpy(&c.drag,data+row+0x370,4);memcpy(&c.front,data+row+0x374,4);
     memcpy(&c.rear,data+row+0x378,4);memcpy(&c.limit_mph,data+row+0x3a0,4);
+    if(up) {
+        /* TODO(0x5ac5d7-0x5ac657): verify installed-package selection before
+         * treating this composed aero baseline as the retail value. */
+        float a,b;
+        memcpy(&a,data+row+0x6a0,4);memcpy(&b,data+row+0x6b0,4);
+        c.front=(float)((double)c.front+unit(up->aero_front)*((double)a+b));
+        memcpy(&a,data+row+0x6a4,4);memcpy(&b,data+row+0x6b4,4);
+        c.rear=(float)((double)c.rear+unit(up->aero_rear)*((double)a+b));
+        TuneBaseline base={0};
+        for(int i=0;i<up->ntune_desc && up->tune_desc && up->tune;i++) {
+            if(up->tune_desc[i].id==21)base.scalar[21]=c.front;
+            if(up->tune_desc[i].id==22)base.scalar[22]=c.rear;
+        }
+        float value;
+        if(tune_scalar(data+row,up,21,&base,c.front,&value))c.front=value;
+        if(tune_scalar(data+row,up,22,&base,c.rear,&value))c.rear=value;
+    }
     if(up && up->governor_off)c.limit_mph=0;
     if(!isfinite(c.drag)||c.drag<0||!isfinite(c.front)||c.front<0||
        !isfinite(c.rear)||c.rear<0||!isfinite(c.limit_mph)||c.limit_mph<0)return 0;
@@ -209,6 +412,22 @@ int stage3_car_read_upgraded(const unsigned char *data,long length,const char *n
         float add;
         memcpy(&add, data + row + 0x3cc, sizeof add);
         car.service += add;
+    }
+    /* ID 18: the scalar setter clamps to the selected part's rule-4
+     * interval before storing the effective rear brake share. */
+    if (up && up->tune && up->tune_desc && up->ntune_desc > 0) {
+        const DrvTuneDesc *best = NULL;
+        for (int i = 0; i < up->ntune_desc; i++) {
+            const DrvTuneDesc *d = &up->tune_desc[i];
+            if (d->id == 18 && (!best || d->grade > best->grade)) best = d;
+        }
+        if (best && best->rule == 4 && isfinite(best->a) && isfinite(best->b) &&
+            best->a >= 0 && best->b <= 1 && best->a < best->b) {
+            float n = ((float)up->tune[18] - 100.0f) * .01f;
+            if (n > 1) n = 1;
+            float value = car.rear_share + n * (best->b - best->a);
+            car.rear_share = value < best->a ? best->a : value > best->b ? best->b : value;
+        }
     }
     if(!isfinite(car.service)||car.service<0||!isfinite(car.handbrake)||car.handbrake<0||
        !isfinite(car.rear_share)||car.rear_share<0||car.rear_share>1)return 0;
@@ -244,6 +463,12 @@ int stage4_car_read_upgraded(const unsigned char *data,long length,const char *n
         if(up->steer>0.0f && isfinite(top) && top>0.0f)c.gain=lerpf(c.gain,top,unit(up->steer));
         if(up->suspension>0.0f)for(int i=0;i<4;i++)if(isfinite(raise[i/2]))c.mount[i][2]+=raise[i/2]*unit(up->suspension);
     }
+    {
+        TuneBaseline base={0}; float value;
+        base.scalar[8]=c.gain;
+        if(tune_scalar(data+row,up,8,&base,c.gain,&value))c.gain=value;
+    }
+    drv_tune_lowering(data+row,up,c.mount);
     if(!valid_lateral(&c))return 0;
     *out=c;return 1;
 }
@@ -291,6 +516,8 @@ void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
         stage5_drive_body(s,&previous.body_car,previous.inertia_selector,previous.body_race,previous.impulses_suppressed);
         s->session=previous.session;s->body_gravity=previous.body_gravity;s->body_observe=previous.body_observe;s->body_observe_user=previous.body_observe_user;
     }
+    /* Preserve renderer event serial across resets, but restart shift history. */
+    s->flame.count=previous.flame.count;s->flame.last_value=previous.flame.last_value;
     /* The bottle survives a respawn: no refill, no state change. */
     s->nos_remaining=previous.nos_remaining;s->nos_on=previous.nos_on;s->drivetrain.nos_level=previous.drivetrain.nos_level;
     s->resistance_input=previous.resistance_input;
@@ -308,6 +535,43 @@ void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
     res_post(&s->body,0);
     s->exported_forward=v;
     if(s->contact_ready){s->contacts.exported_forward=v;s->contacts.exported_speed=fabsf(v);}
+}
+int stage1_drive_reconfigure(Stage1Drive *s,const DrvCar *car,const ResCar *resistance,
+    const BrkCar *brakes,const LatCar *lateral,const CtCar *contacts,const BodyCar *body,
+    const float velocity[2],float heading) {
+    if(!s||!s->ready||!car||!resistance||!brakes||!lateral||!contacts||!body||!velocity)return -1;
+    Stage1Drive fresh;
+    if(stage1_drive_init(&fresh,car,resistance,s->resistance_input.reduction) ||
+       stage3_drive_brakes(&fresh,brakes,s->initial_lock_mask,s->drivetrain.brakes.relief_disabled) ||
+       stage4_drive_lateral(&fresh,lateral,1/lat_inertia(car->mass,lateral->dimensions),s->yaw_damping) ||
+       (s->contact_ready && stage5_drive_contacts(&fresh,contacts,s->contact_query,s->contact_user)) ||
+       (s->dynamic_body && stage5_drive_body(&fresh,body,s->inertia_selector,s->body_race,s->impulses_suppressed)))return -1;
+    fresh.session=s->session;fresh.body_gravity=s->body_gravity;
+    fresh.body_observe=s->body_observe;fresh.body_observe_user=s->body_observe_user;
+    fresh.contact_event=s->contact_event;fresh.contact_v0=s->contact_v0;fresh.contact_s0=s->contact_s0;
+    fresh.nos_remaining=s->nos_remaining;fresh.nos_on=s->nos_on;fresh.drivetrain.nos_level=s->drivetrain.nos_level;
+    fresh.resistance_input=s->resistance_input;
+    memcpy(fresh.body_surface,s->body_surface,sizeof fresh.body_surface);
+    memcpy(fresh.rolling_surface,s->rolling_surface,sizeof fresh.rolling_surface);
+    fresh.damage_mask=s->damage_mask;fresh.state_code=s->state_code;
+    fresh.alternate_movement=s->alternate_movement;fresh.disable_stabilize=s->disable_stabilize;
+    stage1_drive_reset(&fresh,velocity,heading);
+    *s=fresh;return 0;
+}
+int stage1_drag_config(const Stage1Drive *s,N2PhysicsAttr *source,PhysDragConfig *config) {
+    if(!s||!s->ready||!source||!config)return 0;
+    const DrvCar *car=&s->drivetrain.car;
+    N2PhysicsAttr next={0};
+    next.mass_tonnes=car->mass;next.idle_rpm=car->idle_rpm;
+    next.redline_rpm=car->shift_rpm;next.limiter_rpm=car->max_rpm;next.rear_drive=car->rear_share;
+    memcpy(next.torque,car->torque,sizeof next.torque);
+    N2GearboxAttr *box=&next.gearbox[0];
+    box->final_drive=car->final_front;box->reverse=car->ratio[0];box->gear_count=car->gear_count;
+    for(int i=0;i<car->gear_count && i<6;i++)box->forward[i]=car->ratio[i+2];
+    PhysDragConfig candidate={&next,car->wheel_radius[0]*(1-car->rear_share)+
+        car->wheel_radius[2]*car->rear_share,s->resistance_car.drag,0,0};
+    if(!phys_drag_config_valid(&candidate))return 0;
+    *source=next;candidate.source=source;*config=candidate;return 1;
 }
 void stage1_nos_fill(Stage1Drive *s){
     if(!s)return;
@@ -429,7 +693,10 @@ float stage1_drive_step(Stage1Drive *s,float pos[3],float vel[2],float *heading,
      * delaying the latch would delay the launch. */
     if(pedal<0&&forward<=.3f)s->reverse=1;
     if(pedal>0&&forward>=-.3f)s->reverse=0;
-    int braking=(pedal<0&&!s->reverse)||(pedal>0&&s->reverse)||rest;
+    /* Owner device report (build 25): rest must stop braking once it has earned reverse,
+     * or a held pedal holds the still car forever and reverse never gets throttle. */
+    int rest_braking=rest&&s->rest_hold<DRV_REST_REVERSE_S;
+    int braking=(pedal<0&&!s->reverse)||(pedal>0&&s->reverse)||rest_braking;
     int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
     DrvInput input={.throttle=braking||handbrake?0:fabsf(pedal),
         .brake=braking?fabsf(pedal):0,.handbrake=handbrake?1:0,

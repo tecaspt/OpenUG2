@@ -84,6 +84,46 @@ int main(int argc, char **argv) {
     EXPECT(fi.width == W && fi.height == H, "frame info %dx%d", fi.width, fi.height);
     EXPECT(fi.frame_index == 0, "first frame_index should be 0, got %llu", (unsigned long long)fi.frame_index);
 
+    /* Scene bookkeeping, isolation and a nested ordinary pass, without presentation. */
+    {
+        RhiSceneTarget scene = {0}, stale;
+        unsigned char pixel[32 * 24 * 4] = {0};
+        int32_t vp[4];
+        const float red[4] = {1, 0, 0, 1};
+        EXPECT(c->scene_target, "scene target capability");
+        EXPECT(rhi_scene_target_create(32, 24, &scene) == RHI_OK, "scene create");
+        RhiTexture color = rhi_scene_target_color(scene);
+        EXPECT(color.id != 0, "scene colour handle");
+        EXPECT(rhi_cmd_select_scene_target(scene) == RHI_OK, "select scene");
+        EXPECT(rhi_scene_target_is_selected(scene), "selected query");
+        EXPECT(rhi_cmd_select_scene_target(scene) == RHI_ERR_INVALID, "reject nested select");
+        rhi_viewport(vp);
+        EXPECT(vp[2] == 32 && vp[3] == 24, "scene viewport");
+        EXPECT(rhi_cmd_clear_main(red, 1) == RHI_OK, "scene clear");
+        EXPECT(rhi_read_pixels(0, 0, 1, 1, RHI_READ_RGBA8, pixel, 0) == RHI_OK && is_red(pixel), "scene readback");
+        RhiTexture copy = rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D, RHI_FORMAT_RGBA8, 4, 4, RHI_TEXTURE_SAMPLED | RHI_TEXTURE_COPY_DST});
+        EXPECT(rhi_cmd_copy_main_to_texture(copy, 0, 0, 4, 4) == RHI_OK, "copy selected scene");
+        EXPECT(rhi_vk_texture_readback(copy, 0, 0, pixel) && is_red(pixel), "scene copy contents");
+        rhi_texture_destroy(copy);
+        RhiTexture pass_color = rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D, RHI_FORMAT_RGBA8, 8, 8, RHI_TEXTURE_COLOR_TARGET | RHI_TEXTURE_SAMPLED});
+        RhiPassDesc pass = {0}; pass.color.texture = pass_color; pass.color_load = RHI_LOAD_CLEAR;
+        pass.clear_color[1] = 1; pass.clear_color[3] = 1;
+        EXPECT(rhi_cmd_begin_pass(&pass) == RHI_OK, "pass within scene");
+        EXPECT(rhi_cmd_unselect_scene_target() == RHI_ERR_INVALID, "reject unselect during pass");
+        rhi_cmd_end_pass();
+        EXPECT(rhi_scene_target_is_selected(scene), "scene retained after pass");
+        EXPECT(rhi_cmd_unselect_scene_target() == RHI_OK, "unselect scene");
+        EXPECT(rhi_vk_texture_readback(color, 0, 0, pixel) && is_red(pixel), "scene texture contents");
+        rhi_viewport(vp); EXPECT(vp[2] == W && vp[3] == H, "restored viewport");
+        rhi_texture_destroy(pass_color);
+        stale = scene; rhi_scene_target_destroy(scene);
+        EXPECT(!rhi_scene_target_color(stale).id, "stale scene rejected");
+        EXPECT(rhi_scene_target_create(16, 16, &scene) == RHI_OK && scene.id != stale.id, "scene generation");
+        EXPECT(rhi_cmd_select_scene_target(scene) == RHI_OK, "select replacement");
+        rhi_scene_target_destroy(scene);
+        EXPECT(!rhi_scene_target_is_selected(scene), "destroy selected scene");
+    }
+
     EXPECT(rhi_cmd_clear_main(CLEAR, 1.0f) == RHI_OK, "rhi_cmd_clear_main");
 
     /* Read a 4x4 block at the top-left corner and one pixel at the centre as RGBA8. */
@@ -1905,6 +1945,18 @@ int main(int argc, char **argv) {
         free(frame);
         EXPECT(rhi_vk_validation_messages == vbefore, "double clear raised %u validation message(s)",
                rhi_vk_validation_messages - vbefore);
+    }
+
+    /* Frame end recovers a forgotten scene selection. */
+    {
+        RhiSceneTarget scene = {0};
+        EXPECT(rhi_scene_target_create(8, 8, &scene) == RHI_OK, "recovery scene create");
+        EXPECT(rhi_frame_begin(NULL) == RHI_OK, "recovery frame begin");
+        EXPECT(rhi_cmd_select_scene_target(scene) == RHI_OK, "recovery select");
+        EXPECT(rhi_cmd_clear_main(CLEAR, 1) == RHI_OK, "recovery clear");
+        EXPECT(rhi_frame_end() == RHI_OK, "recovery frame end");
+        EXPECT(!rhi_scene_target_is_selected(scene), "frame end unselected scene");
+        rhi_scene_target_destroy(scene);
     }
 
     /* ---- gate: is synchronization validation really active? ----

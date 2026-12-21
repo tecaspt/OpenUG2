@@ -90,10 +90,17 @@ extern struct SfxFe *volatile g_sfx_fe;        /* task AQ menu sounds (sfx_fe.h)
 extern Speech *g_speech[SPEECH_CUE_COUNT];
 extern volatile float g_speech_volume;
 /* A mask of 1u << SpeechCue lets a scene start layered cues on the same callback. */
+/* In-game music (music_player.c): the callback adds fn(user, out, frames, gain) with the menu or
+ * the in-game gain. Set user before fn; NULL fn = no music. */
+extern void (*volatile g_music_render)(void *user, int16_t *out, int frames, float gain);
+extern void *volatile g_music_user;
+extern volatile float g_music_gain_menu, g_music_gain_game;
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues);
 void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues);
 extern volatile float g_scrape;     /* quiet, continuous world-wall friction */
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt);
+/* Trigger the existing exhaust pop from a driving event. */
+void audio_backfire(SDL_AudioDeviceID device, float intensity);
 
 /* RPM crossfade weights for the 3 bands (pure function, used by the synth
  * and the selftest). */

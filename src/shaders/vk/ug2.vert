@@ -44,7 +44,9 @@ layout(set = 0, binding = 0, std140) uniform UG2Params {
     /* Sampler-unit ints: kept here to preserve std140 offsets, never read. */
     int uTex_unit, uEnvCube_unit, uReflectionColor_unit, uReflectionDepth_unit;
     int uHeadShadowMap0_unit, uHeadShadowMap1_unit;
-    vec4 uCarSH[10]; vec4 uCarMat[7]; vec4 uCarEye; vec4 uCarView[3]; float uCarModel;
+    vec4 uCarSH[10]; vec4 uCarMat[7]; vec4 uCarEye; vec4 uCarView[3]; float uCarModel; float uTrackFogStart; float uTrackFogFloor;
+    float uPoolOn; int uHeadPool_unit; float uPoolPad;
+    vec4 uPoolOrigin, uPoolFwd, uPoolRight, uPoolShape, uPoolColor;
 } u;
 
 vec4 carSH(vec3 n){return u.uCarSH[0]+u.uCarSH[1]*n.x*n.x+u.uCarSH[2]*n.y*n.y+u.uCarSH[3]*n.z*n.z+u.uCarSH[4]*n.x*n.y

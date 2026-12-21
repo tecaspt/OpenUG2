@@ -33,16 +33,11 @@
 
 #define GPS_MARKER_BUNDLE        "GLOBAL/InGameCommon.bun"
 #define GPS_MARKER_SOLID         "MARKER_GPS_AID"     /* [data] */
-#define GPS_MARKER_AHEAD_M       30.0f  /* [inferred] metric gauge for the observed straight-view fit */
-#define GPS_MARKER_HEIGHT_M      12.919865f /* [observed] straight-view fit; world height remains inferred */
-#define GPS_MARKER_PITCH_DEG      0.45f  /* [observed] fitted tilt for that camera, not turn/animation evidence */
-#define GPS_MARKER_BOB_M         0.15f  /* [inferred] vertical bob amplitude */
-#define GPS_MARKER_BOB_PERIOD_MS 1600u  /* [inferred] bob period */
-#define GPS_MARKER_SCALE         3.905761f /* [observed] fitted screen size; metric scale remains inferred */
+#define GPS_MARKER_AHEAD_M       7.72353f /* captured camera-forward depth */
+#define GPS_MARKER_HEIGHT_M      2.49087f /* captured camera-up offset */
+#define GPS_MARKER_PITCH_DEG      0.0f
+#define GPS_MARKER_SCALE         1.0f /* captured transform basis length */
 /* [observed] Side-view framing fit; metric offsets/interpolation are inferred. */
-#define GPS_MARKER_TURN_SIDE_M   4.1f
-#define GPS_MARKER_TURN_UP_M     1.1f
-#define GPS_MARKER_TURN_SCALE    1.10f
 
 /* Route guidance tuning [inferred]: metres, seconds and radians/second. */
 #define GPS_LOOKAHEAD_M 50.0f
@@ -178,12 +173,12 @@ static int gps_marker_geom_from_bundle(const unsigned char *data, long len, GpsM
     asset_chunks_walk(data,0,len,gps_marker_bind_chunk,&bindings);
     if(bindings.matches!=1 || !bindings.valid){gps_marker_geom_free(g);return 0;}
     g->texkey=g->scene.meshes[0].texkey;
-    float c[3];
-    for (int a = 0; a < 3; a++) c[a] = 0.5f * (g->bb_min[a] + g->bb_max[a]);
+    /* Captured runtime vertices retain source X/Z and centre Y. */
+    float center_y = 0.5f * (g->bb_min[1] + g->bb_max[1]);
     for (int i = 0; i < g->scene.count; i++) {
         N2Mesh *m = &g->scene.meshes[i];
         for (int k = 0; k < m->nverts; k++)
-            for (int a = 0; a < 3; a++) m->verts[k * 5 + a] -= c[a];
+            m->verts[k * 5 + 1] -= center_y;
     }
     return g->tris;
 }
@@ -225,7 +220,7 @@ static int gps_marker_geom_load(const char *dataroot, GpsMarkerGeom *g,
     return tris;
 }
 
-/* [inferred] World-space fit parameters. Positive pitch raises the authored tip;
+/* Camera-space offsets and model parameters. Positive pitch raises the authored tip;
    negative pitch lowers it. Pitch is about the marker's local right axis. */
 typedef struct GpsMarkerPose { float ahead_m,height_m,pitch_deg,scale; } GpsMarkerPose;
 static GpsMarkerPose gps_marker_defaults(void) {
@@ -252,15 +247,18 @@ static int gps_marker_visible(int guidance,int racing,int paused,int frontend) {
     return guidance && !racing && !paused && !frontend;
 }
 
-/* Bearing: atan2(dy,dx), radians in world XY. Bob retains its uncalibrated
-   amplitude/period until moving retail references establish them [inferred]. */
+/* Capture frame 3000: both passes are two-sided; only the core writes depth. */
+static int gps_marker_pass_depth_write(int halo) { return !halo; }
+
+/* Bearing: atan2(dy,dx), radians in world XY. The captured marker origin
+   remains fixed relative to the camera; do not add a synthetic position bob. */
 static void gps_marker_pose_configured(const GpsMarkerPose *cfg,const float car[3],
         float bearing,unsigned t_ms,float pos[3],float *yaw) {
     GpsMarkerPose d=gps_marker_defaults(); if (!cfg) cfg=&d;
-    float phase=(float)(t_ms%GPS_MARKER_BOB_PERIOD_MS)/(float)GPS_MARKER_BOB_PERIOD_MS;
+    (void)t_ms;
     pos[0]=car[0]+cfg->ahead_m*cosf(bearing);
     pos[1]=car[1]+cfg->ahead_m*sinf(bearing);
-    pos[2]=car[2]+cfg->height_m+GPS_MARKER_BOB_M*sinf(6.28318531f*phase);
+    pos[2]=car[2]+cfg->height_m;
     *yaw=bearing;
 }
 static void gps_marker_pose(const float car[3],float bearing,unsigned t_ms,float pos[3],float *yaw) {
@@ -283,20 +281,23 @@ static void gps_marker_model(const float pos[3],float yaw,float m[16]) {
     gps_marker_model_configured(NULL,pos,yaw,m);
 }
 
-/* [observed] A side-facing arrow remains near the straight screen height and
-   shifts toward the indicated side. Two stills constrain endpoints only; the
-   smooth symmetric sine interpolation and physical offsets are [inferred]. */
-static void gps_marker_transform(const GpsMarkerPose *cfg,const float car[3],
-        float heading,float bearing,unsigned t_ms,float model[16]) {
-    GpsMarkerPose turn=cfg?*cfg:gps_marker_defaults();
-    float side=sinf(bearing-heading),weight=side*side,pos[3],anchor_yaw;
-    turn.scale*=1.0f+(GPS_MARKER_TURN_SCALE-1.0f)*weight;
-    turn.pitch_deg*=1.0f-weight; /* flatter when viewed side-on; straight unchanged */
-    gps_marker_pose_configured(&turn,car,heading,t_ms,pos,&anchor_yaw);
-    pos[0]-=GPS_MARKER_TURN_SIDE_M*side*sinf(heading);
-    pos[1]+=GPS_MARKER_TURN_SIDE_M*side*cosf(heading);
-    pos[2]+=GPS_MARKER_TURN_UP_M*weight;
-    gps_marker_model_configured(&turn,pos,bearing,model);
+/* Recover the camera frame from the symmetric perspective view-projection.
+   Rows 0 and 1 are scaled right/up; row 3 is camera forward. */
+static int gps_marker_camera_transform(const GpsMarkerPose *cfg,const float vp[16],
+        float bearing,float model[16]) {
+    GpsMarkerPose d=gps_marker_defaults(); if(!cfg)cfg=&d;
+    float axis[3][3],offset[3],pos[3];
+    const int row[3]={0,1,3};
+    for(int i=0;i<3;i++) {
+        float len=0;for(int j=0;j<3;j++){axis[i][j]=vp[j*4+row[i]];len+=axis[i][j]*axis[i][j];}
+        len=sqrtf(len);if(!isfinite(len)||len<1e-6f)return 0;
+        for(int j=0;j<3;j++)axis[i][j]/=len;
+        offset[i]=vp[12+row[i]]/len;
+    }
+    for(int j=0;j<3;j++)pos[j]=-offset[0]*axis[0][j]-offset[1]*axis[1][j]
+        -offset[2]*axis[2][j]+cfg->height_m*axis[1][j]+cfg->ahead_m*axis[2][j];
+    gps_marker_model_configured(cfg,pos,bearing,model);
+    return 1;
 }
 
 /* Calibration diagnostic: projected geometry bounds in drawable pixels; no
@@ -328,8 +329,7 @@ static int gps_marker_project_bounds(const GpsMarkerGeom *g,const float model[16
 #endif
 #include "render.h"
 
-/* [data] Source atlas, band and prelight are unchanged. Channel gains fit the
-   sampled still colours [observed]; MODULATE2X/pass interpretation is inferred. */
+/* Capture pixel shader e41a79a8 modulates texture and vertex colour by two. */
 static const unsigned char gps_marker_vs[] =
     "attribute vec3 aPos;attribute vec2 aUV;attribute vec4 aColor;\n"
     "uniform mat4 uMVP;varying vec2 vUV;varying vec4 vColor;\n"
@@ -387,12 +387,7 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
         d.vertex.attribs[3]=(RhiVertexAttrib){2,1,0,RHI_VERTEX_FLOAT3};
         d.vertex.attrib_count=4;
         d.vertex.stride[0]=5*sizeof(float);d.vertex.stride[1]=3*sizeof(float);d.vertex.stride[2]=4;
-#ifdef N2_VULKAN
-        /* The offscreen Vulkan backend has no depth-only scene clear. */
-        d.cull=RHI_CULL_NONE;d.depth_test=0;d.depth_write=0;
-#else
-        d.cull=RHI_CULL_BACK;d.depth_test=1;d.depth_write=1;
-#endif
+        d.cull=RHI_CULL_NONE;d.depth_test=1;d.depth_write=gps_marker_pass_depth_write(halo);
         if(halo){d.blend=1;d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;}
         if(halo)m->halo=rhi_pipeline_create(&d);else m->solid=rhi_pipeline_create(&d);
     }
@@ -405,11 +400,15 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
 static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
         const float car_pos[3],float heading,float bearing,unsigned t_ms,const GpsMarkerPose *cfg) {
     if(!m || !rp || !mvp || !car_pos)return;
-    float model[16];gps_marker_transform(cfg,car_pos,heading,bearing,t_ms,model);
+    float model[16]; (void)heading; (void)t_ms;
+    if(!gps_marker_camera_transform(cfg,mvp,bearing,model))return;
     RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
     /* The scene colour is retained while the marker gets a fresh depth buffer.
        Restore clear state and scissor so neither clips the clear or leaks out. */
-#ifndef N2_VULKAN
+#ifdef N2_VULKAN
+    extern RhiResult rhi_vk_clear_main_depth(float depth);
+    if (rhi_vk_clear_main_depth(1.0f) != RHI_OK) return;
+#else
     GLboolean depth_mask, scissor=gls_is_enabled(GL_SCISSOR_TEST);
     GLfloat clear_depth;
     gls_get_booleanv(GL_DEPTH_WRITEMASK,&depth_mask);
@@ -434,10 +433,10 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     mat_mul(mvp,model,p->uMVP);ug2_copy(p->uModel,model,16);p->uTex=0;
     /* Opaque atlas first; the authored band then lights its front faces as
        well as the outline. Reversing this order erased the cyan inner band. */
-    ug2_vec3(p->uColor,1.8f,.67f,1.18f);
+    ug2_vec3(p->uColor,1.0f,1.0f,1.0f);
     rhi_cmd_bind_pipeline(m->solid);rhi_cmd_bind_texture(0,m->tex[m->core]);
     render_draw_gpumesh(m->gpu+m->core);
-    ug2_vec3(p->uColor,1.8f,1.45f,1.0f);
+    ug2_vec3(p->uColor,1.0f,1.0f,1.0f);
     rhi_cmd_bind_pipeline(m->halo);rhi_cmd_bind_texture(0,m->tex[1-m->core]);
     render_draw_gpumesh(m->gpu+1-m->core);
     rhi_cmd_restore_state(&saved);

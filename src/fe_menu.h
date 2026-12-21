@@ -37,15 +37,27 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
                FEM_REQ_VINYL_BUY,     /* graphics shop vinyl layer: the fe_vinyl request in `vinyl` */
                FEM_REQ_AWARD_CONFIRM, FEM_REQ_AWARD_CLOSE,
                FEM_REQ_CRIB,          /* career crib entry chosen: event_id = FE_CRIB_* (host routes it) */
+               FEM_REQ_CRIB_CAR,      /* selected owned car */
+               FEM_REQ_CRIB_REWARD,   /* crib View Rewards entry chosen: event_id = FE_REWARD_* */
+               FEM_REQ_CRIB_SAVE_WRITE, /* write the current career, then report its result */
                FEM_REQ_PROFILE_DELETE /* profile manager: the retail three-button question answered Delete;
                                        * name carries the profile; the host calls fem_profile_delete_result */
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
-typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB } FemScreen;
+typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO } FemScreen;
 typedef struct FeMenu FeMenu;
 void fem_open_award(FeMenu *, const CrAwardFlow *, const CareerState *, const CareerData *);
+void fem_award_back_draw(FeMenu *, const CrAwardFlow *, const CareerData *, int width, int height);
 int fem_award_photo(FeMenu *, const unsigned char *rgb, int width, int height);
+int fem_award_capture_ready(const FeMenu *);
+void fem_set_cover_storage(FeMenu *, const char *root, const char *profile);
+void fem_cover_updated(FeMenu *, CrAward award);
+/* Crib save: opens the memory-card confirmation or starts an autosave. The
+ * host answers FEM_REQ_CRIB_SAVE_WRITE with a success/failure result. */
+void fem_open_crib_save(FeMenu *, const char *profile, int autosave, int exists);
+void fem_crib_save_result(FeMenu *, int success);
+int fem_crib_save_page(const FeMenu *);
 
 
 /* `cat` is borrowed (must outlive the menu); NULL is allowed (race modes then report an error and stay).
@@ -71,6 +83,10 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win);
 FemRequest fem_update(FeMenu *m, float seconds);
 /* Draws the screen over its assigned backdrop. Inside a frame, outside a pass. */
 void fem_draw(FeMenu *m, int w, int h);
+/* Display the authored boot splash when its resources are available. */
+int fem_boot_splash_open(FeMenu *m);
+void fem_boot_splash_draw(FeMenu *m, int w, int h, float dt_ms);
+void fem_boot_splash_close(FeMenu *m);
 int fem_lot_confirming(const FeMenu *m);
 /* Car shown in the 3D preview behind the screen ("" when the screen has none). */
 const char *fem_preview_car(const FeMenu *m);
@@ -116,8 +132,10 @@ void fem_set_career(FeMenu *, int available, int has_save);
  * FEM_REQ_CAREER_ROAM unless `must_buy` (then the CAR_LOT_MUST_BUY caption). An owned car shows
  * CAR_SELECT_SAME_CAR. `bank` fills PLAYER_CASH. The menu is locked after a request until the host reopens. */
 void fem_open_lot(FeMenu *, const FeLotCar *cars, int n, int must_buy, long long bank);
+void fem_lot_full(FeMenu *);
 /* Retail sponsor popup -> choice -> saved signing reward. */
 void fem_open_sponsor(FeMenu *, const CareerData *, const CareerState *);
+void fem_open_signed_sponsors(FeMenu *, const CareerData *, const CareerState *);
 void fem_sponsor_signed(FeMenu *, long long bank);
 int fem_sponsor_page(const FeMenu *);              /* 0 popup, 1 choice, 2 reward (NULL-safe) */
 /* Bound text_override of a sponsor-screen scene node by name hash; NULL off-screen/unknown. Test hook. */
@@ -154,6 +172,7 @@ int fem_vinyl_preview_layer(const FeMenu *);
 void fem_vinyl_preview_colours(const FeMenu *, uint32_t colour[CR_VINYL_COLORS]);
 /* Career mailbox, with host-owned transactional read/save callback. */
 void fem_open_sms(FeMenu *, const CareerData *, const CareerState *, int (*read)(void *,uint32_t), void *);
+int fem_open_sms_message(FeMenu *, const CareerData *, const CareerState *, int (*read)(void *,uint32_t), void *, uint32_t);
 /* M6: the Garage hub opened from career free roam; leaving it returns FEM_REQ_CAREER_ROAM, not Main. */
 void fem_open_career_garage(FeMenu *);
 void fem_open_career_shop(FeMenu *,int type,uint32_t slots,
@@ -172,6 +191,7 @@ void fem_open_status(FeMenu *, const CareerState *cs, const CareerData *cd, cons
  * the render texture substituted for the retail runtime cover photo (decision 4: no cover artwork
  * ships in the data). Back from select requests FEM_REQ_CAREER_ROAM. */
 void fem_open_magazines(FeMenu *, const CareerState *cs, const CareerData *cd, int photo);
+void fem_open_dvd_covers(FeMenu *, const CareerState *cs, const CareerData *cd);
 /* Read-only current model, for inspection; NULL outside World Map. */
 const FeWorldMap *fem_world_map_state(const FeMenu *);
 /* Directory holding the profile folders (career saves live inside them); NULL before storage opens. */
@@ -200,6 +220,7 @@ int fem_input_locked(const FeMenu *);
 
 typedef struct FeChoice {
     const GameCatalog *cat;
+    const CareerState *owned_filter;
     int kind, event_index, car_index, laps, difficulty, option, options_page;
     RrOptions rules;
     int event_indices[GC_MAX_EVENTS], nevents;
@@ -235,5 +256,21 @@ void fec_move(FeChoice *, int direction);
 /* Career crib "The Garage" (UI_CareerCrib.fng). Choosing an entry returns FEM_REQ_CRIB with event_id =
  * FE_CRIB_*, except Back to Main Menu, which the menu handles itself. */
 void fem_open_crib(FeMenu *m);
+void fem_open_crib_car(FeMenu *m, const CareerState *state);
+/* Crib View Rewards submenu; Back returns to the crib. */
+void fem_open_crib_rewards(FeMenu *m, unsigned available);
+/* Copies records into an editing session. Save callback returns zero on success. */
+void fem_open_dyno(FeMenu *m, const uint8_t records[5][41], uint32_t available, int (*save)(void *, const uint8_t *), void *user);
+void fem_dyno_nos_setup(FeMenu *m, float base0, float low0, float high0,
+                        float base1, float low1, float high1);
+void fem_dyno_scalar_setup(FeMenu *m, int id, float base, float low, float high);
+void fem_dyno_scalar_display_setup(FeMenu *m, int id, float car_low, float car_high,
+                                   float display_low, float display_high, int defaults);
+void fem_dyno_gear_setup(FeMenu *m, int slot, int count, float numerator, float final_drive,
+                         const float base[6], const float value[6], const float low[6], const float high[6]);
+void fem_dyno_graph_setup(FeMenu *m, int slot, int id, const float base[9], const float low[9],
+                          const float high[9], const float value[9]);
+void fem_dyno_set_curve_source(FeMenu *m, int (*source)(void *, const uint8_t *, float *));
+void fem_dyno_start(FeMenu *m, const float torque[9], float min_rpm, float max_rpm);
 
 #endif

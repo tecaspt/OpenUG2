@@ -197,9 +197,45 @@ second overlay variant (likely a regional or inner page).
 
 ## 7. Known unknowns [data gaps]
 
-1. Retail's rule for choosing `SMS_MAG_GENERIC_*_1` vs `_2` remains open
-   (see [the mailbox trace](SMS-MAILBOX.md)).
+1. Magazine message variants: the executable loads the counter at `0x864210` at
+   `0x5338e5` and `0x533906`, formats both generic keys with its signed remainder
+   modulo 2 plus 1, and increments it at `0x533947–0x533954` when the lookup at
+   `0x53392d` succeeds. The existing flag-based selection is therefore unverified;
+   reproducing delivery order and counter state remains open. See
+   [the mailbox trace](SMS-MAILBOX.md).
 2. The status screens show more statistics than the award table can feed (cars unlocked, parts
    unlocked, hidden shops, bank, spent-on-car). Those come from career state `career.c` already
    tracks; the ones that need new state are the two cover counts and the per-stage cover lists, which
    is what TLV tag 11 adds (see `TASK-AS-LOG.md`).
+
+### Missing cover captures
+
+The retail viewer requests the saved image at `0x565ba7–0x565c16`; on the
+failed-read message it frees its image and returns to the selector at
+`0x565c23–0x565c59`. It does not reconstruct the cover there. The host
+fallback is therefore an approximation of the earlier award setup, not a
+recovery of the original photograph.
+
+The setup lookup at `0x523d17–0x523d3b` uses the award key or the first
+record if no match exists. `0x5105c0–0x510679` chooses four texture keys,
+a camera key and a scene key. The first four consume the shared RNG only
+when their count exceeds one; the last two consume it whenever nonzero.
+`0x43c1c0–0x43c1ed` uses the old global state modulo the count and advances
+it; `0x57ecb0–0x57ed07` either restores that state or seeds it from the
+scaled performance counter plus `0x12345678`. The award does not preserve
+that state for fallback reconstruction. The host uses the title key as a
+stable substitute seed. Camera parameters and scene loading are used at
+`0x523d50–0x523ec6`; four selected keys are passed on at
+`0x523ecb–0x523edf`. The first image is bound on the back screen at
+`0x54b0ef–0x54b146`, and the other three are bound or hidden on the reward
+screen at `0x55b3dd–0x55b495`. The selector binds the award's `_TITLE` and
+`_BODY` language keys at `0x54b1c1–0x54b1f6`. The reward screen sets a
+separate text node at `0x5658a1–0x5658bd`; this does not establish additional
+dynamic text on the cover itself.
+
+The fallback composites the background, then choices 3, 2 and 1, matching
+the equal-depth node order in the host reward scene. This is a host ordering
+choice, not proof of retail tie ordering. It uses the capture crop,
+but the car, exact retail render ordering, camera/scene effects and any dynamic cover
+text are unresolved (`0x523d50–0x523ee8`, `0x55b3dd–0x55b495`). It cannot
+reproduce a lost photograph or its original random choices.

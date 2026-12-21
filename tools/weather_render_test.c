@@ -35,7 +35,7 @@ static void geometry(void) {
     assert(again[2].pos[1]==drops[2].pos[1]);
     assert(n==render_rain_vertices(1.1f,1,1,1,drops));
     assert(memcmp(drops,again,n*sizeof *drops));
-    N2Mesh mesh={0};mesh.verts=verts;mesh.idx=indices;mesh.nverts=4;mesh.nidx=6;mesh.cat=N2_ROAD;
+    N2Mesh mesh={0};mesh.verts=verts;mesh.idx=indices;mesh.nverts=4;mesh.nidx=6;mesh.cat=N2_ROAD;mesh.world_solid_flags=0x40;
     N2Scene scene={0};scene.meshes=&mesh;scene.count=1;
     float bounds[1][4]={{-100,-100,100,100}},cam[]={-2,-3,3};
     assert(render_rain_exposed(&scene,bounds,cam));
@@ -246,7 +246,7 @@ static void reflection_test(const RProg *r) {
     float ground[]={-10,0,0,0,0, 10,0,0,1,0, 10,20,0,1,1, -10,20,0,0,1};
     float wall[]={-3,8,0,0,0, 3,8,0,1,0, 3,8,5,1,1, -3,8,5,0,1};
     N2Mesh meshes[2]={{0},{0}};
-    for(int i=0;i<2;i++){meshes[i].verts=i?wall:ground;meshes[i].idx=indices;meshes[i].nverts=4;meshes[i].nidx=6;meshes[i].cat=i?N2_OTHER:N2_ROAD;}
+    for(int i=0;i<2;i++){meshes[i].verts=i?wall:ground;meshes[i].idx=indices;meshes[i].nverts=4;meshes[i].nidx=6;meshes[i].cat=i?N2_OTHER:N2_ROAD;meshes[i].world_solid_flags=i?0:0x40;}
     N2Scene scene={0};scene.meshes=meshes;scene.count=2;
     float bounds[2][4]={{-10,0,10,20},{-3,8,3,8}};
     RhiTexture tex[2]={{0},{0}};N2Batch *batches=NULL;int map[2];
@@ -409,6 +409,7 @@ int main(void) {
     N2Mesh meshes[2]={{0},{0}};
     for(int i=0;i<2;i++){meshes[i].verts=verts;meshes[i].idx=indices;meshes[i].nverts=4;meshes[i].nidx=6;}
     meshes[0].cat=N2_ROAD;meshes[1].cat=N2_OTHER;
+    meshes[0].world_solid_flags=0x40; /* reflected world solid (retail solid header flag) */
     N2Scene scene={0};scene.meshes=meshes;scene.count=2;
     float bounds[2][4]={{-100,-100,100,100},{-100,-100,100,100}};
     RhiTexture textures[2]={{0},{0}};N2Batch *batches=NULL;int mapping[2];

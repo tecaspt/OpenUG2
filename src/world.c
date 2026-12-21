@@ -230,6 +230,7 @@ void world_neighborhood_free(WorldNeighborhood *neighborhood) {
     free(neighborhood->grass.alpha);
     free(neighborhood->grass.dxt);
     free(neighborhood->lights);
+    free(neighborhood->flares);
     free(neighborhood->mbb);
     memset(neighborhood, 0, sizeof *neighborhood);
 }
@@ -260,6 +261,25 @@ static void world_append_lights(World *w, const N2LightSrc *src, int count) {
             w->neighborhood.lights = grown; w->neighborhood.lightcap = next;
         }
         w->neighborhood.lights[w->neighborhood.nlights++] = src[i];
+    }
+}
+
+static void world_append_flares(World *w, const N2StreetFlare *src, int count) {
+    for (int i = 0; i < count; i++) {
+        int duplicate = 0;
+        for (int j = w->neighborhood.nflares - 1; j >= 0; j--) {
+            const N2StreetFlare *f = w->neighborhood.flares + j;
+            if (!memcmp(f->pos, src[i].pos, sizeof f->pos) && f->type == src[i].type) { duplicate = 1; break; }
+        }
+        if (duplicate) continue;
+        if (w->neighborhood.nflares == w->neighborhood.flarecap) {
+            int next = w->neighborhood.flarecap ? w->neighborhood.flarecap * 2 : 512;
+            N2StreetFlare *grown = (N2StreetFlare *)realloc(
+                w->neighborhood.flares, (size_t)next * sizeof *grown);
+            if (!grown) return;
+            w->neighborhood.flares = grown; w->neighborhood.flarecap = next;
+        }
+        w->neighborhood.flares[w->neighborhood.nflares++] = src[i];
     }
 }
 
@@ -456,6 +476,12 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
                                                     lights, light_cap);
                 world_append_lights(w, lights, nlight);
                 free(lights);
+            }
+            const int flare_cap = 16384;
+            N2StreetFlare *flares = (N2StreetFlare *)malloc((size_t)flare_cap * sizeof *flares);
+            if (flares) {
+                world_append_flares(w, flares, n2_load_street_flares(g->data, g->len, flares, flare_cap));
+                free(flares);
             }
         }
         g->tpk = n2_tpk_open(g->data, g->len);

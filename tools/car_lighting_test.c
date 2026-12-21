@@ -1,6 +1,9 @@
 /* car_lighting: loaders against the retail data, material constants and SH properties.
  * Data facts checked here are recorded in CAR-FX.md (workspace branch). */
 #include "car_lighting.h"
+#include "career_data.h"
+#include "nfsu2.h"
+#include "render_params.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -28,6 +31,21 @@ static void check_fallback_light_set(void) {
 }
 int main(int argc,char **argv){
     check_fallback_light_set();
+    /* Retail spatial fade is linear in squared distance, with no time input. */
+    assert(cl_world_light_attenuation(0,4,36)==1);
+    assert(cl_world_light_attenuation(4,4,36)==1);
+    assert(NEAR(cl_world_light_attenuation(12,4,36),.75f));
+    assert(NEAR(cl_world_light_attenuation(20,4,36),.5f));
+    assert(cl_world_light_attenuation(36,4,36)==0);
+    assert(cl_world_light_attenuation(40,4,36)==0);
+    {   /* Rotated part and camera: c14-c16 take local reflection to right/down/forward. */
+        ClMaterial mat={.hash=1}; ClData data={.mats=&mat,.nmats=1}; UG2Params p={0};
+        const float view[16]={0,1,0,0,-1,0,0,0,0,0,1,0,2,3,4,1};
+        const float model[16]={0,0,1,0,1,0,0,0,0,1,0,0,5,6,7,1};
+        const float expected[3][4]={{0,0,-1,-4},{0,-1,0,-8},{-1,0,0,-11}};
+        assert(cl_draw_setup(&data,cl_driving_set(),NULL,0,1,2.78f,&p,view,model,(float[3]){0,0,0},1,0));
+        for(int i=0;i<3;i++)for(int j=0;j<4;j++)assert(NEAR(p.uCarView[i][j],expected[i][j]));
+    }
     const char *root=argc>1?argv[1]:(getenv("OPENUG2_DATA") ? getenv("OPENUG2_DATA") : "data");
     /* synthetic single light, non camera-relative, elevation 90: straight up (+z) */
     ClLightSet s;memset(&s,0,sizeof s);s.light[0]=(ClLight){0,0,90,{1,1,1},1};
@@ -55,6 +73,23 @@ int main(int argc,char **argv){
     const ClLightSet *show=cl_find_set(&d,"SHOWROOM"),*lot=cl_find_set(&d,"CARLOT01");
     assert(show && lot && show->light[0].camera_relative==1 && NEAR(show->light[0].heading,149) && NEAR(show->light[0].intensity,.4f));
     assert(lot->light[0].camera_relative==0 && NEAR(lot->light[0].elevation,73.714f));
+    /* DDAY_PLAYER_CAR body paint and the logged trunk slice, compared with frame 2030 M6. */
+    char path[1024]; snprintf(path,sizeof path,"%s/GLOBAL/GLOBALB.BUN",root);
+    long len=0; unsigned char *global=n2_read_file(path,&len); assert(global);
+    static CdPaint paints[CD_MAX_PAINT]; int np=cd_parse_paint(paints,global,(size_t)len); free(global);
+    const CdPaint *paint=NULL;
+    for(int i=0;i<np;i++) if(paints[i].key==cd_hash("METAL_L2_COLOR10")) paint=&paints[i];
+    assert(paint && paint->material==0x0b67cf92u);
+    assert(cl_paint_material(N2_MAT_CARSKIN,paint->material)==paint->material);
+    assert(cl_paint_material(N2_MAT_CARSKIN,0)==N2_MAT_CARSKIN);
+    assert(cl_paint_material(N2_MAT_DECAL,paint->material)==N2_MAT_DECAL);
+    UG2Params params={0}; const float ident[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    assert(cl_draw_setup(&d,cl_driving_set(),NULL,0,1,2.78f,&params,ident,ident,(float[3]){0,0,3},
+                         cl_paint_material(N2_MAT_CARSKIN,paint->material),0x180));
+    const float captured[4][4]={{.3768f,.3926f,.3992f,1.046f},{.5621f,.9039f,.5552f,.177f},
+                                {.9972f,.9883f,.9883f,0},{.7241f,.5013f,-.6559f,0}};
+    for(int i=0;i<4;i++) for(int j=0;j<4;j++) assert(fabsf(params.uCarMat[i][j]-captured[i][j])<.00015f);
+    assert(NEAR(params.uCarMat[6][0],4.1294f) && NEAR(params.uCarMat[6][1],.154f));
     const ClMaterial *chrome=cl_find_material(&d,0x54949afdu);   /* CHROME */
     assert(chrome);
     ClMatConsts c;cl_material_consts(chrome->f,0x180,1,&c);

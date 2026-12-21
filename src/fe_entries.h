@@ -32,6 +32,9 @@ int fe_career_entries(FeEntry out[GC_MAX], int has_save, int confirm_new);
 enum { FE_CRIB_EXPLORE, FE_CRIB_WORLD_MAP, FE_CRIB_CAR_SELECT, FE_CRIB_PARTS, FE_CRIB_PERF,
        FE_CRIB_REWARDS, FE_CRIB_SAVE, FE_CRIB_MAIN_MENU, FE_CRIB_COUNT };
 int fe_crib_entries(FeEntry out[GC_MAX]);
+/* Crib View Rewards submenu (UI_CribRewardOptionsMain.fng), retail builder 0x4afb5e-0x4afcf7. */
+enum { FE_REWARD_MAGAZINES, FE_REWARD_DVD, FE_REWARD_SPONSORS, FE_REWARD_COUNT };
+int fe_reward_entries(FeEntry out[GC_MAX], unsigned available);
 /* Quick Race mode select: 7 entries, all enabled. */
 int fe_mode_entries(FeEntry out[GC_MAX]);
 /* N2_RACE_* (race.h) of a FE_MODE_*; -1 for Free Run (and for an unknown mode). */

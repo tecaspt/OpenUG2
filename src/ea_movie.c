@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* EA chunked movie container reader.
  * Layout (public docs, see docs/parity/M3-VP6.md): a sequence of chunks, each
  * 4-byte tag + 32-bit little-endian size (size includes the 8 header bytes).
@@ -61,7 +62,7 @@ ea_movie *ea_movie_open_mem(const uint8_t *data, size_t len)
 
 ea_movie *ea_movie_open_file(const char *path)
 {
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     uint8_t *buf;
     long n;
     ea_movie *m;

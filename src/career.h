@@ -7,7 +7,7 @@
 #include "career_data.h"
 #include "garage.h"
 
-#define CR_SCHEMA       10u           /* 10: completed unique events and performance awards */
+#define CR_SCHEMA       11u           /* 11: five tuning records per owned car */
 #define CR_PAINT_SLOTS  9             /* 0 body, 1 rims, 2 calipers, 3 muffler, 4..8 reserved; value = part key, 0 = stock */
 #define CR_STARS_MAX    10            /* [data] "Every car is rated on a ten-star visual system" (LOADING_GAMEPLAY_VISUAL_RATING) */
 #define CR_MAG_COVERS   CD_MAG_COVERS
@@ -15,7 +15,7 @@
 #define CR_MAGIC        0x5243554Fu   /* 'OUCR' little-endian */
 #define CR_FILE_NAME    "openug2_career.bin"
 #define CR_HIDE_WON     1             /* [inferred] won races disappear from the map */
-#define CR_MAX_OWNED    5
+#define CR_MAX_OWNED    5 /* [inferred] career garage slot cap */
 #define CR_REGION_UNKNOWN 0xFFu       /* car-unlock column not chosen yet (schema 1 saves) */
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
@@ -57,7 +57,13 @@ typedef struct CareerState {
     uint32_t extra_visual[CR_MAX_OWNED][CD_VISUAL_SLOTS]; /* TLV 12, retail slot to part key */
     uint32_t unique_done[CD_UNIQUE_OPPORTUNITIES];
     uint16_t unique_perf[CR_MAX_OWNED];
+    uint8_t tuning[CR_MAX_OWNED][5][41]; /* retail normalized tuning records, neutral = 100 */
 } CareerState;
+
+/* Physics-facing snapshot; consumers remain untraced (docs/parity/CRIB-DYNO.md). */
+const uint8_t (*cr_physics_tuning(const CareerState *s))[41];
+/* Saved-car slot selected by the career event type; unknown types use slot 0. */
+int cr_event_tuning_slot(int event_type);
 
 typedef struct CrResult {
     uint32_t race_hash;
@@ -132,6 +138,27 @@ int  cr_apply(CareerState *s, const CareerData *cd, const CrResult *r, CrRewardF
  * (nsponsors == 0 || sponsor wins >= req_sponsor). DVD covers are not tracked in S1 and count as met. */
 int  cr_stage_complete(const CareerState *s, const CareerData *cd);
 int  cr_stage_wins(const CareerState *s, const CareerData *cd, int stage);           /* first wins in that stage */
+/* Mode-3 opponent value from the stage row and the number of occupied entries
+ * in retail's three progression arrays. The caller supplies that count. */
+/* Event ID arrays read by the stage opponent calculation. These are separate
+ * from the host's win records and require the retail insertion sources. */
+typedef struct CrStageEvents {
+    uint32_t world[35], sponsor[4], url[10];
+} CrStageEvents;
+void cr_stage_event_record(CrStageEvents *events, const CdRace *race);
+int cr_stage_event_count(const CrStageEvents *events);
+int cr_stage_opponent_value(const CdStage *stage, int occupied, float *out);
+
+/* Explicit retail completion entries and required award rows. These are not
+ * the host's win records; callers must supply the actual completion state. */
+typedef struct CrCompletionEntry { uint32_t id; uint8_t status; } CrCompletionEntry;
+typedef struct CrRequiredAward { uint32_t id; uint8_t stage, required; } CrRequiredAward;
+/* Returns 1 if complete, 0 if incomplete, -1 for invalid arguments. On a
+ * new completion advances *current_stage only when it equals stage->index. */
+int cr_stage_completion_step(const CdStage *stage, const CdRace *events, size_t nevents,
+                             const CrRequiredAward *awards, size_t nawards,
+                             const CrCompletionEntry *entries, size_t nentries,
+                             uint8_t *complete, int *current_stage);
 
 /* Sponsors: index into cd->sponsor, -1 when unsigned. A stage offers only its own hashes.
  * [inferred] reputation is the average earned points per entered race; no style field was found.
@@ -163,6 +190,9 @@ int32_t cr_rule_part_price(const CareerData *, int shop, int slot, int value);
 int cr_shop_install(CareerState *, const CareerData *, int shop, const GarageConfig *);
 const GarageConfig *cr_car_config(const CareerState *);
 
+/* Saved tuning slot for a career event's retail type byte. */
+unsigned cr_race_tuning_slot(unsigned type);
+
 /* ---- performance shop (docs/parity/PERF-PAINT.md) ---- */
 enum { CR_PERF_OK = 0, CR_PERF_E_ARG = -1, CR_PERF_E_LOCKED = -2, CR_PERF_E_FUNDS = -3, CR_PERF_E_OWNED = -4 };
 /* Unlock record 0x34A1C `id`, level 1..3: type 6 start, 0 never, 1 shop open [inferred: retail unlocks on discovery],
@@ -175,11 +205,16 @@ int  cr_perf_owned(const CareerState *s, int comp);                        /* on
 int32_t cr_perf_price(const CareerState *s, const CareerData *cd, int cat, int lvl, int comp);
 /* Projects the package onto the installed bits. Requires an active owned car and a valid category and level. */
 void cr_perf_preview_package(const CareerState *s, const CareerData *cd, int cat, int lvl, uint32_t out[3]);
+/* Projects a package onto the rebuilt installed mask, including visual aero. */
+void cr_perf_preview_effective_package(const CareerState *s, const CareerData *cd, int cat, int lvl, uint32_t out[3]);
 /* Validates shop (an open performance shop), unlock, funds and ownership; installs (exclusive components are
  * replaced), debits the bank. Returns CR_PERF_*; *charged = amount paid. */
 int  cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp, int32_t *charged);
 /* Upgrade fraction per category/axis in [0,1]: clamped sum of the installed components' axis shares [data]. */
 void cr_perf_fraction(const CareerState *s, const CareerData *cd, float u[CD_PERF_CATS][4]);
+/* Rebuilds the aero component flags from the active car's visual parts. */
+void cr_perf_effective_mask(const CareerState *s, const CareerData *cd, uint32_t out[3]);
+void cr_perf_mask_fraction(const CareerData *cd, const uint32_t mask[3], float u[CD_PERF_CATS][4]);
 int  cr_perf_level_of(float u);                                            /* 0..3 at 0.325/0.655/0.995 [inferred] */
 
 /* ---- paint (graphics) shop ---- */
@@ -224,6 +259,7 @@ typedef struct CrVisualOffer {
 #define CR_VIS_MAX_OFFERS 256
 enum { CR_VIS_E_SAVE = -5 };
 int cr_visual_menu(int group, CrVisualMenu out[CR_VIS_MAX_MENU]);
+int cr_visual_menu_state(int group, const CareerState *s, CrVisualMenu out[CR_VIS_MAX_MENU]);
 int cr_audio_mount_available(const CareerState *, const CareerData *, unsigned slot);
 int cr_visual_offers(const CareerState *, const CareerData *, int group, unsigned slot,
                      CrVisualOffer out[CR_VIS_MAX_OFFERS]);
@@ -319,7 +355,7 @@ int cr_sms_deliver(CareerState *, const CareerData *, int shop, double elapsed, 
 
 /* ---- car lot ---- */
 typedef struct CrLotCar { char name[32]; int32_t price; uint8_t owned, starter; } CrLotCar;
-enum { CR_LOT_OK = 0, CR_LOT_E_SAME = -1, CR_LOT_E_LOCKED = -2, CR_LOT_E_FUNDS = -3, CR_LOT_E_ARG = -4 };
+enum { CR_LOT_OK = 0, CR_LOT_E_SAME = -1, CR_LOT_E_LOCKED = -2, CR_LOT_E_FUNDS = -3, CR_LOT_E_ARG = -4, CR_LOT_E_FULL = -5 };
 /* [inferred] lot price of a stock car. No price exists in the data: 0 (free stock-car choice). */
 int32_t cr_rule_car_price(const CareerData *cd, const char *car);
 int  cr_owns(const CareerState *s, const char *car);
@@ -327,8 +363,8 @@ int  cr_owns(const CareerState *s, const char *car);
  * starters (no unlock race in the region column) or whose unlock race is won. Region: s->region, or
  * cr_region_pick when unknown. Returns the count written (<= cap). */
 int  cr_lot_list(const CareerState *s, const CareerData *cd, const char *const *inst, int n, CrLotCar *out, int cap);
-/* Buys car: CR_LOT_E_ARG (null / not installed), E_LOCKED (not on sale), E_SAME (already the driven car),
- * E_FUNDS (bank < price); CR_LOT_OK: bank -= price, owned = {car} (Defaults: 1 car slot), active 0, s->car = car,
+/* Buys car: CR_LOT_E_ARG (null / not installed), E_LOCKED (not on sale), E_SAME (already owned),
+ * E_FULL (garage slots exhausted), E_FUNDS (bank < price); CR_LOT_OK appends car, makes it active and sets s->car,
  * region fixed when unknown, and a current objective resolved by a car lot (Stage 0: DDAY_EVENT_A) is completed.
  * out (may be NULL) is filled on OK (first_win = 1 when an objective was completed). */
 int  cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, int n, const char *car, CrOutcome *out);

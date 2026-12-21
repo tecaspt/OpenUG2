@@ -114,7 +114,7 @@ TOUCH_CONTROLS = ("steer_l", "steer_r", "gas", "brake", "nos", "handbrake", "cam
 # this list (input_script.c IS_SCREEN_NAMES), so an unknown name fails at parse in both tools.
 _SCREEN_NAMES = ["MAIN", "QR_MODE", "QR_TRACK", "QR_OPTIONS", "QR_CAR", "LOADING", "OPTIONS",
                  "PROFILE", "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP", "SMS", "STATUS",
-                 "MAGAZINE", "PAUSE"]
+                 "MAGAZINE", "AWARD", "CRIB", "PAUSE"]
 HOLD_ACTIONS = ("throttle", "brake", "steer_left", "steer_right", "handbrake", "nitrous", "nos", "shift_up",
                 "shift_down", "look_back", "camera", "hud", "pause", "reset_car", "enter_race", "world_map",
                 "read_sms", "career_stats", "start", "accept", "back")

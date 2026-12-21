@@ -19,6 +19,7 @@ static inline void fe_rating_bars(GvScreen *s, const float v[3]) {
             cur = ug_scene_find_name(&s->scene, fe_rating_nodes[k][2]);
         if (bk < 0 || tab < 0 || cur < 0) continue;
         const float *bp = s->scene.nodes[bk].obj->pos, *bs = s->scene.nodes[bk].obj->size;
+        /* 0x4ff550–0x4ff584 clamps the supplied value to the slider range. */
         float x = v[k] < 0 ? 0 : v[k] > 1 ? 1 : v[k], track = bs[0] - 2 * 46.f, left = bp[0] - bs[0] * .5f + 46.f;
         float tp[3] = { left + x * track, bp[1] - 1.f, s->scene.nodes[tab].obj->pos[2] };
         ug_scene_app_write(&s->scene, tab, UG_P_POS, 3, tp);

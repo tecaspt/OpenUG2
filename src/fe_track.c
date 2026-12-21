@@ -2,7 +2,6 @@
 #include "fe_menu.h"
 #include "fe_binding.h"
 #include "race.h"
-#include "car_region.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -159,35 +158,50 @@ RrOptions fet_race_options(RrOptions rules,int kind,int id,int downhill,int allo
 }
 
 int fet_opponent_car(const GameCatalog *catalog,const char *player,int row_region,uint32_t *seed) {
+    static const unsigned char regular[2][26]={
+        {27,19,15,22,13,11,16,21,2,14,30,28,26,4,29,3,1,0,24,23,20,17,12,25,5,18},
+        {27,19,15,22,13,11,16,21,2,14,30,28,26,4,29,3,1,0,24,23,20,17,12,25,7,6}
+    };
+    static const unsigned char utility[]={8,9,10};
     const GcCar *ride=NULL;
     for(int i=0;i<catalog->ncar;i++)
         if(!strcmp(catalog->car[i].name,player))ride=&catalog->car[i];
     int suv=ride && ride->retail_type>=8 && ride->retail_type<=10;
-    int pool[64],count=0;
-    float ceiling=ride && ride->rated && isfinite(ride->rating[1]) ? ride->rating[1] : 1.0f;
-    for(int i=0;i<catalog->ncar;i++) {
-        const GcCar *car=&catalog->car[i];
-        int type=car->retail_type;
-        if(car->traffic || !car->rated || !isfinite(car->rating[1]) || type<0 || type>30 || car==ride ||
-           (type>=8 && type<=10)!=suv ||
-           !car_region_allows(row_region?CAR_REGION_ROW:CAR_REGION_US,car->name))continue;
-        pool[count++]=i;
+    const unsigned char *types=suv?utility:regular[!!row_region];
+    int pool[26],n=suv?3:26,count=0;
+    for(int i=0;i<n;i++) {
+        pool[i]=-1;
+        for(int j=0;j<catalog->ncar;j++) {
+            const GcCar *car=&catalog->car[j];
+            if(car->retail_type!=types[i] || car->traffic || !car->rated || !isfinite(car->rating[1]))continue;
+            pool[i]=j;
+            if(car!=ride)count++;
+            break;
+        }
     }
     if(!count)return -1;
-    for(int i=count-1;i>0;i--) {
-        *seed=*seed*1664525u+1013904223u;
-        int j=(int)((*seed>>8)%(unsigned)(i+1));
+    int scored=ride && ride->opponent_scored && isfinite(ride->opponent_score);
+    for(int i=0;i<n && scored;i++)
+        if(pool[i]>=0 && &catalog->car[pool[i]]!=ride &&
+           (!catalog->car[pool[i]].opponent_scored || !isfinite(catalog->car[pool[i]].opponent_score)))scored=0;
+    float ceiling=scored ? ride->opponent_score :
+        ride && ride->rated && isfinite(ride->rating[1]) ? ride->rating[1] : 1.0f;
+    for(int i=0;i<n;i++) {
+        int j=(int)(*seed%(unsigned)n);
+        uint32_t x=*seed^UINT32_C(0x1d872b41);
+        uint32_t y=(x>>5)^x;
+        *seed=(y<<27)^y^x;
         int tmp=pool[i];pool[i]=pool[j];pool[j]=tmp;
     }
-    /* Use the available stock top-speed rating as the performance proxy. */
-    int best=pool[0];
-    float best_step=INFINITY;
-    for(int i=0;i<count;i++) {
-        float step=ceilf((catalog->car[pool[i]].rating[1]-ceiling)/0.006f);
-        if(step<=1)return pool[i];
-        if(step<best_step){best=pool[i];best_step=step;}
+    /* Fall back to the stock top-speed rating if a score is unavailable. */
+    float tolerance=0.006f;
+    for(;;) {
+        for(int i=0;i<n;i++) {
+            if(pool[i]<0 || &catalog->car[pool[i]]==ride)continue;
+            if((scored ? catalog->car[pool[i]].opponent_score : catalog->car[pool[i]].rating[1])<=ceiling+tolerance)return pool[i];
+        }
+        tolerance*=2.0f;
     }
-    return best;
 }
 
 static int row_enabled(const FeChoice *c,int id) {

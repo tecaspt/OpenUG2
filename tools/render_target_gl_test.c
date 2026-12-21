@@ -59,6 +59,26 @@ int main(void) {
     SDL_SetWindowSize(win,320,180); SDL_PumpEvents();
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(&rt,320,180,.75f)); assert(rt.scene_w==240 && rt.scene_h==135); gradient(); render_target_present(&rt);
     assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
+    /* Exercise the grading and bloom passes, including retained history. */
+    {
+        const float tint[7]={0};
+        render_target_set_tint(&rt,tint);
+        unsigned char dark[4];
+        for (i=0;i<3;i++) {
+            assert(rhi_frame_begin(NULL)==RHI_OK);
+            assert(render_target_begin(&rt,320,180,1.f));
+            { float value=i==1 ? 1.f : 0.f; float color[]={value,value,value,1};
+              assert(rhi_cmd_clear_main(color,1)==RHI_OK); }
+            render_target_present(&rt);
+            assert(rhi_read_pixels(128,90,1,1,RHI_READ_RGBA8,pixels,0)==RHI_OK);
+            if(i==0) { memcpy(dark,pixels,4); assert(dark[0]>=15 && dark[0]<=19 && dark[1]>=12 && dark[1]<=16); }
+            if(i==1) assert(pixels[0]>200 && pixels[1]>200 && pixels[2]>200);
+            if(i==2) assert(pixels[0]>dark[0] && pixels[1]>dark[1] && pixels[2]>dark[2]);
+            assert(glGetError()==GL_NO_ERROR);
+            assert(rhi_frame_end()==RHI_OK);
+        }
+        render_target_set_tint(&rt,NULL);
+    }
     render_target_destroy(&rt); rhi_buffer_destroy(vertices); rhi_shader_destroy(shader); i=glGetError(); assert(i==GL_NO_ERROR);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit(); puts("render_target GPU: OK"); return 0;
 }

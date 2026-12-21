@@ -624,6 +624,10 @@ class TestAgainstCHarness(unittest.TestCase):
         "8:key=Return,9:wait=MAIN": 2,
         "5:key=A,8:wait=MAGAZINE,10:key=Z": 3,
         "5:key=A,8:wait=MAIN,10:key=B": 3,
+        "200:wait=SMS,210:key=Return,220:shot=after.png,221:quit": 4,
+        "10:wait=MAIN,20:wait=SMS,25:key=Return,30:shot=two.png,31:quit": 5,
+        "1:wait=MAIN,2:key=A,3:key=A,4:key=A,5:key=A,6:key=A,7:key=A,8:key=A,9:key=A,10:key=A,11:key=A,12:key=A,13:key=A,14:key=A,15:key=A,16:key=A,17:key=A,18:key=A,19:key=A,20:key=A,21:key=A,22:key=A,23:key=A,24:key=A,25:key=A,26:key=A,27:key=A,28:key=A,29:key=A,30:key=A,31:key=A,32:key=A,33:key=A,34:quit": 34,
+        "1:wait=CRIB,2:key=Return": 2,
     }
 
     def setUp(self):

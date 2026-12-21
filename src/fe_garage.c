@@ -50,7 +50,7 @@ int feg_shop(FeGarage *g,int type,uint32_t mask) {
 }
 static void visual_menu_build(FeGarage *g)
 {
- g->nvisual=cr_visual_menu(g->group,g->visual);
+ g->nvisual=cr_visual_menu_state(g->group,g->career,g->visual);
  int count=0;
  for(int i=0;i<g->nvisual;i++) {
   CrVisualMenu row=g->visual[i];

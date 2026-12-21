@@ -15,10 +15,11 @@
 #define PR_DNF_RANK_SHIFT 18.0f
 struct PostRace {
     UgAssets assets;UgSkin skin;UgGL *gl;UgCanvas canvas;UgCtx ui;
-    GvScreen result,menu,family,mapbase;FeWorldMap map;GvCarousel view;GuiCarousel carousel;GvEntry entries[6];PostRaceInfo info;
+    GvScreen result,menu,family,mapbase,help;FeWorldMap map;GvCarousel view;GuiCarousel carousel;GvEntry entries[6];PostRaceInfo info;
+    GuiDialog save_dialog;GvDialog save_view;
     int open,visual,pending,pressed,phase,flow[7],flow_count,flow_at,stats_from_menu;
     char values[12][64];
-    char status[256],place[16],time[32],title[384];
+    char status[256],place[16],time[32],title[384],bank[32];
     char row_points[RR_MAX_CARS][32],row_places[RR_MAX_CARS][16],row_times[RR_MAX_CARS][32];
 };
 static void text(GvScreen *s,const char *name,const char *value) {
@@ -46,6 +47,7 @@ int pr_flow(const PostRaceInfo *info,int screens[7]) {
     if(!info || !screens)return 0;
     int n=0;
     screens[n++]=info->have_url_standings?PR_SCREEN_TOURN_RESULTS:PR_SCREEN_RESULTS;
+    if(info->career && !info->have_url_standings){if(info->reward.available)screens[n++]=PR_SCREEN_REWARD;screens[n++]=PR_SCREEN_MENU;return n;}
     if(info->have_url_standings)screens[n++]=PR_SCREEN_TOURN_STANDINGS;
     if(info->career && info->reward.available)screens[n++]=PR_SCREEN_REWARD;
     if(info->kind>=N2_RACE_CIRCUIT && info->kind<=N2_RACE_URL)screens[n++]=PR_SCREEN_STATS;
@@ -56,7 +58,7 @@ int pr_screen(const PostRace *p){return p && p->open?p->phase:-1;}
 const PostRaceInfo *pr_info(const PostRace *p){return p?&p->info:NULL;}
 const char *pr_bound_text(const PostRace *p,uint32_t hash) {
     if(!p)return NULL;
-    const GvScreen *s=p->phase==PR_SCREEN_RESULTS?&p->result:p->phase==PR_SCREEN_MENU?&p->menu:&p->family;
+    const GvScreen *s=p->phase==PR_SCREEN_RESULTS?&p->result:p->phase==PR_SCREEN_MENU?&p->menu:p->phase==PR_SCREEN_SAVE?&p->save_view.scr:&p->family;
     int at=ug_scene_find_name(&s->scene,hash);
     return at>=0?s->scene.nodes[at].text_override:NULL;
 }
@@ -68,6 +70,25 @@ static void format_time(char out[64],double seconds) {
     if(!isfinite(seconds) || seconds<=0){out[0]=0;return;}
     unsigned c=(unsigned)floor(fmin(seconds,359999)*100+1e-6);
     snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
+}
+static int footer_open(PostRace *p,int reward) {
+    gv_screen_free(&p->help);
+    if(!gv_screen_load(&p->help,&p->assets,"UI_PC_Help_Bar.fng"))return 0;
+    p->bank[0]=0;
+    if(reward && p->info.have_bank)snprintf(p->bank,sizeof p->bank,"%lld",(long long)p->info.bank);
+    gv_helpbar(&p->help,NULL,NULL,
+        gv_text(&p->assets,reward?0x1c0787e6u:0x9f1b2c7au,reward?"Back":"Continue"),
+        reward?gv_text(&p->assets,0x9f1b2c7au,"Continue"):NULL,NULL,p->bank[0]?p->bank:NULL);
+    p->help.scene.hide_hint_text=0;
+    int panel=ug_scene_find_name(&p->help.scene,0x3b949cd0u);
+    if(panel>=0 && !p->bank[0])p->help.scene.nodes[panel].app_hidden=1;
+    if(!reward) {
+        const uint32_t ids[]={0x62376d19u,0xb8a7c6cdu};
+        for(int i=0;i<2;i++) {int node=ug_scene_find_name(&p->help.scene,ids[i]);
+            if(node>=0){ug_scene_app_set_world_pos(&p->help.scene,node,216,i?169:171);
+                if(!i)ug_scene_app_set_size(&p->help.scene,node,144,18);}}
+    }
+    ug_scene_relayout(&p->help.scene);return 1;
 }
 static int family_load(PostRace *p,const char *name) {
     gv_screen_free(&p->family);
@@ -89,7 +110,7 @@ static void family_open(PostRace *p) {
         "UI_PostRaceWorldMap.fng"};
     /* Flow state remains testable when assets/renderer are unavailable. */
     if(!p->gl)return;
-    if(p->phase==PR_SCREEN_RESULTS){p->visual=p->result.loaded;return;}
+    if(p->phase==PR_SCREEN_RESULTS){p->visual=p->result.loaded;if(p->visual && p->info.career && !p->info.have_url_standings)footer_open(p,0);return;}
     if(!family_load(p,names[p->phase]))return;
     p->visual=1;p->status[0]=0;
     GvScreen *s=&p->family;PostRaceInfo *info=&p->info;
@@ -104,7 +125,9 @@ static void family_open(PostRace *p) {
         snprintf(p->values[0],64,"%u",info->reward.reputation);
         snprintf(p->values[1],64,"%u",info->reward.cash);
         hash_text(s,0x18d97a23u,p->values[0]);hash_text(s,0x18d97a24u,p->values[1]);
-        hash_text(s,0xeb406fecu,info->car);
+        hash_text(s,0xeb406fecu,info->profile);
+        if(!footer_open(p,1)){p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);return;}
+        hash_text(s,0x0019de3eu,"");hash_text(s,0x5e9e0a8fu,"");
     } else if(p->phase==PR_SCREEN_STATS) {
         /* [data] The stats package stores its reusable rows below the viewport.
          * [inferred] Bring only measured player rows into its authored frame. */
@@ -179,7 +202,7 @@ static void family_open(PostRace *p) {
      * The stats package has only Back; its reused caption denotes forward flow. */
     uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
     int at=ug_scene_find_name(&s->scene,next);
-    if(at>=0){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
+    if(at>=0 && p->phase!=PR_SCREEN_REWARD){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
             s->pkg.obj[j].flags&=~(UG_OF_CONSOLE|UG_OF_INVISIBLE|4u);
         hash_text(s,next,p->phase==PR_SCREEN_WORLD_MAP?"Accept":"Next");
         ug_scene_app_set_world_pos(&s->scene,at,200,180);
@@ -248,6 +271,10 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
         const char *prefix[]={"player_data_","ranking_data_","car_data_","time_data_"};
         for(int row=0;row<count;row++) {
             const PostRaceStanding *entry=&p->info.standing[order[row]];
+            if(p->info.profile[0] && !strcmp(entry->name,p->info.profile)) {
+                int bg=ug_scene_find_name(&p->result.scene,0x949f4946u+(unsigned)row);
+                if(bg>=0){float shade[4]={72,72,72,220};ug_scene_app_write(&p->result.scene,bg,UG_P_COLOR,4,shade);}
+            }
             double s=isfinite(entry->seconds) && entry->seconds>0?fmin(entry->seconds,359999):0;
             unsigned c=(unsigned)floor(s*100+1e-6);
             if(entry->status==PR_STAND_OUT){snprintf(p->row_places[row],sizeof p->row_places[row],"DNF");
@@ -261,6 +288,9 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
                 int node=ug_scene_find_name(&p->result.scene,ug_hash_upper(name));
                 if(node>=0){p->result.scene.nodes[node].app_hidden=!value[k][0];
                     if(k==1)rank_label(&p->result,name,value[k]);else p->result.scene.nodes[node].text_override=value[k];}
+                if(node>=0 && p->info.profile[0] && !strcmp(entry->name,p->info.profile)) {
+                    float green[4]={202,244,138,255};ug_scene_app_write(&p->result.scene,node,UG_P_COLOR,4,green);
+                }
             }
         }
     }
@@ -274,6 +304,9 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
         if(o->guid==0xe5c74 || o->guid==0xe5c0b || o->guid==0xdeb62)o->flags&=~(UG_OF_CONSOLE|4u);
     }
     p->visual=1;p->status[0]=0;
+    if(info->career && !info->have_url_standings && !footer_open(p,0)) {
+        p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);return;
+    }
     if(p->phase==PR_SCREEN_TOURN_RESULTS)family_open(p);
     return;
 fail:snprintf(p->status,sizeof p->status,"%s",p->result.status);
@@ -290,10 +323,16 @@ static int pointer_hit(const PostRace *p,float x,float y) {
     if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_RESULTS) {
         action=0;
         if(y>=385 && y<=472)action=x<220?(p->flow_at>0?-1:PR_ACT_QUIT_MAIN):x>=400?PR_ACT_CONTINUE:0;
+        if(p->phase==PR_SCREEN_REWARD)action=x>=465?(y>=425&&y<457?-1:y>=457?PR_ACT_CONTINUE:0):0;
     }
+    if(p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings)
+        action=(y>=395 && y<=425 && x>=450)?PR_ACT_CONTINUE:0;
     /* The action menu owns the whole screen: the authored results labels below the
      * carousel must not stay live there (they used to fire Continue under the pointer). */
-    if(p->phase==PR_SCREEN_MENU)action=y<400?(x<220?10:x>420?11:12):0;
+    if(p->phase==PR_SCREEN_MENU) {
+        if(y>=286 && y<=315)action=x<175?-1:x>465?12:0;
+        else action=y<286?(x<220?10:x>420?11:12):0;
+    }
     return action;
 }
 /* Retail post-race carousel (UI_PostRace.fng): builder 0x4bee10 inserts, in order,
@@ -309,7 +348,7 @@ static int pointer_hit(const PostRace *p,float x,float y) {
 enum { PRE_NEXT, PRE_EXPLORE, PRE_RESTART, PRE_STATS, PRE_QUIT, PRE_COUNT };
 static int menu_entries(const PostRace *p,int kinds[6]) {
     int n=0;
-    if(p->info.have_url_standings && p->info.url_round<p->info.url_rounds)kinds[n++]=PRE_NEXT;
+    if(p->info.career && p->info.have_url_standings && p->info.url_round<p->info.url_rounds)kinds[n++]=PRE_NEXT;
     if(p->info.career)kinds[n++]=PRE_EXPLORE;
     kinds[n++]=PRE_RESTART;kinds[n++]=PRE_STATS;kinds[n++]=PRE_QUIT;
     return n;
@@ -334,18 +373,41 @@ static int menu_activate(const PostRace *p) {
 int pr_menu_entries(const PostRace *p){int a[6];return p?menu_actions(p,a):0;}
 void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
     if(!p || !p->open || p->pending)return;
+    if(p->phase==PR_SCREEN_SAVE) {
+        GdInput in=GD_IN_NONE;
+        if(e->type==SDL_KEYDOWN && !e->key.repeat) {
+            if(e->key.keysym.sym==SDLK_LEFT)in=GD_IN_LEFT;
+            else if(e->key.keysym.sym==SDLK_RIGHT)in=GD_IN_RIGHT;
+            else if(e->key.keysym.sym==SDLK_RETURN)in=GD_IN_ACCEPT;
+            else if(e->key.keysym.sym==SDLK_ESCAPE)in=GD_IN_BACK;
+        } else if(e->type==SDL_CONTROLLERBUTTONDOWN) {
+            if(e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT)in=GD_IN_LEFT;
+            else if(e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)in=GD_IN_RIGHT;
+            else if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A)in=GD_IN_ACCEPT;
+            else if(e->cbutton.button==SDL_CONTROLLER_BUTTON_B)in=GD_IN_BACK;
+        } else if(e->type==SDL_FINGERUP) {
+            float x=e->tfinger.x*640,y=e->tfinger.y*480;
+            if(win){int w,h;SDL_GetWindowSize(win,&w,&h);if(w>0 && h>0)pause_menu_to_virtual(pause_menu_transform(w,h),e->tfinger.x*w,e->tfinger.y*h,&x,&y);}
+            gd_pointer_click(&p->save_dialog,x-320,y-240);
+        } else if(e->type==SDL_MOUSEBUTTONUP && e->button.button==SDL_BUTTON_LEFT && win) {
+            int w,h;float x,y;SDL_GetWindowSize(win,&w,&h);
+            if(w>0 && h>0){pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);gd_pointer_click(&p->save_dialog,x-320,y-240);}
+        }
+        if(in!=GD_IN_NONE)gd_input(&p->save_dialog,in);
+        return;
+    }
     if(e->type==SDL_KEYDOWN && !e->key.repeat) {
         if(e->key.keysym.sym==SDLK_RETURN)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_RIGHT)gc_step(&p->carousel,1);
         if(e->key.keysym.sym==SDLK_r)p->pending=PR_ACT_RESTART;
-        if(e->key.keysym.sym==SDLK_ESCAPE)p->pending=(p->phase!=PR_SCREEN_MENU && p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
+        if(e->key.keysym.sym==SDLK_ESCAPE)p->pending=(p->stats_from_menu || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
     } else if(e->type==SDL_CONTROLLERBUTTONDOWN) {
         if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)gc_step(&p->carousel,1);
         if(e->cbutton.button==SDL_CONTROLLER_BUTTON_X)p->pending=PR_ACT_RESTART;
-        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_B)p->pending=(p->phase!=PR_SCREEN_MENU && p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
+        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_B)p->pending=(p->stats_from_menu || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
     } else if(win && (e->type==SDL_MOUSEBUTTONDOWN || e->type==SDL_MOUSEBUTTONUP) && e->button.button==SDL_BUTTON_LEFT && e->button.which!=SDL_TOUCH_MOUSEID) {
         int w,h;float x,y;SDL_GetWindowSize(win,&w,&h);if(w<=0 || h<=0)return;
         pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);
@@ -373,8 +435,50 @@ void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
 }
 int pr_update(PostRace *p,float seconds) {
     if(!p || !p->open)return 0;
+    if(p->phase==PR_SCREEN_SAVE) {
+        gd_update(&p->save_dialog,seconds);
+        if(p->visual){gv_dialog_sync(&p->save_view,&p->save_dialog,seconds>0?seconds*1000:0);
+            int title=ug_scene_find_name(&p->save_view.scr.scene,0x426c7b4du);
+            if(title>=0){float green[4]={202,244,138,255};p->save_view.scr.scene.nodes[title].app_hidden=0;
+                ug_scene_app_write(&p->save_view.scr.scene,title,UG_P_COLOR,4,green);}
+            for(int i=0;i<2;i++){int node=i?p->save_view.lbl2:p->save_view.lbl1;
+                float active[4]={202,244,138,255},inactive[4]={190,190,190,255};
+                if(node>=0)ug_scene_app_write(&p->save_view.scr.scene,node,UG_P_COLOR,4,p->save_dialog.focus==i?active:inactive);}
+            ug_scene_relayout(&p->save_view.scr.scene);}
+        GdResult result=gd_poll(&p->save_dialog);
+        if(result!=GD_RES_NONE){p->open=0;return result==GD_RES_FIRST?PR_ACT_SAVE:PR_ACT_CONTINUE;}
+        return 0;
+    }
     int action=p->pending;p->pending=0;
-    if(action==-1) {p->phase=p->flow[--p->flow_at];family_open(p);return 0;}
+    if(action==PR_ACT_CONTINUE && p->phase==PR_SCREEN_MENU && p->info.save_prompt &&
+       !(p->info.have_url_standings && p->info.url_round<p->info.url_rounds && p->carousel.cur==0)) {
+        GdSpec spec;gd_spec(&spec,GD_DEFAULTS,NULL);
+        spec.package="GenericDialog_LARGE.fng";spec.frame=gd_frame_by_package(spec.package);
+        /* Retail formats the localized profile-save prompt with the profile name. */
+        const char *fmt=gv_text(&p->assets,0x2a9ba6f9u,"Are you sure you want to save^the profile named %s?");
+        const char *slot=strstr(fmt,"%s");
+        if(slot)snprintf(p->title,sizeof p->title,"%.*s%s%s",(int)(slot-fmt),fmt,p->info.profile,slot+2);
+        else snprintf(p->title,sizeof p->title,"%s",fmt);
+        spec.message_key=0;spec.message=p->title;
+        spec.label_key[0]=0xf770u;spec.label[0]="Yes";
+        spec.label_key[1]=0x61cu;spec.label[1]="No";
+        spec.initial_focus=1;gd_open(&p->save_dialog,&spec);p->phase=PR_SCREEN_SAVE;
+        if(p->gl) {
+            gv_dialog_close(&p->save_view);
+            if(!gv_dialog_open(&p->save_view,&p->assets,&p->save_dialog)) {
+                p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->save_view.scr.status);
+            } else {
+                int title=ug_scene_find_name(&p->save_view.scr.scene,0x426c7b4du);
+                if(title>=0){p->save_view.scr.scene.nodes[title].text_override=gv_text(&p->assets,0xb19f8b41u,"Save/Load");
+                    p->save_view.scr.scene.nodes[title].app_hidden=0;
+                    for(int i=0;i<p->save_view.scr.pkg.nobj;i++)if(p->save_view.scr.pkg.obj[i].guid==p->save_view.scr.scene.nodes[title].obj->guid)
+                        p->save_view.scr.pkg.obj[i].flags&=~(UG_OF_CONSOLE|UG_OF_INVISIBLE|4u);}
+                int icon=ug_scene_find_name(&p->save_view.scr.scene,0xc26a8d5cu);
+                if(icon>=0)p->save_view.scr.scene.nodes[icon].app_hidden=1;
+            }
+        }
+        return 0;
+    }
     if(action==PR_ACT_STATS && p->phase==PR_SCREEN_MENU) {   /* Race Stats: the stats page, then back */
         p->stats_from_menu=1;p->phase=PR_SCREEN_STATS;family_open(p);return 0;
     }
@@ -382,6 +486,7 @@ int pr_update(PostRace *p,float seconds) {
         p->stats_from_menu=0;p->phase=PR_SCREEN_RESULTS;action=PR_ACT_CONTINUE;   /* falls into the menu rebuild below */
         p->flow_at=p->flow_count-1;
     }
+    if(action==-1) {if(p->flow_at>0)p->phase=p->flow[--p->flow_at];family_open(p);return 0;}
     if(action==PR_ACT_CONTINUE && p->phase!=PR_SCREEN_MENU) {
         if(p->flow_at+1<p->flow_count) p->phase=p->flow[++p->flow_at];
         if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_RESULTS) {family_open(p);return 0;}
@@ -401,6 +506,22 @@ int pr_update(PostRace *p,float seconds) {
             gc_init(&p->carousel,GC_RAIL_PAUSE);   /* no focus to show without the art */
             return 0;
         }
+        gv_screen_free(&p->help);
+        if(!gv_screen_load(&p->help,&p->assets,"UI_PC_Help_Bar.fng")) {
+            snprintf(p->status,sizeof p->status,"%s",p->help.status);p->visual=0;return 0;
+        }
+        gv_helpbar(&p->help,NULL,gv_text(&p->assets,0x1c0787e6u,"Back"),
+                   gv_text(&p->assets,0x9f1b2c7au,"Continue"),NULL,NULL,NULL);
+        p->help.scene.hide_hint_text=0;
+        int player_panel=ug_scene_find_name(&p->help.scene,0x3b949cd0u);
+        if(player_panel>=0)p->help.scene.nodes[player_panel].app_hidden=1;
+        const uint32_t buttons[]={0x62376d1au,0xb8a7c6ceu,0x62376d19u,0xb8a7c6cdu};
+        for(int i=0;i<4;i++) {
+            int node=ug_scene_find_name(&p->help.scene,buttons[i]);
+            if(node>=0){ug_scene_app_set_world_pos(&p->help.scene,node,i<2?-214:214,i%2?60:62);
+                if(!(i%2))ug_scene_app_set_size(&p->help.scene,node,108,14);}
+        }
+        ug_scene_relayout(&p->help.scene);
         p->phase=PR_SCREEN_MENU;p->flow_at=p->flow_count-1;
         /* Art is authored per action, so it is looked up by action, never by row: the
          * Quick Race row takes the quit icon straight from the career third slot. */
@@ -417,15 +538,17 @@ int pr_update(PostRace *p,float seconds) {
         gc_update(&p->carousel,seconds);
         gv_screen_update(&p->menu,seconds>0?seconds*1000:0);
         gv_carousel_apply(&p->view,&p->carousel,p->entries,p->carousel.n,NULL,0,0);
+        gv_screen_update(&p->help,seconds>0?seconds*1000:0);
         return 0;
     }
     if(p->visual && p->phase!=PR_SCREEN_RESULTS) {
         gv_screen_update(&p->family,seconds>0?seconds*1000:0);
         uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
         int at=ug_scene_find_name(&p->family.scene,next);
-        if(at>=0){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
+        if(at>=0 && p->phase!=PR_SCREEN_REWARD){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
             ug_scene_app_write(&p->family.scene,at,UG_P_COLOR+3,1,&alpha);}
         ug_scene_relayout(&p->family.scene);
+        if(p->phase==PR_SCREEN_REWARD)gv_screen_update(&p->help,seconds>0?seconds*1000:0);
         if(p->phase==PR_SCREEN_WORLD_MAP) {
             gv_screen_update(&p->mapbase,seconds>0?seconds*1000:0);fwm_sync(&p->map,&p->mapbase);
         }
@@ -446,6 +569,12 @@ int pr_update(PostRace *p,float seconds) {
                 ug_scene_app_set_world_pos(&p->result.scene,i,k?147:-256,180);}
         }
         ug_scene_relayout(&p->result.scene);
+        if(p->info.career && !p->info.have_url_standings) {
+            const uint32_t hidden[]={0x62e6b564u,0x0019de3eu,0x97b71ddeu};
+            for(int k=0;k<3;k++){int i=ug_scene_find_name(&p->result.scene,hidden[k]);if(i>=0)p->result.scene.nodes[i].app_hidden=1;}
+            ug_scene_relayout(&p->result.scene);
+            gv_screen_update(&p->help,seconds>0?seconds*1000:0);
+        }
     }
     return 0;
 }
@@ -453,15 +582,25 @@ void pr_draw(PostRace *p,int w,int h) {
     if(!p || !p->open || !p->visual || w<=0 || h<=0)return;
     const UgFace *old=ug_text_face();const UgSkin *skin=ug_kit_skin();UgSkin saved;if(skin)saved=*skin;
     ug_text_set_face(ug_assets_main_face(&p->assets));ug_kit_set_skin(&p->skin);ug_cv_clear(&p->canvas);
+    if(p->phase==PR_SCREEN_SAVE) {
+        if(!gv_screen_draw(&p->save_view.scr,&p->ui,&p->canvas)){p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->save_view.scr.status);}
+        if(p->visual)ug_gl_render_overlay(p->gl,&p->canvas,w,h);
+        ug_text_set_face(old);ug_kit_set_skin(skin?&saved:NULL);return;
+    }
     GvScreen *screen=p->phase==PR_SCREEN_MENU?&p->menu:p->phase==PR_SCREEN_RESULTS?&p->result:&p->family;
     if(!gv_screen_draw(screen,&p->ui,&p->canvas)){p->visual=0;snprintf(p->status,sizeof p->status,"%s",screen->status);}
+    if(p->visual && (p->phase==PR_SCREEN_MENU || p->phase==PR_SCREEN_REWARD ||
+       (p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings)) && !gv_screen_draw(&p->help,&p->ui,&p->canvas)) {
+        p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);
+    }
     if(p->visual && p->phase==PR_SCREEN_WORLD_MAP) {
         if(!gv_screen_draw(&p->mapbase,&p->ui,&p->canvas) || !fwm_draw(&p->map,&p->mapbase,&p->canvas)) {
             p->visual=0;snprintf(p->status,sizeof p->status,"postrace: map draw failed");
         }
     }
     if(p->visual) {
-        gv_touch_back(&p->canvas,&p->assets);
+        if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_REWARD &&
+           !(p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings))gv_touch_back(&p->canvas,&p->assets);
         ug_text_set_face(ug_assets_main_face(&p->assets));
         ug_gl_render_overlay(p->gl,&p->canvas,w,h);
     }
@@ -469,4 +608,4 @@ void pr_draw(PostRace *p,int w,int h) {
 }
 int pr_is_open(const PostRace *p){return p && p->open;}
 const char *pr_status(const PostRace *p){return p?p->status:"postrace allocation unavailable";}
-void pr_destroy(PostRace *p){if(!p)return;gv_screen_free(&p->result);gv_screen_free(&p->menu);gv_screen_free(&p->family);gv_screen_free(&p->mapbase);fwm_destroy(&p->map);ug_gl_destroy(p->gl);ug_cv_free(&p->canvas);ug_assets_close(&p->assets);free(p);}
+void pr_destroy(PostRace *p){if(!p)return;gv_screen_free(&p->result);gv_screen_free(&p->menu);gv_screen_free(&p->family);gv_screen_free(&p->mapbase);gv_screen_free(&p->help);gv_dialog_close(&p->save_view);fwm_destroy(&p->map);ug_gl_destroy(p->gl);ug_cv_free(&p->canvas);ug_assets_close(&p->assets);free(p);}

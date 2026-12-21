@@ -1,3 +1,4 @@
+#include "data_path.h"
 #include "car_rating.h"
 #include "game_catalog.h"
 #include "world.h"
@@ -63,7 +64,7 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
     int n=res_list_cars(dataroot,cl,64,"",&sel);
     for(int i=0;i<n && c->ncar<64;i++) {
         char p[1100];snprintf(p,sizeof p,"%s/CARS/%s/TEXTURES.BIN",dataroot,cl[i]);
-        FILE *f=fopen(p,"rb");
+        FILE *f=n2_data_fopen(p, "rb");
         int empty=0;
         if(f){empty=fseek(f,0,SEEK_END)==0 && ftell(f)==0;fclose(f);}
         GcCar *g=c->car+c->ncar++;
@@ -75,6 +76,7 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
             break;
         }
         g->rated=rating && crat_rating(rating,g->name,g->rating);
+        g->opponent_scored=rating && crat_stock_opponent_score(rating,g->name,&g->opponent_score);
     }
     free(cl);crat_free(rating);
     return c->nev>0;

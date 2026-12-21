@@ -85,6 +85,7 @@ int  ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *ou
  * ch->lot_pending is left set, because the hand-over leaves the player in a borrowed car and the lot is where
  * that ends - retail never strands a borrower with no way to a car of their own. 1 when applied. */
 int  ch_intro_finish(CareerHost *ch, GfLaunch *out);
+int  ch_intro_finish_deferred(CareerHost *ch, GfLaunch *out);
 /* 1 while the career start sequence still waits for its scripted drive to end (ch->race is that race). */
 int  ch_intro_pending(const CareerHost *ch);
 /* Developer/test placement aid, and placement only: ch_shop_by_name resolves a shop the way the data spells its
@@ -115,10 +116,13 @@ int  ch_begin(CareerHost *ch, int new_career, const char *root, const char *prof
 int  ch_zone(const CareerHost *ch, float x, float y, float kmh);
 /* Engage the event at (x, y): fills the race launch (first heat: event id, region track, laps, current car).
  * Remembers the free-roam pose for the return. Race index, or -1. */
-int  ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const char *car, GfLaunch *out);
+int  ch_engage(CareerHost *ch, float x, float y, float z, float heading, float kmh, const char *car, GfLaunch *out);
+/* Saved tuning slot selected for the current career event, or free roam. */
+unsigned ch_tuning_slot(const CareerHost *ch);
 /* Apply the finished engaged event once (later calls are ignored until the next engage), then save.
  * Returns 1 when applied. ch->outcome / ch->last describe it. */
 int  ch_on_result(CareerHost *ch, CrResult result);
+int  ch_on_result_deferred(CareerHost *ch, CrResult result);
 int32_t ch_on_outrun(CareerHost *ch, int won);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set). */
 int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
@@ -169,7 +173,7 @@ int  ch_post_intro(CareerHost *ch, char to[32]);
  * Returns 1 when such a message is held and has not been read, 0 when there is none or `ch->first_msg_armed` is
  * already spent; it consumes nothing, so a caller that cannot open the mailbox this frame simply asks again next
  * frame. */
-int  ch_first_message(const CareerHost *ch, char to[40], uint32_t *hash_out);
+int  ch_first_message(CareerHost *ch, char to[40], uint32_t *hash_out);
 /* Marks the first message as shown (ch->first_msg_seen) and spends the arm (ch->first_msg_armed). main.c calls
  * it the frame it really opens the mailbox over the hand-over scene - never before, or the message is lost. */
 void ch_first_message_shown(CareerHost *ch);
@@ -178,6 +182,8 @@ void ch_first_message_shown(CareerHost *ch);
  * cfg.widebody), while the prologue drive runs and while the car is lent (intro done, nothing owned yet) and `car`
  * is that preset's car folder; NULL for owned cars, quick race and every other car. */
 const PresetCar *ch_loan_look(const CareerHost *ch, const char *car);
+/* Build the borrowed car's temporary performance state from its preset package. */
+int ch_loan_performance(const CareerHost *ch, const char *car, CareerState *out);
 /* The one-line log of the loan look (no newline). */
 const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap);
 /* The retail preset table's first row (`car` folder and preset name), read with no profile and

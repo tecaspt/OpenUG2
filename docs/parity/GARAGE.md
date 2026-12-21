@@ -1,5 +1,10 @@
 # Customize / Garage
 
+[observed] Carbon trunk and body-kit rows now change to revert labels when the active career car
+has the corresponding treatment installed. The retail branch is at `0x545D30–0x545FAD`;
+both states use language-table keys, and the rows still open the existing
+parts browser. `career-test` covers both installed states and the absence of an active car.
+
 [observed] Task J starts at 486ce08. Worker owns only the scoped garage/FE/config files; host and build
 integration is supplied separately. Retail assets/dumps/captures remain outside the repository.
 [inferred] Preview debounce is0.3 seconds. The host acknowledges each serialized request. Preview

@@ -13,11 +13,13 @@ typedef struct PostRaceInfo {
     int event_id, kind, finish_place, failed;
     double seconds;
     char car[32];
+    char profile[32];
+    int64_t bank;int have_bank;
     uint32_t drift_points;int have_drift_points;
     int have_url_standings,standing_count,url_round,url_rounds;
     int have_standings; /* the whole field, ordered by place (Circuit/Sprint/Drag/Lap KO) */
     PostRaceStanding standing[RR_MAX_CARS];
-    int career, stage_before, stage_after;
+    int career, stage_before, stage_after, save_prompt;
     float player_x,player_y,heading;
     double top_speed_kmh,average_speed_kmh,best_lap;
     int have_top_speed,have_average_speed,have_best_lap;
@@ -27,9 +29,9 @@ typedef struct PostRaceInfo {
     RrReward reward; /* optional supplied award; available=0 leaves existing title */
 } PostRaceInfo;
 enum { PR_STAND_FINISHED=0, PR_STAND_RUNNING, PR_STAND_OUT };
-enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS };   /* STATS stays inside the overlay */
+enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS, PR_ACT_SAVE };
 enum { PR_SCREEN_RESULTS, PR_SCREEN_TOURN_RESULTS, PR_SCREEN_TOURN_STANDINGS,
-       PR_SCREEN_REWARD, PR_SCREEN_STATS, PR_SCREEN_WORLD_MAP, PR_SCREEN_MENU };
+       PR_SCREEN_REWARD, PR_SCREEN_STATS, PR_SCREEN_WORLD_MAP, PR_SCREEN_MENU, PR_SCREEN_SAVE };
 /* Pure flow and copied presentation state, also available without a renderer. */
 int pr_flow(const PostRaceInfo *,int screens[7]);
 void pr_info_stats(PostRaceInfo *,const PrRaceStats *);

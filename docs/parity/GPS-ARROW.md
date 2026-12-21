@@ -13,7 +13,7 @@ through OPENUG2_HUD_NAV_ARROW_2D=1; it does not persist a setting. The minimap
 GPS selector and route code remain unchanged.
 
 [data] `--gps-marker "ahead,height,pitch_deg,scale"` configures the 3D pose.
-Ahead and height use metres. Positive pitch about the local right axis raises
+Ahead and height use camera-forward and camera-up units. Positive pitch about the local right axis raises
 the authored tip; negative pitch lowers it. Scale is uniform. Parsing is atomic,
 with exactly four finite, comma-separated values; whitespace is accepted.
 [inferred] Calibration safeguards permit ahead 0..1000, height -1000..1000,
@@ -42,7 +42,7 @@ MODULATE2X interpretation and calibrated channel gains reconstruct the sampled
 contrast; authored prelight retains the lighter faces. No procedural replacement
 band, painted texture or invented geometry is used.
 
-[data] Placement follows car heading, while yaw follows route bearing.
+[data] Placement follows the camera, while yaw follows route bearing.
 Current race, pause/results and front-end state gate the previous frame's
 navigation flag. The marker is suppressed during active races, pause, results
 and every front-end screen, including World Map. It draws with the scene camera
@@ -303,3 +303,133 @@ changes only the GPS header, its test and this document. The rear-view mirror
 remains out of scope. Moving straight/left/right clips are still needed to constrain
 bob, temporal turning and obstruction; no retail executable or decompiled code
 was consulted.
+
+## GA2 capture: free-roam guidance
+
+[observed] In SPEED2.trace, the indexed draws in frames 1600–3730 bind
+ARROW_MARKERA (985c190c, 128x256 DXT1) and SFX_NEONBARA (1e232d55,
+64x64 DXT3). These match the two marker material slots above. Neither is
+bound by a draw in frames 1898–1902; both first occur at frame 1903. The
+MINIMAP_GPS_SELECTOR texture first draws at frame 1901. Both arrow textures
+occur in frame 1950, are absent in frames 1995–2005, occur in frames 2500,
+3000 and 3500, and last occur in this interval at frame 3579; the selector
+still draws at frame 3580. Texture use alone does not establish why a draw
+is absent, or that guidance was cancelled at any of those gaps.
+
+[observed] Frame 3000 core draw 66102356 uses vertex shader ba242e68,
+pixel shader e41a79a8, opaque blending, depth test and write, and no culling.
+Rim draw 66107957 uses vertex shader 6f08f45c and the same pixel shader,
+source-alpha/one additive blending, depth test without depth write, and no
+culling. The port now matches the two-sided and depth-write states; it already
+used opaque core and additive rim blending. Captured constant registers c0–c3
+are the clip transform consumed by these vertex shaders. The core rows at
+frame 3000 are (1.21326,-0.00905,-0.13382,-0.00018),
+(0.02170,1.48374,0.09631,3.70397),
+(-0.10891,0.06598,-0.99189,7.22379), and
+(-0.10891,0.06597,-0.99186,7.72353).
+
+[limitation] These are indexed GPU-buffer draws, not UP draws: the supplied
+UP vertex decode does not contain their positions, indices, or vertex colours.
+The texture handles and matrices alone do not identify their transformed mesh
+or yield the arrow's screen bounds, scale, per-vertex alpha, or temporal bob
+and pulse. The old still-fitted pose, gains and inferred bob therefore remain
+unverified by this capture. Resolving those measurements requires the indexed
+vertex/index buffer contents and render-target viewport, or a faithful replay;
+no fitted pose or animation value was changed from these incomplete data.
+
+## GA2b: main-view transform
+
+[observed] The zero-based frames 1903–3579 were examined in the frame index.
+For the core texture, 1,636 frames contain a draw on main render target
+1324448 with a same-target candidate world projection. Reflection and other
+render targets are excluded. The indexed constants are rounded to five
+places; recovering a world matrix by inverse projection therefore loses
+precision, especially at large world coordinates. World draws sharing a
+render target may also use different projections; the projection must match
+the marker's viewport, not merely be the most frequent matrix.
+
+[observed] Across those 1,636 draws, the combined matrix's origin has clip
+x -0.00049..0.00073, y 3.70392..3.70403 and w 7.72302..7.72388. Its origin
+therefore remains at approximately (50%, 26%) of the viewport, with camera
+forward depth approximately 7.72. This is the authored origin, not the centre
+of the mesh. The result establishes no periodic translation of that origin;
+it does not by itself establish whether vertex data, opacity or apparent
+bounds animate. The synthetic 0.15 m / 1600 ms position bob has been removed.
+
+[observed] At frame 3000, the matching main-view world projection has rows
+(-0.92774, 0.79307, -0.01792, 916.54773),
+(-0.01659, 0.01418, 1.48686, -12.57615),
+(-0.64980, -0.76015, 0, -132.12596), and
+(-0.64978, -0.76012, 0, -131.62155). Solving VP * world = combined
+recovers an approximately unit-scale marker basis, subject to rounding error.
+The repeatedly drawn player-car body has combined origin (0.02618, -2.51448,
+5.79906, 6.29886). Relative to it, the marker's authored origin is about 1.42
+units forward and 4.18 units up in camera coordinates, and 0.02 units to the
+left. This compares origins, not the centre of the recentered port mesh.
+The fitted 30 m / 3.905761 transform and turn-dependent offsets remain a
+known mismatch; replacing them requires matching the camera-relative placement,
+mesh origin and orientation together.
+
+[observed] Streaming the capture's buffer Lock/Unlock and memcpy calls to
+frame 1903 recovers one 3,792-byte vertex buffer (158 vertices, stride 24:
+float3 position, D3DCOLOR, float2 UV) and a 492-byte 16-bit index buffer.
+The core uses indices 0–95 (32 triangles); the rim uses 96–245 (50 triangles).
+The index sequence, UVs and vertex colours match the loaded bundle mesh. The
+runtime positions differ from the port's recentered positions by approximately
+(+0.000904, 0, -0.975344). The captured combined mesh bounds are
+(-0.97063, -0.33877, -2.58893) to (0.97244, 0.33877, 0.63824).
+Its geometric projection at frame 1903 covers 30.27%–55.13% of viewport width
+and 21.02%–31.52% of height, before clipping and occlusion. This is not a
+pixel visibility or bloom measurement.
+
+[observed] In that buffer, referenced core vertex colours average RGB
+(9, 83.72, 161), with alpha 255; all rim vertices referenced by the draw are
+RGBA (58, 163, 196, 255). The captured pixel shader e41a79a8 applies twice the
+texture times vertex colour. The port's still-fitted RGB gains are removed;
+texture alpha and vertex alpha still feed the existing opaque and additive
+passes. The prior S4 colour samples describe the superseded fitted gains.
+
+[observed] The lengths of the first three components of combined-matrix rows
+0, 1 and 3 range over 1.220643–1.220656, 1.487014–1.487025 and
+0.999994–1.000007 respectively across the indexed core draws. Thus the
+capture shows neither a translation bob nor a uniform scale pulse in the
+transform at index precision. Buffer contents and vertex alpha were decoded
+at frame 1903 only; an animation that rewrites them later is not ruled out.
+The fixed pose, incorrect longitudinal mesh origin and source-to-screen colour
+response beyond the captured shader remain open work.
+
+[observed] `OPENUG2_DATA=~/nfsu2 make gps-marker-test` passes 150
+checks after these changes. No rendered image or temporal buffer replay has
+been validated for GA2b.
+
+## GA2c: camera placement and mesh origin
+
+[observed] For the same 1,636 core draws in frames 1903–3579, registers
+c4–c6 give camera-relative model rows. Their origin ranges are x
+-0.00037..0.00049, y -2.49091..-2.49083 (camera down), and forward
+7.72302..7.72388. The three basis lengths range from 0.99999356 to
+1.00000658; determinants range from 0.99998524 to 1.00001353. These
+measurements include five-decimal capture rounding. They confirm fixed
+camera-relative placement and unit scale over the sampled draws, including
+turns; they do not prove the route bearing or pitch law.
+
+[data] The marker now uses camera forward 7.72353 and camera up 2.49087,
+unit scale and zero default pitch. Camera axes and eye are recovered from the
+symmetric perspective view-projection, so camera motion and pitch affect the
+anchor. Bearing controls orientation only; the S4 side offsets and scale
+interpolation are removed. The pose override now specifies camera-forward and
+camera-up distances. The runtime mesh retains source X and Z and centres only
+Y, matching the frame 1903 captured bounds. The diagnostic draw uses the same
+camera transform. Earlier fitted pose and turn claims above are historical.
+
+[limitation] Zero world pitch and route-bearing orientation remain an
+approximation: the captured basis varies and has not been attributed to route,
+vehicle or camera motion. The camera extraction assumes a symmetric perspective
+projection with orthogonal view axes. Temporal vertex-buffer changes, image
+parity, other camera projections and device rendering have not been verified.
+[limitation] The full per-frame VP^-1 times combined-matrix reconstruction
+was not repeated in GA2c; the interval statistics above use the captured
+camera-space rows directly. GA2b records the frame 3000 inverse-VP result.
+
+[observed] `OPENUG2_DATA=~/nfsu2 make gps-marker-test` passes
+118 checks, including the frame 3000 projected origin and captured mesh bounds.

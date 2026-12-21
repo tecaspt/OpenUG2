@@ -9,6 +9,7 @@
 #include "physics.h"
 #include "body_response.h"
 #include "drive_session.h"
+#include "nitro_flame.h"
 /* TASK-BS rest hold: the largest forward body speed still counted as standstill.
  * The forward channel both call sites read is a body velocity in m/s - ct_export
  * projects CtPose.velocity, which the dynamic path fills from Drivetrain.body.velocity,
@@ -26,13 +27,14 @@
 /* How long the brake pedal must hold a genuinely still car before it is allowed
  * to hand off to reverse. The original car needs a deliberate hold on the
  * pedal to back off from a stop; 0.25 s of standstill is that deliberateness.
- * This gates the gear *command* only, never the brake itself, so the hold does
- * not lapse out from under a parked car. */
+ * During the hold the pedal brakes; after it, the pedal can drive reverse. */
 #define DRV_REST_REVERSE_S 0.25f
 struct Stage1Drive;
 typedef void (*StageBodyObserve)(void *user,const struct Stage1Drive *state,float h,int preparation);
 typedef struct Stage1Drive {
     Drivetrain drivetrain;
+    NitroFlameState flame; /* renderer can observe count and last_value */
+    int flame_mode; /* 0 uninitialized, 1 automatic, 2 manual drag */
     int dynamic_body,dynamic_initialized;BodyCar body_car;BodyMotion motion;BodyMode body_mode;
     unsigned inertia_selector;int body_race,impulses_suppressed;float body_gravity;
     DriveSession session; /* body_race retains the resolved lifecycle status, not event family. */
@@ -67,6 +69,20 @@ typedef struct Stage1Drive {
     float wheel_angular_travel[4]; /* output-only per-wheel travel, including phase wraps */
     float nos_capacity,nos_remaining;int nos_on; /* nitrous bottle in seconds (filled at build/race start) */
 } Stage1Drive;
+int drv_upgrade_level(float u);
+/* The playable stage-1 selector is automatic (including direct reverse).
+ * Sample once before its first step and after each advancing physics tick. */
+static inline int stage1_flame_tick(Stage1Drive *s, float turbo, double dt) {
+    if (s->flame_mode != 1) { s->flame.initialized = 0; s->flame_mode = 1; }
+    int level = drv_upgrade_level(turbo);
+    return nitro_flame_tick(&s->flame, 0, s->drivetrain.gear - 1,
+                            s->drivetrain.mode == DRV_CLUTCH_LOCKED, level, 0, dt);
+}
+static inline int stage1_flame_drag_tick(Stage1Drive *s, const PhysManual *drag, float turbo, double dt) {
+    if (s->flame_mode != 2) { s->flame.initialized = 0; s->flame_mode = 2; }
+    return nitro_flame_tick(&s->flame, 1, drag->gear, drag->shift <= 0.0f,
+                            drv_upgrade_level(turbo), 0, dt);
+}
 /* Read only approved stock S1-1 fields via independent GLOBALB framing. */
 int stage1_car_read(const unsigned char *data,long length,const char *name,DrvCar *out);
 /* TASK-BS: nonzero while the body is genuinely still, i.e. travelling slowly
@@ -84,8 +100,15 @@ int drive_stage1_rest(float forward,const DrvCar *car);
 typedef struct DrvUpgrade {
     float engine; int ecu_level; int gear_level; float tires; float suspension;
     float weight,turbo,brakes,ecu,nitrous,sway,steer; int governor_off;
+    float aero_front,aero_rear;
     unsigned unique;
+    /* Career tuning (docs/parity/TUNING-PHYSICS.md): one 41-byte record (neutral byte 100) and the
+     * 0x34A1A descriptors already filtered to installed parts. NULL/0 = untuned. */
+    const unsigned char *tune; const struct DrvTuneDesc *tune_desc; int ntune_desc;
 } DrvUpgrade;
+/* Same layout as CdTuneDesc (career_data.h). */
+typedef struct DrvTuneDesc { unsigned part; signed char grade; unsigned char id, rule; float a, b; } DrvTuneDesc;
+void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount[4][3]);
 /* Retail level rounding (int)(clamp(u,0,1)*3+0.5), not cr_perf_level_of. */
 int drv_upgrade_level(float u);
 /* Retail mass formula m*((r450-1)*u+1), shared by the drive and contact readers. */
@@ -125,6 +148,14 @@ int stage1_drive_init(Stage1Drive *state,const DrvCar *car,const ResCar *resista
 /* Spawn/reset: retain car tuning, discard transient shaft/clutch state and
  * seed wheel rolling speed from host velocity (metres per 60 Hz tick). */
 void stage1_drive_reset(Stage1Drive *state,const float velocity[2],float heading);
+/* Replace the configured car atomically, retaining host providers and session
+ * inputs while resetting transient motion to the supplied host velocity. */
+int stage1_drive_reconfigure(Stage1Drive *state,const DrvCar *car,const ResCar *resistance,
+    const BrkCar *brakes,const LatCar *lateral,const CtCar *contacts,const BodyCar *body,
+    const float velocity[2],float heading);
+/* Supply the legacy drag adapter with the composed driving parameters. The
+ * returned configuration borrows `source`, which the caller must retain. */
+int stage1_drag_config(const Stage1Drive *state,N2PhysicsAttr *source,PhysDragConfig *config);
 /* One host 60 Hz tick, subdivided per S1-2.2. Pedal: W=+1, S=-1.
  * S brakes forward then selects reverse at rest; W brakes reverse then auto.
  * Stage5 configuration selects geometric loads and handbrake/grip; body

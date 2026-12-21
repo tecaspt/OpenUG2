@@ -1,0 +1,14 @@
+# Resume the profile at the crib, open Car Select, and switch to the first car.
+10:key=Left
+20:key=Return
+40:key=Return
+200:tdown=enter_race
+204:tup=enter_race
+205:wait=CRIB
+250:key=Right
+280:key=Right
+310:key=Return
+311:wait=QR_CAR
+360:key=Left
+390:key=Return
+500:quit

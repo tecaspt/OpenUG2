@@ -1,7 +1,10 @@
+#include "data_path.h"
 /* resource.c — OpenUG2 ResourceManager module implementation. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <ctype.h>
 #include <dirent.h>
 #include <limits.h>
 #include <stdint.h>
@@ -19,6 +22,8 @@
 
 unsigned char *res_map_file(const char *path, long *len) {
     if (!path || !len) return NULL;
+    char resolved[4096];
+    if (n2_resolve_path(path, resolved, sizeof resolved)) path = resolved;
 #ifdef _WIN32
     int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
     if (!count) return NULL;
@@ -70,19 +75,31 @@ void res_unmap_file(unsigned char *data, long len) {
 #endif
 }
 
+/* readdir order is filesystem-specific (ext4 hash order differs between
+   machines); list in a fixed order so menus and scripted inputs agree. */
+static int res_cmp64(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static int res_cmp256(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static void res_sort64(char (*list)[64], int n, const char *cur, int *sel) {
+    qsort(list, (size_t)n, sizeof list[0], res_cmp64);
+    if (cur && sel) for (int i = 0; i < n; i++) if (!strcmp(list[i], cur)) *sel = i;
+}
+
 int res_list_tracks(const char *troot, char (*list)[64], int max,
                     const char *cur, int *sel) {
     int n = 0;
-    DIR *td = opendir(troot); struct dirent *de;
+    DIR *td = n2_data_opendir(troot); struct dirent *de;
     while (td && n < max && (de = readdir(td))) {
-        char *dot = strstr(de->d_name, ".BUN");
-        if (strncmp(de->d_name, "STREAM", 6) || !dot) continue;
+        size_t name_len = strlen(de->d_name);
+        const char *dot = name_len >= 4 ? de->d_name + name_len - 4 : NULL;
+        if (strncasecmp(de->d_name, "STREAM", 6) || !dot || strcasecmp(dot, ".BUN")) continue;
         int L = (int)(dot - de->d_name); if (L > 63) L = 63;
-        memcpy(list[n], de->d_name, L); list[n][L] = 0;
+        for (int i = 0; i < L; i++) list[n][i] = (char)toupper((unsigned char)de->d_name[i]);
+        list[n][L] = 0;
         if (!strcmp(list[n], cur)) *sel = n;
         n++;
     }
     if (td) closedir(td);
+    res_sort64(list, n, cur, sel);
     return n;
 }
 
@@ -93,21 +110,22 @@ int res_list_cars(const char *dataroot, char (*list)[64], int max,
         "MIRRORS_HUMMER","MIRRORS_POST","MIRRORS_SUV" };
     int n = 0;
     char croot[1024]; snprintf(croot, sizeof croot, "%s/CARS", dataroot);
-    DIR *cd = opendir(croot); struct dirent *de;
+    DIR *cd = n2_data_opendir(croot); struct dirent *de;
     while (cd && n < max && (de = readdir(cd))) {
         if (de->d_name[0] == '.') continue;
         int isp = 0;
         for (unsigned p = 0; p < sizeof parts/sizeof parts[0]; p++)
-            if (!strcmp(de->d_name, parts[p])) isp = 1;
+            if (!strcasecmp(de->d_name, parts[p])) isp = 1;
         if (isp) continue;
         char gp[1300]; snprintf(gp, sizeof gp, "%s/%s/GEOMETRY.BIN", croot, de->d_name);   /* croot<=1023 + d_name<=255 + the literal = 1293 */
-        FILE *f = fopen(gp, "rb"); if (!f) continue; fclose(f);
+        FILE *f = n2_data_fopen(gp, "rb"); if (!f) continue; fclose(f);
         int L = (int)strlen(de->d_name); if (L > 63) L = 63;
         memcpy(list[n], de->d_name, L); list[n][L] = 0;
         if (!strcmp(list[n], cur)) *sel = n;
         n++;
     }
     if (cd) closedir(cd);
+    res_sort64(list, n, cur, sel);
     return n;
 }
 
@@ -121,9 +139,9 @@ int res_list_circuits(const char *troot, const char *trackname,
     char rdir[1200]; snprintf(rdir, sizeof rdir, "%s/%s", troot, dname);
 
     int n = 0;
-    DIR *rd = opendir(rdir); struct dirent *re;
+    DIR *rd = n2_data_opendir(rdir); struct dirent *re;
     while (rd && n < max && (re = readdir(rd))) {
-        if (strncmp(re->d_name, "Paths", 5)) continue;
+        if (strncasecmp(re->d_name, "Paths", 5)) continue;
         char rel[256]; int rl = snprintf(rel, sizeof rel, "%s/%s", dname, re->d_name); if (rl < 0 || (size_t)rl >= sizeof rel) continue;   /* a cut name would also overrun list[n][256] below */
         int dup=0; for (int i=0;i<n;i++) if(!strcmp(list[i],rel)) dup=1;
         if (dup) continue;
@@ -137,5 +155,6 @@ int res_list_circuits(const char *troot, const char *trackname,
         free(tp.xy); free(pd);
     }
     if (rd) closedir(rd);
+    qsort(list, (size_t)n, sizeof list[0], res_cmp256);
     return n;
 }

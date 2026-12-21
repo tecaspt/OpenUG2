@@ -1,0 +1,26 @@
+# Exit the opening drive, buy a starter, then return to the lot for a second car.
+10:key=Left
+20:key=Return
+40:key=Return
+300:key=Escape
+301:wait=PAUSE
+390:key=Right
+480:key=Right
+570:key=Return
+660:key=Left
+750:key=Return
+751:wait=CAREER_LOT
+850:key=Return
+874:key=Left
+876:key=Return
+911:wait=LOADING
+1300:tdown=enter_race
+1304:tup=enter_race
+1354:key=Left
+1355:wait=PAUSE
+1356:key=Left
+1366:key=Return
+1700:key=Return
+1730:key=Left
+1740:key=Return
+2000:quit

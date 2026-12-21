@@ -20,26 +20,11 @@
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
 
-/* Plants the minimum number of career world wins that earns at least two magazine covers (award table
- * 0x34A16: cover 0 = 4 world wins in stage 2; the plant_stage helper in career_test.c shows races are
- * laid out CV_PER_STAGE-per-stage, so winning 8 races covers (2,4) and (2,8)). */
+/* Seed persisted earned awards; earning opportunities and claiming awards are tested by career-test. */
 static void seed(CareerState *s, const CareerData *cd) {
     cr_new_stage0(s, cd, 0);
     s->stage = 2;
-    /* The win getters count CR_REC_WON records whose hash resolves to a race in the queried stage, so
-     * we need real race hashes. Walk cd->race[] and win the first N stage-2 world races. */
-    int n = 0;
-    for (int i = 0; i < cd->nrace && n < 8; i++) {
-        const CdRace *r = &cd->race[i];
-        if (r->stage != 2 || r->category != CD_CAT_WORLD || r->suv == 1) continue;
-        s->rec[s->nrec].hash = r->name_hash;
-        s->rec[s->nrec].best_place = 1;
-        s->rec[s->nrec].flags = CR_REC_WON;
-        s->nrec++;
-        n++;
-    }
-    s->won = n; s->entered = n;
-    cr_covers_sync(s, cd);
+    s->mag_mask = 3;
 }
 
 static int find_node(const GvScreen *scr, uint32_t h) {
@@ -154,6 +139,34 @@ int main(int argc, char **argv) {
     CHECK(ev == FMAG_EV_NONE && fmag_page(&s) == FMAG_SELECT, "Back from VIEW did not return to SELECT");
     ev = fmag_input(&s, FES_IN_BACK);
     CHECK(ev == FMAG_EV_BACK, "Back on SELECT did not request leave (ev=%d)", ev);
+
+    /* DVD mode uses the earned bits and retail award title/body keys, not magazine indices. */
+    {
+        CareerState dvd = cs;
+        dvd.dvd_mask = (1u << 0) | (1u << 4) | (1u << 9);
+        FeMagazine d; fmag_open_dvds(&d, &dvd, &cd);
+        CHECK(d.nwon == 3 && d.won[0] == 0 && d.won[1] == 4 && d.won[2] == 9,
+              "DVD earned indices are wrong");
+        CHECK(cd.dvd_title_key[0] != 0, "DVD award title key missing");
+        GvScreen ds;
+        CHECK(fmag_bind(&d, &ds, &as), "DVD SELECT bind: %s", ds.status);
+        if (ds.loaded) {
+            fmag_sync(&d, &ds);
+            int name = find_node(&ds, 0x9e302291u), body = find_node(&ds, 0x3554deb1u);
+            CHECK(name >= 0 && ds.scene.nodes[name].text_override && ds.scene.nodes[name].text_override[0], "DVD title missing");
+            CHECK(body >= 0 && ds.scene.nodes[body].text_override && ds.scene.nodes[body].text_override[0], "DVD description missing");
+            gv_screen_free(&ds);
+        }
+        fmag_input(&d, FES_IN_RIGHT);
+        fmag_input(&d, FES_IN_ACCEPT);
+        CHECK(fmag_shown(&d) == 4, "DVD selected wrong cover");
+        CHECK(fmag_bind(&d, &ds, &as), "DVD VIEW bind: %s", ds.status);
+        if (ds.loaded) { fmag_sync(&d, &ds); gv_screen_free(&ds); }
+        CHECK(fmag_input(&d, FES_IN_BACK) == FMAG_EV_NONE && d.page == FMAG_SELECT, "DVD reader Back");
+        CHECK(fmag_input(&d, FES_IN_BACK) == FMAG_EV_BACK, "DVD selector Back");
+        dvd.dvd_mask = 0; fmag_open_dvds(&d, &dvd, &cd);
+        CHECK(d.nwon == 0 && fmag_input(&d, FES_IN_ACCEPT) == FMAG_EV_NONE && d.page == FMAG_SELECT, "empty DVD selection");
+    }
 
     /* Every one of the 20 covers must resolve to retail artwork (a wrong key would leave a blank face). */
     {

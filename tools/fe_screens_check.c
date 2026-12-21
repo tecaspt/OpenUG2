@@ -11,6 +11,16 @@
 #include "pause_menu.h"
 #include <math.h>
 
+/* Count visible pixels in a 960x720 reference rectangle, scaled with the fixture. */
+static int pixels_in(const unsigned char *px,int w,int h,int x0,int y0,int x1,int y1,int threshold) {
+    int count=0;
+    for(int y=y0*h/720;y<y1*h/720;y++)for(int x=x0*w/960;x<x1*w/960;x++) {
+        size_t at=((size_t)y*w+x)*3;
+        if(px[at]>threshold || px[at+1]>threshold || px[at+2]>threshold)count++;
+    }
+    return count;
+}
+
 static void save(const char *path, int w, int h) {
     unsigned char *px = malloc((size_t)w * h * 3);
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
@@ -22,7 +32,8 @@ static void save(const char *path, int w, int h) {
         size_t at=((size_t)y*w+x)*3;
         if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
     }
-    fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
+    if(strstr(path,"/postmenu.png")==NULL)
+        fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
     /* The stock purchase modal (GenericDialog_SMALL, FrontB 0x4e7480) has a 1070x650 backdrop dimmer
        (0x014245e2) over the help bar, so no Back pill: require the centred panel instead. */
     if (strstr(path, "lot_confirm") != NULL) {
@@ -33,6 +44,19 @@ static void save(const char *path, int w, int h) {
         }
         fprintf(stderr,"visible modal %s: %d pixels\n",path,panel);
         assert(panel>1000);
+    } else if (strstr(path, "/postmenu.png") != NULL) {
+        /* UI_postrace's panel footer uses PC help-bar button art at virtual
+         * centres (106,302) and (534,302), not the bottom-left Back target.
+         * Check both horizontal edges and the text inside each pill. */
+        const int rects[2][4]={{73,120,198,245},{716,753,849,888}};
+        for(int i=0;i<2;i++) {
+            int top=pixels_in(px,w,h,rects[i][0],444,rects[i][3],447,80);
+            int bottom=pixels_in(px,w,h,rects[i][0],459,rects[i][3],462,80);
+            int label=pixels_in(px,w,h,rects[i][1],447,rects[i][2],457,150);
+            fprintf(stderr,"post-race %s pill: top=%d bottom=%d label=%d pixels\n",
+                    i?"Continue":"Back",top,bottom,label);
+            assert(top>100 && bottom>100 && label>40);
+        }
     } else assert(back_pixels>100);
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
@@ -126,7 +150,12 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
         assert(fwm_unproject(&state->projection,x,y,&wx,&wy));
         assert(fabs(wx-icons[i].x)<.001 && fabs(wy-icons[i].y)<.001);
         printf("map projection control%d world %.6f %.6f -> virtual %.6f %.6f\n",i,icons[i].x,icons[i].y,x,y);
-        key(m,SDLK_RETURN);FemRequest r=frames(m,2,NULL);
+        key(m,SDLK_RETURN); assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
+        key(m,SDLK_ESCAPE); assert(frames(m,8,NULL).kind==FEM_REQ_NONE);
+        assert(fem_screen(m)==FEM_SCR_WORLD_MAP && fem_world_map_state(m)->selected==i);
+        key(m,SDLK_RETURN); assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
+        key(m,SDLK_LEFT); key(m,SDLK_RETURN); FemRequest r=frames(m,8,NULL);
+        assert(fem_screen(m)==FEM_SCR_WORLD_MAP);
         assert(r.kind==FEM_REQ_SET_DESTINATION && r.destination.kind==icons[i].kind && r.destination.id==icons[i].id);
         assert(r.destination.x==icons[i].x && r.destination.y==icons[i].y);
         assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
@@ -137,7 +166,9 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
     click(m,win,(int)lroundf((x+320)*W/640),(int)lroundf((y+240)*H/480));
     assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
     click(m,win,375,668); /* authored Select Event caption */
-    FemRequest touch=frames(m,2,"worldmap-destination.png");
+    assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
+    key(m,SDLK_LEFT); key(m,SDLK_RETURN);
+    FemRequest touch=frames(m,8,"worldmap-destination.png");
     assert(touch.kind==FEM_REQ_SET_DESTINATION && touch.destination.id==icons[3].id);
     fem_open_world_map(m,icons,4,icons[0].x,icons[0].y,0);frames(m,5,NULL);
     SDL_Event e={0};e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;

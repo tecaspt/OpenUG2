@@ -5,6 +5,10 @@
 #include <stdio.h>
 #include <string.h>
 
+int post_chain_prepare(PostChain *p,int w,int h,RhiBackend b) { (void)p;(void)w;(void)h;(void)b;return 0; }
+int post_chain_draw(PostChain *p,RhiTexture t,RhiBuffer v,int w,int h,const float c[4],float g) { (void)p;(void)t;(void)v;(void)w;(void)h;(void)c;(void)g;return 0; }
+void post_chain_destroy(PostChain *p) { (void)p; }
+
 static RhiCaps caps;
 static int calls, creates, destroys, selected, fail_create, fail_select;
 static int width, height, step, draws;
@@ -29,6 +33,7 @@ RhiShader rhi_shader_create(const RhiShaderDesc *d) {
     return s;
 }
 void rhi_shader_destroy(RhiShader s) { CALL(); assert(s.id); }
+void *rhi_shader_params(RhiShader s, uint32_t block) { (void)s; (void)block; return NULL; }
 RhiBuffer rhi_buffer_create(const RhiBufferDesc *d) {
     const float *p = d->data; RhiBuffer b = {next_id++}; CALL();
     assert(d->size==12*sizeof(float));

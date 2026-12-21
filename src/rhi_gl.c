@@ -68,6 +68,7 @@ typedef struct { GLuint fbo, depth; RhiTexture color; int32_t w, h; uint8_t gene
 static GlScene g_scenes[SCENE_MAX];
 static RhiSceneTarget g_scene_selected;
 static int g_in_pass;
+static RhiTexture g_pass_color;
 static void scene_cleanup(void);
 
 static RhiBackend resolve(RhiBackend backend) {
@@ -1281,6 +1282,14 @@ void rhi_cmd_draw(uint32_t vertex_count, uint32_t first_vertex) {
 /* ------------------------------------------------------------------------------ */
 /* Passes                                                                         */
 /* ------------------------------------------------------------------------------ */
+RhiResult rhi_read_pass_rgba8(RhiTexture texture, int32_t width, int32_t height, void *dst) {
+    RhiGlTexture *t = texture_find(texture);
+    if (!g_rhi.in_frame || !g_in_pass || g_pass_color.id != texture.id || !t || !dst || t->format != RHI_FORMAT_RGBA8 ||
+        width != t->width || height != t->height) return RHI_ERR_INVALID;
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, dst);
+    return gl_result();
+}
+
 /* One framebuffer object per depth attachment; the colour attachment is
  * re-pointed when a pass names a different one, as the offscreen code did by
  * hand before rhi.h had passes. */
@@ -1498,6 +1507,7 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
                  (desc->depth_load == RHI_LOAD_CLEAR && depth ? GL_DEPTH_BUFFER_BIT : 0),
                  desc->clear_color, desc->clear_depth);
     g_in_pass = 1;
+    g_pass_color = desc->color.texture;
     return RHI_OK;
 }
 
@@ -1758,4 +1768,11 @@ int rhi_timer_read(RhiTimer timer, uint64_t *ns) {
     g_timer_gl.get_ui64v(name, RHI_GL_QUERY_RESULT, &elapsed);
     *ns = elapsed;
     return 1;
+}
+
+RhiResult rhi_cmd_set_scissor(int on, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (w < 0 || h < 0) return RHI_ERR_INVALID;
+    set_cap(GL_SCISSOR_TEST, !!on);
+    if (on) glScissor(x, y, w, h);
+    return RHI_OK;
 }

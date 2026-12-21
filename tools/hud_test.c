@@ -26,6 +26,13 @@
 static int near(float a, float b, float eps) { return fabsf(a - b) <= eps; }
 
 static void test_retail_gauges(void) {
+    DrvCar fitted = {0};
+    assert(!hud_host_turbo_present(NULL));
+    assert(!hud_host_turbo_present(&fitted));
+    fitted.torque_secondary[4] = 0.01f;
+    assert(hud_host_turbo_present(&fitted));
+    fitted.torque_secondary[4] = 0;
+    assert(!hud_host_turbo_present(&fitted));
     char text[32];
     assert(ha_speed(-10,1,text)&&!strcmp(text,"36"));
     assert(ha_speed(-10,0,text)&&!strcmp(text,"22"));
@@ -131,8 +138,10 @@ static void test_retail_shift_scripts(void) {
     assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_OFF);
     state.gear_change_in_progress=0;
     state.gear=6;
-    hud_host_tuned_shift(&state,7000,6,0,2.0f,1);
+    hud_host_tuned_shift(&state,hud_host_gauge_shift_rpm(0,8000,6,6),6,0,2.0f,1);
     assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_OFF);
+    state.rpm=8000;
+    assert(hud_race_drag_pulse(&state,rest,tint)==HUD_DRAG_PULSE_BLUE);
 
     state.have_redline_rpm=1;
     state.rpm_redline=7000;
@@ -228,15 +237,27 @@ static void test_retail_style_nos(void) {
     HudStyleQueue queue={0};
     double elapsed;
     hud_race_style_enqueue(&queue,500,0);
-    assert(!hud_race_style_next(&queue,styles,0,&elapsed).script);
-    assert(hud_race_style_next(&queue,styles,16,&elapsed).script==glows && elapsed==0);
+    assert(!hud_race_style_next(&queue,styles,0,0,&elapsed).script);
+    assert(hud_race_style_next(&queue,styles,0,16,&elapsed).script==glows && elapsed==0);
     hud_race_style_enqueue(&queue,-20,800);
-    assert(hud_race_style_next(&queue,styles,916,&elapsed).script==glows && elapsed==900);
-    assert(!hud_race_style_next(&queue,styles,1716,&elapsed).script);
-    assert(hud_race_style_next(&queue,styles,1732,&elapsed).script==glows+1 && elapsed==0);
+    assert(hud_race_style_next(&queue,styles,0,916,&elapsed).script==glows && elapsed==900);
+    assert(!hud_race_style_next(&queue,styles,0,1716,&elapsed).script);
+    assert(hud_race_style_next(&queue,styles,0,1732,&elapsed).script==glows+1 && elapsed==0);
     hud_race_style_enqueue(&queue,10,1733);
-    assert(!hud_race_style_next(&queue,styles,3432,&elapsed).script);
+    assert(!hud_race_style_next(&queue,styles,0,3432,&elapsed).script);
     label.guid++;
+    /* Both retail age limits include their boundary. */
+    for (int split=0; split<=1; ++split) {
+        double limit=split ? 500 : 1000;
+        queue=(HudStyleQueue){0};
+        hud_race_style_enqueue(&queue,500,0);
+        assert(!hud_race_style_next(&queue,styles,split,limit,&elapsed).script);
+        assert(hud_race_style_next(&queue,styles,split,limit+1,&elapsed).script==glows);
+        queue=(HudStyleQueue){0};
+        hud_race_style_enqueue(&queue,500,0);
+        assert(!hud_race_style_next(&queue,styles,split,limit+1,&elapsed).script);
+        assert(!hud_race_style_next(&queue,styles,split,limit+2,&elapsed).script);
+    }
     assert(!hud_race_style_script(&caption,&label,0).script);
     puts("  retail style credit, reserve bounds and label events   PASS");
 }
@@ -629,6 +650,14 @@ static void test_retail_rpm_source_and_shift_points(void) {
     assert(hud_host_drag_shift_rpm(8000,5,6)==7900);
     assert(hud_host_drag_shift_rpm(8000,5,5)==0);
     assert(hud_host_drag_shift_rpm(NAN,1,5)==0);
+    assert(hud_host_gauge_shift_rpm(7900,8000,5,6)==7900);
+    assert(hud_host_gauge_shift_rpm(0,8000,6,6)==8500);
+    assert(hud_host_gauge_shift_rpm(0,NAN,6,6)==0);
+    HudState top={0}; top.gear=4; top.have_rpm=1; top.rpm=8000;
+    hud_host_tuned_shift(&top,hud_host_gauge_shift_rpm(0,8000,4,4),4,3,2,0);
+    assert(top.have_shift_rpm && hud_race_shift_visible(&top));
+    top.rpm=7800;
+    assert(!hud_race_shift_visible(&top));
     assert(hud_race_drag_grade_key(0.5f)==0x27d2dd45u);
     assert(hud_race_drag_grade_key(0.85f)==0x0598b065u);
     assert(hud_race_drag_grade_key(0)==0x2303d76cu);

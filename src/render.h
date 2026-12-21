@@ -15,6 +15,7 @@
 #include "render_params.h"
 
 #include "nfsu2.h"
+#include "street_flares.h"
 
 /* Shader prologues. Desktop: GLSL 1.20, precision qualifiers compile away.
  * GLES: vertex shaders need highp (world coordinates are kilometres, mediump
@@ -112,6 +113,9 @@ void free_headlight_shadows(HeadlightShadows *s);
 #define RENDER_POOL_VERTS ((RENDER_POOL_ROWS + 1) * (RENDER_POOL_COLS + 1))
 #define RENDER_POOL_BAND 3.0f
 #define RENDER_POOL_LIFT 0.08f
+/* Height step between neighbouring pool rows beyond which the ground sample is a
+ * barrier, wall or deck edge rather than road (curbs are ~0.15 m). */
+#define RENDER_POOL_CURB_Z 0.35f
 /* A grid cell whose corners straddle a height jump past this (a wall top above
  * the road it runs down) is not ground the pool should light, so every corner it
  * touches is pushed below the shader's facing-fade lower bound ... */
@@ -123,6 +127,14 @@ void free_headlight_shadows(HeadlightShadows *s);
  * longer. */
 typedef struct { float length, width, lead, tint[3], strength; } RenderPool;
 extern RenderPool render_pool;
+/* Retail world-effect projector, separate from the fallback pool sheet. */
+void render_headlight_projector(const float position[3], const float model[16],
+                                float origin[3], float fwd[3], float right[3], float shape[4]);
+/* Intersect the projector UV corners (00, 10, 01, 11) with a horizontal plane.
+   Depth is signed; false means one of the rays is parallel to the plane. */
+int render_headlight_footprint(const float origin[3], const float fwd[3],
+                               const float right[3], const float shape[4],
+                               float plane_z, float corners[4][3], float depth[4]);
 void render_headlight_pool_frame(const float model[16], int high, float origin[3],
                                  float fwd[3], float right[3], float size[2]);
 /* Pool grid of one frame: interleaved position vertices and the per-corner
@@ -154,6 +166,39 @@ int render_road_reflections(const RProg *r,RoadReflections *s,
                            float wetness,int quality);
 void free_road_reflections(RoadReflections *s);
 
+/* Retail road reflection (docs/parity/ROAD-REFLECTION.md). The scene minus the road
+ * is drawn mirrored about the horizontal plane z = plane_z into a 320x240 target
+ * (0x5ba060), blurred by two separable 4-tap passes when level >= 3 (0x5c7e40), and
+ * later added onto the road surfaces as reflection x texture alpha x vertex alpha
+ * (PS adbbd645 / a4393c19). level: retail g_RoadReflectionEnable 0..3. */
+typedef struct {
+    RhiTexture color[2];   /* A: scene, then blurred result; B: horizontal pass */
+    RhiTexture depth;      /* D16 320x240 */
+    RProg capture;         /* separate UG2 params block for the target passes */
+    RhiPipeline opaque, add, blend, blur;
+    RhiPipeline apply; uint32_t apply_shader;   /* main-shader additive EQUAL pipeline */
+    RhiBuffer quad;        /* full-screen BatchedVertex quad for the blur */
+    int ready, failed;
+    /* OPENUG2_LOG_ROADREFL / OPENUG2_DUMP_ROADREFL diagnostics (last frame) */
+    int n_sky, n_world, n_car, n_road_skipped, frames, dumped;
+    double mean[4]; int have_mean;
+} RoadReflectionTarget;
+#define ROAD_REFLECTION_W 320
+#define ROAD_REFLECTION_H 240
+/* Models drawn into the target at level >= 2 (retail 0x5cab59..0x5cabc9: the player car),
+   before the world. mirror = the world-space reflection about z = plane_z; the callback
+   binds its own pipelines and returns its draw count. */
+typedef int (*RoadReflectionModels)(void *ctx,const float mirror[16]);
+/* Draws the target; call outside the main scene drawing (like the car cube). 0 = off. */
+int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
+                                  const N2Batch *world,int count,const N2Batch *sky,int nsky,
+                                  const float mvp[16],float plane_z,int level,
+                                  RoadReflectionModels models,void *models_ctx);
+/* Adds the target onto the road batches already drawn (depth EQUAL, SRC_ALPHA/ONE). */
+int render_road_reflection_apply(const RProg *r,RoadReflectionTarget *s,
+                                 const N2Batch *batches,int count,const float mvp[16]);
+void free_road_reflection_target(RoadReflectionTarget *s);
+
 typedef struct {
     RhiTexture cube[2];   /* RGBA8 cube maps: one shown, one being captured */
     RhiTexture depth;     /* D16 depth target, one face's size */
@@ -162,6 +207,14 @@ typedef struct {
     int size, face, front, ready, failed, ticks;
     float origin[3], published[3];
     int retail, covered;  /* retail: in-place single cube, face masks per 0x7feea0 */
+    /* Retail cube axes in world space, rows X,Y,Z = camera right, down, forward
+       (capture 2 frame 2600, calls 49980143-49989659; docs/parity/CAR-ENV-CUBE.md).
+       Set by the caller before each retail capture; all zero = world axes. */
+    float axes[9];
+    const N2StreetFlare *flares;
+    int nflares;
+    GpuMesh *flare_quad;
+    RhiTexture flare_texture;
 } CarEnvironment;
 /* At most one face per call (Medium every second frame after warmup).
  * Publish only complete six-face captures. Low skips capture.
@@ -270,6 +323,10 @@ int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order);
  * and fog on exit. Caller binds the program and texture unit zero. */
 int render_world_glows(const RProg *r,const N2Batch *batches,int count,
                         const float mvp[16]);
+int render_street_flares(const RProg *r, GpuMesh *quad, RhiTexture texture,
+                         const N2StreetFlare *flares, int nflares,
+                         const float cam[3], const float look[3],
+                         const float MVP[16], int width);
 int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
                            const N2LightSrc *lights, int nlights,
                            const float cam[3], const float look[3],

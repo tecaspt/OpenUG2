@@ -115,11 +115,19 @@ still selects the legacy adapter until the orchestrator applies the documented h
 per-car/per-gear optimal shift points and an additional speed boost for perfect shifts.
 [inferred] Accepted upward shifts expose Perfect/Good/Early/Late feedback; Early maps to the retail
 Short Shift caption and Late to Over Rev. The center is caller-supplied shift_point_rpm, falling
-back to the decoded redline. Named windows are ±150 RPM for Perfect, −600/+350 for Good, with
-Early/Late outside those windows. These numeric grading windows are not decoded retail values.
+back to the decoded redline. The adapter now receives the class/gear window and applies the
+retail grade boundaries at `0x594f20–0x59501b` and `0x4c73b6–0x4c748e` (see
+[HUD gauges](HUD-GAUGES.md)); an unavailable window produces no grade.
 [inferred] PhysManual appends shift_quality and feedback_seconds, lasting one simulated second.
 Rejected/out-of-range shifts do not generate feedback; downshifts clear grading. Feedback has no
-thrust bonus or shift-duration effect. The tip's bonus magnitude/application is still undecoded.
+thrust bonus or shift-duration effect. Retail writes a positive timed multiplier to engine
+`+0x80`: `0x5a1669–0x5a16bf` computes `1 + 2 * quality * (0.5 - age) / 0.5`
+while its state is 3 and the timer is active, then `0x59433d–0x59435a` multiplies
+engine torque by that field and `+0x78`. The factor is only written when the
+computed increment is positive. Timer initialization is gated by the gearbox paths at
+`0x5a143e–0x5a1472` and `0x5a14ac–0x5a14d8`; the adapter does not yet model those
+states or establish their correspondence to its shift cut, so applying this formula there
+would be unverified.
 [inferred] Positive throttle at/above the decoded limiter heats by dt/1.5; other conditions cool at
 .5 per second, clamped to 0–1. Heat reaching 1 latches failed until the host resets PhysManual.
 Existing .15-second shift cuts and crash thresholds (wall impulse >8 or any positive vehicle
@@ -181,7 +189,11 @@ Finish-time ties use entrant ID. This avoids inventing a finish order from curre
 Invalid samples return −1; pending returns 0; ready returns 1. Simulation time stops during pause.
 [inferred] Round awards validate the event/places before mutation. Restart undoes the last round's
 points/wins/finish ledger; duplicate/wrong-event submissions are rejected. Overall rank is by total
-points; equal totals share rank. Unique-winner lookup returns no winner for a tie or zero totals.
+points; equal totals share rank. [data] The winner selector at `0x528737–0x52875c` favors the
+player when tied for the highest URL points total (see [Career payouts](CAREER-PAYOUTS.md)).
+The winner lookup applies that player tie preference for positive totals; zero totals and ties
+among leading non-player entrants remain unresolved. The career multi-heat results path uses this
+lookup and requires the player to finish every heat before recording a win.
 [inferred] PostRaceInfo accepts up to six supplied standings and round metadata. Retail results show
 stable-sorted totals under URL Race/Points. Only supplied names/cars are shown; unknown cars are
 hidden. This does not establish retail opponent identities or tournament grouping.

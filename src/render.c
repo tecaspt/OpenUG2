@@ -10,7 +10,14 @@
 
 #include "render.h"
 #include "tex_override.h"
+#include "car_lamp_flares.h"
+#include "street_flares.h"
+#include "street_flare_math.h"
 #include "generated_shaders.h"   /* src/shaders/: make-embedded byte arrays */
+#include <stdlib.h>
+#ifndef N2_VULKAN
+#include "rhi_gl_state.h"   /* GL headers: road-reflection readback diagnostic only */
+#endif
 
 /* The world and car pipelines of a shader, for helpers that only get the
  * RProg (pipelines_of, below). */
@@ -214,6 +221,89 @@ int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
     return draws;
 }
 
+/* Track flares (0x135102) through the retail builder 0x490920 in mode 0 with
+ * the type 9 layer at 0x7f3b90: size 30..30 x depth scale (0.001..0.1), RGB
+ * 110/100/75, doubled alpha 110, facing power 1, eye offset 4, texture index 2
+ * (HEADLIGHTGLOW). Omnidirectional: the facing axis is the eye direction.
+ * Matches the retail 6x6 head quads (alpha 0xdc) pulled 4 units toward the
+ * camera in the night capture. The mode 2 streak quad is not drawn yet. */
+static int render_street_flares_view(const RProg *r, GpuMesh *quad, RhiTexture texture,
+                         const N2StreetFlare *flares, int nflares,
+                         const float cam[3], const float look[3],
+                         const float MVP[16], int width, int environment,
+                         const float *view_right, const float *view_down) {
+    static const CarLampLayer street = {0x3394fe62u, 30, 30, {110,100,75}, 110, 1.0f, 4.0f, .001f, .1f};
+    RProg rp = *r;
+    int draws = 0;
+    float *const scalar_loc[] = {&rp.p->uUnlit, &rp.p->uEmissiveTex, &rp.p->uUseTex,
+                                &rp.p->uSoft, &rp.p->uAlpha};
+    float scalars[5], color[3], fog_color[3], saved_mvp[16];
+    for (int i=0; i<5; i++) scalars[i] = *scalar_loc[i];
+    ug2_copy(color, rp.p->uColor, 3);
+    ug2_copy(fog_color, rp.p->uFogColor, 3);
+    ug2_copy(saved_mvp, rp.p->uMVP, 16);
+    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
+    float ll = sqrtf(look[0]*look[0] + look[1]*look[1] + look[2]*look[2]);
+    if (ll < 1e-4f) ll = 1.0f;
+    float ld[3] = {look[0]/ll, look[1]/ll, look[2]/ll};
+    float rt[3] = {ld[1], -ld[0], 0};
+    float rl = sqrtf(rt[0]*rt[0] + rt[1]*rt[1]);
+    if (rl < 1e-4f) rl = 1.0f;
+    rt[0] /= rl; rt[1] /= rl;
+    float down[3] = {-(rt[1]*ld[2]), rt[0]*ld[2], -(rt[0]*ld[1] - rt[1]*ld[0])};
+    if (view_right && view_down) { memcpy(rt, view_right, sizeof rt); memcpy(down, view_down, sizeof down); }
+    const float flare_depth = 256.0f / tanf(16.0f * (float)M_PI / 180.0f);
+    rhi_cmd_bind_pipeline(pipelines_of(r)->car.halo);   /* additive, depth tested, no write */
+    rp.p->uUnlit = 0.0f; rp.p->uEmissiveTex = 1.0f;
+    rp.p->uUseTex = 1.0f; rp.p->uSoft = 0.0f;
+    ug2_vec3(rp.p->uFogColor, 0.0f, 0.0f, 0.0f);
+    rhi_cmd_bind_texture(0, texture);
+    for (int i = 0; i < nflares; i++) {
+        const N2StreetFlare *f = &flares[i];
+        int mode = street_flare_mode(environment, f->type);
+        if (mode < 0) continue;
+        if (mode == 1) {
+            N2Batch box = {0};
+            for (int a=0; a<3; a++) { box.bbox_min[a]=f->pos[a]-2; box.bbox_max[a]=f->pos[a]+2; }
+            if (!render_batch_in_view(&box, MVP)) continue;
+        }
+        float te[3] = {cam[0]-f->pos[0], cam[1]-f->pos[1], cam[2]-f->pos[2]};
+        float d2 = te[0]*te[0] + te[1]*te[1] + te[2]*te[2];
+        if (d2 >= (mode == 1 ? 4000.0f : 40000.0f) || d2 <= 1e-6f) continue;
+        float vdepth = -(te[0]*ld[0] + te[1]*ld[1] + te[2]*ld[2]);
+        if (vdepth <= 0.0f) continue;
+        float d = sqrtf(d2), axis[3] = {te[0]/d, te[1]/d, te[2]/d};
+        float cw = MVP[3]*f->pos[0]+MVP[7]*f->pos[1]+MVP[11]*f->pos[2]+MVP[15];
+        float cz = MVP[2]*f->pos[0]+MVP[6]*f->pos[1]+MVP[10]*f->pos[2]+MVP[14];
+        float ndc = cw > 1e-6f ? cz/cw*.5f+.5f : 0.0f;
+        CarLampQuad q;
+        if (!car_lamp_layer_quad_mode(&street, 1.0f, f->pos, axis, cam, rt, down, vdepth,
+                                 ndc, width, flare_depth, mode, &q)) continue;
+        float M[16] = {q.edge_u[0],q.edge_u[1],q.edge_u[2],0,
+                       q.edge_v[0],q.edge_v[1],q.edge_v[2],0, 0,0,1,0,
+                       q.origin[0],q.origin[1],q.origin[2],1};
+        float LMVP[16]; mat_mul(MVP, M, LMVP);
+        ug2_copy(rp.p->uMVP, LMVP, 16);
+        ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
+        rp.p->uAlpha = q.alpha;
+        render_draw_gpumesh(quad); draws++;
+    }
+    for (int i=0; i<5; i++) *scalar_loc[i] = scalars[i];
+    ug2_copy(rp.p->uColor, color, 3);
+    ug2_copy(rp.p->uFogColor, fog_color, 3);
+    ug2_copy(rp.p->uMVP, saved_mvp, 16);
+    rhi_cmd_restore_state(&saved);
+    return draws;
+}
+
+int render_street_flares(const RProg *r, GpuMesh *quad, RhiTexture texture,
+                         const N2StreetFlare *flares, int nflares,
+                         const float cam[3], const float look[3],
+                         const float MVP[16], int width) {
+    return render_street_flares_view(r, quad, texture, flares, nflares, cam, look,
+                                     MVP, width, 0, NULL, NULL);
+}
+
 void render_wet_lights(const RProg *r,const N2LightSrc *lights,int count,
                        const float cam[3],float gain,int quality) {
     float pos[8][4]={{0}},color[8][4]={{0}},dist[8];
@@ -315,6 +405,228 @@ int render_road_reflections(const RProg *r,RoadReflections *s,
     rhi_cmd_restore_state(&saved_state);
     return draws;
 #endif
+}
+
+/* ---- retail road reflection (docs/parity/ROAD-REFLECTION.md) ---- */
+static int road_reflection_log_frame(const RoadReflectionTarget *s) {
+    static int on=-1; if(on<0){const char *e=getenv("OPENUG2_LOG_ROADREFL");on=e&&*e&&*e!='0';}
+    return on && (s->frames<=3 || s->frames%600==0);
+}
+/* Reads the target while its pass is bound (GL only): mean RGBA, optional one-time PNG. */
+static void road_reflection_readback(RoadReflectionTarget *s) {
+    const char *dump=getenv("OPENUG2_DUMP_ROADREFL");
+    int want_dump=dump && *dump && !s->dumped;
+    s->have_mean=0;
+    if(!road_reflection_log_frame(s) && !want_dump)return;
+#ifndef N2_VULKAN
+    enum{W=ROAD_REFLECTION_W,H=ROAD_REFLECTION_H};
+    unsigned char *px=malloc((size_t)W*H*4);if(!px)return;
+    glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,px);
+    double sum[4]={0,0,0,0};
+    for(size_t i=0;i<(size_t)W*H;i++)for(int c=0;c<4;c++)sum[c]+=px[i*4+c];
+    for(int c=0;c<4;c++)s->mean[c]=sum[c]/((double)W*H*255.0);
+    s->have_mean=1;
+    if(want_dump) {
+        unsigned char *rgb=malloc((size_t)W*H*3);
+        if(rgb){
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++)for(int c=0;c<3;c++)   /* GL rows bottom-up */
+                rgb[((size_t)y*W+x)*3+c]=px[((size_t)(H-1-y)*W+x)*4+c];
+            write_png(dump,W,H,rgb);free(rgb);
+            fprintf(stderr,"roadrefl: target written to %s\n",dump);
+        }
+        s->dumped=1;
+    }
+    free(px);
+#else
+    enum{W=ROAD_REFLECTION_W,H=ROAD_REFLECTION_H};
+    unsigned char *px=malloc((size_t)W*H*4);if(!px)return;
+    RhiTexture target=s->color[0];
+    if(rhi_read_pass_rgba8(target,W,H,px)!=RHI_OK) { free(px); return; }
+    double sum[4]={0,0,0,0};
+    for(size_t i=0;i<(size_t)W*H;i++)for(int c=0;c<4;c++)sum[c]+=px[i*4+c];
+    for(int c=0;c<4;c++)s->mean[c]=sum[c]/((double)W*H*255.0);
+    s->have_mean=1;
+    if(want_dump) {
+        unsigned char *rgb=malloc((size_t)W*H*3);
+        if(rgb){
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++)for(int c=0;c<3;c++)
+                rgb[((size_t)y*W+x)*3+c]=px[((size_t)(H-1-y)*W+x)*4+c];
+            write_png(dump,W,H,rgb);free(rgb);
+            fprintf(stderr,"roadrefl: target written to %s\n",dump);
+        }
+        s->dumped=1;
+    }
+    free(px);
+#endif
+}
+void free_road_reflection_target(RoadReflectionTarget *s) {
+    if(!s)return;
+    for(int i=0;i<2;i++)rhi_texture_destroy(s->color[i]);
+    rhi_texture_destroy(s->depth);rhi_buffer_destroy(s->quad);
+    rhi_shader_destroy(s->capture.shader);
+    memset(s,0,sizeof *s);
+}
+
+static int road_reflection_setup(RoadReflectionTarget *s) {
+    s->capture=render_program();
+    if(!s->capture.shader.id)return 0;
+    /* 0x5ba060: two 320x240 A8R8G8B8 render-target textures (0x870894, 0x87089c) and a
+       320x240 depth surface (0x8708a0). Linear, clamped: the road samples it projected. */
+    const RhiSampler linear=rhi_sampler_create(&(RhiSamplerDesc){RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,
+        RHI_MIP_NONE,RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1.0f});
+    for(int i=0;i<2;i++) {
+        s->color[i]=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+            ROAD_REFLECTION_W,ROAD_REFLECTION_H,RHI_TEXTURE_SAMPLED|RHI_TEXTURE_COLOR_TARGET});
+        if(!s->color[i].id || rhi_texture_upload(s->color[i],0,0,NULL,0)!=RHI_OK ||
+           rhi_texture_set_sampler(s->color[i],linear)!=RHI_OK)return 0;
+    }
+    s->depth=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_D16,
+        ROAD_REFLECTION_W,ROAD_REFLECTION_H,RHI_TEXTURE_DEPTH_TARGET});
+    /* Captured states (frame 2600): CULL_NONE everywhere; world opaque with z write,
+       sky SRCALPHA/ONE without z write, blended world SRCALPHA/INVSRCALPHA. */
+    RhiPipelineDesc d=world_pipeline_desc(s->capture.shader);
+    s->opaque=rhi_pipeline_create(&d);
+    d.depth_write=0;d.blend=1;d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;
+    d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
+    s->add=rhi_pipeline_create(&d);
+    d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
+    s->blend=rhi_pipeline_create(&d);
+    d=world_pipeline_desc(s->capture.shader);
+    d.depth_test=0;d.depth_write=0;
+    s->blur=rhi_pipeline_create(&d);
+    const BatchedVertex quad[6]={
+        {{-1,-1,0},{0,0},{0,0,1},{255,255,255,255}},{{1,-1,0},{1,0},{0,0,1},{255,255,255,255}},
+        {{1,1,0},{1,1},{0,0,1},{255,255,255,255}},{{-1,-1,0},{0,0},{0,0,1},{255,255,255,255}},
+        {{1,1,0},{1,1},{0,0,1},{255,255,255,255}},{{-1,1,0},{0,1},{0,0,1},{255,255,255,255}}};
+    s->quad=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,sizeof quad,quad});
+    return s->depth.id && s->opaque.id && s->add.id && s->blend.id && s->blur.id && s->quad.id;
+}
+
+int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
+                                  const N2Batch *world,int count,const N2Batch *sky,int nsky,
+                                  const float mvp[16],float plane_z,int level,
+                                  RoadReflectionModels models,void *models_ctx) {
+    (void)r;s->ready=0;
+    if(level<=0 || s->failed)return 0;
+    s->frames++;s->n_sky=s->n_world=s->n_car=0;
+    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
+    int draws=0;
+    if(!s->capture.shader.id && !road_reflection_setup(s)) {
+        free_road_reflection_target(s);s->failed=1;draws=-1;goto restore;
+    }
+    /* Clear colour 0xff000000 and depth 1 (frame 2600 call 49975097). */
+    if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->color[0],0},{s->depth,0},RHI_LOAD_CLEAR,RHI_LOAD_CLEAR,
+                                         {0,0,0,1},1.0f})!=RHI_OK) {
+        free_road_reflection_target(s);s->failed=1;draws=-1;goto restore;
+    }
+    {
+        const RProg *cr=&s->capture;
+        /* Mirror about z = plane_z: the captured reflection matrices equal the main ones with
+           the world z column negated (frames 2005/2200/2600/3000, VS c10..c13 of the car). */
+        const float mirror[16]={1,0,0,0, 0,1,0,0, 0,0,-1,0, 0,0,2*plane_z,1};
+        float matrix[16];mat_mul(mvp,mirror,matrix);
+        /* level > 1 (0x5cab54): the car is drawn into the view first (frame 2600 calls
+           49975332.., 11 draws), then the world. */
+        if(level>1 && models){int n=models(models_ctx,mirror);if(n>0){draws+=n;s->n_car=n;}}
+        ug2_copy(cr->p->uMVP,matrix,16);render_model(cr,NULL);
+        /* PS e41a79a8 in the target: 2 x texture x vertex colour, alpha texture x vertex
+           alpha, FOGENABLE FALSE. The UG2 shader's uEmissiveTex 3 path is that equation. */
+        cr->p->uEmissiveTex=3;cr->p->uVColor=0;cr->p->uAlpha=1;cr->p->uFogDensity=0;
+        ug2_vec3(cr->p->uColor,1,1,1);cr->p->uUseTex=1;cr->p->uRoadReflection=0;
+        for(int i=0;i<nsky;i++)if(sky[i].tex.id) {
+            rhi_cmd_bind_pipeline(s->add);rhi_cmd_bind_texture(0,sky[i].tex);
+            render_draw_batch(sky+i);draws++;s->n_sky++;
+        }
+        for(int pass=0;pass<2;pass++)for(int i=0;i<count;i++) {
+            const N2Batch *b=world+i;
+            /* The road is not drawn into the target: no adbbd645/a4393c19 texture occurs
+               among the target's draws (frames 2600, 3000). */
+            if(b->unresolved || b->wettable || !b->tex.id)continue;
+            int blended=b->drawmode==N2_DRAW_BLEND || b->drawmode==N2_DRAW_ADD;
+            if(blended!=pass || !render_batch_in_view(b,matrix))continue;
+            rhi_cmd_bind_pipeline(b->drawmode==N2_DRAW_ADD?s->add:b->drawmode==N2_DRAW_BLEND?s->blend:s->opaque);
+            rhi_cmd_bind_texture(0,b->tex);render_draw_batch(b);draws++;s->n_world++;
+        }
+        if(level<3)road_reflection_readback(s);
+        rhi_cmd_end_pass();
+        if(level>=3) {
+            /* 0x5c7e40: A -> B with taps (weight, dx, dy) at 0x7ff1cc, then B -> A with the
+               table at 0x7ff19c: offsets +-1 and +-3 texels, weights 1/3 and 1/6 (PS 5493f31c). */
+            const float step[2][2]={{1.0f/ROAD_REFLECTION_W,0},{0,1.0f/ROAD_REFLECTION_H}};
+            const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+            ug2_copy(cr->p->uMVP,identity,16);
+            cr->p->uEmissiveTex=0;cr->p->uRoadReflection=3;
+            for(int p=0;p<2;p++) {
+                if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->color[1-p],0},{{0},0},RHI_LOAD_KEEP,
+                                                     RHI_LOAD_KEEP,{0,0,0,1},1.0f})!=RHI_OK) {
+                    free_road_reflection_target(s);s->failed=1;draws=-1;goto restore;
+                }
+                ug2_vec4(cr->p->uReflectionParams,step[p][0],step[p][1],0,0);
+                rhi_cmd_bind_pipeline(s->blur);rhi_cmd_bind_texture(0,s->color[p]);
+                rhi_cmd_bind_vertex_buffer(0,s->quad,0);rhi_cmd_draw(6,0);draws++;
+                if(p==1)road_reflection_readback(s);
+                rhi_cmd_end_pass();
+            }
+            cr->p->uRoadReflection=0;
+        }
+        s->ready=1;
+    }
+restore:
+    rhi_cmd_restore_state(&saved);
+    return draws;
+}
+
+int render_road_reflection_apply(const RProg *r,RoadReflectionTarget *s,
+                                 const N2Batch *batches,int count,const float mvp[16]) {
+    if(!s->ready || s->failed)return 0;
+    int32_t viewport[4];rhi_viewport(viewport);
+    if(viewport[2]<=0 || viewport[3]<=0)return 0;
+    if(!s->apply.id || s->apply_shader!=r->shader.id) {
+        /* Retail adds the term inside the road shader before fog; here a second road pass
+           adds it (SRC_ALPHA, ONE) with alpha = texture alpha x vertex alpha x fog. */
+        RhiPipelineDesc d=world_pipeline_desc(r->shader);
+        d.depth_write=0;d.depth_compare=RHI_COMPARE_EQUAL;d.blend=1;
+        d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
+        s->apply=rhi_pipeline_create(&d);s->apply_shader=r->shader.id;
+        if(!s->apply.id)return -1;
+    }
+    RhiStateSnapshot saved_state; rhi_cmd_save_state(&saved_state);
+    float *const loc[]={&r->p->uUnlit,&r->p->uVista,&r->p->uEmissiveTex,&r->p->uUVCheck,&r->p->uFlipN,
+        &r->p->uFresnel,&r->p->uAlphaTest,&r->p->uRoadReflection,&r->p->uCarModel};
+    float saved[9],matrix[16],model[16],params[4];
+    for(int i=0;i<9;i++)saved[i] = *loc[i];
+    ug2_copy(matrix,r->p->uMVP,16);ug2_copy(model,r->p->uModel,16);
+    ug2_copy(params,r->p->uReflectionParams,4);
+    for(int i=0;i<9;i++)*loc[i]=0;
+    r->p->uRoadReflection=2;
+    /* VS f18a832e: oT1 = ((x+w)/2, (w-y)/2, z, w) projected, i.e. the fragment's own
+       position on the screen: uv = (gl_FragCoord - viewport origin) / viewport size. */
+    ug2_vec4(r->p->uReflectionParams,1.0f/(float)viewport[2],1.0f/(float)viewport[3],
+             -(float)viewport[0]/(float)viewport[2],-(float)viewport[1]/(float)viewport[3]);
+    ug2_copy(r->p->uMVP,mvp,16);render_model(r,NULL);
+    rhi_cmd_bind_pipeline(s->apply);
+    rhi_cmd_bind_texture(3,s->color[0]);
+    int draws=0,road=0,road_view=0;
+    for(int i=0;i<count;i++) {
+        const N2Batch *b=&batches[i];
+        if(b->wettable){road++;if(render_batch_in_view(b,mvp))road_view++;}
+        if(!b->wettable || b->unresolved || b->drawmode>N2_DRAW_CUTOUT || !render_batch_in_view(b,mvp))continue;
+        rhi_cmd_bind_texture(0,b->tex);
+        r->p->uAlphaTest=b->drawmode==N2_DRAW_CUTOUT?1:0;
+        render_draw_batch(b);draws++;
+    }
+    if(road_reflection_log_frame(s)) {
+        fprintf(stderr,"roadrefl: frame %d target sky=%d world=%d car=%d | road batches %d, in view %d, "
+                "applied %d (of %d world batches)",s->frames,s->n_sky,s->n_world,s->n_car,road,road_view,draws,count);
+        if(s->have_mean)fprintf(stderr," | target mean rgba %.3f %.3f %.3f %.3f",
+                                s->mean[0],s->mean[1],s->mean[2],s->mean[3]);
+        fprintf(stderr,"\n");
+    }
+    for(int i=0;i<9;i++)*loc[i]=saved[i];
+    ug2_copy(r->p->uMVP,matrix,16);ug2_copy(r->p->uModel,model,16);
+    ug2_copy(r->p->uReflectionParams,params,4);
+    rhi_cmd_restore_state(&saved_state);
+    return draws;
 }
 
 void render_camera_ease(float eye[3],const float previous[3],const float desired[3],
@@ -455,7 +767,7 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     }
     RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
     if(s->size!=size) {
-        {int keep=s->retail;free_car_environment(s);s->retail=keep;}s->size=size;s->capture=render_program();
+        {int keep=s->retail;float axes[9];memcpy(axes,s->axes,sizeof axes); const N2StreetFlare *flares=s->flares; int nflares=s->nflares; GpuMesh *quad=s->flare_quad; RhiTexture tex=s->flare_texture; free_car_environment(s); s->flares=flares; s->nflares=nflares; s->flare_quad=quad; s->flare_texture=tex; s->retail=keep;memcpy(s->axes,axes,sizeof axes);}s->size=size;s->capture=render_program();
         if(!s->capture.shader.id){free_car_environment(s);s->failed=1;draws=-1;goto restore;}
         const RhiSampler linear=rhi_sampler_create(&(RhiSamplerDesc){RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,
             RHI_MIP_NONE,RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1.0f});
@@ -486,9 +798,12 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     rhi_cmd_bind_pipeline(s->opaque);
     /* the face clears to what the main view clears to (the fog colour) */
     const float *fog_rgb=r->p->uFogColor;
+    /* Retail clears every face to opaque black (Clear colour 0xff000000, e.g. call 49980145). */
+    static const float black[3]={0,0,0};
+    const float *clear_rgb=s->retail?black:fog_rgb;
     if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->cube[s->retail?s->front:1-s->front],s->face},{s->depth,0},
                                          RHI_LOAD_CLEAR,RHI_LOAD_CLEAR,
-                                         {fog_rgb[0],fog_rgb[1],fog_rgb[2],1},1.0f})!=RHI_OK) {
+                                         {clear_rgb[0],clear_rgb[1],clear_rgb[2],1},1.0f})!=RHI_OK) {
         free_car_environment(s);s->failed=1;draws=-1;goto restore;
     }
     rhi_cmd_bind_texture(5,s->cube[s->front]);
@@ -497,11 +812,23 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     ug2_copy(&fog, &r->p->uFogDensity, 1);ug2_copy(fc, r->p->uFogColor, 3);
     ug2_copy(sun, r->p->uLight, 3);
     cr->p->uAmbient = ambient;cr->p->uDiffuse = diffuse;
+    cr->p->uTrackFogStart = r->p->uTrackFogStart;
+    cr->p->uTrackFogFloor = r->p->uTrackFogFloor;
     ug2_copy(cr->p->uFogColor, fc, 3);ug2_copy(cr->p->uLight, sun, 3);
     ug2_copy(cr->p->uCamPos, s->origin, 3);cr->p->uVColor = 1;render_model(cr,NULL);
     static const float directions[6][3]={{1,0,0},{-1,0,0},{0,1,0},{0,-1,0},{0,0,1},{0,0,-1}};
     static const float ups[6][3]={{0,-1,0},{0,-1,0},{0,0,1},{0,0,-1},{0,-1,0},{0,-1,0}};
     const float *f=directions[s->face],*up=ups[s->face];
+    float fw[3],uw[3];
+    {   /* retail: the cube is built in the camera's right/down/forward basis */
+        const float *a=s->axes;
+        int basis=s->retail && (a[0]!=0||a[1]!=0||a[2]!=0);
+        for(int k=0;k<3;k++) {
+            fw[k]=basis?f[0]*a[k]+f[1]*a[3+k]+f[2]*a[6+k]:f[k];
+            uw[k]=basis?up[0]*a[k]+up[1]*a[3+k]+up[2]*a[6+k]:up[k];
+        }
+        f=fw;up=uw;
+    }
     float right[3]={f[1]*up[2]-f[2]*up[1],f[2]*up[0]-f[0]*up[2],f[0]*up[1]-f[1]*up[0]};
     float vertical[3]={right[1]*f[2]-right[2]*f[1],right[2]*f[0]-right[0]*f[2],right[0]*f[1]-right[1]*f[0]};
     float view[16]={0},p[16],matrix[16];view[15]=1;
@@ -512,13 +839,18 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     mat_persp(1.570796327f,1,.15f,30000,p);mat_mul(p,view,matrix);
     ug2_copy(cr->p->uMVP, matrix, 16);
     cr->p->uEmissiveTex = 1;cr->p->uFogDensity = 0;
+    /* Retail draws no sky into the cube: only world geometry, fog off,
+       projection near 0.5 / far 64 (solved from every face's c0-c3). */
+    if(s->retail)nsky=0;
     for(int i=0;i<nsky;i++)if(sky[i].tex.id) {
         rhi_cmd_bind_pipeline(s->sky);
         cr->p->uUseTex = 1;rhi_cmd_bind_texture(0,sky[i].tex);render_draw_batch(sky+i);draws++;
     }
     rhi_cmd_bind_pipeline(s->opaque);cr->p->uEmissiveTex = 0;
-    cr->p->uFogDensity = fog;
-    mat_persp(1.570796327f,1,.15f,350,p);mat_mul(p,view,matrix);
+    cr->p->uFogDensity = s->retail?0:fog;
+    if(s->retail)mat_persp(1.570796327f,1,.5f,64,p);
+    else mat_persp(1.570796327f,1,.15f,350,p);
+    mat_mul(p,view,matrix);
     ug2_copy(cr->p->uMVP, matrix, 16);
     for(int i=0;i<count;i++) {
         const N2Batch *b=world+i;
@@ -528,6 +860,12 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
         cr->p->uTextureAlpha = b->drawmode==N2_DRAW_ADD?1:0;
         rhi_cmd_bind_pipeline(b->drawmode==N2_DRAW_ADD?s->add:s->opaque);
         rhi_cmd_bind_texture(0,b->tex);render_draw_batch(b);draws++;
+    }
+    if (s->flares && s->nflares && s->flare_quad && s->flare_texture.id) {
+        float down[3]={-vertical[0],-vertical[1],-vertical[2]};
+        cr->p->uAlphaTest=0; cr->p->uTextureAlpha=0;
+        draws+=render_street_flares_view(cr,s->flare_quad,s->flare_texture,s->flares,
+                    s->nflares,s->origin,f,matrix,size,1,right,down);
     }
     rhi_cmd_end_pass();
     if(s->retail){s->covered|=1<<s->face;if(s->covered==63)s->ready=1;memcpy(s->published,s->origin,sizeof s->published);}
@@ -548,7 +886,7 @@ int render_car_environment_retail(const RProg *r,CarEnvironment *s,const N2Batch
         {1,0,0,0,0,0},{0,1,0,0,0,0},{0,0,1,0,0,0},{0,0,0,1,0,0},{0,0,0,0,1,0},{0,0,0,0,0,1},
         {1,1,0,0,1,0},{1,0,1,0,1,0},{1,0,0,1,1,0},{1,0,0,0,1,1},{0},{0},{1,1,1,1,1,1}};
     static const int cycle[4]={0,6,4,1};
-    if(!s->retail){free_car_environment(s);s->retail=1;s->covered=0;}
+    if(!s->retail){float axes[9];memcpy(axes,s->axes,sizeof axes); const N2StreetFlare *flares=s->flares; int nflares=s->nflares; GpuMesh *quad=s->flare_quad; RhiTexture tex=s->flare_texture; free_car_environment(s); s->flares=flares; s->nflares=nflares; s->flare_quad=quad; s->flare_texture=tex; s->retail=1;s->covered=0;memcpy(s->axes,axes,sizeof axes);}
     if(quality<1){r->p->uEnvReady=0;return 0;}
     if(quality>3)quality=3;
     int row=(int)(frame%(unsigned)cycle[quality])+2*(3*quality-3),draws=0;
@@ -937,6 +1275,43 @@ void render_headlights(const RProg *r, const float model[16], const float anchor
 /* Matched by eye to a retail night capture: a cool white patch about two and a
  * half car widths across that fades out three car lengths ahead. */
 RenderPool render_pool = { 15.0f, 10.0f, 1.6f, { 0.84f, 0.92f, 1.0f }, 0.55f };
+/* Gameplay view 9: 0x5c2c9a..0x5c2ec5 and 0x5c7f96..0x5c8079.
+ * The retail view uses world up, including for a banked car. */
+void render_headlight_projector(const float position[3],const float model[16],
+                                float origin[3],float fwd[3],float right[3],float shape[4]) {
+    for(int i=0;i<3;i++) {
+        origin[i]=position[i]+0.75f*model[8+i];
+        fwd[i]=model[i];
+    }
+    fwd[2]-=0.1f;
+    vnorm(fwd);
+    /* The view builder crosses negative world up with forward. */
+    right[0]=fwd[1]; right[1]=-fwd[0]; right[2]=0.0f;
+    vnorm(right);
+    /* Retail quantizes FOV to turn units, including each half-angle. */
+    const float turn=6.283185307179586f/65536.0f;
+    const float fov=floorf(2.5f*10430.3779296875f);
+    shape[0]=1.0f/tanf(floorf(fov*0.5f)*turn);
+    shape[1]=1.0f/tanf(floorf(fov*0.6002401113510132f*0.5f)*turn);
+    shape[2]=1.0f; shape[3]=100.0f;
+}
+int render_headlight_footprint(const float origin[3],const float fwd[3],
+                               const float right[3],const float shape[4],
+                               float plane_z,float corners[4][3],float depth[4]) {
+    float up[3]={right[1]*fwd[2]-right[2]*fwd[1],
+                 right[2]*fwd[0]-right[0]*fwd[2],
+                 right[0]*fwd[1]-right[1]*fwd[0]};
+    if(fabsf(shape[0])<1e-8f || fabsf(shape[1])<1e-8f)return 0;
+    for(int k=0;k<4;k++) {
+        float u=(k&1)?0.5f:-0.5f, v=(k&2)?0.5f:-0.5f;
+        float ray[3];
+        for(int i=0;i<3;i++)ray[i]=fwd[i]+u*right[i]/shape[0]+v*up[i]/shape[1];
+        if(fabsf(ray[2])<1e-8f)return 0;
+        depth[k]=(plane_z-origin[2])/ray[2];
+        for(int i=0;i<3;i++)corners[k][i]=origin[i]+depth[k]*ray[i];
+    }
+    return 1;
+}
 void render_headlight_pool_frame(const float model[16],int high,float origin[3],
                                  float fwd[3],float right[3],float size[2]) {
     fwd[0]=model[0];fwd[1]=model[1];fwd[2]=0;right[0]=model[4];right[1]=model[5];right[2]=0;
@@ -1388,7 +1763,7 @@ static int batch_emit(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
         }
     }
     b->index_count = ni; b->tex = tex; b->nmesh = i1 - i0; b->emit_idx = bidx;
-    b->wettable = s->meshes[ent[i0].idx].cat == N2_ROAD;
+    b->wettable = n2_world_reflective(&s->meshes[ent[i0].idx]);
     b->texkey = s->meshes[ent[i0].idx].texkey;
     b->drawmode = mtexmode ? mtexmode[ent[i0].idx] : N2_DRAW_OPAQUE;
     int named = 0;
@@ -1468,9 +1843,9 @@ WorldBatchUpload *upload_world_batches_begin(const N2Scene *s,
                                            + (int)((cx-x0)/BATCH_CELL));
         ent[m].key = cell << 32 | rhi_texture_native_id(tex); ent[m].idx = i; ent[m].tex = tex;
         int mode = mtexmode ? mtexmode[i] : N2_DRAW_OPAQUE;
-        /* Keep wettable roads separate even when walls share their texture. */
+        /* Keep reflected solids separate even when other solids share their texture. */
         ent[m].group = (unsigned char)n2_world_batch_material_group(
-            &s->meshes[i], mode) | (mesh->cat == N2_ROAD ? 128 : 0);
+            &s->meshes[i], mode) | (n2_world_reflective(mesh) ? 128 : 0);
         m++;
     }
     qsort(ent, (size_t)m, sizeof *ent, bsort_cmp);

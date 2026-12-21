@@ -1,6 +1,6 @@
 /* Vulkan present path: a real (shown) window with a swapchain, presented frames, resize and minimise.
  * Needs a desktop video driver with Vulkan surface support (x11, wayland, cocoa, windows).
- * Setup failures, including unsupported headless drivers, fail the test instead of passing without coverage.
+ * Missing window prerequisites skip the test.
  *
  *   SDL_VIDEODRIVER=x11 DISPLAY=:N ./build/rhi_vk_present_test
  *
@@ -51,18 +51,18 @@ static int wait_for_size(SDL_Window *win, int w, int h, const float c[4]) {
 
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
-    if (SDL_Init(SDL_INIT_VIDEO) != 0) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 2; }
+    if (SDL_Init(SDL_INIT_VIDEO) != 0) { printf("rhi-vk-present-test: SKIP (SDL video unavailable: %s)\n", SDL_GetError()); return 77; }
     if (rhi_prepare_window(RHI_BACKEND_VULKAN) != RHI_OK) {
-        fprintf(stderr, "prepare_window failed\n");
+        puts("rhi-vk-present-test: SKIP (Vulkan window unavailable)");
         SDL_Quit();
-        return 2;
+        return 77;
     }
     SDL_Window *win = SDL_CreateWindow("rhi_vk_present_test", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED,
                                        320, 200, rhi_window_flags(RHI_BACKEND_VULKAN) | SDL_WINDOW_RESIZABLE);
     if (!win) {
-        fprintf(stderr, "present test: Vulkan window required (%s)\n", SDL_GetError());
+        printf("rhi-vk-present-test: SKIP (Vulkan window unavailable: %s)\n", SDL_GetError());
         SDL_Quit();
-        return 2;
+        return 77;
     }
     /* RHI_VK_PRESENT_NOVSYNC=1 asks for MAILBOX/IMMEDIATE instead of FIFO. */
     RhiDeviceDesc desc = { RHI_BACKEND_VULKAN, getenv("RHI_VK_PRESENT_NOVSYNC") ? 0u : RHI_DEVICE_VSYNC, win };

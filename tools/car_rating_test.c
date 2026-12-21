@@ -1,8 +1,10 @@
 /* car_rating: checks the rating bars against the retail check values and the verified Python model output. */
 #include "car_rating.h"
+#include "data_path.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static const struct { const char *n; float v[3]; } K[] = {
     {"PEUGOT",{0.127,0.030,0.318}},
     {"FOCUS",{0.086,0.030,0.330}},
@@ -58,6 +60,97 @@ static const struct {
      {0.203054f, 0.030000f, 0.486299f}},
 };
 
+/* A broken optional score table must not disable the existing rating bars. */
+static int malformed_score_table(const char *root) {
+    char path[1024];
+    unsigned char *buf = NULL;
+    CratData *data = NULL;
+    CratParts selected = {{1u, 2u, 4u}, CRAT_UNIQUE_ENGINE};
+    float rating[3];
+    int ok = 0;
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) != 0) goto done;
+    long length = ftell(f);
+    if (length <= 0 || fseek(f, 0, SEEK_SET) != 0) goto done;
+    buf = malloc((size_t)length);
+    if (!buf || fread(buf, 1, (size_t)length, f) != (size_t)length) goto done;
+    static const unsigned char marker[] = {0x30, 0x4a, 0x03, 0x80, 0x80, 0x51, 0x00, 0x00,
+                                           0x31, 0x4a, 0x03, 0x00};
+    size_t i;
+    for (i = 0; i + sizeof marker + 8 <= (size_t)length; i++)
+        if (memcmp(buf + i, marker, sizeof marker) == 0) break;
+    if (i + sizeof marker + 8 > (size_t)length) goto done;
+    memset(buf + i + 16, 0xff, 4); /* invalid first child count */
+    if (!crat_parse(&data, buf, (size_t)length)) goto done;
+    ok = crat_rating(data, "350Z", rating) &&
+         !crat_package_for_score(data, "350Z", 320.0f, &selected) &&
+         !crat_apply_package_for_score(data, "350Z", 320.0f, &selected) &&
+         selected.components[0] == 1u && selected.components[1] == 2u &&
+         selected.components[2] == 4u && selected.unique == CRAT_UNIQUE_ENGINE;
+done:
+    crat_free(data);
+    free(buf);
+    fclose(f);
+    return ok;
+}
+
+/* Change two real package descriptors to exercise ordering and a failed
+ * prerequisite without relying on the inspected catalogue's equal ranks. */
+static int custom_aero_packages(const char *root) {
+    char path[1024];
+    unsigned char *buf = NULL;
+    CratData *data = NULL;
+    int ok = 0;
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return 0;
+    if (fseek(f, 0, SEEK_END) || ftell(f) <= 0) goto done;
+    long length = ftell(f);
+    if (fseek(f, 0, SEEK_SET)) goto done;
+    buf = malloc((size_t)length);
+    if (!buf || fread(buf, 1, (size_t)length, f) != (size_t)length) goto done;
+    static const unsigned char marker[] = {0x15, 0x4a, 0x03, 0x00, 0x88, 0x2c, 0x00, 0x00};
+    size_t off;
+    for (off = 0; off + sizeof marker + 30u * 380u <= (size_t)length; ++off)
+        if (!memcmp(buf + off, marker, sizeof marker)) break;
+    if (off + sizeof marker + 30u * 380u > (size_t)length) goto done;
+    unsigned char *group = buf + off + 8 + 27 * 380;
+    float smaller = 0.1f, larger = 0.3f;
+    memcpy(group + 12 + 48, &smaller, sizeof smaller);
+    memcpy(group + 12 + 92 + 48, &larger, sizeof larger);
+    if (!crat_parse(&data, buf, (size_t)length)) goto done;
+    CratParts selected = {{1u, 0, 0}, CRAT_UNIQUE_ENGINE};
+    if (!crat_aero_package(data, 0.15f, &selected) ||
+        selected.components[0] != 1u || selected.components[1] != (UINT32_C(1) << (59 - 32)) ||
+        selected.components[2] || selected.unique != CRAT_UNIQUE_ENGINE) goto done;
+    crat_free(data); data = NULL;
+    int32_t required = 67;
+    memcpy(group + 12 + 92 + 84, &required, sizeof required);
+    if (!crat_parse(&data, buf, (size_t)length)) goto done;
+    CratParts before = {{1u, 2u, 4u}, CRAT_UNIQUE_ENGINE};
+    selected = before;
+    if (crat_aero_package(data, 0.15f, &selected) ||
+        memcmp(selected.components, before.components, sizeof before.components) ||
+        selected.unique != before.unique) goto done;
+    crat_free(data); data = NULL;
+    required = -1;
+    int32_t excluded = 12;
+    memcpy(group + 12 + 92 + 84, &required, sizeof required);
+    memcpy(group + 12 + 92 + 64, &excluded, sizeof excluded);
+    if (!crat_parse(&data, buf, (size_t)length)) goto done;
+    selected = (CratParts){{1u | (UINT32_C(1) << 12), 0, 0}, CRAT_UNIQUE_ENGINE};
+    if (!crat_aero_package(data, 0.15f, &selected) || selected.components[0] != 1u ||
+        selected.components[1] != (UINT32_C(1) << (59 - 32)) || selected.components[2]) goto done;
+    ok = 1;
+done:
+    crat_free(data);
+    free(buf);
+    fclose(f);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     const char *root = argc > 1 ? argv[1] : (getenv("OPENUG2_DATA") ? getenv("OPENUG2_DATA") : "data");
     CratData *d;
@@ -67,14 +160,23 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof K / sizeof *K; i++) {
         float r[3];
         if (!crat_rating(d, K[i].n, r)) { printf("FAIL %s unknown\n", K[i].n); bad++; continue; }
+        float score, first, last;
+        if (!crat_stock_opponent_score(d, K[i].n, &score) ||
+            !crat_package_score_bounds(d, K[i].n, &first, &last) ||
+            fabsf(score-(first-144.121399f)/(613.896545f-144.121399f))>0.00001f) {
+            printf("FAIL %s stock opponent score\n", K[i].n); bad++;
+        }
         float empty[3];
         if (!crat_rating_parts(d, K[i].n, &stock, empty) ||
             empty[0] != r[0] || empty[1] != r[1] || empty[2] != r[2]) {
             printf("FAIL %s empty parts differ from stock\n", K[i].n);
             bad++;
         }
+        /* 0x5b53a0, 0x5b6a20 and 0x5b5490 clamp each rating to
+         * [0.03, 1]. Reject NaNs as well as out-of-range results. */
         for (int k = 0; k < 3; k++)
-            if (fabsf(r[k] - K[i].v[k]) > 0.002f) {
+            if (!isfinite(r[k]) || r[k] < .03f || r[k] > 1.f ||
+                fabsf(r[k] - K[i].v[k]) > 0.002f) {
                 printf("FAIL %s[%d] got %.4f want %.3f\n", K[i].n, k, r[k], K[i].v[k]);
                 bad++;
             }
@@ -102,6 +204,123 @@ int main(int argc, char **argv) {
     }
     float r[3];
     if (crat_rating_parts(d, "NOSUCHCAR", &stock, r)) { printf("FAIL unknown car accepted\n"); bad++; }
+    float opponent_score=0;
+    if (!crat_stock_opponent_score(d, "350Z", &opponent_score) ||
+        fabsf(opponent_score-0.3672489f)>0.00001f ||
+        crat_stock_opponent_score(d, "NOSUCHCAR", &opponent_score) ||
+        crat_stock_opponent_score(d, "TAXI", &opponent_score)) {
+        printf("FAIL stock opponent score\n"); bad++;
+    }
+    /* 350Z: the first two retail rows are 316.64581298828125 (empty)
+     * and 320.28826904296875 (ID 48). Their midpoint is exactly representable. */
+    CratParts selected = {{0}, 0};
+    float low = 0, high = 0;
+    if (!crat_package_score_bounds(d, "350Z", &low, &high) ||
+        low != 316.64581298828125f || high != 583.816650390625f ||
+        crat_package_score_bounds(d, "NOSUCHCAR", &low, &high)) {
+        printf("FAIL package score bounds\n"); bad++;
+    }
+    float target_score, target_handling;
+    if (!crat_package_targets(d, "350Z", -1.0f, &target_score, &target_handling) ||
+        target_score != low || fabsf(target_handling - 0.03f) > 1e-6f ||
+        !crat_package_targets(d, "350Z", 5.0f, &target_score, &target_handling) ||
+        fabsf(target_score - (low + high) * 0.5f) > 1e-4f ||
+        fabsf(target_handling - (0.03f + 0.92363745f) * 0.5f) > 1e-6f ||
+        !crat_package_targets(d, "350Z", 11.0f, &target_score, &target_handling) ||
+        fabsf(target_score - high) > 1e-4f || fabsf(target_handling - 0.92363745f) > 1e-6f ||
+        crat_package_targets(d, "350Z", NAN, &target_score, &target_handling)) {
+        printf("FAIL package targets\n"); bad++;
+    }
+    if (!crat_package_for_score(d, "350Z", 300.0f, &selected) ||
+        selected.components[0] || selected.components[1] || selected.components[2]) {
+        printf("FAIL package lower bound\n"); bad++;
+    }
+    selected.unique = CRAT_UNIQUE_ENGINE;
+    if (!crat_package_for_score(d, "350Z", 318.467041015625f, &selected) ||
+        selected.components[0] || selected.components[1] != (UINT32_C(1) << 16) ||
+        selected.components[2] || selected.unique != CRAT_UNIQUE_ENGINE) {
+        printf("FAIL package midpoint and bit order\n"); bad++;
+    }
+    if (!crat_package_for_score(d, "350Z", 1000.0f, &selected) ||
+        selected.components[0] != UINT32_C(0x53f94cff) ||
+        selected.components[1] != UINT32_C(0x929fbcb8) ||
+        selected.components[2] != UINT32_C(0x4)) {
+        printf("FAIL package upper bound\n"); bad++;
+    }
+    if (crat_package_for_score(d, "NOSUCHCAR", 1.0f, &selected) ||
+        crat_package_for_score(d, "350Z", NAN, &selected)) {
+        printf("FAIL invalid package request\n"); bad++;
+    }
+    selected.components[0] = 1u; /* listed ID 0 is cleared */
+    selected.components[1] = 2u; /* unlisted ID 33 is retained */
+    selected.components[2] = 0;
+    selected.unique = CRAT_UNIQUE_ENGINE;
+    if (!crat_apply_package_for_score(d, "350Z", 300.0f, &selected) ||
+        selected.components[0] || selected.components[1] != 2u ||
+        selected.components[2] || selected.unique != CRAT_UNIQUE_ENGINE ||
+        !crat_apply_package_for_score(d, "350Z", 318.467041015625f, &selected) ||
+        selected.components[1] != (2u | (UINT32_C(1) << 16))) {
+        printf("FAIL package group clearing\n"); bad++;
+    }
+    CratParts corrected = {{0, 2u, 0}, CRAT_UNIQUE_ENGINE};
+    CratParts expected_correction = corrected;
+    if (!crat_apply_package_for_score(d, "350Z", 450.0f, &expected_correction) ||
+        !crat_apply_handling_correction(d, "350Z", 300.0f, 1.0f, 0.0f, &corrected) ||
+        memcmp(corrected.components, expected_correction.components, sizeof corrected.components) ||
+        corrected.unique != CRAT_UNIQUE_ENGINE || !(corrected.components[1] & 2u)) {
+        printf("FAIL handling correction selection\n"); bad++;
+    }
+    CratParts before_correction = corrected;
+    if (!crat_apply_handling_correction(d, "350Z", 300.0f, -1.0f, NAN, &corrected) ||
+        memcmp(corrected.components, before_correction.components, sizeof corrected.components) ||
+        crat_apply_handling_correction(d, "350Z", 300.0f, 0.5f, NAN, &corrected) ||
+        crat_apply_handling_correction(d, "350Z", INFINITY, 0.5f, 0.2f, &corrected) ||
+        memcmp(corrected.components, before_correction.components, sizeof corrected.components)) {
+        printf("FAIL handling correction skip or invalid input\n"); bad++;
+    }
+    static const struct { float target; int ids[5]; } aero[] = {
+        {0.0f, {-1}}, {0.049f, {-1}}, {0.05f, {56, -1}},
+        {0.1f, {56, -1}}, {0.2f, {56, 59, -1}},
+        {0.3f, {56, 59, 62, 65, -1}}, {0.4f, {57, 59, 62, 65, -1}},
+        {0.5f, {57, 60, 62, 65, -1}}, {0.6f, {57, 60, 63, 65, -1}},
+        {0.7f, {57, 60, 63, 66, -1}}, {0.8f, {58, 61, 63, 66, -1}},
+        {0.9f, {58, 61, 64, 66, -1}}, {1.0f, {58, 61, 64, 67, -1}}
+    };
+    for (size_t i = 0; i < sizeof aero / sizeof *aero; ++i) {
+        CratParts actual = {{1u, UINT32_C(1) << (58 - 32), 0}, CRAT_UNIQUE_ENGINE};
+        uint32_t expected[3] = {1u, 0, 0};
+        for (int j = 0; aero[i].ids[j] >= 0; ++j) {
+            unsigned id = (unsigned)aero[i].ids[j];
+            expected[id / 32] |= UINT32_C(1) << (id % 32);
+        }
+        if (!crat_aero_package(d, aero[i].target, &actual) ||
+            memcmp(actual.components, expected, sizeof expected) || actual.unique != CRAT_UNIQUE_ENGINE) {
+            printf("FAIL aero selection %.2f: %08x %08x %08x\n", aero[i].target,
+                   actual.components[0], actual.components[1], actual.components[2]);
+            bad++;
+        }
+    }
+    {
+        CratParts previous = {{1u, UINT32_C(1) << (53 - 32), 0}, CRAT_UNIQUE_ENGINE};
+        CratParts before = previous;
+        CratParts edited = {{1u, (UINT32_C(1) << (55 - 32)) | (UINT32_C(1) << (58 - 32)), 0}, CRAT_UNIQUE_ENGINE};
+        uint32_t expected = (UINT32_C(1) << (55 - 32)) | (UINT32_C(1) << (56 - 32)) |
+                            (UINT32_C(1) << (59 - 32));
+        if (!crat_aero_preview(d, &previous, &edited) || edited.components[0] != 1u ||
+            edited.components[1] != expected || edited.components[2] ||
+            edited.unique != CRAT_UNIQUE_ENGINE || memcmp(&previous, &before, sizeof previous)) {
+            printf("FAIL aero preview uses prior cache\n"); bad++;
+        }
+    }
+    {
+        CratParts actual = {{1u, 2u, 4u}, CRAT_UNIQUE_ENGINE}, before = actual;
+        if (crat_aero_package(d, NAN, &actual) || crat_aero_package(d, -0.1f, &actual) ||
+            crat_aero_package(d, 1.1f, &actual) || memcmp(&actual, &before, sizeof actual)) {
+            printf("FAIL invalid aero target\n"); bad++;
+        }
+    }
+    if (!custom_aero_packages(root)) { printf("FAIL custom aero packages\n"); bad++; }
+    if (!malformed_score_table(root)) { printf("FAIL malformed optional score table\n"); bad++; }
     crat_free(d);
     if (bad) return 1;
     printf("car_rating_test: PASS\n");

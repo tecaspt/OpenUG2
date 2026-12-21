@@ -32,7 +32,12 @@ need(p.get("UISupportedInterfaceOrientations") == land, "Info.plist orientations
 need(p.get("UISupportedInterfaceOrientations~ipad") == land, "Info.plist ipad orientations")
 for k in ("CFBundleExecutable", "CFBundleIdentifier", "CFBundleShortVersionString", "CFBundleVersion", "CFBundleName"):
     need(k in p, "Info.plist " + k)
-need("UIApplicationSceneManifest" not in p, "Info.plist must have no scene manifest")
+need(p.get("UIApplicationSceneManifest") == {
+    "UIApplicationSupportsMultipleScenes": False,
+    "UISceneConfigurations": {"UIWindowSceneSessionRoleApplication": [
+        {"UISceneConfigurationName": "Default", "UISceneDelegateClassName": "N2SceneDelegate"}
+    ]},
+}, "Info.plist scene manifest")
 
 # Privacy manifest
 m = plistlib.load(open("ios/Resources/PrivacyInfo.xcprivacy", "rb"))
@@ -63,7 +68,8 @@ for pat in src["excludes"]:
     files -= {os.path.relpath(f, ".") for f in glob.glob(os.path.join("ios", src["path"], pat))}
 mk = set(open(tmp + "/makefile_src.txt").read().split())
 need(files == mk, "project.yml sources differ from Makefile SRC: only-yml=%s only-make=%s" % (sorted(files - mk), sorted(mk - files)))
-need(os.path.exists("ios/platform_ios.c"), "ios/platform_ios.c missing")
+need(any(source.get("path") == "platform_ios.c" for source in t["sources"][1:])
+     and os.path.isfile("ios/platform_ios.c"), "project.yml platform_ios.c source missing")
 s = t["settings"]["base"]
 need(s["PRODUCT_BUNDLE_IDENTIFIER"] == "com.tecaspt.openug2", "bundle id")
 need(set(s["GCC_PREPROCESSOR_DEFINITIONS"]) == {"N2_GLES=1", "N2_IOS=1", "GLES_SILENCE_DEPRECATION=1"}, "defines")
@@ -75,7 +81,7 @@ wf = c["workflows"]
 need(set(wf) == {"ios-testflight", "ios-compile"}, "workflow names")
 for n, w in wf.items():
     xc = str(w["environment"]["xcode"])
-    need(xc.split(".")[0] == "26" and xc != "latest", n + " xcode must be pinned 26.x")
+    need(xc == "27.2", n + " xcode must be pinned to 27.2")
     need(w["instance_type"] == "mac_mini_m2", n + " instance")
 need("triggering" not in wf["ios-compile"], "ios-compile must be manual")
 tr = wf["ios-testflight"]["triggering"]

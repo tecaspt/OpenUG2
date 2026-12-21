@@ -10,6 +10,21 @@
 #include <stdlib.h>
 
 static void timing(void) {
+    HudTrackTime p={.lap_time=100};double t=-1;
+    for(int i=0;i<256;i++){p.rate[i]=.01f;p.elapsed[i]=100.0f*i/256;}
+    assert(hud_race_track_time(&p,1.501,&t)&&fabs(t-150.1)<1e-4);
+    assert(hud_race_track_time(&p,-1,&t)&&t==0);
+    p.rate[128]=0;assert(!hud_race_track_time(&p,.5,&t));
+    assert(!hud_race_track_time(&p,NAN,&t));
+    assert(!hud_race_leaderboard_names(0));
+    assert(!hud_race_leaderboard_names(9.999));
+    assert(hud_race_leaderboard_names(10));
+    assert(hud_race_leaderboard_names(11.999));
+    assert(!hud_race_leaderboard_names(12));
+    assert(hud_race_leaderboard_names(22));
+    assert(!hud_race_leaderboard_names(NAN));
+    assert(hud_race_leaderboard_script(1)==0x213d4fb7u);
+    assert(hud_race_leaderboard_script(0)==0x001744b3u);
     HudRaceClock c={0};
     for(int i=0;i<180;i++)hud_race_clock_step(&c,4083,0,1./60);
     assert(c.elapsed==0);
@@ -59,7 +74,8 @@ static void fields(void) {
     s.notice="OUTRUN WON";assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"OUTRUN WON")); /* outrun banner */
     s.notice="";assert(!hud_race_text(&s,HR_BANNER,out));s.notice=NULL;
     s.race_phase=HUD_RACE_FINISHED;s.position=1;s.cars=4;
-    assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"WINNER"));
+    s.elapsed_seconds=65.72;
+    assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"Winner!\nYour time: 1:05.72"));
     s.race_phase=HUD_RACE_FAILED;s.engine_failed=1;
     assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"ENGINE BLOWN"));
     s.have_race_time=0;assert(!hud_race_text(&s,HR_TIME,out));
@@ -160,4 +176,52 @@ static void m9(void){
   assert(a>-M_PI-1e-12&&a<=M_PI+1e-12);
  }
 }
-int main(void) { timing();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }
+static void powerslide(void) {
+ HudPowerSlide s={0};
+ for(int i=0;i<29;i++) assert(!hud_powerslide_step(&s,1,15,5,1.0f/60));
+ assert(hud_powerslide_step(&s,1,15,5,1.0f/60));
+ assert(!hud_powerslide_step(&s,1,15,5,1.0f/60));
+ assert(!hud_powerslide_step(&s,0,15,5,1.0f/60));
+ for(int i=0;i<40;i++) assert(!hud_powerslide_step(&s,1,15,1,1.0f/60));
+ for(int i=0;i<29;i++) assert(!hud_powerslide_step(&s,1,15,-5,1.0f/60));
+ assert(!hud_powerslide_step(&s,1,5,-5,1.0f/60));
+ assert(!hud_powerslide_step(&s,1,NAN,5,1.0f/60));
+}
+static void captured_scores(void) {
+ static const int captured[]={55,61,67,73,79,84,90,95,100,104,108,111,113,115,116};
+ HudAccidentChain chain={0};
+ assert(hud_accident_chain_event(&chain,0)==1);
+ assert(hud_accident_chain_event(&chain,904000.0/25.3)==2);
+ assert(hud_accident_chain_event(&chain,2*904000.0/25.3+1)==1);
+ assert(hud_accident_chain_event(&chain,NAN)==0);
+ for(int i=0;i<15;i++) assert(hud_powerslide_score((float)(0.5+i/25.3))==captured[i]);
+ assert(hud_powerslide_score(0.49f)==0);
+ assert(hud_powerslide_score(NAN)==0);
+ HudPowerSlide slide={0};
+ for(int i=0;i<30;i++) hud_powerslide_step(&slide,1,15,5,1.0f/60);
+ assert(hud_powerslide_score(slide.seconds)==55);
+ for(int i=0;i<30;i++) hud_powerslide_step(&slide,1,15,5,1.0f/60);
+ assert(hud_powerslide_score(slide.seconds)>55);
+ hud_powerslide_step(&slide,0,15,5,1.0f/60);
+ assert(hud_powerslide_score(slide.seconds)==0);
+}
+static void nearmiss(void) {
+ HudNearMiss n={0}; double t;
+ assert(!hud_nearmiss_step(&n,1,1,9,0,20,0));
+ assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
+ assert(hud_nearmiss_step(&n,1,1,8,0,20,0));
+ assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
+ assert(!hud_nearmiss_step(&n,1,1,8,0,20,1));
+ assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
+ assert(!hud_nearmiss_step(&n,1,2,8,0,20,0));
+ assert(!hud_nearmiss_step(&n,1,2,5,0,10,0));
+ assert(!hud_nearmiss_step(&n,1,2,8,0,10,0));
+ assert(!hud_nearmiss_step(&n,0,2,5,0,20,0));
+ assert(hud_popup_phase(0,600,900,&t)==1 && t==0);
+ assert(hud_popup_phase(599,600,900,&t)==1 && t==599);
+ assert(hud_popup_phase(600,600,900,&t)==2 && t==0);
+ assert(hud_popup_phase(1499,600,900,&t)==2 && t==899);
+ assert(!hud_popup_phase(1500,600,900,&t));
+ assert(!hud_popup_phase(-1,600,900,&t));
+}
+int main(void) { captured_scores();powerslide();nearmiss();timing();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }

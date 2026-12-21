@@ -6,6 +6,12 @@
 #include <string.h>
 #include <strings.h>
 
+unsigned ch_tuning_slot(const CareerHost *ch)
+{
+    if (!ch || !ch->active || ch->race < 0 || ch->race >= ch->cd.nrace) return 0;
+    return cr_race_tuning_slot(ch->cd.race[ch->race].type);
+}
+
 /* Same legend mapping as hud_host_event_variant (hud_host_map.h). race.h is not included because its static
  * helpers trip -Wunused-function here; the kind values are N2_RACE_* (race.h): CIRCUIT 1, SPRINT 2, DRAG 3, DRIFT 4,
  * STREETX 5, URL 6. */
@@ -322,7 +328,7 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
 
 /* The hand-over: the state the prologue leaves behind (cr_new_intro), the scene retail plays at that moment
  * (career_intro_movie, which M3 will play), and the pose it leaves the player in (cr_intro_spawn). */
-int ch_intro_finish(CareerHost *ch, GfLaunch *out)
+static int ch_finish_intro(CareerHost *ch, GfLaunch *out, int save)
 {
     const char *inst[CH_MAX_INST];
     int n, r = ch->race, stage = ch->st.stage, lot;
@@ -348,7 +354,7 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     }
     /* [inferred: retail order] The drive ends, then Rachel's airport scene plays, and only then is the player
      * left in the car park. Playback is milestone M3, so this names the scene and moves on. */
-    career_intro_movie(CH_HANDOVER_MOVIE);
+    /* Scene05 is not an airport movie: it is the car lot shop record's (+0x20), played at the first lot visit. */
     cr_new_intro(&ch->st, &ch->cd, car, ch->st.region);
     cr_intro_spawn(&ch->cd, ch->cd.zone, ch->cd.nzone, ch->st.pose);
     memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
@@ -358,7 +364,7 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     /* The hand-over pose is also the saved pose: a Continue has to resume in that car park, not at whatever grid
      * slot the drive left behind. */
     memcpy(ch->st.pose, ch->spawn, sizeof ch->st.pose);
-    ch_save(ch);
+    if(save)ch_save(ch);
     /* The hand-over leaves the player in the loaned car in the airport car park, in free roam, with the car lot
      * as the objective (docs/parity/M6-CAREER.md, "The hand-over: the loaned 350Z"); the lot screen is not opened
      * from there - the lot is ~3 km away. It is owed only to a player who is really at a lot: the developer's
@@ -393,6 +399,8 @@ int ch_intro_finish(CareerHost *ch, GfLaunch *out)
     }
     return 1;
 }
+int ch_intro_finish(CareerHost *ch, GfLaunch *out){return ch_finish_intro(ch,out,1);}
+int ch_intro_finish_deferred(CareerHost *ch, GfLaunch *out){return ch_finish_intro(ch,out,0);}
 
 int ch_post_intro(CareerHost *ch, char to[32])
 {
@@ -414,18 +422,17 @@ int ch_post_intro(CareerHost *ch, char to[32])
     return 1;
 }
 
-int ch_first_message(const CareerHost *ch, char to[40], uint32_t *hash_out)
+int ch_first_message(CareerHost *ch, char to[40], uint32_t *hash_out)
 {
-    /* The message, not merely its subject: retail opens it over the dimmed scene without being asked, so the
-     * host has to be able to name the record. It is chosen from what the save actually holds (cr_sms_unread's
-     * own source of truth) rather than from a hard-wired hash, and in receipt order - the order the mailbox
-     * lists them - so the oldest unread instruction is the one that opens first. Returns without consuming the
-     * arm: the caller has to reach a frame where the mailbox can really open. */
+    /* Retail explicitly resolves SMS_INSTRUCTION at 0x534322. */
     if (to) to[0] = 0;
     if (hash_out) *hash_out = 0;
     if (!ch || !ch->loaded || !ch->active || !to || !ch->first_msg_armed) return 0;
+    uint32_t instruction=cd_hash("SMS_INSTRUCTION");
+    if (cd_find_sms(&ch->cd,instruction)<0) return 0;
+    cr_sms_receive(&ch->st,instruction,0);
     for (int i = 0; i < ch->st.nsms; i++) {
-        if (ch->st.sms[i].read) continue;
+        if (ch->st.sms[i].read || ch->st.sms[i].hash != instruction) continue;
         int at = cd_find_sms(&ch->cd, ch->st.sms[i].hash);
         if (at < 0) continue;   /* not in this data set: nothing to show */
         snprintf(to, 40, "%s", ch->cd.sms[at].name);
@@ -480,7 +487,7 @@ int ch_apply_place_shop(CareerHost *ch)
     return 1;
 }
 
-int ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const char *car, GfLaunch *out)
+int ch_engage(CareerHost *ch, float x, float y, float z, float heading, float kmh, const char *car, GfLaunch *out)
 {
     int r = ch_zone(ch, x, y, kmh);
     if (r < 0 || !out) return -1;
@@ -497,7 +504,7 @@ int ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const 
     snprintf(out->car, sizeof out->car, "%s", car ? car : "");
     out->laps = race->heat[0].laps;   /* 0 lets the host keep the event default */
     out->difficulty = 1;              /* [inferred] career difficulty: medium */
-    ch->st.pose[0] = x; ch->st.pose[1] = y; ch->st.pose[2] = 0.0f; ch->st.pose[3] = heading;
+    ch->st.pose[0] = x; ch->st.pose[1] = y; ch->st.pose[2] = z; ch->st.pose[3] = heading;
     if (car && car[0]) snprintf(ch->st.car, sizeof ch->st.car, "%s", car);
     ch->race = r; ch->resolved = 0;
     snprintf(ch->last, sizeof ch->last, "career: engage %s (event %d, %s, %d heat(s))",
@@ -505,7 +512,7 @@ int ch_engage(CareerHost *ch, float x, float y, float heading, float kmh, const 
     return r;
 }
 
-int ch_on_result(CareerHost *ch, CrResult res)
+static int ch_apply_result(CareerHost *ch, CrResult res, int save)
 {
     if (!ch || !ch->active || ch->race < 0 || ch->resolved) return 0;
     res.race_hash = ch->cd.race[ch->race].name_hash;
@@ -517,13 +524,15 @@ int ch_on_result(CareerHost *ch, CrResult res)
      * own tick (--career-dev, which automates the whole opening and never steers to the lot). A hand-ended drive
      * (--career-end-drive) or a real finish leaves the lot to the player's own keys, so the caller says which by
      * arming ch->intro_lot_open before this call; a genuine race out is never confused with the dev cut. */
-    ch_save(ch);
+    if(save)ch_save(ch);
     snprintf(ch->last, sizeof ch->last, "career: %s place %d%s +%d cash +%d rep -> bank %lld rep %u stage %d%s",
              ch->cd.race[ch->race].name, res.place, res.failed ? " (failed)" : res.aborted ? " (aborted)" : "",
              ch->outcome.reward.cash, ch->outcome.reward.rep, (long long)ch->st.bank, ch->st.rep, ch->st.stage,
              ch->outcome.stage_after != ch->outcome.stage_before ? " (stage complete)" : "");
     return 1;
 }
+int ch_on_result(CareerHost *ch, CrResult res){return ch_apply_result(ch,res,1);}
+int ch_on_result_deferred(CareerHost *ch, CrResult res){return ch_apply_result(ch,res,0);}
 
 int32_t ch_on_outrun(CareerHost *ch, int won)
 {
@@ -646,6 +655,7 @@ static const char *lot_err(int rc)
     case CR_LOT_E_SAME: return "same car";
     case CR_LOT_E_LOCKED: return "locked";
     case CR_LOT_E_FUNDS: return "not enough money";
+    case CR_LOT_E_FULL: return "garage full";
     default: return "not installed";
     }
 }
@@ -655,16 +665,21 @@ int ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out)
     if (!ch || !ch->loaded || !ch->active || !out) return 0;
     const char *inst[CH_MAX_INST];
     int ni = inst_list(ch, inst), lot = lot_shop(ch), before = ch->st.stage;
+    CareerState previous = ch->st;
     memset(&ch->outcome, 0, sizeof ch->outcome);
     ch->lot_rc = cr_lot_buy(&ch->st, &ch->cd, inst, ni, car, &ch->outcome);
     if (ch->lot_rc != CR_LOT_OK) {
         snprintf(ch->last, sizeof ch->last, "career: lot refused %s (%s)", car ? car : "(null)", lot_err(ch->lot_rc));
         return 0;
     }
+    if (!ch_save(ch)) {
+        ch->st = previous;
+        snprintf(ch->last, sizeof ch->last, "career: lot purchase could not be saved");
+        return 0;
+    }
     ch->at_shop = lot;
     free_roam_launch(ch->st.car, out);
     spawn_at_shop(ch, lot);
-    ch_save(ch);
     snprintf(ch->last, sizeof ch->last, "career: bought %s for $%d at %s, bank %lld stage %d%s", ch->st.car,
              cr_rule_car_price(&ch->cd, ch->st.car), lot >= 0 ? ch->cd.shop[lot].name : "?", (long long)ch->st.bank,
              ch->st.stage, ch->outcome.first_win ? (before == 0 ? " (DDAY_A done)" : " (objective done)") : "");
@@ -808,6 +823,23 @@ const PresetCar *ch_loan_look(const CareerHost *ch, const char *car)
     }
     if (state < 0 || strcasecmp(car, pc.car)) return NULL;
     return &pc;
+}
+int ch_loan_performance(const CareerHost *ch, const char *car, CareerState *out)
+{
+    const PresetCar *pc = ch_loan_look(ch, car);
+    int level = 0;
+    if (!pc || !out) return 0;
+    for (int i = 0; i < pc->nslot; i++)
+        if (pc->slot[i].off == 0x48) level = (int)pc->slot[i].hash;
+    if (level < 1 || level > CD_PERF_LEVELS) return 0;
+    memset(out, 0, sizeof *out);
+    out->nowned = 1;
+    for (int l = 1; l <= level; l++) for (int c = 0; c < CD_PERF_CATS; c++) {
+        uint32_t mask[3];
+        cr_perf_preview_package(out, &ch->cd, c, l, mask);
+        memcpy(out->perf[0], mask, sizeof mask);
+    }
+    return 1;
 }
 const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap)
 {

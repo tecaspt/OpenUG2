@@ -63,7 +63,7 @@
     {"id": "s13", "kind": "game", "binary": "nfsu2", "timeout": 900,
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-dev", "2",
               "--career-ask", "--career-prologue-race",
-              "--input-script", "10:key=Left,20:key=Return,40:key=Return,600:shot=s13-600.png,700:shot=s13-700.png,800:shot=s13-800.png,900:shot=s13-900.png,1400:key=Left,1410:key=Return,1600:shot=s13-1300.png,1601:quit"],
+              "--input-script", "10:key=Left,20:key=Return,40:key=Return,600:shot=s13-600.png,700:shot=s13-700.png,800:shot=s13-800.png,900:shot=s13-900.png,901:wait=SMS,911:key=Return,1399:wait=PAUSE,1400:key=Left,1410:key=Return,1600:shot=s13-1300.png,1601:quit"],
      "spec": "tools/log_specs/s13_ask.spec", "shots_min": 5},
 
     {"id": "garage-check", "kind": "cmd", "cmd": ["make", "-s", "garage-check"],
@@ -90,7 +90,7 @@
     {"id": "s7", "kind": "game", "binary": "nfsu2", "timeout": 1500, "xdg": "s7",
      "env": {"SDL_AUDIODRIVER": "dummy"},
      "args": ["--path", "${OPENUG2_DATA}", "--resolution", "1280x720", "--career-dev", "1",
-              "--career-prologue-race", "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_grid3.png,175:shot=s7_grid1.png,5600:shot=s7_sponsor.png,5601:quit"],
+              "--career-prologue-race", "--input-script", "10:key=Left,20:key=Return,40:key=Return,80:shot=s7_grid3.png,175:shot=s7_grid1.png,200:wait=SMS,210:key=Return,5600:shot=s7_sponsor.png,5601:quit"],
      "spec": "tools/log_specs/s7_carlot.spec", "shots_min": 3},
 
     {"id": "s7b", "kind": "game", "binary": "nfsu2", "timeout": 900, "xdg": "s7",

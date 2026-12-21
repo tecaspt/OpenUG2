@@ -20,6 +20,8 @@ expect 1 /script: wrote s7m_confirm\.png/
 # contains 'stage' and would match first on an 'earliest occurrence' read. This step quits before any
 # promotion, but anchoring the stage number costs nothing and cannot be stolen by a later line.
 order /career: new stage 0/ /career: prologue done/ /career: lot {LOT} cars:/ /script: wrote s7m_confirm\.png/ /career: bought/
+order /career: prologue done/ /career: intro message opened SMS_INSTRUCTION/ /career: bought/
+order /career: prologue done/ /career: first message after the hand-over/ /career: bought/
 forbid /[Ss]egmentation fault/
 
 # Why 'bought <CAR>' and not 'bought <CAR> for $0 at <SHOP>': the purchase line is written to stdout

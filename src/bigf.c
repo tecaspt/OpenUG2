@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* bigf.c — see bigf.h for the BIG4 layout this reads. */
 #include "bigf.h"
 
@@ -131,7 +132,7 @@ int bigf_open_file(Bigf *a, const char *path)
     a->entries = NULL;
     a->error[0] = 0;
 
-    f = fopen(path, "rb");
+    f = n2_data_fopen(path, "rb");
     if (!f) { snprintf(a->error, sizeof(a->error), "cannot open %s", path); return 0; }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); fail(a, "cannot seek"); return 0; }
     sz = ftell(f);

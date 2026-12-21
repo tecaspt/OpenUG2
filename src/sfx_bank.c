@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* sfx_bank.c — list and decode the samples of a retail Ginsu sound bank (.abk).
  *
  * Clean-room notes: the container walk, the TLV tags and the EA-XA decoder maths
@@ -226,7 +227,7 @@ int sfx_bank_open_file(SfxBank *b, const char *path) {
     memset(b, 0, sizeof *b);
     if (!path || !path[0]) { set_error(b, "no path"); return 0; }
 
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) { set_error(b, "cannot open file"); return 0; }
     if (fseek(f, 0, SEEK_END) != 0) { fclose(f); set_error(b, "unseekable file"); return 0; }
     long len = ftell(f);

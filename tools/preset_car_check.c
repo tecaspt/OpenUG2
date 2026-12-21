@@ -78,6 +78,9 @@ int main(int argc, char **argv) {
     CHECK(named(&pc, 692, "NEON_NONE") && named(&pc, 704, "NEON_NONE"));
     /* mapping */
     CHECK(pc.cfg.body_kit == 1 && pc.cfg.spoiler_style == 103 && pc.cfg.hood_style == 0 && pc.widebody == 2);
+    CHECK(pc.cfg.parts[N2_PART_HOOD] == 108 && (pc.cfg.showroom_carbon & (1u << N2_PART_HOOD)));
+    CHECK(pc.cfg.parts[N2_PART_HEADLIGHT] == 103 && pc.cfg.parts[N2_PART_TAILLIGHT] == 105);
+    CHECK(pc.cfg.parts[N2_PART_EXHAUST] == 4008 && !strcmp(pc.rim_brand, "RACINGHART") && pc.rim_style == 7);
     CHECK(pc.paint[0] == cd_hash("METAL_L2_COLOR10") && pc.vinyl[0].design == cd_hash("ART_F_6") && pc.vinyl[1].design == 0);
     CHECK(pc.hood_decal == 1);
     /* row 0 carries no vinyl colour and no neon: the 16 colour words are zero in the data, so the

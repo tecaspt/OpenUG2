@@ -9,6 +9,8 @@ static void policy_checks(void)
     assert(!rear_mirror_parse("ON",&n) && n==1);
     assert(!rear_mirror_parse(NULL,&n));
     assert(!rear_mirror_parse("on",NULL));
+    for (int camera=-1; camera<=5; camera++)
+        assert(rear_mirror_camera_allowed(camera)==(camera==0 || camera==1));
     for(int mask=0;mask<32;mask++)
         assert(rear_mirror_visible(mask&1,mask&2,mask&4,mask&8,mask&16)==(mask==1));
     rear_mirror_rect(1170,643,r);
@@ -22,7 +24,7 @@ static void policy_checks(void)
         assert(eye[0]==10 && eye[1]==20 && fabsf(eye[2]-32.3f)<.001f);
         assert(fabsf(dir[0]*cosf(h)+dir[1]*sinf(h)+1)<.001f);
     }
-    puts("rear_mirror_test: 48 checks passed");
+    puts("rear_mirror_test: 55 checks passed");
 }
 
 #ifdef REAR_MIRROR_GL_TEST

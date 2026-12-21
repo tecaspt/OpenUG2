@@ -180,6 +180,34 @@ int main(int argc, char **argv) {
     CHECK(is_events(&s, 203, ev, 8, 10, 10) == 2);   /* B up + C down: the written spacing survived */
     CHECK(is_quit(&s, 222) && !is_quit(&s, 221));    /* quit shifts with everything else */
 
+    /* The host samples the script clock for logging, but passes real frames to every API.
+       A long wait must shift the dismissal, capture and quit exactly once. */
+    CHECK(is_parse(&s, "200:wait=SMS,210:key=Return,220:shot=after.png,221:quit", err, sizeof err));
+    CHECK(is_script_frame(&s, 760) == 200);
+    is_screen(&s, "SMS");
+    CHECK(is_script_frame(&s, 761) == 200);
+    CHECK(is_events(&s, 770, ev, 8, 10, 10) == 0);
+    CHECK(is_events(&s, 771, ev, 8, 10, 10) == 1 && ev[0].type == SDL_KEYDOWN && ev[0].key.keysym.sym == SDLK_RETURN);
+    CHECK(is_shot(&s, 781) && !strcmp(is_shot(&s, 781), "after.png"));
+    CHECK(!is_quit(&s, 781) && is_quit(&s, 782));
+
+    /* Each successive wait adds only its own delay, including a screen already latched. */
+    CHECK(is_parse(&s, "10:wait=MAIN,20:wait=SMS,25:key=Return,30:shot=two.png,31:quit", err, sizeof err));
+    is_screen(&s, "MAIN");
+    CHECK(is_script_frame(&s, 100) == 10);
+    CHECK(is_script_frame(&s, 110) == 20);
+    is_screen(&s, "SMS");
+    CHECK(is_script_frame(&s, 150) == 20);
+    CHECK(is_events(&s, 155, ev, 8, 10, 10) == 1 && ev[0].key.keysym.sym == SDLK_RETURN);
+    CHECK(is_shot(&s, 160) && !strcmp(is_shot(&s, 160), "two.png"));
+    CHECK(!is_quit(&s, 160) && is_quit(&s, 161));
+
+    /* A wait among the first 32 items remains active in a longer script. */
+    CHECK(is_parse(&s, "1:wait=MAIN,2:key=A,3:key=A,4:key=A,5:key=A,6:key=A,7:key=A,8:key=A,9:key=A,10:key=A,11:key=A,12:key=A,13:key=A,14:key=A,15:key=A,16:key=A,17:key=A,18:key=A,19:key=A,20:key=A,21:key=A,22:key=A,23:key=A,24:key=A,25:key=A,26:key=A,27:key=A,28:key=A,29:key=A,30:key=A,31:key=A,32:key=A,33:key=A,34:quit", err, sizeof err));
+    CHECK(is_script_frame(&s, 100) == 1 && !is_quit(&s, 100));
+    is_screen(&s, "MAIN");
+    CHECK(is_script_frame(&s, 101) == 1 && is_quit(&s, 134));
+
     /* The gate-release idiom for a transition no screen token names (a city reload shows NONE): a
        key one frame before the gate. While the gate holds, the clock sticks ON the gate frame -
        the frame right after the key - so the key's tap replays as an UP every stuck frame; the
@@ -220,12 +248,17 @@ int main(int argc, char **argv) {
            plans against); main.c keeps the matching IS_SCREEN_NAMES indices as FEM_SCR_* values */
         static const char *const want[] = { "MAIN", "QR_MODE", "QR_TRACK", "QR_OPTIONS", "QR_CAR",
             "LOADING", "OPTIONS", "PROFILE", "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP",
-            "SMS", "STATUS", "MAGAZINE", "PAUSE" };
+            "SMS", "STATUS", "MAGAZINE", "AWARD", "CRIB", "PAUSE", "DYNO" };
         unsigned k;
-        CHECK(IS_SCREEN_COUNT == 16);
+        CHECK(IS_SCREEN_COUNT == 19);
         for (k = 0; k < IS_SCREEN_COUNT; k++)
             CHECK(strcmp(IS_SCREEN_NAMES[k], want[k]) == 0);
     }
+    CHECK(is_parse(&s, "1:wait=CRIB,2:key=Return", err, sizeof err) == 1);
+    CHECK(is_script_frame(&s, 5) == 1);
+    is_screen(&s, "CRIB");
+    CHECK(is_script_frame(&s, 6) == 1 && is_script_frame(&s, 7) == 2);
+    CHECK(!bad("1:wait=CRIB,2:wait=DYNO"));
     CHECK(bad("1:wait=RESULTS"));   /* not a screen token */
     CHECK(bad("1:wait"));           /* = required, like every other command */
     CHECK(bad("1:wait="));

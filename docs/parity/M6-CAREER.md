@@ -208,3 +208,15 @@ atomically; schema 6 migrates older careers to unsigned contracts. Selected
 sponsor events unlock and count toward stage progression; first URL wins add
 and display the contract bonus. See [SPONSORS.md](SPONSORS.md) for decoded
 fields, inferred eligibility/race selection, and remaining DVD-cover limitations.
+
+### Story movie placement vs the retail video (2026-12-12, lead)
+The audit video (reports/parity/ref-yt/full.mp4) shows a comic-style story movie at **18:20-19:00**, straight after the
+ShopEnter1 drive-in at the first car-lot visit (panels "A little late with Rachel's ride", Rachel reclaiming her car), and
+another at **~04:20** ("Welcome to Bayview") before the airport hand-over. Sampling `Scene05_en.vp6` (42.8 s) shows the same
+letterboxed green-tint style with Rachel; `Scene06_en.vp6` is 74.7 s. OpenUG2 plays Scene05 at the airport hand-over
+([inferred] above) and nothing at the lot. Open: which movie plays at the first lot entry and which at the airport,
+from the career stage/movie trigger code (movie list GLOBALB 0x39020, player 0x797200) - not yet traced.
+- 2026-12-13: Scene05 now plays from the CC_CAR_LOT_1 shop record at the end of the drive-in when that visit resolves the
+  current objective. **Not yet exercised by any automated run**: every gate path reaches the lot either through the
+  developer placement (`--career-place-shop`, which opens the must-buy lot directly, career_host.c:371) or on a second
+  visit (objective already resolved, so correctly no movie). Needs a first-visit drive test.

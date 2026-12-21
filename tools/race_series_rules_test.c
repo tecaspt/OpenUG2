@@ -1,6 +1,9 @@
 #include "race_rules.h"
+#include "career_url_result.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 int main(void) {
     RrKnockout ko;assert(rr_knockout_init(&ko,4));float progress[RR_MAX_CARS]={10,8,6,4};
     assert(rr_knockout_lap(&ko,1,progress)==3 && ko.place[3]==4 && ko.remaining==3);
@@ -23,6 +26,28 @@ int main(void) {
     assert(rr_url_undo_last(&url) && rr_url_winner(&url)==-1);
     assert(rr_url_undo_last(&url) && rr_url_undo_last(&url));assert(!rr_url_undo_last(&url));
     for(int k=0;k<3;k++)assert(url.points[k]==0 && url.wins[k]==0 && url.finishes[k]==0);
+    /* The executable favors the player when tied for the highest total. */
+    assert(rr_url_init(&url,3,events,1,NULL));
+    assert(rr_url_record(&url,11,a));
+    url.points[0]=url.points[1];assert(rr_url_winner(&url)==0);
+    url.points[0]=0;url.points[2]=url.points[1];assert(rr_url_winner(&url)==-1);
+    int order_a[3]={1,2,0},order_b[3]={2,1,0},invalid_order[3]={1,1,0};
+    assert(rr_url_winner_ordered(&url,order_a)==1);
+    assert(rr_url_winner_ordered(&url,order_b)==2);
+    assert(rr_url_winner_ordered(&url,invalid_order)==-1);
+    url.points[0]=url.points[1];assert(rr_url_winner_ordered(&url,order_a)==0);
+    url.points[0]=0;
+    url.points[1]=url.points[2]=0;assert(rr_url_winner(&url)==-1);
+    assert(rr_url_winner_ordered(&url,order_a)==-1);
+    /* Career wins require a resolved series winner and all player finishes. */
+    CrResult result={0};career_url_result(&result,&url);
+    assert(result.place==1 && result.failed);
+    url.points[0]=url.points[1]=8;career_url_result(&result,&url);
+    assert(!result.failed && result.winner_metric==8 && result.runner_up_metric==8);
+    url.finishes[0]=0;career_url_result(&result,&url);assert(result.failed);
+    url.finishes[0]=1;url.points[1]=10;career_url_result(&result,&url);
+    assert(result.place==2 && result.failed);
+    url.completed=0;career_url_result(&result,&url);assert(result.failed);
     RrRound round;int finished[RR_MAX_CARS]={1,0,0},failed[RR_MAX_CARS]={0};
     float progress2[RR_MAX_CARS]={100,50,40};int places[RR_MAX_CARS]={0};
     assert(rr_round_init(&round,3));assert(!rr_round_step(&round,finished,failed,progress2,.1));
@@ -35,6 +60,26 @@ int main(void) {
     assert(rr_round_step(&round,finished,failed,progress2,RR_URL_FINISH_GRACE_SECONDS));
     assert(rr_round_places(&round,places) && places[0]==1 && places[1]==0 && places[2]==0);
     assert(rr_round_step(&round,finished,failed,progress2,NAN)==-1);
+    assert(rr_round_init(&round,3));
+    assert(!rr_round_step_grace(&round,finished,failed,progress2,31,0));
+    assert(!round.done[1] && !round.done[2]);
+    finished[1]=1;assert(!rr_round_step_grace(&round,finished,failed,progress2,1,0));
+    finished[2]=1;assert(rr_round_step_grace(&round,finished,failed,progress2,1,0));
+    assert(rr_round_places(&round,places) && places[0]==1 && places[1]==2 && places[2]==3);
+    assert(rr_round_init(&round,3));finished[1]=finished[2]=0;
+    progress2[0]=100;progress2[1]=50;progress2[2]=0;
+    assert(!rr_round_step_grace(&round,finished,failed,progress2,60,0));
+    assert(rr_round_project(&round,100) && round.ready);
+    assert(round.finish_time[0]==60 && round.finish_time[1]==120 && round.finish_time[2]==6000);
+    assert(rr_round_places(&round,places) && places[0]==1 && places[1]==2 && places[2]==3);
+    const char *root=getenv("OPENUG2_DATA");
+    if(root && *root) {
+        char names[RR_RACER_NAME_COUNT][32],selected[RR_MAX_CARS][32];
+        assert(rr_racer_names_load(root,names));
+        assert(!strcmp(names[0],"Phil") && !strcmp(names[2],"Kristian"));
+        rr_racer_names_select(names,123,RR_MAX_CARS,selected);
+        for(int i=0;i<RR_MAX_CARS;i++)for(int j=0;j<i;j++)assert(strcmp(selected[i],selected[j]));
+    }
     puts("race_series_rules_test: PASS (KO elimination/ties/URL progression/DNF/undo/no duplicate awards)");
     return 0;
 }

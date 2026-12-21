@@ -82,6 +82,23 @@ int hud_race_time(double seconds,char out[64]) {
     else snprintf(out,64,"%02u:%02u.%02u",cs/6000,cs/100%60,cs%100);
     return 1;
 }
+int hud_race_leaderboard_names(double seconds) {
+    return isfinite(seconds) && seconds>=0 && fmod(seconds,12.0)>=10.0;
+}
+uint32_t hud_race_leaderboard_script(int player) {
+    return ha_hash(player?"SetPlayerColor":"Init");
+}
+int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds) {
+    if(!profile||!seconds||!isfinite(progress)||!isfinite(profile->lap_time)||profile->lap_time<0)return 0;
+    if(progress<0)progress=0;
+    double lap=floor(progress),fraction=progress-lap;
+    int bin=(int)(fraction*256.0);
+    if(bin<0||bin>=256||!isfinite(profile->rate[bin])||profile->rate[bin]<=0||
+       !isfinite(profile->elapsed[bin]))return 0;
+    double t=lap*profile->lap_time+profile->elapsed[bin]+(fraction-bin/256.0)/profile->rate[bin];
+    if(!isfinite(t))return 0;
+    *seconds=t;return 1;
+}
 int hud_race_text(const HudState *s,int field,char out[64]) {
     out[0]=0;if(!s||!s->racing)return 0;
     int position=s->position>0&&s->cars>=s->position;
@@ -109,7 +126,14 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         else if(s->race_phase==HUD_RACE_COUNTDOWN&&isfinite(s->countdown_seconds)&&s->countdown_seconds>0&&s->countdown_seconds<=3)
             snprintf(out,64,"%d",(int)ceil(s->countdown_seconds));
         else if(s->race_phase==HUD_RACE_RUNNING&&s->have_race_time&&s->elapsed_seconds>=0&&s->elapsed_seconds<.4)snprintf(out,64,"GO!");
-        else if(s->race_phase==HUD_RACE_FINISHED)snprintf(out,64,"%s",position&&s->position==1?"WINNER":"FINISHED");
+        else if(s->race_phase==HUD_RACE_FINISHED) {
+            if(position && s->position==1 && s->have_race_time && s->race_kind!=N2_RACE_DRIFT) {
+                char time[64];
+                if(hud_race_time(s->elapsed_seconds,time))
+                    snprintf(out,64,"Winner!\nYour time: %.40s",time[0]=='0'?time+1:time);
+                else snprintf(out,64,"Winner!");
+            } else snprintf(out,64,"%s",position&&s->position==1?"WINNER":"FINISHED");
+        }
         else if(s->race_phase==HUD_RACE_FAILED)snprintf(out,64,"%s",s->engine_failed?"ENGINE BLOWN":"RACE OVER");
         break;
     case HR_DRIFT_CHAIN:if(s->race_kind==N2_RACE_DRIFT&&isfinite(s->drift_chain)&&s->drift_chain>0)snprintf(out,64,"%.0f",fminf(1e9f,s->drift_chain));break;
@@ -264,7 +288,7 @@ void hud_race_style_enqueue(HudStyleQueue *queue,int points,double now_ms) {
 }
 
 HudStyleScript hud_race_style_next(HudStyleQueue *queue,const HudStyleScript scripts[2],
-                                  double now_ms,double *elapsed) {
+                                  int split,double now_ms,double *elapsed) {
     if (!isfinite(now_ms)) return (HudStyleScript){0};
     if (queue->active<0) {
         /* 0x4ab969–0x4ab98c: fadeout starts on the pass after admission. */
@@ -283,10 +307,75 @@ HudStyleScript hud_race_style_next(HudStyleQueue *queue,const HudStyleScript scr
         double age=now_ms-queue->pending[0].posted_ms;
         --queue->count;
         memmove(queue->pending,queue->pending+1,queue->count*sizeof queue->pending[0]);
-        /* 0x4da7d0–0x4da804: singleton style queue expires after one second. */
-        if (age<0 || age>1000.0 || !scripts[crash].script) continue;
+        /* 0x4da7af–0x4da804: age limit depends on local player count. */
+        if (age<0 || age>(split ? 500.0 : 1000.0) || !scripts[crash].script) continue;
         queue->active=-(crash+1);
         break;
     }
     return (HudStyleScript){0};
+}
+
+/* Distances are centre-to-centre in metres. Require approach and departure,
+   and suppress an entire encounter after any player vehicle contact. */
+int hud_nearmiss_step(HudNearMiss *s,int present,unsigned generation,float distance,
+                      float vertical,float speed,int contact) {
+    if (!present || !isfinite(distance) || !isfinite(vertical) || !isfinite(speed)) {
+        *s=(HudNearMiss){0}; return 0;
+    }
+    if (s->seen && s->generation!=generation) *s=(HudNearMiss){0};
+    if (!s->active) {
+        int approaching=s->seen && distance<s->previous;
+        s->seen=1; s->generation=generation; s->previous=distance;
+        if (approaching && distance<8.0f && fabsf(vertical)<3.0f && speed>=15.0f) {
+            s->closest=distance; s->active=1; s->invalid=contact!=0;
+        }
+        return 0;
+    }
+    if (contact || speed<15.0f || fabsf(vertical)>=3.0f) s->invalid=1;
+    if (distance<s->closest) s->closest=distance;
+    if (distance>=8.0f) {
+        int award=!s->invalid && s->closest<6.0f;
+        *s=(HudNearMiss){0};
+        return award;
+    }
+    return 0;
+}
+/* Provisional free-roam thresholds: speed in m/s, slip in radians, time in seconds. */
+int hud_powerslide_step(HudPowerSlide *s, int enabled, float forward, float lateral, float dt) {
+    if (!enabled || !isfinite(forward) || !isfinite(lateral) || !isfinite(dt) || dt<=0 ||
+        forward<10.0f || fabsf(atan2f(lateral, forward))<0.20f) {
+        *s=(HudPowerSlide){0}; return 0;
+    }
+    s->seconds+=dt;
+    if (s->awarded) return 0;
+    if (s->seconds>=0.5f) { s->awarded=1; return 1; }
+    return 0;
+}
+/* UNVERIFIED extrapolation from capture frames 3126-3140 at 25.3 fps.
+   After the observed increments, continue at the last observed rate. */
+int hud_powerslide_score(float seconds) {
+    static const int scores[]={55,61,67,73,79,84,90,95,100,104,108,111,113,115,116};
+    if (!isfinite(seconds) || seconds<0.5f) return 0;
+    double frame=((double)seconds-0.5)*25.3;
+    if (frame>=14.0) {
+        double score=116.0+frame-14.0;
+        return score>=INT_MAX ? INT_MAX : (int)score;
+    }
+    int i=(int)frame;
+    return (int)(scores[i]+(scores[i+1]-scores[i])*(frame-i)+0.0001);
+}
+/* UNVERIFIED reset window: frames 2082 and 2986 are 904/25.3 seconds apart. */
+int hud_accident_chain_event(HudAccidentChain *s, double now_ms) {
+    if (!isfinite(now_ms)) return 0;
+    double gap=now_ms-s->last_ms;
+    if (s->multiplier && gap>=0 && gap<=904000.0/25.3+0.001) {
+        if (s->multiplier<5) ++s->multiplier;
+    } else s->multiplier=1;
+    s->last_ms=now_ms;
+    return s->multiplier;
+}
+int hud_popup_phase(double age,double entrance,double fade,double *script_ms) {
+    if (!isfinite(age) || age<0 || entrance<=0 || fade<=0 || age>=entrance+fade) return 0;
+    if (age<entrance) { *script_ms=age; return 1; }
+    *script_ms=age-entrance; return 2;
 }

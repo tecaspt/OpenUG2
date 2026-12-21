@@ -274,6 +274,7 @@ static void test_direct_placement(void) {
     src.idx = idx;
     src.nidx = 3;
     src.cat = N2_OTHER;
+    src.world_solid_flags = 0x40;
     src.texkey = 0x12345678u;
     src.scen = N2_SC_PROP;
     src.vrepair = 1;
@@ -300,6 +301,7 @@ static void test_direct_placement(void) {
     assert(dst.meshes[0].verts != src.verts && dst.meshes[0].idx != src.idx);
     assert(dst.meshes[0].vcol != src.vcol);
     assert(dst.meshes[0].cat == src.cat && dst.meshes[0].texkey == src.texkey);
+    assert(n2_world_reflective(&dst.meshes[0]));
     assert(dst.meshes[0].scen == src.scen && dst.meshes[0].vrepair == src.vrepair);
     assert(strcmp(dst.meshes[0].sname, src.sname) == 0);
 
@@ -1490,7 +1492,24 @@ static void test_common_key_submesh_resolution(void) {
     rmdir(global); rmdir(tracks); rmdir(base);
 }
 
+static void test_world_reflection_flags(void) {
+    unsigned char leaf[32] = {0};
+    put_u32(leaf, 0x134900); put_u32(leaf + 4, 24);
+    put_u32(leaf + 8 + 12, 0x40);
+    N2Mesh m = {0}, other = {0};
+    m.world_solid_flags = n2_world_solid_flags(leaf, 0, sizeof leaf);
+    assert(n2_world_reflective(&m));
+    assert(!n2_world_reflective(&other));
+    assert(n2_mesh_content_cmp(&m, &other) != 0);
+    m.world_solid_flags |= 0x80; /* reflection precedes the car effect */
+    assert(n2_world_reflective(&m));
+    m.world_solid_flags |= 1; /* bone has precedence over reflection */
+    assert(!n2_world_reflective(&m));
+    assert(n2_world_solid_flags(leaf, 0, 20) == 0); /* truncated */
+}
+
 int main(void) {
+    test_world_reflection_flags();
     test_scenery_event_assembly();
     test_selection_never_hides_ground();
     test_ground_prototype_follows_its_instance_transform();

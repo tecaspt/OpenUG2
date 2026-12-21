@@ -124,6 +124,29 @@ static void one_player(Hud *h) {
         check(!a.hud2_speed && !a.hud2_gear && !a.hud2_player2 && !a.hud2_ring &&
               !a.hud2_getaway && !a.hud2_map, what);
     }
+    /* Exercise the shipped 1P race renderer with the same authored package in
+     * both frames. A fitted turbo must add pixels; hiding gauges removes them. */
+    {
+        unsigned char off[640 * 480 * 4], on[640 * 480 * 4], hidden[640 * 480 * 4];
+        HudState s = {0};
+        s.racing = 1; s.race_kind = N2_RACE_CIRCUIT;
+        s.have_rpm = 1; s.rpm_maximum = 9000;
+        glViewport(0, 0, 640, 480);
+        glClearColor(0, 0, 0, 1);
+        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
+        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, off);
+        s.have_turbo = 1;
+        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
+        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, on);
+        check(memcmp(off, on, sizeof off) != 0, "1P fitted turbo draws the boost gauge");
+        s.hide_gauge = 1;
+        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
+        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, hidden);
+        s.have_turbo = 0;
+        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
+        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, off);
+        check(!memcmp(off, hidden, sizeof off), "hidden gauge suppresses fitted turbo");
+    }
     HudState free_roam;
     memset(&free_roam, 0, sizeof free_roam);
     free_roam.speed_kmh = 60; free_roam.gear = 3;

@@ -18,7 +18,7 @@ int main(void){
  fwm_open(&m,q,7,60,-30,0);m.projection=p;assert(m.n==5&&m.selected==0);assert(fwm_project(&p,60,-30,&x,&y));assert(fwm_hit(&m,x,y,1)==0);assert(fwm_hit(&m,10000,10000,10)==-1);
  assert(fwm_input(&m,2,NULL)==0&&m.selected==1);assert(fwm_input(&m,2,NULL)==0&&m.selected==1);assert(fwm_select(&m,0));assert(fwm_input(&m,1,NULL)==0&&m.selected==2);
  assert(fwm_select(&m,0));assert(fwm_input(&m,5,NULL)==0&&m.selected==3);assert(fwm_select(&m,0));assert(fwm_input(&m,6,NULL)==0&&m.selected==4);
- FeMapDestination dest={0};assert(fwm_input(&m,3,&dest)==1&&dest.id==55&&dest.kind==2&&dest.x==60&&dest.y==-40);assert(fwm_input(&m,4,NULL)==2);
+ FeMapDestination dest={0};assert(fwm_input(&m,3,&dest)==FWM_EV_CONFIRM&&dest.id==55&&dest.kind==2&&dest.x==60&&dest.y==-40);assert(fwm_input(&m,4,NULL)==2);
  FeMapIcon many[300];for(int i=0;i<300;i++)many[i]=(FeMapIcon){1,2,1,0,(unsigned)i,0};fwm_open(&m,many,300,1,2,0);assert(m.n==288&&m.selected==0);fwm_open(&m,NULL,0,0,0,0);assert(m.n==0&&m.selected==-1&&fwm_input(&m,3,&dest)==0&&fwm_input(&m,4,NULL)==2);
  FeMapIcon directional[]={{60,-30,1,0,1,0},{70,-29,1,0,2,0},{95,-30,1,0,3,0}};
  fwm_open(&m,directional,3,60,-30,0);m.projection=(FeMapProjection){10,20,100,0,0,100,0,0,100};
@@ -28,7 +28,7 @@ int main(void){
  FeMapIcon overlap[]={{60,-30,1,0,101,0},{60,-30,2,0,202,0}};
  fwm_open(&m,overlap,2,60,-30,0);assert(fwm_project(&m.projection,60,-30,&x,&y));
  assert(fwm_touch_select(&m,x,y,12)==1);
- assert(fwm_input(&m,3,&dest)==1 && dest.id==202 && dest.kind==2);
+ assert(fwm_input(&m,3,&dest)==FWM_EV_CONFIRM && dest.id==202 && dest.kind==2);
  assert(fwm_touch_select(&m,x,y,12)==0);
  assert(fwm_input(&m,FWM_IN_NEXT,NULL)==0 && m.selected==1);
  assert(fwm_input(&m,FWM_IN_PREVIOUS,NULL)==0 && m.selected==0);

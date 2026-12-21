@@ -104,6 +104,8 @@ typedef struct {
     int ambient_only; /* road races retain traffic, without free-roam rivals */
     const RaceAiSource *race_source;
     int race_source_choice,race_difficulty; /* source-order variant; 0 easy, 1 medium, 2 hard */
+    uint32_t race_source_key; /* career event hash when race_source_exact is set */
+    int race_source_exact;
     const WRace *race_player; /* active player checkpoint state for catch-up */
     float race_pace; /* km/h; <0 each car's own flat-out speed, 0 conservative diagnostic pace */
     const AiCar *ambient;

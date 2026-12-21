@@ -1,10 +1,13 @@
+#include "data_path.h"
 #include "race_rules.h"
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 int rr_drag_failure(int blown,float wall,float vehicle) {
     return rr_drag_failure_value(blown,wall,vehicle);
 }
-int rr_drag_grade(float rpm,float shift,float limiter,int from,int to) {
-    return rr_drag_grade_value(rpm,shift,limiter,from,to);
+int rr_drag_grade(float rpm,float shift,float window,int from,int to) {
+    return rr_drag_grade_value(rpm,shift,window,from,to);
 }
 float rr_drag_heat(float heat,float rpm,float limiter,float throttle,float dt) {
     return rr_drag_heat_value(heat,rpm,limiter,throttle,dt);
@@ -113,7 +116,23 @@ int rr_url_winner(const RrUrl *r) {
         if(r->points[k]>r->points[winner]){winner=k;tied=0;}
         else if(r->points[k]==r->points[winner])tied=1;
     }
-    return tied || r->points[winner]==0?-1:winner;
+    /* PC 1.2 winner selection at 0x528737–0x52875c favors entrant 0. */
+    if(r->points[winner]==0)return -1;
+    return tied && winner!=0?-1:winner;
+}
+
+int rr_url_winner_ordered(const RrUrl *r, const int *order) {
+    if(!r || !order || r->count<1 || r->count>RR_MAX_CARS ||
+       r->races<1 || r->completed!=r->races)return -1;
+    unsigned seen=0;int winner=-1;
+    for(int i=0;i<r->count;i++) {
+        int entrant=order[i];
+        if(entrant<0 || entrant>=r->count || (seen&(1u<<entrant)))return -1;
+        seen|=1u<<entrant;
+        if(winner<0 || r->points[entrant]>r->points[winner] ||
+           (r->points[entrant]==r->points[winner] && entrant==0))winner=entrant;
+    }
+    return r->points[winner]?winner:-1;
 }
 
 int rr_round_init(RrRound *r,int count) {
@@ -121,8 +140,11 @@ int rr_round_init(RrRound *r,int count) {
     memset(r,0,sizeof *r);r->count=count;return 1;
 }
 int rr_round_step(RrRound *r,const int *finished,const int *failed,const float *progress,double dt) {
+    return rr_round_step_grace(r,finished,failed,progress,dt,RR_URL_FINISH_GRACE_SECONDS);
+}
+int rr_round_step_grace(RrRound *r,const int *finished,const int *failed,const float *progress,double dt,double grace) {
     if(!r || !finished || !failed || !progress || r->count<1 || r->count>RR_MAX_CARS ||
-       !isfinite(dt) || dt<=0)return -1;
+       !isfinite(dt) || dt<=0 || !isfinite(grace) || grace<0)return -1;
     if(r->ready)return 1;
     for(int k=0;k<r->count;k++)if(!isfinite(progress[k]))return -1;
     r->seconds=fmin(RR_ROUND_TIME_CAP_SECONDS,r->seconds+dt);
@@ -135,7 +157,7 @@ int rr_round_step(RrRound *r,const int *finished,const int *failed,const float *
     if(r->done[0])r->after_player+=dt;
     int pending=0;
     for(int k=0;k<r->count;k++)if(!r->done[k]) {
-        if(r->after_player>=RR_URL_FINISH_GRACE_SECONDS){r->done[k]=r->failed[k]=1;}
+        if(grace>0 && r->after_player>=grace){r->done[k]=r->failed[k]=1;}
         else pending=1;
     }
     r->ready=!pending;return r->ready;
@@ -150,6 +172,62 @@ int rr_round_places(const RrRound *r,int places[RR_MAX_CARS]) {
         places[k]=rank;
     }
     return 1;
+}
+
+int rr_round_project(RrRound *r,float length) {
+    if(!r || r->count<1 || r->count>RR_MAX_CARS || !isfinite(length) || length<=0 ||
+       !isfinite(r->seconds) || r->seconds<=0)return 0;
+    for(int k=0;k<r->count;k++)if(!r->done[k] && !isfinite(r->progress[k]))return 0;
+    for(int k=0;k<r->count;k++)if(!r->done[k]) {
+        double fraction=fmax(.01,fmin(1.0,(double)r->progress[k]/length));
+        r->finish_time[k]=fmin(RR_ROUND_TIME_CAP_SECONDS,r->seconds/fraction);
+        r->done[k]=1;
+    }
+    r->ready=1;return 1;
+}
+
+int rr_racer_names_load(const char *root,char names[RR_RACER_NAME_COUNT][32]) {
+    if(!root || !names)return 0;
+    char path[1024];
+    if(snprintf(path,sizeof path,"%s/speed2.exe",root)>=(int)sizeof path)return 0;
+    FILE *f=n2_data_fopen(path, "rb");
+    if(!f)return 0;
+    if(fseek(f,0,SEEK_END)){fclose(f);return 0;}
+    long size=ftell(f);if(size<1024 || size>64*1024*1024 || fseek(f,0,SEEK_SET)){fclose(f);return 0;}
+    unsigned char *data=malloc((size_t)size);if(!data){fclose(f);return 0;}
+    size_t got=fread(data,1,(size_t)size,f);fclose(f);
+    static const unsigned char marker[]="Scott\0\0\0Phil\0";
+    size_t at=0;int found=0;
+    if(got==(size_t)size)for(size_t i=256;i+sizeof marker-1<=got;i++)
+        if(!memcmp(data+i,marker,sizeof marker-1)){if(found){found=0;break;}at=i+8;found=1;}
+    char temp[RR_RACER_NAME_COUNT][32]={{0}};
+    if(found)for(int n=0;n<RR_RACER_NAME_COUNT;n++) {
+        size_t end=at;while(end<got && data[end])end++;
+        size_t len=end-at;if(!len || len>=32){found=0;break;}
+        for(size_t j=at;j<end;j++)if(!((data[j]>='A' && data[j]<='Z') || (data[j]>='a' && data[j]<='z'))){found=0;break;}
+        if(!found)break;
+        memcpy(temp[n],data+at,len);
+        if(n+1<RR_RACER_NAME_COUNT) {
+            if(!at){found=0;break;}
+            size_t j=at;while(j && data[j-1]==0)j--;
+            while(j && data[j-1]!=0)j--;
+            at=j;
+        }
+    }
+    if(found && strcmp(temp[2],"Kristian"))found=0;
+    if(found)memcpy(names,temp,sizeof temp);
+    free(data);return found;
+}
+void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t seed,int count,char out[RR_MAX_CARS][32]) {
+    if(!names || !out)return;
+    if(count<0)count=0;
+    if(count>RR_MAX_CARS)count=RR_MAX_CARS;
+    unsigned pool[RR_RACER_NAME_COUNT];for(unsigned i=0;i<RR_RACER_NAME_COUNT;i++)pool[i]=i;
+    for(int i=0;i<count;i++) {
+        seed=seed*1664525u+1013904223u;
+        unsigned slot=(unsigned)i+seed%(RR_RACER_NAME_COUNT-(unsigned)i),t=pool[i];pool[i]=pool[slot];pool[slot]=t;
+        snprintf(out[i],32,"%.31s",names[pool[i]]);
+    }
 }
 
 RrOptions rr_options_default(void){RrOptions r={-1,-1,-1,0,0};return r;}

@@ -54,7 +54,8 @@ static void stage(Buf *b, unsigned idx, unsigned nspon, uint32_t sp0, unsigned u
     u8(b, idx); u8(b, nspon); pad(b, 6); u32(b, sp0); u32(b, sp0 + 1); pad(b, 12);
     pad(b, 0x28 - (b->n - s)); u32(b, final);
     pad(b, 0x2D - (b->n - s)); u8(b, 3); u8(b, url); u8(b, dvd);
-    pad(b, 0x42 - (b->n - s)); u8(b, total); pad(b, CD_STAGE_BYTES - (b->n - s));
+    pad(b, 0x42 - (b->n - s)); u16(b, total); f32(b, 3.0f); f32(b, 4.0f);
+    pad(b, CD_STAGE_BYTES - (b->n - s));
     CHECK(b->n - s == CD_STAGE_BYTES);
 }
 static void shop(Buf *b, const char *name, const char *zone, const char *plat, unsigned type, unsigned known,
@@ -113,6 +114,20 @@ static void build_career(Buf *b, int with_decoy_first) {
         if (g_tables == 2) pad(b, 6);
         end(b, s);
     }
+    s = begin(b, 0x34A1Au);
+    u32(b, 12); u8(b, 1); u8(b, 16); u8(b, 4); u8(b, 0);
+    f32(b, 1); f32(b, 3); u32(b, 0xc2c7fae1u); u32(b, 0xc2c7fae1u);
+    u32(b, 12); u8(b, 1); u8(b, 17); u8(b, 4); u8(b, 0);
+    f32(b, 0.4f); f32(b, 0.6f); f32(b, 0); f32(b, 10);
+    u32(b, 12); u8(b, 1); u8(b, 18); u8(b, 4); u8(b, 0);
+    f32(b, 0.4f); f32(b, 0.6f); f32(b, 0); u32(b, 0xc2c7fae1u);
+    end(b, s);
+    s = begin(b, 0x34A15u);
+    u32(b, 9); u32(b, 1); u32(b, 1);
+    u32(b, 56); pad(b, 60);                         /* one 92-byte component */
+    for (int i = 0; i < 5; ++i) u32(b, 0xffffffffu);
+    u32(b, 7); u32(b, 0xffffffffu);                 /* component 7 prerequisite */
+    pad(b, 3 * CD_PERF_DESC_BYTES); end(b, s);
     s = begin(b, 0x34A18u);
     stage(b, 0, 0, 0, 0, 0, 1, hs("RACE_C"));
     stage(b, 1, 2, 0xAABB0000u, 7, 2, 5, 0);
@@ -191,6 +206,11 @@ static void test_good(void) {
     build_career(&b, 1);
     CHECK(cd_parse_globalb(&cd, b.p, b.n) == 3);
     CHECK(cd.nrace == 3 && cd.nstage == 2);
+    CHECK(cd.ntune_desc == 3 && cd.tune_default_display[0] && !cd.tune_default_display[1]);
+    CHECK(cd.tune_ascending_display[0] && cd.tune_ascending_display[1] && !cd.tune_ascending_display[2]);
+    CHECK(cd.tune_display_low[1] == 0 && cd.tune_display_high[1] == 10);
+    CHECK(cd.perf_comp[56].valid && cd.perf_comp[56].require[0] == 8 &&
+          cd.perf_comp[56].require[1] == 0 && cd.perf_comp[56].excl[0] == -1);
     CHECK(strcmp(cd.race[0].name, "RACE_A") == 0 && strcmp(cd.race[0].locator, "LOC_A") == 0);
     CHECK(cd.race[0].name_hash == hs("RACE_A") && cd.race[0].locator_hash == hs("LOC_A"));
     CHECK(cd.race[0].unlock_mode == 1 && cd.race[0].suv == 1 && cd.race[0].type == 0);
@@ -209,6 +229,8 @@ static void test_good(void) {
           cd.stage[1].sponsor[1] == 0xAABB0001u && cd.stage[1].sponsor[2] == 0);
     CHECK(cd.stage[1].req_url == 7 && cd.stage[1].req_dvd == 2 && cd.stage[1].req_sponsor == 3 &&
           cd.stage[1].req_total == 5);
+    CHECK(cd.stage[1].opponent_threshold == 5 && near(cd.stage[1].opponent_low, 3.0f) &&
+          near(cd.stage[1].opponent_high, 4.0f));
     CHECK(cd_find(&cd, hs("RACE_B")) == 1 && cd_find(&cd, 12345) == -1);
     CHECK(cd.race[2].preset_hash == hs("PRESET_CAR") && cd.race[2].shop_hash == hs("LOT_X"));
     CHECK(cd.race[0].preset_hash == 0 && cd.race[0].shop_hash == 0);
@@ -345,10 +367,44 @@ static void fuzz(const Buf *b, int which) {
     free(m);
 }
 
+static int any_part(uint32_t part, void *ctx) { (void)part; (void)ctx; return 1; }
+static int part_c(uint32_t part, void *ctx) { (void)ctx; return part == 0xC; }
+
+/* Retail data, when OPENUG2_DATA is set: the 0x34A1A tuning descriptors. */
+static void test_hoods(void) {
+    static CareerData cd;
+    const char *root = getenv("OPENUG2_DATA");
+    if (!root || !cd_load(&cd, root)) { printf("career_data_test: neighbourhoods skipped (no data)\n"); return; }
+    int air = -1;
+    for (int i = 0; i < cd.nhood; i++) if (!strcmp(cd.hood[i].name, "AIRPORT")) air = i;
+    CHECK(cd.nhood == 12);                 /* 13 names, EL_NORTE has no polygon in this map */
+    CHECK(air >= 0 && cd.hood[air].n == 6);
+    if (air >= 0) {
+        float x = 0, y = 0;
+        for (int q = 0; q < cd.hood[air].n; q++) { x += cd.hood[air].poly[q][0]; y += cd.hood[air].poly[q][1]; }
+        CHECK(cd_hood_at(&cd, x / cd.hood[air].n, y / cd.hood[air].n) == air);
+    }
+    CHECK(cd_hood_at(&cd, 1e6f, 1e6f) == -1);
+}
+static void test_tune_desc(void) {
+    static CareerData cd;
+    const char *root = getenv("OPENUG2_DATA");
+    const CdTuneDesc *d;
+    if (!root || !cd_load(&cd, root)) { printf("career_data_test: tune descriptors skipped (no data)\n"); return; }
+    CHECK(cd.ntune_desc == 62);
+    d = cd_tune_desc(&cd, 16, any_part, NULL);
+    CHECK(d && d->rule == 4 && d->a == 1.0f && d->b == 11.0f);
+    d = cd_tune_desc(&cd, 16, part_c, NULL);
+    CHECK(d && d->grade == 1 && d->a == 1.0f && d->b == 3.0f);
+    CHECK(cd_tune_desc(&cd, 99, any_part, NULL) == NULL);
+}
+
 int main(void) {
     Buf b = { 0, 0, 0 };
     test_good();
     test_errors();
+    test_tune_desc();
+    test_hoods();
     build_career(&b, 0); fuzz(&b, 0); free(b.p);
     b.p = NULL; b.n = b.cap = 0; build_zones(&b); fuzz(&b, 1); free(b.p);
     b.p = NULL; b.n = b.cap = 0; build_markers(&b); fuzz(&b, 2); free(b.p);

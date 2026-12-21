@@ -91,8 +91,19 @@ Text resolution order per record, all `[data]` unless marked:
 3. `kind == CD_SMS_MAG` records without their own keys use the generic pair
    `SMS_MAG_GENERIC_SUBJ_1`/`_2` and `SMS_MAG_GENERIC_BODY_1`/`_2`, whose `%s` is filled with the
    magazine word taken out of the record name (`SMS_MAG_<mag>_SHOW_<n>` etc.). `[inferred]` the `_1`
-   / `_2` pairing follows the record's `flag` (the 28 blurbs split 18 flagged / 10 unflagged); the
-   retail binary was not disassembled for this, and the result is checked only for "text present".
+   / `_2` pairing currently follows the record's `flag`, but the executable instead formats both
+   keys at `0x5338e5–0x533922` using the signed remainder of counter `0x864210`
+   modulo 2 plus 1. It increments that counter at `0x533947–0x533954` when
+   the lookup at `0x53392d` succeeds. Delivery order and counter state still need
+   to be represented before this selection can be reproduced faithfully.
+   A scan of executable code for the absolute address finds reads at `0x5338e5`,
+   `0x533906`, `0x533947` and one direct write at `0x533954`. The counter is a
+   32-bit global at `0x864210`; this does not exclude indirect bulk writes.
+   The increment precedes the call at `0x53395f`: `0x529670–0x529690` can
+   reject a duplicate or a full mailbox, so counting saved receipts cannot in
+   general reconstruct the counter. When accepted, that routine stores the
+   selected arguments in the mailbox entry at `0x5296a5–0x5296c2`. Whether the
+   counter or those fields are included in save/load remains unverified.
 4. Nothing found: the row keeps its name as its subject and an empty body, and `text_missing` counts
    it, so a caller can tell an untranslated record from an empty mailbox. The 44 textless records of
    `SMS-TABLE.md` 4 land here.

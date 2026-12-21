@@ -1,7 +1,7 @@
 /* controls_sdl_test -- the SDL side of the Controls feature (src/controls_sdl.c) against an SDL virtual
  * joystick: device discovery and defaults, frame samples for the capture, the driving lookups, and
  * persistence across cx_shutdown/cx_init. Headless (joystick subsystem only). If this SDL has no virtual
- * joystick support the test skips. User directories are redirected to build/controls_sdl_tmp.
+ * joystick support the test skips. User directories are redirected to build/scratch/controls_sdl_tmp.
  * Exit code is nonzero if any check fails. */
 #include <stdint.h>
 #include <stdio.h>
@@ -114,15 +114,15 @@ static int test_sources(void) {
 }
 
 int main(void) {
-    setenv("HOME", "build/controls_sdl_tmp", 1);
-    setenv("XDG_CONFIG_HOME", "build/controls_sdl_cfg_unused", 0);
+    setenv("HOME", "build/scratch/controls_sdl_tmp", 1);
+    setenv("XDG_CONFIG_HOME", "build/scratch/controls_sdl_cfg_unused", 0);
     unsetenv("XDG_CONFIG_HOME");
     unsetenv("XDG_DATA_HOME");
     if (SDL_Init(SDL_INIT_JOYSTICK) != 0) { printf("controls_sdl_test: SKIP (%s)\n", SDL_GetError()); return 0; }
     if (test_sources()) return 1;
     int vi = SDL_JoystickAttachVirtual(SDL_JOYSTICK_TYPE_GAMECONTROLLER, 6, 12, 1);
     if (vi < 0) { printf("controls_sdl_test: SKIP (no virtual joystick: %s)\n", SDL_GetError()); SDL_Quit(); return 0; }
-    if (system("rm -rf build/controls_sdl_tmp")) return 1;
+    if (system("rm -rf build/scratch/controls_sdl_tmp")) return 1;
 
     CxInput *c = (CxInput *)calloc(1, sizeof *c);
     cx_init(c);
@@ -191,22 +191,25 @@ int main(void) {
     CHECK(cx_steer(c, NULL) == -1.0f, "POV right steers right (-1)");
     SDL_JoystickSetVirtualHat(j, 0, SDL_HAT_CENTERED);
     /* The showroom samples the dedicated orbit axes, including held frames. */
+    float orbit_vertical = 0;
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_LEFTX, 32767);
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, 1000);
     SDL_JoystickUpdate();
-    CHECK(!cx_showroom_orbit_active(c), "steering and right-stick drift do not orbit");
+    CHECK(!cx_showroom_orbit(c, &orbit_vertical), "steering and right-stick drift do not orbit");
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, -32768);
     SDL_JoystickUpdate();
-    CHECK(cx_showroom_orbit_active(c), "horizontal orbit");
+    CHECK(cx_showroom_orbit(c, &orbit_vertical), "horizontal orbit");
     SDL_JoystickUpdate();
-    CHECK(cx_showroom_orbit_active(c), "held horizontal orbit");
+    CHECK(cx_showroom_orbit(c, &orbit_vertical), "held horizontal orbit");
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTX, 0);
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTY, 32767);
     SDL_JoystickUpdate();
-    CHECK(cx_showroom_orbit_active(c), "vertical orbit");
+    CHECK(cx_showroom_orbit(c, &orbit_vertical), "vertical orbit");
+    CHECK(orbit_vertical < -.99f, "SDL down maps to negative showroom orbit");
     SDL_JoystickSetVirtualAxis(j, SDL_CONTROLLER_AXIS_RIGHTY, 0);
     SDL_JoystickUpdate();
-    CHECK(!cx_showroom_orbit_active(c), "released right stick");
+    CHECK(!cx_showroom_orbit(c, &orbit_vertical), "released right stick");
+    CHECK(orbit_vertical == 0, "released vertical orbit is zero");
     /* axes: steering X with direction +1: positive = right */
     SDL_JoystickSetVirtualAxis(j, 0, 32767);
     SDL_JoystickUpdate();

@@ -2,6 +2,7 @@
 #include "fe_showroom_car.h"
 #include "fe_showroom_env.h"
 #include "car_lighting.h"
+#include "lamp_flare_math.h"
 #include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -560,7 +561,7 @@ static void draw_lamp_flares(FeShowroom *r, const N2Scene *car, const FeShowroom
         }
         if(facing<=0 || depth<=0)continue;
         facing/=hypotf(hypotf(world[8],world[9]),world[10]);
-        float fade=fminf(1.0f,(40000.0f-distance_squared)/8000.0f);
+        float fade=lamp_flare_mode0_fade(distance_squared);
         float ndc_depth=(-projection[10]+projection[14]/depth)*.5f+.5f;
         float angle=240.0f*ndc_depth/width*((float)M_PI/180.0f);
         float cs=cosf(angle),sn=sinf(angle);
@@ -568,13 +569,9 @@ static void draw_lamp_flares(FeShowroom *r, const N2Scene *car, const FeShowroom
             if(!r->lamp_flare[i].id)continue;
             /* Null FE state supplies gains 1 and .85 at 0x7a6680/0x7a6684. */
             float intensity=powf(fminf(facing,1.0f),lamp_flare[i].facing_power)*(rear?.85f:1.f);
-            float size=lamp_flare[i].size_min+
-                (lamp_flare[i].size_max-lamp_flare[i].size_min)*intensity;
-            /* 0x49130f tests raw view depth for the minimum. The maximum
-               at 0x491327 applies to the resulting scale. */
-            float depth_scale=depth<lamp_flare[i].depth_min ?
-                lamp_flare[i].depth_min : depth/flare_depth;
-            float half=size*fminf(lamp_flare[i].depth_max,depth_scale);
+            float half=lamp_flare_half_size(lamp_flare[i].size_min,
+                lamp_flare[i].size_max,intensity,depth,flare_depth,
+                lamp_flare[i].depth_min,lamp_flare[i].depth_max);
             float quad[16]={0};
             for(int axis=0;axis<3;axis++) {
                 float right=view[axis*4],down=-view[axis*4+1];
@@ -591,7 +588,7 @@ static void draw_lamp_flares(FeShowroom *r, const N2Scene *car, const FeShowroom
             for(int channel=0;channel<3;channel++)
                 p->uColor[channel]=override?look->bulb_rgb[channel]/255.f:
                     truncf(lamp_flare[i].rgb[channel]*intensity)/255.f;
-            p->uAlpha=fminf(1.0f,2*lamp_flare[i].alpha*intensity*fade/255.0f);
+            p->uAlpha=lamp_flare_alpha(lamp_flare[i].alpha,intensity,fade);
             rhi_cmd_bind_texture(0,r->lamp_flare[i]);
             render_draw_gpumesh(&r->contact_quad);
         }
@@ -845,15 +842,27 @@ static void showroom_begin_blend(FeShowroomCamera *camera, FeShowroomPose next,
 }
 
 void fe_showroom_lot_mouse_event(FeShowroomLotInput *input, const SDL_Event *event) {
-    if (event->type == SDL_MOUSEMOTION && (event->motion.state & SDL_BUTTON_MMASK))
+    /* 0x5bf88a–0x5bf935 polls relative counts and button state together;
+     * 0x4a5e0e gates the whole sample using the final held state. */
+    if (event->type == SDL_MOUSEMOTION && event->motion.which != SDL_TOUCH_MOUSEID) {
         input->middle_dx += event->motion.xrel;
+        input->middle_dy += event->motion.yrel;
+    }
     if (event->type == SDL_MOUSEWHEEL && event->wheel.which != SDL_TOUCH_MOUSEID)
         input->wheel_delta += event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED
             ? -event->wheel.y : event->wheel.y;
 }
 
-void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float dt,
-                               FeShowroomLotInput input) {
+void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, float dt,
+                                   float sim_dt, FeShowroomLotInput input) {
+    /* TODO(0x4eaec8–0x4eaf13, 0x523d4a–0x523db4): verify live lot
+     * entry and any later pose overrides; these are the traced settled poses. */
+    /* TODO(0x4a5d90–0x4a5d9a, 0x4d88c1–0x4d88fb): map the state
+     * returned by 0x510c30 to host state; it reads 0x838578 and gates
+     * mouse processing and idle arming in retail. The setters at
+     * 0x510c50–0x510c7a write 1, 2 and 0 respectively. */
+    /* GarageMain selects the sedan or SUV record at 0x4eaee3–0x4eaf13;
+     * the records are at 0x7f6088 and 0x7f60b8. */
     const FeShowroomPose base = {
         .eye = {0, -4.0f, 1.3997f},
         .target = {0, 4.0f, suv ? 1.4996f : 1.3f},
@@ -866,8 +875,13 @@ void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float
     }
     if (lot != camera->lot) {
         camera->idle_armed = 0;
-        camera->idle_seconds = camera->step_seconds = 0;
-        camera->idle_row = 0;
+        camera->idle_seconds = 0;
+        camera->step_ticks = 0;
+        camera->step_clock_remainder = 0;
+        /* The preset index at 0x836400 survives GarageMain construction;
+         * its scan and direct code writes are at 0x4d8964–0x4d89b6. */
+        /* TODO(0x4d8976–0x4d89b6): account for another view advancing
+         * the shared index if that view's idle cycle is implemented. */
         camera->wheel_active = 0;
         camera->lot_yaw = 305.772888f; /* 0x7f608c */
         camera->lot_steer = 30;        /* 0x7f6090 */
@@ -883,36 +897,71 @@ void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float
         wheel_input = input.wheel_delta || camera->wheel_active;
         camera->wheel_active = input.wheel_delta != 0;
     }
-    const int activity = lot && (wheel_input || input.middle_held || input.orbit_active);
+    const int zoom_active = lot && input.zoom_gate && input.zoom_input != 0;
+    /* Mouse Y overwrites the same vertical channel used by orbit input:
+     * 0x4a5e28–0x4a5e34 writes GarageMain +0x24c, passed via
+     * 0x4d89e2–0x4d89e8 to 0x4a56b5–0x4a56cd. */
+    const float vertical = input.middle_held ? input.middle_dy * .5f : input.orbit_vertical;
+    const int orbit_active = input.orbit_active || vertical != 0 || zoom_active;
+    const int activity = lot && (wheel_input || input.middle_held || orbit_active);
     if (activity) {
         /* Mouse input clears the arm flag before the orbit restore check. */
-        base_changed |= camera->idle_armed && input.orbit_active &&
+        base_changed |= camera->idle_armed && orbit_active &&
                         !wheel_input && !input.middle_held;
         camera->idle_armed = 0;
         camera->idle_seconds = 0;
+        /* TODO(0x4d8a4d–0x4d8a85, 0x4d8b1c–0x4d8b24,
+         * 0x4532b0–0x453373): retail gates manual yaw on mover +0x30
+         * and byte 0x8363fc both being zero. 0x453308 sets the mover
+         * field and 0x45336c clears it; the circumstances and effects
+         * of these gates in the lot remain unverified. */
         if (input.middle_held)
             camera->lot_yaw = fe_showroom_spin_yaw(camera->lot_yaw, input.middle_dx, dt);
     }
 
     int blend_started = base_changed;
-    if (base_changed) {
+    if (entered_lot) {
+        /* Fresh GarageMain copies its selected record straight into the mover
+         * at 0x4eaec8–0x4eaf13; it has no previous-screen start pose. */
+        camera->current = camera->start = camera->end = base;
+        camera->elapsed = camera->duration = 0;
+    } else if (base_changed) {
         showroom_begin_blend(camera, base, 0, dt);
-        if (camera->idle_armed) {
-            camera->yaw_start = camera->lot_yaw;
-            camera->yaw_arc = 0;
-            camera->steer_start = camera->steer_target = camera->lot_steer;
-        }
+        /* 0x4d8505–0x4d855b changes the mover only. The car's
+         * preset blend continues on GarageMain's separate clock. */
     }
 
     if (lot) {
-        if (!activity && !entered_lot) camera->idle_seconds += dt;
-        /* 0x4d8941 refreshes the step clock during a mover blend. */
-        if (camera->elapsed < camera->duration) camera->step_seconds = 0;
-        else if (!entered_lot) camera->step_seconds += dt;
-        if (!activity && !base_changed && (camera->idle_armed || camera->idle_seconds > 300.0) &&
-            camera->step_seconds > 20.0) {
+        /* 0x57a051–0x57a0c9 maintains separate quantized clocks. */
+        float clock_dt = fmaxf(sim_dt, 0);
+        float accumulated = clock_dt + camera->step_clock_remainder;
+        int ticks = (int)(accumulated * 60.0f);
+        camera->step_clock_remainder = accumulated - ticks / 60.0f;
+        if (ticks == 0) ticks = 1;
+        if (!activity && !entered_lot)
+            camera->idle_seconds += floorf(clock_dt * 4000.0f + .5f) / 4000.0;
+        if (!activity && !camera->idle_armed && camera->idle_seconds > 300.0) {
+            /* 0x4d88e1 arms before the step clock check at 0x4d8919. */
             camera->idle_armed = 1;
-            camera->idle_seconds = camera->step_seconds = 0;
+            camera->yaw_start = camera->lot_yaw;
+            camera->yaw_arc = 0;
+            camera->steer_start = camera->steer_target = camera->lot_steer;
+            camera->yaw_elapsed = camera->yaw_duration = 0;
+        }
+        /* 0x4d8919–0x4d8941 refreshes the step clock during a mover
+         * blend only while the idle path is armed and the gate is clear. */
+        if (camera->idle_armed && !input.zoom_gate &&
+            camera->elapsed < camera->duration) camera->step_ticks = 0;
+        else if (!entered_lot && camera->step_ticks <= 1200) {
+            /* 0x4d8946–0x4d895a compares elapsed counter ticks to 1200. */
+            unsigned remaining = 1201 - camera->step_ticks;
+            camera->step_ticks += (unsigned)ticks < remaining ? (unsigned)ticks : remaining;
+        }
+        if (!input.zoom_gate && !activity && !base_changed && camera->idle_armed &&
+            camera->step_ticks > 1200) {
+            camera->idle_armed = 1;
+            camera->idle_seconds = 0;
+            camera->step_ticks = 0;
             const LotCameraRow *row = &lot_camera_rows[camera->idle_row];
             camera->idle_row = (camera->idle_row + 1) %
                 (sizeof lot_camera_rows / sizeof lot_camera_rows[0]);
@@ -923,6 +972,10 @@ void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float
              * 0x4a5c76 computes the shortest arc separately. */
             float yaw_delta = row->yaw - camera->lot_yaw;
             showroom_begin_blend(camera, next, yaw_delta, dt);
+            /* 0x4a5c5e–0x4a5c64 copies the mover duration to
+             * GarageMain; 0x4d8a85–0x4d8a91 advances its own clock. */
+            camera->yaw_elapsed = 0;
+            camera->yaw_duration = camera->duration;
             camera->yaw_start = camera->lot_yaw;
             camera->yaw_arc = yaw_delta - 360.0f * floorf((yaw_delta + 180.0f) / 360.0f);
             camera->steer_start = camera->lot_steer;
@@ -931,15 +984,37 @@ void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float
         }
     }
 
-    if (!blend_started && camera->elapsed < camera->duration) camera->elapsed += dt;
+    /* Mode 0 ignores orbit callbacks (0x4454c0–0x4454f8), including
+     * the frame that completes the blend (0x44ceeb–0x44d0e9). */
+    const int blending = camera->elapsed < camera->duration;
+    if (!blend_started && blending) camera->elapsed += dt;
     if (camera->idle_armed) {
-        float t = camera->elapsed < camera->duration ? camera->elapsed / camera->duration : 1;
-        double yaw = camera->yaw_start + (double)t * camera->yaw_arc;
-        camera->lot_yaw = (float)fmod(yaw + 360.0, 360.0);
+        camera->yaw_elapsed += dt;
+        float t = camera->yaw_duration > 0 && camera->yaw_elapsed < camera->yaw_duration
+            ? camera->yaw_elapsed / camera->yaw_duration : 1;
+        /* 0x4d8adb–0x4d8af5 stores the interpolated yaw before the
+         * single wrap shared with manual input at 0x4d8b2a–0x4d8b6e. */
+        camera->lot_yaw = camera->yaw_start + t * camera->yaw_arc;
         camera->lot_steer = camera->steer_start + t * (camera->steer_target - camera->steer_start);
     }
+    /* 0x4d8b2a–0x4d8b6e also corrects yaw on frames without mouse input. */
+    if (lot && !(activity && input.middle_held))
+        camera->lot_yaw = fe_showroom_spin_yaw(camera->lot_yaw, 0, dt);
     if (camera->elapsed >= camera->duration) {
         camera->current = camera->end;
+        if (lot && !base_changed && !blending) {
+            /* 0x445565–0x44557c place eye XYZ at mover +0xa0..+0xa8.
+             * 0x44ce1f–0x44cea1 integrates Y and Z; the enable byte
+             * skips both clamps. 0x787120 is 0.1, giving 6 units/s
+             * at full vertical orbit (0x44ce49–0x44ce5d). */
+            camera->current.eye[1] -= (input.zoom_gate ? input.zoom_input : 0) * 30.0f * dt;
+            camera->current.eye[2] += vertical * 6.0f * dt;
+            if (!input.zoom_gate) {
+                camera->current.eye[1] = fmaxf(-6.5f, fminf(-.1f, camera->current.eye[1]));
+                camera->current.eye[2] = fmaxf(1.2f, fminf(5.2f, camera->current.eye[2]));
+            }
+            camera->end = camera->current;
+        }
     } else {
         const FeShowroomPose *start = &camera->start, *end = &camera->end;
         float t = fe_showroom_ease(camera->elapsed, camera->duration);

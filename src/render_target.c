@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <math.h>
 #include <stdlib.h>
+#include <stdio.h>
 #include <string.h>
 
 int render_target_parse_scale(const char *text, float *out)
@@ -18,6 +19,13 @@ int render_target_parse_scale(const char *text, float *out)
     *out = (float)value;
     return 1;
 }
+
+typedef struct TintParams { float tint[4]; float gain; float padding[3]; } TintParams;
+static const RhiParamField tint_fields[] = {
+    {"uTint", RHI_PARAM_VEC4, 0, 1}, {"uGain", RHI_PARAM_FLOAT, 16, 1}
+};
+static const RhiParamLayout tint_layout = {tint_fields, 2, sizeof(TintParams), "world tint"};
+static const RhiParamLayout *const tint_blocks[] = {&tint_layout};
 
 static int prepare_compositor(RenderTarget *rt, RhiBackend backend)
 {
@@ -38,10 +46,32 @@ static int prepare_compositor(RenderTarget *rt, RhiBackend backend)
     static const char fragment_es[] =
         "precision mediump float; uniform sampler2D uTex0; varying mediump vec2 vUV;"
         "void main(){gl_FragColor=texture2D(uTex0,vUV);}";
+    /* [inferred] One combined draw quantizes the intermediates like the
+     * retail RGBA8 targets; sampling and render-target precision use their defaults. */
+    static const char tint_body[] =
+        "uniform sampler2D uTex0; uniform vec4 uTint; uniform float uGain; varying vec2 vUV;"
+        "vec4 curve(vec4 x){vec4 s=(1.0-x/0.4)*(1.0/uGain-2.0);"
+        "vec4 hi=step(0.4,x);return mix(x,x-s,hi)/mix(1.0+s,1.0-s,hi);}"
+        "vec4 lookup(vec4 x){vec4 t=clamp(32.0*x-0.5,0.0,31.0);vec4 lo=floor(t);"
+        "return mix(floor(255.0*curve(lo/31.0)),floor(255.0*curve(min(lo+1.0,31.0)/31.0)),t-lo)/255.0;}"
+        "vec4 quant(vec4 x){return floor(clamp(x,0.0,1.0)*255.0+0.5)/255.0;}"
+        "void main(){vec3 c=texture2D(uTex0,vUV).rgb;"
+        "vec4 g=lookup(vec4(c,dot(c,vec3(0.3,0.59,0.11))));"
+        "float a=g.a*(g.r+1.0-g.a); c=quant(vec4(mix(g.rgb,c,g.a),a)).rgb;"
+        "a=quant(vec4(a)).r; c=quant(vec4(c+uTint.rgb*(0.4*clamp(1.0-max(c.r,c.g)+c.b,0.0,1.0)),a)).rgb;"
+        /* 0x5bc040-0x5bc0c7 generates a 256-entry A8R8G8B8 ramp;
+         * reproduce the byte conversion and linear sampling at texel centres. */
+        "float t=clamp(256.0*c.b-0.5,0.0,255.0); float lo=floor(t);"
+        "float x=lo/255.0; float y=min(lo+1.0,255.0)/255.0;"
+        "float z0=floor(255.0*x/(1.0+(1.0-x)*(1.0/0.45-2.0)));"
+        "float z1=floor(255.0*y/(1.0+(1.0-y)*(1.0/0.45-2.0)));"
+        "float z=mix(z0,z1,t-lo)/255.0;"
+        "gl_FragColor=vec4((1.0-uTint.a)*vec3(c.r,c.g,z)+uTint.a*a,1.0);}";
+    char tint_source[4096];
     RhiShaderDesc shader;
     RhiBufferDesc buffer;
     RhiPipelineDesc pipeline;
-    if (rt->shader.id && rt->vertices.id && rt->pipeline.id) return 1;
+    if (rt->shader.id && rt->vertices.id && rt->pipeline.id && (!rt->tint_enabled || (rt->tint_shader.id && rt->tint_pipeline.id))) return 1;
     memset(&shader, 0, sizeof(shader));
     shader.vertex_source = backend == RHI_BACKEND_GLES2 ? vertex_es : vertex_gl;
     shader.fragment_source = backend == RHI_BACKEND_GLES2 ? fragment_es : fragment_gl;
@@ -70,7 +100,14 @@ static int prepare_compositor(RenderTarget *rt, RhiBackend backend)
     pipeline.cull = RHI_CULL_NONE;
     pipeline.color_write = 15;
     rt->pipeline = rhi_pipeline_create(&pipeline);
-    return rt->pipeline.id != 0;
+    if (!rt->tint_enabled) return rt->pipeline.id != 0;
+    snprintf(tint_source, sizeof tint_source, "%s%s", backend == RHI_BACKEND_GLES2 ? "precision mediump float;" : "#version 120\n", tint_body);
+    shader.fragment_source = tint_source; shader.label = "world screen tint";
+    shader.param_blocks = tint_blocks; shader.param_block_count = 1;
+    if (!rt->tint_shader.id) rt->tint_shader = rhi_shader_create(&shader);
+    pipeline.shader = rt->tint_shader;
+    if (rt->tint_shader.id) rt->tint_pipeline = rhi_pipeline_create(&pipeline);
+    return rt->pipeline.id && rt->tint_pipeline.id;
 }
 
 int render_target_begin(RenderTarget *rt, int w, int h, float scale)
@@ -82,7 +119,7 @@ int render_target_begin(RenderTarget *rt, int w, int h, float scale)
     if (!isfinite(scale)) scale = 1.f;
     if (scale < 0.5f) scale = 0.5f;
     if (scale > 1.f) scale = 1.f;
-    if (scale == 1.f) { rt->active = 0; rt->effective_scale = 1.f; return 0; }
+    if (scale == 1.f && !rt->tint_enabled) { rt->active = 0; rt->effective_scale = 1.f; return 0; }
     if (rt->active) {
         if (rhi_scene_target_is_selected(rt->target)) return 0;
         rt->active = 0;
@@ -100,6 +137,7 @@ int render_target_begin(RenderTarget *rt, int w, int h, float scale)
         if (rhi_scene_target_create(sw, sh, &replacement) != RHI_OK) goto failed;
     }
     if (!prepare_compositor(rt, caps->backend)) goto failed;
+    if (rt->tint_enabled && !post_chain_prepare(&rt->post, sw, sh, caps->backend)) goto failed;
     if (rhi_cmd_select_scene_target(replacement.id ? replacement : rt->target) != RHI_OK) goto failed;
     if (replacement.id) {
         rhi_scene_target_destroy(rt->target);
@@ -117,6 +155,20 @@ failed:
     return 0;
 }
 
+void render_target_set_tint(RenderTarget *rt, const float values[7])
+{
+    if (!rt) return;
+    rt->tint_enabled = values != NULL;
+    if (!values) return;
+    /* Frame 2600, maximum visual treatment. The gain reproduces every
+     * captured 32-entry gain-table value after byte conversion. */
+    rt->tint[0] = 0.2039992f;
+    rt->tint[1] = 0.1671990f;
+    rt->tint[2] = 0.1120003f;
+    rt->tint[3] = 0.1899991f;
+    rt->gain = 0.255f;
+}
+
 void render_target_present(RenderTarget *rt)
 {
     RhiStateSnapshot state;
@@ -125,7 +177,17 @@ void render_target_present(RenderTarget *rt)
     if (rhi_cmd_unselect_scene_target() == RHI_OK) {
         rhi_cmd_save_state(&state);
         rhi_cmd_set_viewport(0, 0, rt->drawable_w, rt->drawable_h);
-        rhi_cmd_bind_pipeline(rt->pipeline);
+        if (rt->tint_enabled && post_chain_draw(&rt->post, rhi_scene_target_color(rt->target), rt->vertices,
+                                                 rt->drawable_w, rt->drawable_h, rt->tint, rt->gain)) {
+            rhi_cmd_restore_state(&state);
+            rt->active = 0;
+            return;
+        }
+        if (rt->tint_enabled) {
+            TintParams *params = rhi_shader_params(rt->tint_shader, 0);
+            if (params) { memcpy(params->tint, rt->tint, sizeof rt->tint); params->gain = rt->gain; }
+        }
+        rhi_cmd_bind_pipeline(rt->tint_enabled ? rt->tint_pipeline : rt->pipeline);
         rhi_cmd_bind_vertex_buffer(0, rt->vertices, 0);
         rhi_cmd_bind_texture(0, rhi_scene_target_color(rt->target));
         rhi_cmd_draw(3, 0);
@@ -139,7 +201,9 @@ void render_target_destroy(RenderTarget *rt)
     if (!rt) return;
     if (rt->active && rhi_scene_target_is_selected(rt->target)) rhi_cmd_unselect_scene_target();
     if (rt->target.id) rhi_scene_target_destroy(rt->target);
+    post_chain_destroy(&rt->post);
     if (rt->vertices.id) rhi_buffer_destroy(rt->vertices);
     if (rt->shader.id) rhi_shader_destroy(rt->shader);
+    if (rt->tint_shader.id) rhi_shader_destroy(rt->tint_shader);
     memset(rt, 0, sizeof(*rt));
 }

@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* audio.c — OpenUG2 Audio module implementation. */
 #include "audio.h"
 #include "sfx_game.h"
@@ -50,6 +51,16 @@ void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues)
     for (int cue = 0; cue < SPEECH_CUE_COUNT; ++cue)
         if (cues & (1u << cue)) speech_stop(g_speech[cue]);
     SDL_UnlockAudioDevice(device);
+}
+
+void (*volatile g_music_render)(void *user, int16_t *out, int frames, float gain) = NULL;
+void *volatile g_music_user = NULL;
+volatile float g_music_gain_menu = 1.0f, g_music_gain_game = 1.0f;
+
+static void audio_music_mix(int16_t *out, int frames, int menu)
+{
+    void (*fn)(void *, int16_t *, int, float) = g_music_render;
+    if (fn) fn(g_music_user, out, frames, menu ? g_music_gain_menu : g_music_gain_game);
 }
 
 static void audio_speech_mix(int16_t *out, int frames)
@@ -248,6 +259,15 @@ typedef struct {
 } AuxAudio;
 static AuxAudio g_aux;
 
+void audio_backfire(SDL_AudioDeviceID device, float intensity)
+{
+    if (!device || intensity <= 0.0f) return;
+    if (intensity > 1.0f) intensity = 1.0f;
+    SDL_LockAudioDevice(device);
+    if (g_aux.pop_env < intensity) g_aux.pop_env = intensity;
+    SDL_UnlockAudioDevice(device);
+}
+
 /* ---- Ginsu sample bank (.abk) loading ----
  * ABKC header: bank offset u32 @+0x18, bank size u32 @+0x24. The bank ("BNKl")
  * holds PT ("platform") headers: TLV of (tag u8, len u8, value big-endian) —
@@ -370,7 +390,7 @@ static void free_sweep(GinsuSweep *s) {
 }
 
 static int gin_load(const char *path, GinsuSweep *s) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
     unsigned char *d = (unsigned char *)malloc((size_t)len);
@@ -516,7 +536,7 @@ int audio_load_engine_bank(const char *dataroot, int carbank) {
     g_engine.sample_mode = 0;
     char path[512];
     snprintf(path, sizeof path, "%s/SOUND/ENGINE/CAR_%02d_ENG_MB_SPU.abk", dataroot, carbank);
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
     unsigned char *d = (unsigned char *)malloc((size_t)len);
@@ -599,6 +619,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     speech_pending = 0;
     if (g_audio_menu_only) {
         memset(stream, 0, (size_t)len);
+        audio_music_mix(out, n, 1);
         if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);
         audio_speech_mix(out, n);
         return;
@@ -784,6 +805,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         out[i] = (int16_t)v;
     }
     if (sg) sfg_render(sg, &sfx_in, out, n);
+    audio_music_mix(out, n, 0);
     if (g_sfx_fe) sfx_fe_render(g_sfx_fe, out, n);   /* AQ: drains the menu-event ring */
     audio_speech_mix(out, n);
 }

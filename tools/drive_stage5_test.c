@@ -10,6 +10,24 @@ static CtGround query(void*u,const float q[3],int i){(void)u;(void)q;(void)i;CtG
 static CtCar contact_car(void){LatCar l=lateral_car();CtCar c={.mass=1.2f,.dimensions={4,1.8f,1.3f},.yaw_scale=1.2f,.aero_preload=.4f,.bonus={.4f,.2f}};memcpy(c.mount,l.mount,sizeof c.mount);for(int i=0;i<4;i++)c.radius[i]=.32f;for(int i=0;i<2;i++)c.axle[i]=(CtAxle){.stiffness=18,.progression=2,.d_positive=1,.d_nonpositive=1.5f,.antiroll=4,.upper=.2f,.lower=-.2f,.reference=.13f};return c;}
 static void contact_init(Trace*t,float v){ground_found=1;ground_z=0;surface_id=1;normal[0]=normal[1]=0;normal[2]=1;lateral_init(t,v);CtCar c=contact_car();assert(!stage5_drive_contacts(&t->drive,&c,query,NULL));t->drive.disable_stabilize=1;}
 static void tick5(Trace*t,float pedal,float steer,int hb,const PhysRideState*r){stage1_drive_step(&t->drive,t->p,t->v,&t->h,&t->s,pedal,steer,hb,NULL,NULL,r);t->tick++;assert(isfinite(t->h)&&isfinite(t->s)&&isfinite(stage1_drive_rpm(&t->drive)));for(int i=0;i<4;i++)assert(isfinite(t->drive.contacts.wheel[i].load)&&t->drive.contacts.wheel[i].load>=0);}
+static void reconfigure5(void){
+ Trace t;contact_init(&t,0);BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
+ assert(!stage5_drive_body(&t.drive,&body,1,0,0));
+ t.drive.nos_capacity=t.drive.drivetrain.car.nos_capacity=4;t.drive.nos_remaining=2;
+ t.drive.damage_mask=5;t.drive.body_surface[0]=.7f;
+ DrvCar c=t.drive.drivetrain.car;c.final_front=c.final_rear=4.2f;c.nos_capacity=3;
+ LatCar l=lateral_car();CtCar contacts=contact_car();float velocity[2]={.1f,0};
+ Stage1Drive before=t.drive;BodyCar bad=body;bad.inertia[0]=0;
+ assert(stage1_drive_reconfigure(&t.drive,&c,&resistance,&brakes,&l,&contacts,&bad,velocity,0)<0);
+ assert(!memcmp(&before,&t.drive,sizeof before));
+ assert(!stage1_drive_reconfigure(&t.drive,&c,&resistance,&brakes,&l,&contacts,&body,velocity,0));
+ assert(fabsf(t.drive.drivetrain.car.final_front-4.2f)<1e-6f && t.drive.nos_capacity==3 && t.drive.nos_remaining==2);
+ assert(t.drive.damage_mask==5 && t.drive.body_surface[0]==.7f && t.drive.contact_query==query);
+ assert(t.drive.exported_forward>0);
+ c.nos_capacity=0;t.drive.nos_on=1;t.drive.drivetrain.nos_level=1;
+ assert(!stage1_drive_reconfigure(&t.drive,&c,&resistance,&brakes,&l,&contacts,&body,velocity,0));
+ assert(t.drive.nos_remaining==0 && !t.drive.nos_on && !t.drive.drivetrain.nos_level);
+}
 static void components_extra(void){
  CtCar c=contact_car();float a[3],b[3];ct_inertia(&c,a,b);assert(fabsf(a[0]-1.2f*(1.8f*1.8f+1.3f*1.3f)/12)<1e-6f);assert(b[2]==a[2]*c.yaw_scale);
  float p[3]={1,2,3},old[3]={0},changed[3]={1,2,3};ResBasis basis=res_basis_level(0);ct_change_centre(p,&basis,old,changed);assert(p[0]==2&&p[1]==4&&p[2]==6);
@@ -153,6 +171,19 @@ static void direction_handoff5(void){
  printf("Stage5 direction handoff: %d substep observations passed\n",direction_samples);
 }
 #ifndef STAGE5_TEST_NO_MAIN
-int main(void){direction_handoff5();components_extra();parser5();integration5();clock5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
+static void reconfigure5(void){
+ Trace t;contact_init(&t,10);BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
+ assert(!stage5_drive_body(&t.drive,&body,1,0,1));
+ t.drive.nos_remaining=2;t.drive.body_surface[0]=.4f;t.drive.contact_event=7;t.drive.damage_mask=3;
+ DrvCar c=car(1.8f);LatCar l=lateral_car();CtCar ct=contact_car();ct.mass=c.mass;
+ Stage1Drive before=t.drive;BrkCar invalid=brakes;invalid.service=-1;
+ assert(stage1_drive_reconfigure(&t.drive,&c,&resistance,&invalid,&l,&ct,&body,t.v,t.h)<0);
+ assert(!memcmp(&t.drive,&before,sizeof before));
+ assert(!stage1_drive_reconfigure(&t.drive,&c,&resistance,&brakes,&l,&ct,&body,t.v,t.h));
+ assert(t.drive.drivetrain.car.mass==1.8f&&t.drive.contacts.car.mass==1.8f&&t.drive.dynamic_body);
+ assert(t.drive.contact_query==query&&t.drive.contact_event==7&&t.drive.body_surface[0]==.4f);
+ assert(t.drive.damage_mask==3&&t.drive.nos_remaining==2&&fabsf(t.drive.exported_forward-10)<1e-5f);
+}
+int main(void){direction_handoff5();components_extra();parser5();integration5();clock5();reconfigure5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
 
 #endif

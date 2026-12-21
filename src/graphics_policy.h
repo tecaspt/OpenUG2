@@ -38,10 +38,12 @@ typedef struct {
     int car_reflection_rate, car_reflection_detail;
     int car_shadow;
     int road_reflections, road_reflection_quality;
+    int road_reflection_level;   /* retail g_RoadReflectionEnable 0..3 (0x870cd4): 1 world,
+                                    2 adds the models (0x5cab54), 3 the blur (0x5cac3c) */
 } DetailPolicy;
 
 static DetailPolicy detail_policy(const StGraphics *g) {
-    DetailPolicy p = { 0, 2, 0, 1, 0, 1 };
+    DetailPolicy p = { 0, 2, 0, 1, 0, 1, 3 };
     int level = g ? g->v[ST_GFX_PERF_LEVEL] : 0;
     if (level <= 0) return p;
     int rate = g->v[ST_GFX_CAR_ENV_MAP], road = g->v[ST_GFX_ROAD_REFLECTION];
@@ -51,6 +53,7 @@ static DetailPolicy detail_policy(const StGraphics *g) {
     p.car_shadow = g->v[ST_GFX_CAR_SHADOW] > 0;
     p.road_reflections = road >= 2;
     p.road_reflection_quality = road >= 3 ? 2 : 1;
+    p.road_reflection_level = road < 0 ? 0 : road > 3 ? 3 : road;
     return p;
 }
 

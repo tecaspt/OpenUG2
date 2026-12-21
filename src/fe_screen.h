@@ -30,6 +30,8 @@ typedef struct FeCarouselScreen {
 /* (Re)builds the screen over `n` entries: focus on `focus_id` when it is an enabled entry, else on the
  * first enabled one; scroll snapped. `rail_w` is the width of the package's ScrollBar_Backing. */
 void fes_open(FeCarouselScreen *s, const FeEntry *entries, int n, int focus_id, float rail_w);
+/* Keep disabled entries focusable while still rejecting their activation. */
+void fes_focus_disabled(FeCarouselScreen *s, int focus_id);
 /* Centres of the package's navigation arrows (centred 640x480 units); the 26x26 boxes differ per package. */
 void fes_set_arrows(FeCarouselScreen *s, float left_x, float right_x, float y);
 void fes_input(FeCarouselScreen *s, FesInput in);

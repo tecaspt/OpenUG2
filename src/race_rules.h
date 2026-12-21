@@ -1,18 +1,16 @@
 /* [inferred] Pure race policies, no SDL/GL or mutable global state.
- * Data supplies RPMs and language identities; grading windows/time policy
- * remain named, provisional constants until retail captures establish them. */
+ * Data supplies RPMs and language identities; callers supply the retail shift
+ * window. Other time policies remain provisional. */
 #ifndef OPENUG2_RACE_RULES_H
 #define OPENUG2_RACE_RULES_H
 #include <math.h>
 #include <stdint.h>
+#include "drift_route.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 #define RR_DRAG_BLOW_SECONDS 1.5f
 #define RR_DRAG_COOL_PER_SECOND .5f
-#define RR_DRAG_PERFECT_RPM 150.0f
-#define RR_DRAG_GOOD_EARLY_RPM 600.0f
-#define RR_DRAG_GOOD_LATE_RPM 350.0f
 #define RR_SHIFT_FEEDBACK_SECONDS 1.0f
 #define RR_DRAG_WALL_FAILURE_IMPULSE 8.0f
 #define RR_DRAG_VEHICLE_FAILURE_IMPULSE 0.0f
@@ -22,14 +20,16 @@ enum { RR_FAIL_NONE, RR_FAIL_ENGINE, RR_FAIL_CRASH, RR_FAIL_KNOCKOUT, RR_FAIL_IN
 enum { RR_SHIFT_NONE, RR_SHIFT_EARLY, RR_SHIFT_GOOD, RR_SHIFT_PERFECT, RR_SHIFT_LATE };
 /* [inferred] Inline primitives retain physics-only test/link compatibility.
  * External wrappers below use these same canonical policies. */
-static inline int rr_drag_grade_value(float rpm,float shift,float limiter,int from,int to) {
-    if(!isfinite(rpm)||rpm<0||!isfinite(shift)||!isfinite(limiter)||shift<=0||limiter<=shift||
+/* 0x594f20 and 0x4c73b6: window is the class/gear value after scaling. */
+static inline int rr_drag_grade_value(float rpm,float shift,float window,int from,int to) {
+    if(!isfinite(rpm)||rpm<0||!isfinite(shift)||shift<=0||!isfinite(window)||window<=0||
        from<1||to>6||to!=from+1)return RR_SHIFT_NONE;
-    float error=rpm-shift;
-    if(fabsf(error)<=RR_DRAG_PERFECT_RPM)return RR_SHIFT_PERFECT;
-    if(error < -RR_DRAG_GOOD_EARLY_RPM)return RR_SHIFT_EARLY;
-    if(error > RR_DRAG_GOOD_LATE_RPM || rpm>=limiter)return RR_SHIFT_LATE;
-    return RR_SHIFT_GOOD;
+    double delta=(float)(shift-rpm), early=0.95f*(double)window;
+    if(delta>=0.0) {
+        double quality=1.0-delta/early;
+        return quality<=0.0?RR_SHIFT_EARLY:quality<=0.5?RR_SHIFT_GOOD:RR_SHIFT_PERFECT;
+    }
+    return -delta<window-early?RR_SHIFT_PERFECT:RR_SHIFT_LATE;
 }
 static inline float rr_drag_heat_value(float heat,float rpm,float limiter,float throttle,float dt) {
     if(!isfinite(heat)||!isfinite(rpm)||!isfinite(limiter)||limiter<=0||!isfinite(throttle)||!isfinite(dt)||dt<=0)return heat;
@@ -41,65 +41,284 @@ static inline int rr_drag_failure_value(int blown,float wall,float vehicle) {
         vehicle>RR_DRAG_VEHICLE_FAILURE_IMPULSE?RR_FAIL_CRASH:RR_FAIL_NONE;
 }
 int rr_drag_failure(int blown,float wall,float vehicle);
-int rr_drag_grade(float rpm,float shift_rpm,float limiter_rpm,int from_gear,int to_gear);
+int rr_drag_grade(float rpm,float shift_rpm,float window_rpm,int from_gear,int to_gear);
 float rr_drag_heat(float heat,float rpm,float limiter_rpm,float throttle,float dt);
 /* [data] Installed English label keys; zero for no feedback. */
 uint32_t rr_drag_grade_label(int grade);
 #define RR_MAX_CARS 6
 #define RR_LEGACY_TICK_HZ 60.0f
-#define RR_DRIFT_MIN_KMH 35.0f
-#define RR_DRIFT_MIN_ANGLE_DEG 10.0f
-#define RR_DRIFT_MAX_ANGLE_DEG 80.0f
-#define RR_DRIFT_POINTS_PER_METRE 100.0f
-#define RR_DRIFT_LEVEL_POINTS 1000.0f
 #define RR_DRIFT_MAX_MULTIPLIER 5
-#define RR_DRIFT_BANK_SECONDS 1.0f
 #define RR_SCORE_LIMIT 1000000000.0f
-/* [inferred] Scoring inputs use SI velocity (m/s), measured metres and seconds. */
+/* Retail row 0, GLOBALB.BUN 0x76e210; constants below are binary32 values
+ * from the PC 1.2 executable at the indicated image addresses. */
+enum { RR_DRIFT_ACTIVE=0, RR_DRIFT_STARTING=1, RR_DRIFT_IDLE=2,
+       RR_DRIFT_BANKED=3, RR_DRIFT_CANCELLED=4 };
 typedef struct {
     float bank,chain,quiet,angle; /* existing RaceDrift prefix */
     float raw_chain,multiplier;
     unsigned banked_chains,cancelled_chains;
+    float duration,last_angle_gate,last_product;
+    int state,initialized;
+    int speed_multiplier, multiplier_cooldown_active;
+    float multiplier_cooldown;
+    float directional_elapsed;
+    int directional_active;
 } RrDrift;
-/* [inferred] Header implementation keeps the existing race.h API link-compatible
- * for independently built world/AI test targets. One canonical scoring body. */
+/* Distances are metres, speed is m/s, angles and angular state are radians.
+ * Initialize with rr_drift_inputs_default: zero is meaningful for factors. */
+typedef struct {
+    float angle, speed, angular_state, angle_gate;
+    float wheel_reference_speed, object_factor;
+    float other_distance;
+    const float *traffic_distances;
+    int traffic_count, other_present, other_eligible;
+    int wheel_nonunit_count, vehicle_class, angle_blocked, previous_gate;
+    int directional_trigger; /* negative forward speed or the separately supplied flag */
+    int scoring_multiplier; /* 0: retail controller, positive: explicit override */
+    float edge_zone_factor; /* provisional, neutral 1 */
+    int wall_cancel;        /* provisional, neutral 0; not a contact boolean */
+} RrDriftInputs;
+static inline RrDriftInputs rr_drift_inputs_default(void) {
+    RrDriftInputs i={0};
+    i.wheel_reference_speed=100; i.object_factor=1; i.edge_zone_factor=1;
+    i.scoring_multiplier=0; return i;
+}
+/* 0x56d81d: participant type 2 uses the event setting's table. */
+static inline float rr_drift_object_factor(int participant_type,int event_setting) {
+    static const float factors[3]={1.0f,1.25f,1.5f};
+    if(participant_type!=2)return 1.0f;
+    if(event_setting<0 || event_setting>=3)return NAN;
+    return factors[event_setting];
+}
+/* 0x5b4ec4: class from the calculated performance integral, before the
+ * optional post-class tuning. The integral itself needs retail torque data. */
+static inline int rr_drift_class_from_performance(float performance) {
+    if(!isfinite(performance) || performance<0)return -1;
+    if(performance>500)return 0;
+    if(performance>401)return 1;
+    if(performance>273)return 2;
+    return 3;
+}
+/* 0x56cb50: points thresholds and speed hysteresis. The caller supplies the
+ * class and uses the resulting level for this update's points input. */
+static inline int rr_drift_multiplier_step(RrDrift *d,int car_class,float speed,float dt) {
+    static const int points[4][4]={{350,1400,4200,11200},{300,1200,3600,9600},
+        {250,1000,3000,8000},{200,800,2400,6400}};
+    static const float speed_limit[6]={0,0,8.333333969116211f,11.111111640930176f,
+        13.88888931274414f,16.666667938232422f};
+    const float margin=1.388888955116272f;
+    if(!d || car_class<0 || car_class>3 || !isfinite(speed) || speed<0 ||
+       !isfinite(dt) || dt<=0)return 0;
+    int level=d->speed_multiplier;
+    if(level<1 || level>5)level=1;
+    if(d->multiplier_cooldown_active)d->multiplier_cooldown+=dt;
+    if(level>1 && (d->multiplier_cooldown_active || speed<speed_limit[level]+margin)) {
+        if(!d->multiplier_cooldown_active || d->multiplier_cooldown>1.5f) {
+            level--;d->multiplier_cooldown_active=1;d->multiplier_cooldown=0;
+        }
+    } else if(d->multiplier_cooldown_active) {
+        if(d->multiplier_cooldown>1.5f) {
+            d->multiplier_cooldown_active=0;d->multiplier_cooldown=0;
+        }
+    } else if(!(level<4 && speed<speed_limit[level+1]-margin) &&
+              d->state==RR_DRIFT_ACTIVE && level<5 &&
+              d->chain>points[car_class][level-1])level++;
+    d->speed_multiplier=level;
+    return level;
+}
+/* 0x5a9430/0x5a9620: an event starts at zero and adds each contact vector
+ * and its length. The scalar is a sum of lengths, not the length of the sum.
+ * The caller owns event lifetime and supplies the retail-equivalent vectors. */
+typedef struct { float vector[3],magnitude; } RrDriftCollisionEvent;
+/* 0x592bd0: elapsed_ticks is the signed clock difference since the last
+ * accumulation, in 1/4000-second ticks. The event expires at 1200 ticks. */
+static inline int rr_drift_collision_event_active(int32_t elapsed_ticks) {
+    return elapsed_ticks<1200;
+}
+/* 0x5a0160: the type-3 surface check uses the normal's third component. */
+static inline int rr_drift_surface_near_vertical(float normal_z) {
+    return isfinite(normal_z) && fabsf(normal_z)<.1f;
+}
+/* 0x56fb66: the near-vertical and two-type-0 cases bypass this vehicle
+ * state gate. Other collision callback filters must still be applied. */
+static inline int rr_drift_contact_vehicle_allows(int near_vertical,int pair,
+                                                   int flagged_count,float axis_z) {
+    if(!isfinite(axis_z))return 0;
+    return near_vertical || pair || flagged_count<=0 || axis_z<=.9f;
+}
+static inline int rr_drift_collision_accumulate(RrDriftCollisionEvent *event,
+                                                 const float vector[3]) {
+    if(!event || !vector || !isfinite(vector[0]) || !isfinite(vector[1]) ||
+       !isfinite(vector[2]))return 0;
+    float length=sqrtf(vector[0]*vector[0]+vector[1]*vector[1]+vector[2]*vector[2]);
+    if(!isfinite(length) || !isfinite(event->magnitude+length))return 0;
+    for(int k=0;k<3;k++)if(!isfinite(event->vector[k]+vector[k]))return 0;
+    for(int k=0;k<3;k++)event->vector[k]+=vector[k];
+    event->magnitude+=length;
+    return 1;
+}
+/* 0x56fb20: accepted collision records refresh timestamp and magnitude.
+ * pair_contact is 0 for the type-3 branch; pair_special is the result of
+ * the participant-type check for the other branch. */
+typedef struct { float age,severity; int valid,type,special; } RrDriftContactRecord;
+static inline int rr_drift_contact_record(RrDriftContactRecord *r,float event_age,
+                                           float magnitude,int pair_contact,int pair_special) {
+    if(!r || !isfinite(event_age) || event_age<0 || event_age>.1f ||
+       !isfinite(magnitude) || magnitude<3)return 0;
+    r->age=0;r->severity=magnitude;r->valid=1;
+    r->type=pair_contact?0:3;r->special=pair_contact && pair_special;
+    return 1;
+}
+/* 0x56dca0 and 0x56eddb: the contact record is consumed once per
+ * half-second window. This does not infer a record from a collision boolean. */
+typedef struct { int latched; } RrDriftContact;
+static inline int rr_drift_contact_cancel(RrDriftContact *c,float age,float severity,
+                                          int type,int special) {
+    if(!c || !isfinite(age) || !isfinite(severity) || age<0)return 0;
+    if(age>=.5f){c->latched=0;return 0;}
+    if(c->latched)return 0;
+    c->latched=(type==3 || special);
+    return c->latched && severity>.2f;
+}
+static inline float rr_drift_angle_factor(RrDrift *d,const RrDriftInputs *i) {
+    /* 0x79da50 and 0x79da60, including their fourth entries. */
+    static const float high[4]={13.88888931274414f,12.5f,11.111111640930176f,8.333333969116211f};
+    static const float low[4]={11.111111640930176f,9.722222328186035f,8.333333969116211f,6.94444465637207f};
+    float result=0, angle=fabsf(i->angle);
+    if(i->angle_blocked)return 0;
+    if(i->angle_gate>=d->last_angle_gate) {
+        int high_table=d->state!=RR_DRIFT_ACTIVE ||
+            (fabsf(i->angular_state)>.10000000149f && i->angle*i->angular_state<0);
+        float threshold=(high_table?high:low)[i->vehicle_class];
+        if(!i->previous_gate && angle>5.0f*.01745329238474369f && i->speed>threshold) {
+            float v=i->speed/8.333333969116211f;
+            result=v*v*angle;
+        }
+    }
+    if(i->angle_gate>d->last_angle_gate)d->last_angle_gate=i->angle_gate;
+    return result;
+}
+static inline float rr_drift_wheel_factor(const RrDriftInputs *i) {
+    if(i->wheel_nonunit_count<=1)return 1;
+    if(i->wheel_reference_speed<=0)return 0;
+    return i->wheel_nonunit_count*fmaxf(0,fminf(1,i->speed/(i->wheel_reference_speed*.25f)));
+}
+static inline float rr_drift_proximity_factor(const RrDriftInputs *i,int active) {
+    if(!active)return 1;
+    float speed=fmaxf(2.777777910232544f,fminf(44.4444465637207f,i->speed));
+    float strength=(speed-2.777777910232544f)/(44.4444465637207f-2.777777910232544f);
+    float factor=1;
+    for(int n=0;n<i->traffic_count;n++) {
+        float distance=fmaxf(1,fminf(20,i->traffic_distances[n]));
+        factor+=(1-(distance-1)/19)*strength;
+    }
+    return factor;
+}
 static inline void rr_drift_bank(RrDrift *d) {
     if(!d)return;
-    if(d->chain>0){d->bank=fminf(RR_SCORE_LIMIT,d->bank+d->chain);d->banked_chains++;}
-    d->chain=d->raw_chain=d->quiet=0;d->multiplier=1;
+    if(d->initialized && d->state==RR_DRIFT_ACTIVE) {
+        float value=truncf(d->chain);
+        d->bank=fminf(RR_SCORE_LIMIT,d->bank+value);d->banked_chains++;
+        d->state=RR_DRIFT_BANKED;
+    }
+}
+/* 0x56dfa0: recovery cancels a starting or active drift and resets its speed multiplier. */
+static inline void rr_drift_cancel(RrDrift *d) {
+    if(!d || !d->initialized)return;
+    d->speed_multiplier=1;
+    if(d->state==RR_DRIFT_STARTING){d->chain=d->raw_chain=0;d->state=RR_DRIFT_IDLE;d->cancelled_chains++;}
+    else if(d->state==RR_DRIFT_ACTIVE){d->state=RR_DRIFT_CANCELLED;d->cancelled_chains++;}
+}
+/* 0x56dee0: caller supplies the same 4000-Hz clock used for this update. */
+static inline void rr_drift_directional_tick(uint32_t *stamp,float *remaining,
+        uint32_t now,int trigger) {
+    if(!stamp || !remaining)return;
+    *remaining=-1;
+    if(!trigger){*stamp=0;return;}
+    if(*stamp==0 || *stamp==INT32_MAX)*stamp=now;
+    uint32_t difference=now-*stamp;int32_t signed_difference;
+    memcpy(&signed_difference,&difference,sizeof signed_difference);
+    double elapsed=(double)signed_difference*(double).00025f;
+    if(elapsed>5.0)*stamp=0;
+    if(elapsed>1.0)*remaining=(float)(5.0-elapsed);
+}
+/* 0x56ed40 product and row-0 points update. Positive products refresh the
+ * input timestamp; state 1 must qualify before state 0 can bank. */
+static inline void rr_drift_step_inputs(RrDrift *d,const RrDriftInputs *i,float dt) {
+    if(!d || !i || !isfinite(dt) || dt<=0 || !isfinite(i->angle) ||
+       !isfinite(i->speed) || i->speed<0 || !isfinite(i->angular_state) ||
+       !isfinite(i->angle_gate) || !isfinite(i->wheel_reference_speed) ||
+       !isfinite(i->object_factor) || i->object_factor<0 ||
+       !isfinite(i->edge_zone_factor) || i->edge_zone_factor<0 ||
+       i->vehicle_class<0 || i->vehicle_class>3 || i->wheel_nonunit_count<0 ||
+       i->wheel_nonunit_count>4 || i->traffic_count<0 ||
+       (i->traffic_count && !i->traffic_distances) || i->scoring_multiplier<0)return;
+    if(i->other_present && !isfinite(i->other_distance))return;
+    for(int n=0;n<i->traffic_count;n++)if(!isfinite(i->traffic_distances[n]))return;
+    if(!d->initialized){d->initialized=1;d->state=RR_DRIFT_IDLE;d->multiplier=1;}
+    /* 0x56fe74 clears completed states at the following scheduler update. */
+    if(d->state==RR_DRIFT_BANKED || d->state==RR_DRIFT_CANCELLED) {
+        d->chain=d->raw_chain=d->duration=0;d->state=RR_DRIFT_IDLE;
+    }
+    d->angle=fabsf(i->angle)*57.2957763671875f;
+    int score_multiplier=rr_drift_multiplier_step(d,i->vehicle_class,i->speed,dt);
+    if(i->scoring_multiplier)score_multiplier=i->scoring_multiplier;
+    /* 0x56dee0: approximate the retail clock with the caller's elapsed time. */
+    if(!i->directional_trigger){d->directional_active=0;d->directional_elapsed=0;}
+    else if(!d->directional_active){d->directional_active=1;d->directional_elapsed=0;}
+    else if((d->directional_elapsed+=dt)>5.0f){d->directional_active=0;d->directional_elapsed=0;}
+    RrDriftInputs angle_input=*i;
+    angle_input.previous_gate=i->previous_gate || d->directional_active;
+    float angle=rr_drift_angle_factor(d,&angle_input);
+    float other=(!i->other_present || (i->other_eligible && i->other_distance<30))?1:0;
+    float proximity=rr_drift_proximity_factor(i,d->state==RR_DRIFT_ACTIVE);
+    float product=i->object_factor*rr_drift_wheel_factor(i)*proximity*1.0f*other*angle*i->edge_zone_factor;
+    if(i->wall_cancel) {
+        rr_drift_cancel(d);
+        return;
+    }
+    if(product>0 && isfinite(product)) {
+        d->quiet=0;d->last_product=product;d->multiplier=(float)score_multiplier;
+        if(d->state==RR_DRIFT_IDLE){d->state=RR_DRIFT_STARTING;d->duration=0;}
+    } else d->quiet+=dt;
+    if(d->state==RR_DRIFT_ACTIVE || d->state==RR_DRIFT_STARTING) {
+        d->duration+=dt;
+        if(d->quiet>.30000004172325134f) {
+            if(d->state==RR_DRIFT_ACTIVE)rr_drift_bank(d);
+            else {d->state=RR_DRIFT_IDLE;d->chain=d->raw_chain=d->duration=0;}
+            return;
+        }
+        if(d->quiet<2*dt) {
+            float base=120.0f*d->last_product;
+            float next=base*d->multiplier*dt+1.0f*d->chain;
+            d->raw_chain=fminf(RR_SCORE_LIMIT,d->raw_chain+fminf(next,base*dt));
+            d->chain=fminf(RR_SCORE_LIMIT,next);
+        }
+        if(d->state==RR_DRIFT_STARTING && d->duration>.10000000894069672f && d->raw_chain>50)
+            d->state=RR_DRIFT_ACTIVE;
+    }
+}
+/* The legacy host lacks retail wheel surfaces and collision event timing. */
+static inline void rr_drift_step_factors(RrDrift *d,const float velocity[2],float heading,
+        float metres,int grounded,int collision,float dt,int vehicle_class,float object_factor) {
+    (void)metres;(void)grounded;(void)collision;
+    if(!velocity || !isfinite(heading) || !isfinite(velocity[0]) || !isfinite(velocity[1]))return;
+    float forward=velocity[0]*cosf(heading)+velocity[1]*sinf(heading);
+    float side=-velocity[0]*sinf(heading)+velocity[1]*cosf(heading);
+    RrDriftInputs i=rr_drift_inputs_default();
+    i.vehicle_class=vehicle_class>=0 && vehicle_class<4?vehicle_class:0;
+    i.object_factor=object_factor;
+    i.angle=atan2f(side,forward);i.speed=hypotf(velocity[0],velocity[1]);
+    i.directional_trigger=forward<0;
+    rr_drift_step_inputs(d,&i,dt);
+}
+static inline void rr_drift_step_class(RrDrift *d,const float velocity[2],float heading,
+        float metres,int grounded,int collision,float dt,int vehicle_class) {
+    rr_drift_step_factors(d,velocity,heading,metres,grounded,collision,dt,vehicle_class,1);
 }
 static inline void rr_drift_step(RrDrift *d,const float velocity[2],float heading,
         float metres,int grounded,int collision,float dt) {
-    if(!d || !velocity || !isfinite(heading) || !isfinite(metres) ||
-       !isfinite(velocity[0]) || !isfinite(velocity[1]) || !isfinite(dt) || dt<=0)return;
-    if(d->chain<=0 && d->raw_chain<=0)d->multiplier=1;
-    float forward=velocity[0]*cosf(heading)+velocity[1]*sinf(heading);
-    float side=-velocity[0]*sinf(heading)+velocity[1]*cosf(heading);
-    float angle=fabsf(atan2f(side,forward))*57.295779513f;d->angle=angle;
-    if(collision) {
-        if(d->chain>0)d->cancelled_chains++;
-        d->chain=d->raw_chain=d->quiet=0;d->multiplier=1;return;
-    }
-    if(grounded && forward>0 && hypotf(velocity[0],velocity[1])*3.6f>RR_DRIFT_MIN_KMH &&
-       angle>RR_DRIFT_MIN_ANGLE_DEG && angle<RR_DRIFT_MAX_ANGLE_DEG && metres>0) {
-        /* Piecewise integration makes multiplier crossings independent of tick size. */
-        float add=metres*sinf(angle*.01745329252f)*RR_DRIFT_POINTS_PER_METRE;
-        add=fminf(RR_SCORE_LIMIT,add);
-        while(add>0 && d->raw_chain<RR_SCORE_LIMIT) {
-            int level=1+(int)(d->raw_chain/RR_DRIFT_LEVEL_POINTS);
-            if(level>RR_DRIFT_MAX_MULTIPLIER)level=RR_DRIFT_MAX_MULTIPLIER;
-            float boundary=level<RR_DRIFT_MAX_MULTIPLIER?level*RR_DRIFT_LEVEL_POINTS:RR_SCORE_LIMIT;
-            float part=fminf(add,boundary-d->raw_chain);
-            if(part<=0)break;
-            d->raw_chain=fminf(RR_SCORE_LIMIT,d->raw_chain+part);
-            d->chain=fminf(RR_SCORE_LIMIT,d->chain+part*level);add-=part;
-        }
-        d->multiplier=fminf(RR_DRIFT_MAX_MULTIPLIER,1+floorf(d->raw_chain/RR_DRIFT_LEVEL_POINTS));
-        d->quiet=0;
-    } else {
-        d->quiet=fminf(RR_DRIFT_BANK_SECONDS,d->quiet+dt);
-        if(d->quiet>=RR_DRIFT_BANK_SECONDS-1e-6f)rr_drift_bank(d);
-    }
+    rr_drift_step_class(d,velocity,heading,metres,grounded,collision,dt,0);
 }
 /* [inferred] Competition ranks: equal points share a rank, never use road position. */
 int rr_points_place(const float *points,int count,int player);
@@ -127,7 +346,10 @@ int rr_url_record(RrUrl *,int event_id,const int places[RR_MAX_CARS]);
 int rr_url_undo_last(RrUrl *);
 int rr_url_place(const RrUrl *,int entrant);
 int rr_url_next_event(const RrUrl *);
-int rr_url_winner(const RrUrl *); /* -1 incomplete or tied; no invented tie-break */
+int rr_url_winner(const RrUrl *); /* -1 incomplete, zero points, or unresolved non-player tie */
+/* Apply 0x528710's tie rule in the supplied participant traversal order.
+ * order must contain each entrant ID once. Returns -1 for invalid or empty results. */
+int rr_url_winner_ordered(const RrUrl *, const int *order);
 
 #define RR_URL_FINISH_GRACE_SECONDS 30.0
 #define RR_ROUND_TIME_CAP_SECONDS 86400.0
@@ -141,6 +363,14 @@ typedef struct {
 int rr_round_init(RrRound *,int count);
 /* -1 invalid, 0 collecting, 1 ready. */
 int rr_round_step(RrRound *,const int *finished,const int *failed,const float *progress,double dt);
+/* A zero grace waits for every entrant; positive grace marks pending entrants out. */
+int rr_round_step_grace(RrRound *,const int *finished,const int *failed,const float *progress,double dt,double grace);
+/* Finalize unfinished racers from elapsed time and fraction of the course. */
+int rr_round_project(RrRound *,float course_length);
+/* Load the retail computer-name block and select distinct names for a field. */
+#define RR_RACER_NAME_COUNT 53
+int rr_racer_names_load(const char *root,char names[RR_RACER_NAME_COUNT][32]);
+void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t seed,int count,char out[RR_MAX_CARS][32]);
 int rr_round_places(const RrRound *,int places[RR_MAX_CARS]);
 
 /* [inferred] Explicit selections; -1 preserves authored/host defaults. */

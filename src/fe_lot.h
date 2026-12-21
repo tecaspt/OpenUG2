@@ -18,11 +18,12 @@ typedef struct FeLotCar { char name[32]; int32_t price; uint8_t owned, starter, 
 
 #define FEL_MAX 48
 
-/* Caption shown in the screen header (0xddf04): every one is a retail language key. */
+/* Caption shown in the screen header (0xddf04). */
 typedef enum {
     FEL_MSG_NONE = 0,        /* CAREER_CAR_LOT_TITLE 0x7edc9715 "Car Lot" */
     FEL_MSG_MUST_BUY,        /* CAR_LOT_MUST_BUY 0x272ebeba */
-    FEL_MSG_SAME_CAR         /* CAR_SELECT_SAME_CAR 0x7ee84e4e, %s = car display name */
+    FEL_MSG_SAME_CAR,        /* CAR_SELECT_SAME_CAR 0x7ee84e4e, %s = car display name */
+    FEL_MSG_FULL
 } FelMsg;
 typedef enum { FEL_EV_NONE = 0, FEL_EV_BUY, FEL_EV_LEAVE } FelEvent;
 
@@ -42,16 +43,23 @@ typedef struct FeLot {
 
 /* Copies at most FEL_MAX cars; selection starts on the first car not owned (else the first). */
 void fel_open(FeLot *l, const FeLotCar *cars, int n, int must_buy, long long bank);
+/* A must-buy visit cannot return to free roam without a purchase. */
+int fel_leave_allowed(int must_buy);
 /* Browses the lot or routes input to the active purchase dialog. */
 FelEvent fel_input(FeLot *l, int in);
 FelEvent fel_advance(FeLot *l, float seconds);
 /* Name of the browsed car ("" when the lot is empty). */
 const char *fel_selected(const FeLot *l);
+void fel_format_cash(char *out, unsigned cap, long long bank);
 
 /* ---- package binding (gui_view.h) ---- */
 struct GvScreen;
 struct UgAssets;
 void fel_purchase_text(FeLot *l, const struct UgAssets *a);
+typedef enum { FEL_REGION_US, FEL_REGION_EU, FEL_REGION_JP, FEL_REGION_OTHER } FelRegion;
+/* Retail region is independent of installed language files. */
+FelRegion fel_logo_region(const char *setting);
+const char *fel_logo_make(FelRegion region, int english, unsigned index, const char *make);
 /* Fill the make texture keys for the supplied car names. */
 void fel_make_logos(FeLot *l, const struct UgAssets *a);
 /* Loads UI_CareerCarLot.fng, verifies its identities and resolves stock ratings and make textures. */

@@ -29,6 +29,8 @@ typedef struct PresetCar {
     uint32_t paint[CR_PAINT_SLOTS];        /* part keys (= cd_hash of the colour name): 0 body, 1 rims, 2 calipers, 3 muffler */
     CrVinyl  vinyl[CR_VINYL_LAYERS];       /* design = cd_hash token word, colour[] = VINYL-group part keys */
     /* decoded but with no OpenUG2 equivalent yet */
+    char     rim_brand[24];
+    int      rim_style;
     int      widebody;                     /* KITWnn number of the widebody door/body parts, -1 = none */
     int      hood_decal;                   /* a hood decal slot is set */
     int      plate_style;                  /* LICENSE_PLATE_STYLEnn number, -1 when the slot is unset */

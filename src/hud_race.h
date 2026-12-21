@@ -20,12 +20,28 @@ int hud_race_package_visit(const unsigned char *data, size_t len, const char *na
                            HaPackage *out, HudPackageVisitor visit, void *context);
 void hud_race_clock_step(HudRaceClock *clock, int event, int phase, double dt);
 int hud_race_time(double seconds, char out[64]);
+int hud_race_leaderboard_names(double seconds);
+uint32_t hud_race_leaderboard_script(int player);
+/* Retail track-time profile: each rate covers 1/256 of a lap. */
+typedef struct { float lap_time, rate[256], elapsed[256]; } HudTrackTime;
+int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds);
 int hud_race_text(const HudState *state, int field, char out[64]);
 uint32_t hud_race_field_key(int kind, int field);
 
 /* Project a world point into the displayed authored map (logical pixels). */
 int hud_race_map_point(const HaMapFrame *frame,double x,double y,double out[2]);
 
+/* Provisional port-side encounter thresholds; see FREEROAM-HUD.md. */
+typedef struct { float seconds; int awarded; } HudPowerSlide;
+int hud_powerslide_score(float seconds);
+typedef struct { double last_ms; int multiplier; } HudAccidentChain;
+int hud_accident_chain_event(HudAccidentChain *chain, double now_ms);
+int hud_powerslide_step(HudPowerSlide *state, int enabled, float forward, float lateral, float dt);
+
+typedef struct { float closest, previous; unsigned generation; int active, invalid, seen; } HudNearMiss;
+int hud_nearmiss_step(HudNearMiss *state, int present, unsigned generation,
+                      float distance, float vertical, float speed, int contact);
+int hud_popup_phase(double age_ms, double entrance_ms, double fade_ms, double *script_ms);
 typedef struct { const UgScript *script; uint32_t delay_ms; } HudStyleScript;
 typedef struct {
     struct { double posted_ms; int crash; } pending[8];
@@ -35,7 +51,7 @@ typedef struct {
 } HudStyleQueue;
 
 void hud_race_style_enqueue(HudStyleQueue *queue, int points, double now_ms);
-HudStyleScript hud_race_style_next(HudStyleQueue *queue, const HudStyleScript scripts[2],
+HudStyleScript hud_race_style_next(HudStyleQueue *queue, const HudStyleScript scripts[2], int split,
                                   double now_ms, double *elapsed);
 HudStyleScript hud_race_style_script(const UgFngObject *caption,const UgFngObject *label,int crash);
 int hud_race_style_sample(HudStyleScript style,double elapsed,UgProps *props);

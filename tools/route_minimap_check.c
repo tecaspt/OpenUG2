@@ -5,13 +5,13 @@
  * Prints numbers only; no game file is a fixture and nothing is written.
  * For every shipped event (0x3414c catalog) it compares three things:
  *
- *  1. OVERLAY vs AUTHORED: the polyline the race HUD draws over the map
- *     (main.c passes the event course, ai_race_course, decoded here without
- *     loaded geometry) against the event's own 0x34148 route nodes and their
+ *  1. COURSE vs AUTHORED: the event course (ai_race_course, decoded here
+ *     without loaded geometry) against the event's own 0x34148 nodes and their
  *     in-segment and linked edges. Every course point, sampled each 5 m, must
  *     lie within OVERLAY_TOL m of an authored edge. Coverage of the authored
  *     nodes by the course is reported (branches the course does not take are
- *     expected to stay uncovered).
+ *     expected to stay uncovered). The HUD uses a route overlay on the
+ *     fallback city map, not on a successfully loaded race map.
  *  2. OVERLAY CAPACITY: the HUD draws at most HA_LIMIT points and silently
  *     skips a longer course (hud.c map_overlay).
  *  3. RETAIL MAP: TRACKS/TRACKMAP<id>.BIN, placed with the GLOBALB TrackInfo
@@ -23,7 +23,8 @@
  * event outline's first and last points projected onto it): the decoder adds
  * run-in and run-out there, and the retail map draws the route from start to
  * finish. Drag races show no minimap (HUD_Drag.fng has no map node), so their
- * TRACKMAP is not compared.
+ * course measurements are diagnostic and their minimap verdict is N/A. A
+ * missing map or TrackInfo prevents a retail-map verdict for other events.
  * --in-race compares the course the game shows instead of the world-less
  * decode (in_race_course.h: ai_race_prepare on the loaded neighbourhood);
  * an event whose race start the game rejects is NOT-RUN.
@@ -166,7 +167,8 @@ int main(int argc, char **argv) {
     catalog.neighborhood.nreg = 6;
     for (int k = 0; k < 6; k++) snprintf(catalog.neighborhood.rgn[k].name, 64, "STREAM%s", regions[k]);
     world_load_events(&catalog, troot);
-    int count = 0, pass = 0, notrun = 0, maps = 0;
+    int count = 0, pass = 0, notrun = 0, notapplicable = 0, maps = 0;
+    int classes[32] = {0};
     for (int k = 0; k < catalog.city.nev; k++) {
         const WEvent *e = catalog.city.ev + k;
         if (only && e->id != only) continue;
@@ -266,19 +268,31 @@ int main(int argc, char **argv) {
         int overlay_ok = outside == 0;
         int retail_ok = !have_map || (off_image == 0 && lit == lit_total && node_lit == node_total);
         int ok = overlay_ok && capacity_ok && retail_ok;
-        pass += ok;
+        /* Disjoint combinations of the actual failed assertions. No map
+           means the pixel assertions were not evaluated, not that they pass. */
+        int failures = (!overlay_ok ? 1 : 0) | (!capacity_ok ? 2 : 0) |
+                       (have_map && off_image ? 4 : 0) |
+                       (have_map && lit != lit_total ? 8 : 0) |
+                       (have_map && node_lit != node_total ? 16 : 0);
+        if (drag) notapplicable++;
+        else if (!have_map) notrun++;
+        else if (!ok) classes[failures]++;
+        else pass++;
         printf("MINIMAP %d %s %s course=%d authored=%d samples=%d max-dev=%.1f p95-dev=%.1f mean-dev=%.1f "
                "outside=%d node-coverage=%d/%d capacity=%s retail-map=%s m/texel=%.2f course-lit=%d/%d "
                "off-image=%d nodes-lit=%d/%d outside-lit=%d/%d %s\n",
                e->id, e->reg, n2_race_name(e->info.kind), course.n, a.n, samples, worst, p95,
                samples ? sum / samples : 0, outside, covered, a.n, capacity_ok ? "ok" : "OVER",
                have_map ? "yes" : drag ? "drag-hud-none" : "none", mpt, lit, lit_total, off_image, node_lit, node_total, out_lit, out_total,
-               ok ? "PASS" : "FAIL");
+               drag ? "NOT-APPLICABLE" : !have_map ? "NOT-RUN" : ok ? "PASS" : "FAIL");
         fflush(stdout);
         free(px.rgba); free(mdata); free(a.xy); free(a.edge); free(course.xy);
     }
-    printf("MINIMAP SUMMARY events=%d pass=%d fail=%d not-run=%d retail-maps=%d\n",
-           count, pass, count - pass - notrun, notrun, maps);
+    printf("MINIMAP SUMMARY events=%d pass=%d fail=%d not-run=%d not-applicable=%d retail-maps=%d\n",
+           count, pass, count - pass - notrun - notapplicable, notrun, notapplicable, maps);
+    for (int mask = 1; mask < 32; mask++) if (classes[mask])
+        printf("MINIMAP CLASS authored=%d capacity=%d off-image=%d course-pixels=%d node-pixels=%d events=%d\n",
+               !!(mask & 1), !!(mask & 2), !!(mask & 4), !!(mask & 8), !!(mask & 16), classes[mask]);
     free(global);
-    return !count || pass != count;
+    return !count || notrun || pass + notapplicable != count;
 }

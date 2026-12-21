@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* nfsu2.h — single-header loader for NFSU2 track assets.
  * Ports the reverse-engineered .BUN chunk format + DXT1 texture decode to C.
  * Public domain, stdlib only. See README for the format notes.
@@ -57,6 +58,7 @@ typedef struct {
     uint16_t *idx;
     int      nidx;
     int      cat;     /* N2_ROAD / N2_TERRAIN / N2_OTHER, from material name */
+    uint32_t world_solid_flags; /* 0x134900 solid header +0x0c */
     uint32_t texkey;  /* car meshes: bound TPK diffuse key (0x134012), 0 if none */
     unsigned char mat_exact; /* world meshes: texkey belongs to this exact
                                 0x134B02 range, or to a true single-slot object.
@@ -96,6 +98,7 @@ typedef struct {
     unsigned char car_material_flags_valid;
     uint32_t car_material; /* trusted 0x134013 hash; 0 for absent/mixed/invalid data */
     long car_source; /* payload offset of the owning car object, for its attachments */
+    char car_external_name[64]; /* part name when its source is a separate library */
     unsigned char car_mount; /* N2_MOUNT_*; shared by every slice of a car part */
     unsigned char car_part; /* independent modification slot + 1, or zero */
     unsigned char showroom_panel; /* explicit moving panel + 1 for a showroom attachment */
@@ -159,6 +162,8 @@ static int n2_mesh_content_cmp(const N2Mesh *a, const N2Mesh *b) {
     if (a->nidx != b->nidx) return a->nidx < b->nidx ? -1 : 1;
     if (a->nverts != b->nverts) return a->nverts < b->nverts ? -1 : 1;
     if (a->mat_exact != b->mat_exact) return a->mat_exact < b->mat_exact ? -1 : 1;
+    if (a->world_solid_flags != b->world_solid_flags)
+        return a->world_solid_flags < b->world_solid_flags ? -1 : 1;
     if (!!a->idx != !!b->idx) return a->idx ? 1 : -1;
     if (!!a->verts != !!b->verts) return a->verts ? 1 : -1;
     if (!!a->vcol != !!b->vcol) return a->vcol ? 1 : -1;
@@ -250,7 +255,7 @@ static int n2_world_batch_material_group(const N2Mesh *m, int effective_mode) {
 
 /* ---- file I/O ---- */
 static unsigned char *n2_read_file(const char *path, long *out_len) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     unsigned char *buf = (unsigned char *)malloc(n > 0 ? (size_t)n : 1);
@@ -892,6 +897,20 @@ static int n2_world_vertex_stride(const unsigned char *d,long beg,long end,N2Lea
     return 36;
 }
 
+/* 0x5c58cf selects the bone effect first (bit 0), then the reflected
+   world effect (bit 0x40), from the aligned 0x134900 solid header. */
+static uint32_t n2_world_solid_flags(const unsigned char *d,long beg,long end) {
+    N2Leaf header[2]; int n=0;
+    n2_find_leaves(d,beg,end,0x134900u,header,&n,2);
+    if(n!=1 || header[0].size>INT32_MAX)return 0;
+    int pad=n2_skip_filler(d+header[0].off,(int)header[0].size);
+    if(header[0].size-(unsigned)pad<16)return 0;
+    return n2_u32(d+header[0].off+pad+12);
+}
+static int n2_world_reflective(const N2Mesh *m) {
+    return m && (m->world_solid_flags & 0x41u)==0x40u;
+}
+
 /* Measure one 0x80134010 object exactly as n2_walk_meshes would build it:
  * every 0x134B01/0x134B03 leaf pair, stride 24, placed by the object matrix. */
 static int n2_obj_geom(const unsigned char *d, long beg, long end,
@@ -1163,6 +1182,7 @@ static void n2_walk_meshes(const unsigned char *d, long beg, long end, N2Scene *
             n2_obj_seen++;
             int obj_before = scene0->count;
             int cat = n2_mesh_category(d, ds, ds + size);
+            uint32_t solid_flags = n2_world_solid_flags(d, ds, ds + size);
             char anm[40]; n2_mesh_name(d, ds, ds + size, anm, sizeof anm);
             int sc = n2_scen_class(anm);
             /* PAN_ objects are panorama vista impostors: huge flat backdrop
@@ -1348,6 +1368,7 @@ static void n2_walk_meshes(const unsigned char *d, long beg, long end, N2Scene *
                                   (unsigned char)N2_DRAW_OPAQUE);
                     for (int m2 = before; m2 < scene->count; m2++) {
                         scene->meshes[m2].mat_exact = (unsigned char)exact;
+                        scene->meshes[m2].world_solid_flags = solid_flags;
                         scene->meshes[m2].scen = (unsigned char)sc;
                         snprintf(scene->meshes[m2].sname, sizeof scene->meshes[m2].sname,
                                  "%.31s", anm);
@@ -1364,6 +1385,7 @@ static void n2_walk_meshes(const unsigned char *d, long beg, long end, N2Scene *
                     for (int m2 = before; m2 < scene->count; m2++) {
                         scene->meshes[m2].mat_exact =
                             (unsigned char)exact_single_slot;
+                        scene->meshes[m2].world_solid_flags = solid_flags;
                         scene->meshes[m2].scen = (unsigned char)sc;
                         snprintf(scene->meshes[m2].sname,
                                  sizeof scene->meshes[m2].sname, "%.31s", anm);
@@ -4102,12 +4124,9 @@ static int n2_tpk_keys(const unsigned char *d, N2Tpk t, uint32_t *keys, int maxk
  * against 2309 real world-texture records across three files
  * (STREAML4RA.BUN, STREAML4RB.BUN, LOC4DYNTEX.BIN) with ZERO contradictions:
  * P8=0x08 (36/36), DXT1=0x22 (2033/2033), DXT3=0x24 (240/240). DXT5 (0x26)
- * and BGRA8 (0x20) are named here for completeness (an external reference
- * claims those values) but NEVER seen on real world data -- those two belong
- * to the car TEXTURES.BIN offset-slot path (n2_load_car_tex_by_key), which
- * has its own, separately-proven compression byte. No world record exists to
- * prove a DXT5/BGRA8 decoder against here, so a record tagged with either is
- * rejected rather than guessed at, same as a genuinely unknown tag. */
+ * belongs to the car TEXTURES.BIN offset-slot path. BGRA8 (0x20) also
+ * occurs in GLOBALB's HEADLIGHTS record, which stores raw BGRA pixels. DXT5
+ * remains unsupported here, as does any unknown tag. */
 enum { N2_TEXFMT_BGRA8 = 0x20, N2_TEXFMT_P8 = 0x08, N2_TEXFMT_DXT1 = 0x22,
        N2_TEXFMT_DXT3 = 0x24, N2_TEXFMT_DXT5 = 0x26 };
 /* Decode one texture by its record hash, searching all blocks. Fields (Nikki's
@@ -4136,10 +4155,11 @@ static int n2_tpk_decode(const unsigned char *d, long len, N2Tpk t, uint32_t has
             int w = d[i+0x38] | d[i+0x39]<<8, hh = d[i+0x3a] | d[i+0x3b]<<8;
             if (w<=0 || hh<=0 || w>4096 || hh>4096) continue;
             unsigned char fmt = d[i+0x3e];
+            int is_bgra = fmt == N2_TEXFMT_BGRA8 && palsz < 1024;
             int is_p8   = fmt == N2_TEXFMT_P8   && palsz >= 1024;
             int is_dxt1 = fmt == N2_TEXFMT_DXT1 && palsz <  1024;
             int is_dxt3 = fmt == N2_TEXFMT_DXT3 && palsz <  1024;
-            if (!is_p8 && !is_dxt1 && !is_dxt3) continue;   /* unknown/contradictory tag */
+            if (!is_bgra && !is_p8 && !is_dxt1 && !is_dxt3) continue;   /* unknown/contradictory tag */
             tex->w = w; tex->h = hh; tex->rgb = (unsigned char *)malloc((long)w*hh*3);
             tex->dxt = NULL; tex->dxtlen = 0; tex->dxtfmt = 0;
             /* order/usage/blend/wz: the last field read is wz at +0x4b, so a
@@ -4159,7 +4179,18 @@ static int n2_tpk_decode(const unsigned char *d, long len, N2Tpk t, uint32_t has
             unsigned char *alf = (unsigned char *)malloc((long)w*hh);
             tex->alpha = NULL;
             tex->afmt = 0;
-            if (is_p8) {
+            if (is_bgra) {
+                if ((uint64_t)off + (uint64_t)w * hh * 4 > available) {
+                    free(tex->rgb); free(alf); continue;
+                }
+                const unsigned char *pixels = d + dbase + off;
+                for (long p = 0; p < (long)w * hh; p++) {
+                    tex->rgb[p*3] = pixels[p*4+2];
+                    tex->rgb[p*3+1] = pixels[p*4+1];
+                    tex->rgb[p*3+2] = pixels[p*4];
+                    if (alf) alf[p] = pixels[p*4+3];
+                }
+            } else if (is_p8) {
                 /* Tagged P8 AND has a real palette (checked above); still
                  * bounds-check the actual palette/index bytes -- a record
                  * whose declared offsets don't fit the file is corrupt, not

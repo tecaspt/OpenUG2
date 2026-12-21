@@ -28,5 +28,6 @@ void body_post(BodyMotion *motion,ResBody *body,const BodyCar *car,float gravity
 void body_repair(ResBasis *axes);
 void body_point_force(ResBody *body,const float force[3],const float arm[3]);
 void body_impulse(BodyMotion *motion,ResBody *body,const float impulse[3],const float arm[3],float angular_scale);
-void body_opposing(ResBody *body,const BodyMotion *motion,int state,unsigned selector);
+/* contact_count is the signed count supplied by the caller. */
+void body_opposing(ResBody *body,const BodyMotion *motion,int state,int contact_count);
 #endif

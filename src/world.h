@@ -6,6 +6,7 @@
 #define OPENUG2_WORLD_H
 
 #include "nfsu2.h"
+#include "street_flares.h"
 #include "physics.h"
 #include "render.h"
 #include "debug.h"   /* ScriptedDef, for world_scripted_defs */
@@ -87,6 +88,7 @@ typedef struct {
     unsigned char *common; long commonlen; N2Tpk commontpk;
     N2Tex grass; int have_grass;
     N2LightSrc *lights; int nlights, lightcap;
+    N2StreetFlare *flares; int nflares, flarecap;   /* 0x135102 track flares */
     float (*mbb)[4];
     WGroundGrid grid;
     WInstStats inst_stats;

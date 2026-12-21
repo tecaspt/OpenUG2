@@ -1,5 +1,9 @@
 # Garage host/build integration
 
+[observed] The career carbon menu now updates trunk and kit labels from the active car's installed
+slots, following the retail menu branch at `0x545D30–0x545FAD`. This needs no host integration;
+Language-table keys supply the labels and the existing browser handles selection.
+
 [observed] Base486ce08. The worker edits no host/build files. The same patches are exercised only in
 an external scratch source copy for rendered proof. The real host owner applies these changes.
 

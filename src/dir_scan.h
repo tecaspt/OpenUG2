@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* Sorted directory enumeration for MinGW, which does not provide scandir. */
 #ifndef OPENUG2_DIR_SCAN_H
 #define OPENUG2_DIR_SCAN_H
@@ -15,7 +16,7 @@ static int n2_dir_name_cmp(const void *a, const void *b) {
 /* Matches scandir(path, out, NULL, alphasort), including ownership on success. */
 static int n2_dir_scan(const char *path, struct dirent ***out) {
     *out = NULL;
-    DIR *dir = opendir(path);
+    DIR *dir = n2_data_opendir(path);
     if (!dir) return -1;
     struct dirent **items = NULL, *entry;
     int n = 0, capacity = 0, error = 0;

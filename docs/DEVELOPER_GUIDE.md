@@ -1600,7 +1600,7 @@ state rather than a plausible number.
 | speed | `PHYS_KMH(speed)` — real |
 | RPM, gear | `g_engine.target_rpm` / `eng_gearbox_step` — **provisional**: this is the virtual *audio* gearbox, not a recovered drivetrain |
 | nitrous | `nitro_active` — real but **binary**; no tank or depletion system exists, so the bar is an on/off indicator |
-| turbo/boost | **absent** — no boost pressure anywhere in `src/`, and no gauge |
+| turbo/boost | Fitted secondary torque controls the authored gauge; live pressure is unavailable and the needle rests |
 | money | **absent** — no career economy; reads `BANK N/A`, and is hidden entirely during a race |
 | lap / progress | the authored event tracker (`World.city.race`: gates, laps), falling back to the legacy circuit-AI path |
 
@@ -1756,16 +1756,11 @@ A part that is not fitted is **removed from the cluster**, not drawn inert, so
 a stock car shows a clean tachometer and nothing else. `hud_shows_nos()` gates
 the N2O bar and `HudState.have_turbo` is the matching switch for a boost dial.
 
-What the engine can actually report: the performance shop models four power
-curves and four transmissions from GLOBALB and nothing more — its own panel
-says turbo mapping and nitrous "remain pending". So today nitrous counts as
-fitted (the engine grants every car a working boost on `N`, which really does
-raise top speed) and a turbo never does.
-
-The Drift HUD uses its compact angle backing next to the tachometer when the
-turbo gauge is hidden. When a turbo is marked fitted, the split angle backing
-leaves room for the skin's turbo face and scale. The face has no live needle
-while boost telemetry is unavailable.
+With the drivetrain active, the HUD uses the fitted nitrous bottle and the
+actual secondary torque curve to decide whether nitrous and turbo are present.
+This includes career loan and owned cars. The legacy path has no bottle model.
+The turbo needle rests while live boost pressure is unavailable. The Drift HUD
+uses its compact angle backing when the turbo gauge is hidden.
 
 `--hud-fitted nos,turbo|none` overrides fitment for review. It changes what is
 drawn, never a telemetry value.

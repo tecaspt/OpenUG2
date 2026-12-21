@@ -14,8 +14,9 @@ SNOOP_DOGG, THE_DOORS).
 +0x00 u32 x2     record pointers (unused)
 +0x08 char[32]   car folder ("350Z")
 +0x28 char[32]   preset name ("DDAY_PLAYER_CAR")
-+0x48..+0x337    customisation block: u32 string hashes, 0 = unset
-+0x2F4.. (756..) one-byte flag words (0x01 patterns), not decoded
++0x48 i32        performance package level, or -1 for explicit component flags
++0x4C..+0x2F3   customisation slots: u32 string hashes, 0 = unset
++0x2F4..+0x337  68 one-byte performance component flags (used when +0x48 = -1)
 ```
 
 A hash is `h = 0xFFFFFFFF; h = h*33 + upper(c)` over the string, identical to `cd_hash()`. The strings come from
@@ -24,6 +25,8 @@ retail naming patterns but are not stored as one string: `<CAR>_KITnn_<PART>`, `
 `<CAR>_STYLEnn_{HOOD,HEADLIGHT,BRAKELIGHT,ENGINE}`, `SPOILER_STYLEnn`, `ROOF_STYLEnn`, `BRAKE_STYLEnn`,
 `LICENSE_PLATE_STYLEnn`, `<CAR>_CV`. Of the 880 distinct hash-sized words in the 32 rows, 550 resolve to a string (measured with an offline scan of every data file).
 
+For the retail loader, slot numbers, database records and the current loan-car rendering status, see [LOAN-CAR-PARTS.md](LOAN-CAR-PARTS.md). Some earlier inferences below predate that analysis.
+
 ## Slot table (record offsets)
 
 Evidence tags: `[data]` = hash matches a string in the files for the listed rows; `[inferred]` = meaning from the
@@ -31,7 +34,7 @@ set of values seen across the 32 rows. "Row 0" column is the 350Z DDAY car.
 
 | Offset | Slot | Row 0 | Evidence |
 |---|---|---|---|
-| +72 | version/flags (1 or 2) | 2 | [data] u32 small, 11 rows |
+| +72 | performance package level, or -1 for component flags | 2 | [data, executable] `0x637372` |
 | +76 | unresolved, one value per car model (rows of the same car share it) | 621919cb | [inferred] likely the car's base-kit id |
 | +80 | front bumper | 350Z_KIT00_FRONT_BUMPER | [data] `<CAR>_KITnn_FRONT_BUMPER`, all rows |
 | +84 | rear bumper | 350Z_KIT00_REAR_BUMPER | [data] `..._REAR_BUMPER`, all rows |
@@ -126,3 +129,22 @@ Evidence: the retail emulator capture `reports/parity/retail-emu/ref-retail-airp
 - Frame-level gap: our capture is darker and cooler than retail at the same spot (mean luminance 68 vs 75,
   p75 96 vs 112; our sky (35,39,48) vs retail (53,29,36)). That is world lighting/tone mapping in
   `src/main.c` outside the career-car look paths, so it is out of scope here; noted for a lighting task.
+
+## Row 0 performance (2026-12-13)
+The preset itself supplies the performance package. `0x4df1fd` selects `DDAY_PLAYER_CAR` and calls `0x637270`.
+After the visual slots, `0x637372` reads preset +0x48: if it is -1, `0x637380–0x6373a8` applies the 68 component
+flags at +0x2F4; otherwise `0x6373be–0x6373c7` passes that word and category -1 to `0x5a64a0`. Row 0 has
++0x48 = 2 and zero flag bytes, so the flags do not determine its performance. `0x5a6450` clears the selected
+categories; `0x5a64db–0x5a655f` installs levels 1 through 2 for categories 0 through 9. `0x5a6320–0x5a63ed`
+applies component requirements and exclusions. These are the Street and Pro packages from GLOBALB chunk 0x34A15.
+
+After exclusions, the installed component indices are: weight 0,1,2,3; transmission 6,7,9,10; nitrous 13;
+engine 16,17,18,19,20,21; turbo 27; suspension 30,31,32,36; brakes 39,41,42; ECU 45,46,47,48,49,50;
+tires 54; aero 57,60,63,66. The resulting main-axis fractions for nitrous, engine, turbo and ECU are
+0.667, 0.600, 0.660 and 0.630 respectively. The ECU fraction rounds to level 2 for the rpm block; components
+45 and 46 disable the governor. OpenUG2 builds the temporary loan state from the preset and package data, without
+adding the parts to the player's owned cars.
+
+The D-Day references investigated do not supply this package: `0x51343a–0x51345f` excludes the two event hashes
+from an accumulated statistic; `0x534263–0x534276` selects event A; and `0x54cb90–0x54cbe8` transitions from
+event A to B and clears B when finished.

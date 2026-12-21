@@ -721,6 +721,13 @@ static void test_behaviour(void) {
     int road[4] = {1, 1, 1, 1}; CamShakeParams sp;
     cam_shake_params(100, 100, road, 0, 0, 0, &sp);
     CHECK(near(sp.amp1[2], 0.14, 1e-5), "shake pitch amplitude");
+    CamShakeParams nos, stopped;
+    cam_shake_params(100, 100, road, 0, 1, 0, &nos);
+    cam_shake_params(100, 100, road, 0, 1, 1, &stopped);
+    CHECK(near(nos.amp1[2], 0.28, 1e-5) && near(nos.freq1[2], sp.freq1[2] * 1.4, 1e-5),
+          "nitrous adds shake amplitude and scales frequency");
+    CHECK(near(stopped.amp1[2], sp.amp1[2], 1e-5) && near(stopped.freq1[2], sp.freq1[2], 1e-5),
+          "stopped nitrous keeps baseline shake");
     float c[4] = {0, 0, 0, 0}, vm[16], base[16];
     float eye[3] = {0, 0, 0}, look[3] = {1, 0, 0};
     cam_view_matrix(eye, look, up, base); memcpy(vm, base, sizeof vm);

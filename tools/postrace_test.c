@@ -7,7 +7,9 @@ static void navigate(PostRace *p,int method,int back) {
     SDL_Event e={0};
     if(method==0){e.type=SDL_KEYDOWN;e.key.keysym.sym=back?SDLK_ESCAPE:SDLK_RETURN;}
     else if(method==1){e.type=SDL_CONTROLLERBUTTONDOWN;e.cbutton.button=back?SDL_CONTROLLER_BUTTON_B:SDL_CONTROLLER_BUTTON_A;}
-    else {e.type=SDL_FINGERDOWN;e.tfinger.x=back?.15f:.8f;e.tfinger.y=back?.94f:.85f;
+    else {e.type=SDL_FINGERDOWN;
+        if(pr_screen(p)==PR_SCREEN_REWARD){e.tfinger.x=.85f;e.tfinger.y=back?.92f:.97f;}
+        else {e.tfinger.x=back?.15f:.8f;e.tfinger.y=back?.94f:.85f;}
         pr_event(p,&e,NULL);e.type=SDL_FINGERUP;}
     pr_event(p,&e,NULL);
 }
@@ -26,19 +28,24 @@ int main(void) {
         pr_open(p,&info);
         assert(pr_menu_entries(p)==3+career);checked+=2;   /* retail 0x4bee10: [Explore], Restart, Race Stats, Quit; no next round here */
     }
+    for(int career=0;career<2;career++) {
+        info=(PostRaceInfo){.kind=N2_RACE_URL,.career=career,.have_url_standings=1,.url_round=1,.url_rounds=3};
+        pr_open(p,&info);
+        assert(pr_menu_entries(p)==3+2*career);checked++;
+    }
     /* Independent expected sequences: changes to the flow builder must preserve
      * the screen contract, rather than merely agreeing with its own output. */
     static const int expected[2][2][6]={
         {{PR_SCREEN_RESULTS,PR_SCREEN_STATS,PR_SCREEN_MENU},
          {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_STATS,PR_SCREEN_MENU}},
-        {{PR_SCREEN_RESULTS,PR_SCREEN_REWARD,PR_SCREEN_STATS,PR_SCREEN_WORLD_MAP,PR_SCREEN_MENU},
+        {{PR_SCREEN_RESULTS,PR_SCREEN_REWARD,PR_SCREEN_MENU},
          {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_REWARD,PR_SCREEN_STATS,PR_SCREEN_WORLD_MAP,PR_SCREEN_MENU}}
     };
     for(int method=0;method<3;method++)for(int kind=N2_RACE_CIRCUIT;kind<=N2_RACE_URL;kind++)for(int career=0;career<2;career++) {
         info=(PostRaceInfo){.kind=kind,.career=career,.have_url_standings=kind==N2_RACE_URL,
             .reward={.available=1,.cash=1234,.reputation=67},.seconds=72.12,.drift_points=4567};
         int flow[7],n=pr_flow(&info,flow);
-        assert(n==3+2*career+(kind==N2_RACE_URL));checked++;
+        assert(n==(career && kind!=N2_RACE_URL?3:3+2*career+(kind==N2_RACE_URL)));checked++;
         assert(!memcmp(flow,expected[career][kind==N2_RACE_URL],(size_t)n*sizeof flow[0]));checked++;
         pr_open(p,&info);info.reward.cash=9999;
         assert(pr_info(p)->reward.cash==1234 && pr_info(p)->seconds==72.12 && pr_info(p)->drift_points==4567);checked++;
@@ -56,11 +63,20 @@ int main(void) {
             navigate(p,method,0);
             assert(pr_update(p,0)==(shown==PR_SCREEN_MENU&&!career?PR_ACT_RESTART:PR_ACT_CONTINUE));checked++;   /* career: Explore is first */
         }
-        pr_open(p,&info);navigate(p,method,1);assert(pr_update(p,0)==PR_ACT_QUIT_MAIN);checked++;
+        pr_open(p,&info);navigate(p,method,1);
+        assert(pr_update(p,0)==(method==2 && career && kind!=N2_RACE_URL?PR_ACT_NONE:PR_ACT_QUIT_MAIN));checked++;
     }
     info=(PostRaceInfo){.kind=N2_RACE_DRAG};pr_open(p,&info);
     e=(SDL_Event){0};e.type=SDL_FINGERDOWN;e.tfinger.x=.15f;e.tfinger.y=.85f;pr_event(p,&e,NULL);
     e.type=SDL_FINGERUP;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_RESTART);checked++;
+    info=(PostRaceInfo){.kind=N2_RACE_SPRINT,.career=1,.save_prompt=1,.reward={.available=1}};
+    for(int yes=0;yes<2;yes++) {
+        pr_open(p,&info);navigate(p,0,0);assert(pr_update(p,0)==0 && pr_screen(p)==PR_SCREEN_REWARD);
+        navigate(p,0,0);assert(pr_update(p,0)==0 && pr_screen(p)==PR_SCREEN_MENU);
+        navigate(p,0,0);assert(pr_update(p,0)==0 && pr_screen(p)==PR_SCREEN_SAVE);
+        if(yes){e=(SDL_Event){0};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_LEFT;pr_event(p,&e,NULL);}
+        navigate(p,0,0);assert(pr_update(p,1)==(yes?PR_ACT_SAVE:PR_ACT_CONTINUE));checked+=4;
+    }
     PrRaceStats measured={0};pr_stats_start(&measured,1);
     assert(pr_stats_step(&measured,72,.25,0) && pr_stats_step(&measured,108,.75,1));checked++;
     pr_info_stats(&info,&measured);

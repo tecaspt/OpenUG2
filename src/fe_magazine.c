@@ -1,6 +1,6 @@
 /* fe_magazine.c -- see fe_magazine.h. Binding follows fe_sms.c/fe_status.c: a node is addressed by its
  * name hash, unearned browse-strip slots are hidden rather than shown with the authored placeholder,
- * the reader photo slot's texture is overridden with the car render, and the identity set comes from
+ * the reader photo slot uses a saved cover or fallback texture, and the identity set comes from
  * fe_binding.h. Node identities are in docs/parity/CAREER-STATUS.md and the census
  * (tools/fng_response_dump.c): SELECT's "mag name"/"mag body" caption nodes (0x9e302291 / 0x3554deb1),
  * the three-slot browse strip (three GROUP containers named 0x371f1c93 under the content group
@@ -8,6 +8,10 @@
  * the runtime photo; its name_hash 0xd1cc9c37 is reused elsewhere in FrontB, so only the GUID is
  * unique). */
 #include "fe_magazine.h"
+#include "fe_cover_tex.h"
+#include "fe_cover_art.h"
+#include "fe_cover_compose.h"
+#include "fe_cover_fallback.h"
 #include "career.h"
 #include "fe_binding.h"
 #include "fe_screen.h"
@@ -19,143 +23,91 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* ---- retail cover art ---- */
-/* [data] FRONTEND/MAGAZINES_STREAMING_LOW.bin and _HIGH.bin are texture packs (chunk 0xB3300000, the
- * slot variant: 512x512 DXT, keys only, no names) holding the cover layers of every publication:
- * flat backdrops, cut-out model photos and one text overlay per cover (masthead, headlines, barcode)
- * occupying the top-left 336x432 texels with alpha around it. Each publication has two overlay variants
- * (consecutive keys); the first is used. The keys below were identified by looking at the decoded
- * overlays, one per career cover in cr_cover_magazine() order. [inferred] The pack carries no record of
- * which backdrop and model photo retail composes behind an overlay, so the cover face is the real overlay
- * on a flat backdrop chosen only for legibility (dark behind light artwork, light behind dark). */
-#define COVER_W 336
-#define COVER_H 432
-static const struct { uint32_t key; int high; } mag_art[CR_MAG_COVERS] = {
-    { 0x83e6b400u, 0 },  /* 0  Turbo */
-    { 0x0f89aa5eu, 1 },  /* 1  Sports Compact Car */
-    { 0xf257fd7bu, 0 },  /* 2  Street Car Magazine */
-    { 0x03506e0eu, 1 },  /* 3  Car Audio and Electronics */
-    { 0x653de105u, 1 },  /* 4  GTI Magazine */
-    { 0x09fe5e81u, 0 },  /* 5  Hot 4's */
-    { 0x53f231e5u, 1 },  /* 6  Elaborare */
-    { 0x1e20aec6u, 0 },  /* 7  Maxi Tuning */
-    { 0x4425e288u, 1 },  /* 8  Spoiler */
-    { 0x2b84b8b3u, 0 },  /* 9  AutoMaxx Magazine */
-    { 0x3656b337u, 1 },  /* 10 Stuff Magazine */
-    { 0x95ce609bu, 0 },  /* 11 Chrom & Flammen */
-    { 0x311fc842u, 1 },  /* 12 Import Tuner */
-    { 0x3c5266fbu, 0 },  /* 13 Street Car Magazine (Norway) */
-    { 0x33ae9209u, 1 },  /* 14 GTI Magazine (Finland) */
-    { 0x2a55d4a7u, 0 },  /* 15 Auto Motor */
-    { 0xf5ddcc83u, 1 },  /* 16 Swiss Tuner Magazine */
-    { 0x3242ff0bu, 1 },  /* 17 Super Street */
-    { 0xa4481922u, 0 },  /* 18 Power Magazine */
-    { 0x81a2088cu, 1 },  /* 19 Street Tuner */
-};
-
-typedef struct { UgTexLib lib; int failed; } PackLoad;
-static int pack_chunk(void *user, const UgChunkRef *chunk) {
-    PackLoad *l = user;
-    char err[160];
-    if (chunk->id != 0xb3300000u) return 0;
-    if (!ug_texpack_parse(&l->lib, chunk, err, sizeof err)) l->failed = 1;
-    return 1;
-}
-
-/* Decodes the overlay for `cover` from its pack and returns a new library texture (index + 1) holding
- * the flat-backdrop composite, COVER_W x COVER_H, or 0 when the pack or the key is unavailable. The
- * texture is appended to the shared library (the same pattern as fe_track.c's map textures), so the GL
- * backend uploads it like any other and ug_texlib_free releases it with the assets. */
-static int build_cover_texture(UgAssets *a, int cover) {
-    char path[768], err[160];
-    UgBuf buf = {0};
-    int ok = 0;
-    static const char *const ext[] = { "bin", "BIN" };
-    for (int e = 0; e < 2 && !ok; e++) {
-        snprintf(path, sizeof path, "%s/FRONTEND/MAGAZINES_STREAMING_%s.%s", a->dir,
-                 mag_art[cover].high ? "HIGH" : "LOW", ext[e]);
-        ok = ug_bundle_read(path, &buf, err, sizeof err);
+/* The viewer returns to the selector on a failed retail read (0x565c23–0x565c59).
+ * This host-only reconstruction uses the reward setup, not the lost capture.
+ * TODO(0x523d5c–0x523ecb, 0x55b3dd–0x55b495): resolve the remaining
+ * camera/scene effects, retail layer ordering and dynamic cover text. The retail
+ * reader does not regenerate a missing capture (0x565b50–0x565c59). Artwork
+ * is sampled in the 512x512 node coordinates even for smaller streaming textures.
+ * Its award
+ * screen selects four art keys and two scene keys using shared clock-seeded RNG
+ * (0x5105c0–0x510679, 0x43c1c0, 0x57ecd8–0x57ed04); the saved image does
+ * not preserve that RNG history. The title seed below is a host approximation. */
+#define COVER_W 333
+#define COVER_H 430
+static int cover_texture(const UgAssets *ca, const CareerData *cd, int cover, int dvd) {
+    if (!ca || !cd || cover < 0 || cover >= (dvd ? CR_DVD_COVERS : CR_MAG_COVERS)) return 0;
+    if (!dvd && cover >= cd->nmagazine) return 0;
+    uint32_t title = dvd ? cd->dvd_title_key[cover] : cd->magazine[cover].title_key;
+    /* A missing setup key uses the first setup record (0x523d17-0x523d3b). */
+    UgAssets *a = (UgAssets *)ca;
+    char source[80];
+    snprintf(source, sizeof source, "host-cover-%08x", title);
+    for (int i = 0; i < a->tex.n; i++)
+        if (a->tex.t[i].rgba && !strcmp(a->tex.t[i].source, source)) return i + 1;
+    /* Stable host seed: the original shared RNG state was never saved with the award. */
+    uint32_t state = fe_cover_fallback_seed(title);
+    FeCoverArtSelection selection = {0};
+    if (!fe_cover_art_select(a, title, &state, &selection) || !fe_cover_art_complete(&selection)) return 0;
+    FeCoverLayer images[FE_COVER_LAYERS] = {{0}};
+    for (int i = 0; i < FE_COVER_LAYERS; i++) {
+        int layer = selection.layers[i];
+        if (layer <= 0 || layer > a->tex.n) continue;
+        UgTexture *t = &a->tex.t[layer - 1];
+        images[i] = (FeCoverLayer){ug_texlib_pixels(&a->tex, layer - 1), t->w, t->h};
     }
-    if (!ok) return 0;
-    PackLoad load = {0};
-    ug_texlib_init(&load.lib);
-    int tex = 0;
-    if (ug_chunks_walk(buf.data, buf.len, pack_chunk, &load, err, sizeof err) && !load.failed) {
-        ug_texlib_index(&load.lib);
-        int at = ug_texlib_find(&load.lib, mag_art[cover].key);
-        const uint8_t *px = at >= 0 ? ug_texlib_pixels(&load.lib, at) : NULL;
-        const UgTexture *src = at >= 0 ? &load.lib.t[at] : NULL;
-        if (px && src->w >= COVER_W && src->h >= COVER_H) {
-            uint8_t *out = malloc((size_t)COVER_W * COVER_H * 4);
-            if (out) {
-                long lum = 0, n = 0;                      /* mean luminance of the opaque artwork */
-                for (int y = 0; y < COVER_H; y++)
-                    for (int x = 0; x < COVER_W; x++) {
-                        const uint8_t *p = px + ((size_t)y * (size_t)src->w + (size_t)x) * 4;
-                        if (p[3] > 128) { lum += (p[0] * 3 + p[1] * 6 + p[2]) / 10; n++; }
-                    }
-                int bg = (n && lum / n > 128) ? 28 : 236;  /* dark backdrop behind light art, light behind dark */
-                for (int y = 0; y < COVER_H; y++)
-                    for (int x = 0; x < COVER_W; x++) {
-                        const uint8_t *p = px + ((size_t)y * (size_t)src->w + (size_t)x) * 4;
-                        uint8_t *q = out + ((size_t)y * COVER_W + (size_t)x) * 4;
-                        for (int c = 0; c < 3; c++) q[c] = (uint8_t)((p[c] * p[3] + bg * (255 - p[3]) + 127) / 255);
-                        q[3] = 255;
-                    }
-                UgTexture *grown = realloc(a->tex.t, (size_t)(a->tex.n + 1) * sizeof *grown);
-                if (grown) {
-                    a->tex.t = grown;
-                    a->tex.cap = a->tex.n + 1;
-                    UgTexture *t = &a->tex.t[a->tex.n];
-                    memset(t, 0, sizeof *t);
-                    t->key = 0x4d414700u + (uint32_t)cover;    /* synthetic, "MAG" + cover index */
-                    snprintf(t->name, sizeof t->name, "MAGCOVER%d", cover);
-                    snprintf(t->source, sizeof t->source, "%.639s", path);
-                    t->w = COVER_W; t->h = COVER_H; t->fmt = UG_PF_BGRA8; t->levels = 1;
-                    t->rgba = out;
-                    a->tex.n++;
-                    ug_texlib_index(&a->tex);
-                    tex = a->tex.n;
-                } else free(out);
-            }
-        }
-    }
-    ug_texlib_free(&load.lib);
-    ug_buf_free(&buf);
-    return tex;
-}
-
-/* Library index + 1 of the cover face for magazine `cover` (0..19), built on first use; 0 = no art.
- * A cached index is trusted only while the library still holds the synthetic key at that slot (the
- * assets may have been reopened). */
-static int cover_texture(const UgAssets *ca, int cover) {
-    static int cache[CR_MAG_COVERS];
-    UgAssets *a = (UgAssets *)ca;      /* the library is shared and mutable; see build_cover_texture */
-    if (!a || cover < 0 || cover >= CR_MAG_COVERS) return 0;
-    int c = cache[cover];
-    if (c > 0 && c <= a->tex.n && a->tex.t[c - 1].key == 0x4d414700u + (uint32_t)cover) return c;
-    if (c < 0 && a->tex.n >= -c) return 0;          /* a failed build is not retried while the library is the same size */
-    c = build_cover_texture(a, cover);
-    cache[cover] = c ? c : -a->tex.n;
-    return c;
+    uint8_t *out = malloc((size_t)COVER_W * COVER_H * 4);
+    if (!out) return 0;
+    if (!fe_cover_compose(out, COVER_W, COVER_H, images)) { free(out); return 0; }
+    UgTexture *grown = realloc(a->tex.t, (size_t)(a->tex.n + 1) * sizeof *grown);
+    if (!grown) { free(out); return 0; }
+    a->tex.t = grown; a->tex.cap = a->tex.n + 1;
+    UgTexture *t = &a->tex.t[a->tex.n];
+    *t = (UgTexture){.w = COVER_W, .h = COVER_H, .fmt = UG_PF_BGRA8, .levels = 1, .rgba = out};
+    snprintf(t->source, sizeof t->source, "%s", source);
+    int result = ++a->tex.n;
+    ug_texlib_index(&a->tex);
+    return result;
 }
 
 /* ---- pure state machine ---- */
 
-/* Rebuilds s->won[] (career order) and s->nwon from the borrowed state's mag_mask. */
+/* 0x510d50–0x510de6 gates the selector on earned records. TODO
+ * (0x510d50–0x510de6, 0x54b150–0x54b201): exact retail list composition
+ * is unverified; use earned host mask indices in career order. */
 static void rebuild(FeMagazine *s) {
     s->nwon = 0;
     if (!s->cs) return;
-    for (int i = 0; i < CR_MAG_COVERS; i++)
-        if (cr_mag_won(s->cs, i)) s->won[s->nwon++] = i;
+    int count = s->dvd ? CR_DVD_COVERS : CR_MAG_COVERS;
+    for (int i = 0; i < count; i++)
+        if (s->dvd ? cr_dvd_won(s->cs, i) : cr_mag_won(s->cs, i)) s->won[s->nwon++] = i;
+}
+
+/* The DVD entry sets selector mode 2 (0x4afb20, 0x53ddf0–0x53de24).
+ * Initialize the mode before building the list, so its contents and gate
+ * always use the same award type. */
+static void open_covers(FeMagazine *s, const CareerState *cs, const CareerData *cd, int photo, int dvd) {
+    if (!s) return;
+    memset(s, 0, sizeof *s);
+    s->cs = cs; s->cd = cd; s->photo = photo; s->dvd = dvd;
+    s->page = FMAG_SELECT;
+    rebuild(s);
+}
+
+void fmag_open_dvds(FeMagazine *s, const CareerState *cs, const CareerData *cd) {
+    open_covers(s, cs, cd, 0, 1);
 }
 
 void fmag_open(FeMagazine *s, const CareerState *cs, const CareerData *cd, int photo) {
+    open_covers(s, cs, cd, photo, 0);
+}
+void fmag_set_storage(FeMagazine *s, const char *root, const char *profile) {
     if (!s) return;
-    memset(s, 0, sizeof *s);
-    s->cs = cs; s->cd = cd; s->photo = photo;
-    s->page = FMAG_SELECT;
-    rebuild(s);
+    int n = snprintf(s->cover_root, sizeof s->cover_root, "%s", root ? root : "");
+    if (n < 0 || (size_t)n >= sizeof s->cover_root) s->cover_root[0] = 0;
+    n = snprintf(s->cover_profile, sizeof s->cover_profile, "%s", profile ? profile : "");
+    if (n < 0 || (size_t)n >= sizeof s->cover_profile) s->cover_profile[0] = 0;
+    s->saved_checked = s->saved_texture = 0;
 }
 
 FmagPage fmag_page(const FeMagazine *s) { return s ? s->page : FMAG_SELECT; }
@@ -174,9 +126,10 @@ FmagEvent fmag_input(FeMagazine *s, int in) {
         if (s->page == FMAG_SELECT && s->nwon) {
             int total = s->nwon, win = total < FMAG_WINDOW ? total : FMAG_WINDOW;
             int pos = s->first + s->sel;                 /* absolute index of the selection */
-            pos = (pos + d + total) % total;             /* wrap the whole list */
-            s->first = pos < s->first ? 0 : (pos >= s->first + win ? pos - win + 1 : s->first);
-            if (pos < s->first) s->first = pos;          /* keep the selection visible */
+            /* The selector's shared list clamps at both ends (0x557f42, 0x527730). */
+            if (pos + d >= 0 && pos + d < total) pos += d;
+            if (pos < s->first) s->first = pos;
+            else if (pos >= s->first + win) s->first = pos - win + 1;
             s->sel = pos - s->first;
         }
         return FMAG_EV_NONE;
@@ -251,12 +204,56 @@ static int find_guid(const GvScreen *scr, uint32_t g) {
     return -1;
 }
 
-/* [inferred] The select caption labels the browsed cover "Magazine N" (N = its position in the earned
- * list). Retail authored this line with no label hash and a "mag name" placeholder, so there is no
- * retail string for an individual cover; the count of career world wins behind each cover is the only
- * per-cover fact the award table carries, and it is not a name. Kept ASCII, copied into a caller
- * buffer so the pointer the scene keeps stays valid after this function returns. */
-static int select_caption(const FeMagazine *s, char *out, size_t cap);
+/* The selector binds award +0x28 with _TITLE and _BODY suffixes (0x54b1c1–0x54b1f6). */
+static uint32_t suffix_key(uint32_t key, const char *suffix) {
+    for (; *suffix; suffix++) key = key * 33u + (uint8_t)*suffix;
+    return key;
+}
+
+static uint32_t selected_key(const FeMagazine *s) {
+    if (!s || !s->cd || s->nwon <= 0) return 0;
+    int pos = s->first + s->sel;
+    if (pos < 0 || pos >= s->nwon) return 0;
+    int cover = s->won[pos];
+    if (s->dvd) return cover >= 0 && cover < CR_DVD_COVERS ? s->cd->dvd_title_key[cover] : 0;
+    return cover >= 0 && cover < s->cd->nmagazine ? s->cd->magazine[cover].title_key : 0;
+}
+
+static void select_body(FeMagazine *s, const UgAssets *a) {
+    uint32_t key = selected_key(s);
+    snprintf(s->body, sizeof s->body, "%s", key ? gv_text(a, suffix_key(key, "_BODY"), "") : "");
+}
+
+static int select_caption(const FeMagazine *s, const UgAssets *a, char *out, size_t cap) {
+    if (!s || s->nwon == 0) return 0;
+    int pos = s->first + s->sel; if (pos < 0) pos = 0; if (pos >= s->nwon) pos = s->nwon - 1;
+    int cover = s->won[pos];
+    if (s->dvd) {
+        char fallback[48];
+        snprintf(fallback, sizeof fallback, "DVD Cover #%d", cover + 1);
+        uint32_t key = s->cd ? s->cd->dvd_title_key[cover] : 0;
+        snprintf(out, cap, "%s", key ? gv_text(a, suffix_key(key, "_TITLE"), fallback) : fallback);
+    } else {
+        char fallback[48];
+        snprintf(fallback, sizeof fallback, "Magazine %d", pos + 1);
+        uint32_t key = s->cd && cover < s->cd->nmagazine ? s->cd->magazine[cover].title_key : 0;
+        snprintf(out, cap, "%s", key ? gv_text(a, suffix_key(key, "_TITLE"), fallback) : fallback);
+    }
+    return 1;
+}
+
+/* The viewer binds the captured image when available (0x565cc1-0x565d02).
+ * Share that lookup with the selector so its thumbnail reflects the saved award. */
+static int saved_cover_texture(FeMagazine *s, const UgAssets *a, int cover) {
+    if (cover < 0 || !s->cover_root[0] || !s->cover_profile[0]) return 0;
+    if (!s->saved_checked || s->saved_cover != cover) {
+        CrAward award = {s->dvd ? CR_AWARD_DVD : CR_AWARD_MAGAZINE, cover};
+        s->saved_texture = fe_cover_texture((UgAssets *)a, s->cover_root, s->cover_profile, award);
+        s->saved_cover = cover;
+        s->saved_checked = 1;
+    }
+    return s->saved_texture;
+}
 
 static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
                         char *capbuf, size_t capcap) {
@@ -270,12 +267,22 @@ static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
     /* Fill the caption for the selected cover. capbuf belongs to the caller (fstat_sync-style: the
      * scene keeps text_override by pointer until the next bind, so the storage must outlive sync). */
     static const char empty[] = "";
-    int filled = select_caption(s, capbuf, capcap);
+    int filled = select_caption(s, a, capbuf, capcap);
     const char *txt = filled ? capbuf : empty;
     int at = find_node(scr, 0x9e302291u);
     if (at >= 0) { scr->scene.nodes[at].text_override = txt; scr->scene.nodes[at].app_hidden = 0; }
-    at = find_node(scr, 0x3554deb1u);          /* "mag body": no retail per-cover body -> hide it */
-    if (at >= 0) { scr->scene.nodes[at].text_override = empty; scr->scene.nodes[at].app_hidden = 1; }
+    at = find_node(scr, 0x3554deb1u);          /* selected award body */
+    if (at >= 0) {
+        select_body(s, a);
+        scr->scene.nodes[at].text_override = s->body;
+        scr->scene.nodes[at].app_hidden = !s->body[0];
+    }
+    if (s->dvd) {
+        at = find_node(scr, 0x42adb44cu);
+        if (at >= 0) scr->scene.nodes[at].text_override = gv_text(a, 0x653b26c4u, "DVD Covers");
+        at = find_node(scr, 0x010cba23u);
+        if (at >= 0) scr->scene.nodes[at].text_override = gv_text(a, 0xbb097ca1u, "DVD Covers");
+    }
     /* Task AS review: the retail template ships two "(Untextured Simple Image)" quads -- authored
      * plain white rectangles, not textures -- that retail masks with content. Nothing in the
      * discovered state fills them, so they show as solid white plates on screen: the right-hand
@@ -286,12 +293,13 @@ static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
     at = find_node(scr, 0xd29141b4u);
     if (at >= 0) scr->scene.nodes[at].app_hidden = 1;
     /* The centre plate (118x59, authored as a plain white quad) becomes the thumbnail of the selected
-     * cover: its masthead band (the top 168 of the 432 texel rows, a 2:1 crop) from the cover face. */
+     * cover: its masthead band (the top 168 texel rows, a 2:1 crop) from the cover face. */
     at = find_node(scr, 0xb04669e3u);
     if (at >= 0) {
         int pos = s->first + s->sel;
         if (pos >= s->nwon) pos = s->nwon - 1;
-        int tex = (s->nwon > 0 && pos >= 0) ? cover_texture(a, s->won[pos]) : 0;
+        int tex = s->nwon > 0 && pos >= 0 ? saved_cover_texture(s, a, s->won[pos]) : 0;
+        if (!tex && s->nwon > 0 && pos >= 0) tex = cover_texture(a, s->cd, s->won[pos], s->dvd);
         UgNode *n = &scr->scene.nodes[at];
         n->app_hidden = tex ? 0 : 1;
         if (tex) {
@@ -309,22 +317,12 @@ static void sync_select(FeMagazine *s, GvScreen *scr, const UgAssets *a,
     }
 }
 
-/* Writes "Magazine N" for the selected cover into `out`; returns 0 (and leaves `out` alone) when the
- * earned list is empty. */
-static int select_caption(const FeMagazine *s, char *out, size_t cap) {
-    if (!s || s->nwon == 0) return 0;
-    int pos = s->first + s->sel; if (pos < 0) pos = 0; if (pos >= s->nwon) pos = s->nwon - 1;
-    snprintf(out, cap, "Magazine %d", pos + 1);
-    return 1;
-}
-
 static void sync_view(FeMagazine *s, GvScreen *scr, const UgAssets *a) {
     /* The reader draws five images of the U2_magazine_texture alias: the centre cover (GUID 0x000e093f,
      * 344x428, name hash 0xd1cc9c37 which other FrontB packages reuse) and four frame strips (top/bottom
      * 0xf894e63b / 0xf894e61a, left/right 0xf894e302 / 0x1641f9e1). The alias is a placeholder (a glyph),
-     * so the strips are always hidden. The centre image shows the earned cover's face (the retail overlay
-     * artwork, see the note at the top); with no art for that cover it shows the car render when the host
-     * supplied one, else nothing. */
+     * so the strips are always hidden. The centre image prefers the saved cover;
+     * older awards use the artwork or car-render fallback. */
     static const uint32_t strip[] = { 0xf894e63bu, 0xf894e61au, 0xf894e302u, 0x1641f9e1u };
     for (unsigned k = 0; k < sizeof strip / sizeof strip[0]; k++) {
         int at = find_node(scr, strip[k]);
@@ -340,7 +338,9 @@ static void sync_view(FeMagazine *s, GvScreen *scr, const UgAssets *a) {
     int at = find_guid(scr, 0x000e093fu);
     if (at < 0) return;
     int cover = fmag_shown(s);
-    int tex = cover >= 0 ? cover_texture(a, cover) : 0;
+    if (cover < 0) s->saved_texture = s->saved_checked = 0;
+    int tex = saved_cover_texture(s, a, cover);
+    if (!tex && cover >= 0) tex = cover_texture(a, s->cd, cover, s->dvd);
     if (!tex) tex = s->photo;
     UgNode *n = &scr->scene.nodes[at];
     n->app_hidden = tex ? 0 : 1;
@@ -362,4 +362,17 @@ void fmag_sync(FeMagazine *s, GvScreen *scr) {
     default: sync_select(s, scr, a, s->caption, sizeof s->caption); break;
     }
     ug_scene_relayout(&scr->scene);
+}
+
+void fmag_draw(FeMagazine *s, GvScreen *scr, UgCanvas *cv) {
+    if (!s || !s->dvd || s->page != FMAG_VIEW || s->saved_texture || !scr || !scr->loaded || !cv) return;
+    int image = find_guid(scr, 0x000e093fu);
+    if (image >= 0 && !scr->scene.nodes[image].app_hidden) return;
+    if (!select_caption(s, scr->assets, s->caption, sizeof s->caption)) return;
+    select_body(s, scr->assets);
+    ug_cv_fill(cv, (UgRect){-170, -200, 340, 400}, (UgColor){20, 23, 28, 245}, 2);
+    ug_cv_outline(cv, (UgRect){-170, -200, 340, 400}, (UgColor){190, 210, 170, 255}, 2, 2);
+    ug_text_draw(cv, s->caption, -150, -155, 0.8f, (UgColor){230, 240, 220, 255}, 0, 300 / 0.8f, 0, UG_GLYPHS_MOUSE);
+    ug_text_draw(cv, s->body, -150, -85, 0.65f, (UgColor){230, 230, 230, 255}, 0, 300 / 0.65f, 0, UG_GLYPHS_MOUSE);
+    ug_text_draw(cv, "Cover image unavailable", -150, 135, 0.6f, (UgColor){190, 190, 190, 255}, 0, 300 / 0.6f, 0, UG_GLYPHS_MOUSE);
 }

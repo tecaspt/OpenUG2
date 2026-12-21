@@ -1,7 +1,9 @@
+#include "data_path.h"
 /* car_rating: port of the retail rating model (see reports/parity/lot/RATING.md). Car record chunk 0x34600
  * (0x890-byte records), range table chunk 0x34A32 (15 min/max pairs, loader 0x599440). */
 #include "car_rating.h"
 #include "drivetrain.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,10 +16,22 @@ enum {
     CATEGORY_COUNT
 };
 enum { PART_COUNT = 68, PACKAGE_BYTES = 380, DESCRIPTOR_BYTES = 92 };
+enum { SCORE_ROWS_MAX = 64, SCORE_CARS_MAX = 256 };
+
+typedef struct {
+    float score;
+    unsigned char mask[9];
+} ScoreRow;
+
+typedef struct {
+    unsigned count;
+    ScoreRow row[SCORE_ROWS_MAX];
+} ScoreTable;
 
 typedef struct {
     unsigned id;
-    float share[3];
+    float share[4];
+    int32_t exclude[5], require[2];
 } PartShare;
 
 typedef struct {
@@ -31,6 +45,7 @@ struct CratData {
     float range[30];
     int have_packages;
     Package package[CATEGORY_COUNT][3];
+    ScoreTable *score_table;
 };
 
 static float rf(const unsigned char *a, int o) { float v; memcpy(&v, a + o, 4); return v; }
@@ -68,13 +83,186 @@ static int read_packages(CratData *d, const unsigned char *buf, size_t len) {
             PartShare *part = &pkg->part[j];
             part->id = rd32(desc);
             if (part->id >= PART_COUNT) return 0;
-            for (int a = 0; a < 3; a++) {
+            for (int a = 0; a < 4; a++) {
                 part->share[a] = rf(desc, 48 + a * 4);
-                if (!isfinite(part->share[a])) return 0;
+                if (a < 3 && !isfinite(part->share[a])) return 0;
             }
+            for (int a = 0; a < 5; a++) part->exclude[a] = ri(desc, 64 + a * 4);
+            for (int a = 0; a < 2; a++) part->require[a] = ri(desc, 84 + a * 4);
         }
     }
     return 1;
+}
+
+/* Category-9 search used after a performance-package change. */
+static int aero_has(const uint32_t mask[3], unsigned id) {
+    return (mask[id / 32] & (UINT32_C(1) << (id % 32))) != 0;
+}
+static void aero_bit(uint32_t mask[3], unsigned id, int value) {
+    uint32_t bit = UINT32_C(1) << (id % 32);
+    if (value) mask[id / 32] |= bit; else mask[id / 32] &= ~bit;
+}
+static void aero_clear(const CratData *d, uint32_t mask[3]) {
+    for (int level = 0; level < 3; ++level) {
+        const Package *p = &d->package[AERO][level];
+        for (unsigned i = 0; i < p->count; ++i) aero_bit(mask, p->part[i].id, 0);
+    }
+}
+static int aero_known_id(const CratData *d, unsigned id) {
+    for (int cat = 0; cat < CATEGORY_COUNT; ++cat)
+        for (int level = 0; level < 3; ++level) {
+            const Package *p = &d->package[cat][level];
+            for (unsigned i = 0; i < p->count; ++i) if (p->part[i].id == id) return 1;
+        }
+    return 0;
+}
+/* Returns 1 for an installation, 0 for an unmet prerequisite, -1 for
+ * data outside the representable component range. */
+static int aero_install(const CratData *d, uint32_t mask[3], const PartShare *part) {
+    if (aero_has(mask, part->id)) return 0;
+    for (int i = 0; i < 2; ++i) {
+        int32_t id = part->require[i];
+        if (id == -1) continue;
+        if (id < 0 || id >= PART_COUNT) return -1;
+        if (!aero_has(mask, (unsigned)id)) return 0;
+    }
+    for (int i = 0; i < 5; ++i) {
+        int32_t id = part->exclude[i];
+        if (id == -1) continue;
+        if (id < 0 || id >= PART_COUNT) return -1;
+        if (aero_known_id(d, (unsigned)id)) aero_bit(mask, (unsigned)id, 0);
+    }
+    aero_bit(mask, part->id, 1);
+    return 1;
+}
+static int aero_rank(const PartShare *part, double *out) {
+    int count = 0;
+    double sum = 0;
+    for (int i = 0; i < 4; ++i) {
+        if (!isfinite(part->share[i])) return 0;
+        if (part->share[i] != -1.0f) ++count;
+    }
+    if (!count) return 0;
+    for (int i = 0; i < count; ++i) sum += part->share[i];
+    *out = sum / count;
+    return 1;
+}
+static double aero_fraction(const CratData *d, const uint32_t mask[3]) {
+    float axis[2] = {0, 0};
+    for (int level = 0; level < 3; ++level) {
+        const Package *p = &d->package[AERO][level];
+        for (unsigned i = 0; i < p->count; ++i) {
+            const PartShare *part = &p->part[i];
+            if (!aero_has(mask, part->id)) continue;
+            for (int a = 0; a < 2; ++a) if (part->share[a] != -1.0f) axis[a] += part->share[a];
+        }
+    }
+    double result = ((double)axis[0] + axis[1]) * 0.5;
+    if (result < 0 || result > 1) {
+        for (int a = 0; a < 2; ++a) {
+            if (axis[a] < 0) axis[a] = 0;
+            if (axis[a] > 1) axis[a] = 1;
+        }
+        result = ((double)axis[0] + axis[1]) * 0.5;
+    }
+    return result;
+}
+int crat_aero_package(const CratData *d, float target, CratParts *parts) {
+    if (!d || !parts || !d->have_packages || !isfinite(target) || target < 0 || target > 1) return 0;
+    uint32_t base[3], best[3], work[3];
+    memcpy(base, parts->components, sizeof base);
+    aero_clear(d, base);
+    memcpy(best, base, sizeof best);
+    double first_value = aero_fraction(d, base);
+    float best_value = (float)first_value;
+    if (!isfinite(first_value) || !isfinite(best_value)) return 0;
+    int max_level = (int)(3.0 * target + 0.5) + 1;
+    if (max_level > 3) max_level = 3;
+    int done = fabs(first_value - target) < (double)0.05f;
+    for (int level = 0; level < max_level && !done; ++level) {
+        const Package *pkg = &d->package[AERO][level];
+        for (int phase = 0; phase < 3 && !done; ++phase) {
+            int direction = phase != 0;
+            memcpy(work, base, sizeof work);
+            for (int steps = 0; ; ++steps) {
+                const PartShare *choice = NULL;
+                double best_rank = 0;
+                for (unsigned i = 0; i < pkg->count; ++i) {
+                    const PartShare *p = &pkg->part[i];
+                    if (aero_has(work, p->id)) continue;
+                    double rank;
+                    if (!aero_rank(p, &rank)) return 0;
+                    float candidate_rank = (float)rank;
+                    if (!isfinite(candidate_rank)) return 0;
+                    if (!choice || (direction ? best_rank > candidate_rank : best_rank < candidate_rank)) {
+                        choice = p; best_rank = rank;
+                    }
+                }
+                if (!choice) break;
+                if (steps >= 256 || aero_install(d, work, choice) != 1) return 0;
+                double value = aero_fraction(d, work);
+                if (!isfinite(value)) return 0;
+                double error = fabs(value - target);
+                if (error < fabs((double)best_value - target)) {
+                    best_value = (float)value;
+                    memcpy(best, work, sizeof best);
+                    if ((float)error < 0.05f) { done = 1; break; }
+                }
+                if (phase == 2) direction = !direction;
+            }
+        }
+        if (!done && level + 1 < max_level) {
+            aero_clear(d, base);
+            for (int grade = 0; grade <= level; ++grade) {
+                const Package *p = &d->package[AERO][grade];
+                for (unsigned i = 0; i < p->count; ++i)
+                    if (aero_install(d, base, &p->part[i]) < 0) return 0;
+            }
+        }
+    }
+    memcpy(parts->components, best, sizeof best);
+    return 1;
+}
+
+/* 0x34A31 children are ordered by car index. A malformed optional table
+ * disables this selector without preventing the ordinary rating bars. */
+static void read_score_tables(CratData *d, const unsigned char *buf, size_t len) {
+    size_t off, size, pos, end;
+    int car = 0;
+    ScoreTable *tables;
+    if (d->n > SCORE_CARS_MAX ||
+        !find_chunk(buf, 0, len, 0x80034A30u, &off, &size)) return;
+    tables = calloc((size_t)d->n, sizeof *tables);
+    if (!tables) return;
+    end = off + size;
+    for (pos = off; pos < end;) {
+        unsigned id, sz, count;
+        if (end - pos < 8) goto invalid;
+        id = rd32(buf + pos); sz = rd32(buf + pos + 4);
+        pos += 8;
+        if ((size_t)sz > end - pos) goto invalid;
+        if (id == 0x34A31u) {
+            if (car >= d->n || sz < 4) goto invalid;
+            count = rd32(buf + pos);
+            if (!count || count > SCORE_ROWS_MAX || sz != 4 + count * 16) goto invalid;
+            tables[car].count = count;
+            for (unsigned j = 0; j < count; j++) {
+                const unsigned char *row = buf + pos + 4 + j * 16;
+                ScoreRow *dst = &tables[car].row[j];
+                dst->score = rf(row, 0);
+                if (!isfinite(dst->score) || (j && dst->score < tables[car].row[j - 1].score))
+                    goto invalid;
+                memcpy(dst->mask, row + 5, sizeof dst->mask);
+            }
+            car++;
+        }
+        pos += sz;
+    }
+    if (car != d->n) goto invalid;
+    d->score_table = tables;
+    return;
+invalid:
+    free(tables);
 }
 
 int crat_parse(CratData **out, const unsigned char *buf, size_t len) {
@@ -93,6 +281,7 @@ int crat_parse(CratData **out, const unsigned char *buf, size_t len) {
     d->n = n;
     memcpy(d->range, buf + r, sizeof d->range);
     d->have_packages = read_packages(d, buf, len);
+    read_score_tables(d, buf, len);
     *out = d;
     return 1;
 }
@@ -101,7 +290,7 @@ int crat_load(CratData **out, const char *root) {
     char path[1024];
     *out = NULL;
     snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return 0;
     fseek(f, 0, SEEK_END);
     long len = ftell(f);
@@ -114,9 +303,92 @@ int crat_load(CratData **out, const char *root) {
     return ok;
 }
 
-void crat_free(CratData *d) { if (d) { free(d->rec); free(d); } }
+void crat_free(CratData *d) { if (d) { free(d->score_table); free(d->rec); free(d); } }
 int crat_count(const CratData *d) { return d->n; }
 const char *crat_name(const CratData *d, int i) { return (i >= 0 && i < d->n) ? (const char *)d->rec + (size_t)i * REC : NULL; }
+
+static const ScoreTable *score_table_for_car(const CratData *d, const char *car_name) {
+    int car;
+    if (!d || !car_name || !d->score_table) return NULL;
+    for (car = 0; car < d->n; car++)
+        if (strncmp((const char *)d->rec + (size_t)car * REC, car_name, 32) == 0) break;
+    return car == d->n ? NULL : &d->score_table[car];
+}
+
+int crat_package_score_bounds(const CratData *d, const char *car_name, float *low, float *high) {
+    const ScoreTable *table = score_table_for_car(d, car_name);
+    if (!table || !low || !high) return 0;
+    *low = table->row[0].score;
+    *high = table->row[table->count - 1].score;
+    return 1;
+}
+
+int crat_package_targets(const CratData *d, const char *reference_car, float value,
+                         float *score, float *handling) {
+    float low, high;
+    double fraction, raw_score, raw_handling;
+    if (!score || !handling || !isfinite(value) ||
+        !crat_package_score_bounds(d, reference_car, &low, &high) ||
+        !isfinite(d->range[28]) || !isfinite(d->range[29])) return 0;
+    if (value < 0.0f) value = 0.0f;
+    if (value > 10.0f) value = 10.0f;
+    fraction = (double)value * (double)0.1f;
+    raw_score = (double)low + ((double)high - low) * fraction;
+    raw_handling = (double)d->range[28] + ((double)d->range[29] - d->range[28]) * fraction;
+    if (!isfinite(raw_score) || raw_score > FLT_MAX || raw_score < -FLT_MAX ||
+        !isfinite(raw_handling) || raw_handling > FLT_MAX || raw_handling < -FLT_MAX) return 0;
+    *score = (float)raw_score;
+    *handling = (float)raw_handling;
+    return 1;
+}
+
+int crat_package_for_score(const CratData *d, const char *car_name, float score, CratParts *out) {
+    const ScoreTable *table = score_table_for_car(d, car_name);
+    unsigned row = 0;
+    if (!table || !out || !isfinite(score)) return 0;
+    while (row + 1 < table->count && score >= table->row[row + 1].score) row++;
+    if (row + 1 < table->count &&
+        (double)table->row[row + 1].score - score <= (double)score - table->row[row].score)
+        row++;
+    memset(out->components, 0, sizeof out->components);
+    for (unsigned i = 0; i < PART_COUNT; i++)
+        if (table->row[row].mask[i / 8] & (0x80u >> (i % 8)))
+            out->components[i / 32] |= UINT32_C(1) << (i % 32);
+    return 1;
+}
+
+int crat_apply_package_for_score(const CratData *d, const char *car_name, float score, CratParts *parts) {
+    CratParts selected = {{0}, 0};
+    if (!d || !parts || !d->have_packages || !crat_package_for_score(d, car_name, score, &selected)) return 0;
+    for (int cat = 0; cat < CATEGORY_COUNT; cat++) {
+        for (int level = 0; level < 3; level++) {
+            const Package *pkg = &d->package[cat][level];
+            for (unsigned j = 0; j < pkg->count; j++) {
+                unsigned id = pkg->part[j].id;
+                parts->components[id / 32] &= ~(UINT32_C(1) << (id % 32));
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++) parts->components[i] |= selected.components[i];
+    return 1;
+}
+
+/* 0x5b6cb0-0x5b6cea: one correction after the first rebuilt package. */
+int crat_apply_handling_correction(const CratData *d, const char *car_name,
+                                   float score, float target_handling,
+                                   float selected_handling, CratParts *parts) {
+    if (!d || !parts || !d->have_packages || !score_table_for_car(d, car_name) ||
+        !isfinite(score) || !isfinite(target_handling)) return 0;
+    if (target_handling < 0) return 1;
+    if (!isfinite(selected_handling)) return 0;
+    long double adjusted = (long double)score +
+        ((long double)target_handling - selected_handling) * 150.0f;
+    if (!isfinite(adjusted) || adjusted > FLT_MAX || adjusted < -FLT_MAX) return 0;
+    CratParts next = *parts;
+    if (!crat_apply_package_for_score(d, car_name, (float)adjusted, &next)) return 0;
+    *parts = next;
+    return 1;
+}
 
 /* ---- float32 curve: {count, x0, x1, 1/(x1-x0) scale, data} (0x5764d0) ---- */
 typedef struct { int cnt; float x0, x1, inv; const float *data; } Curve;
@@ -199,6 +471,20 @@ static float accel_raw(const Phys *p, const Curve *c) {
 
 /* 0x5b4e31–0x5b4ef1 uses the full acceleration curve with the fitted
  * combined torque, ending when drag exceeds acceleration. */
+static float shift_score(const Phys *p) {
+    float table[64];
+    float end=accel_curve(p,table);
+    Curve curve={64,0,end,63/end,table};
+    float score=0.0f;
+    for(float speed=0.0f;speed<=end;speed+=STEP) {
+        float resistance=speed*p->cd*speed/p->m;
+        float acceleration=sample(&curve,speed);
+        if(acceleration<resistance)break;
+        score+=(acceleration-resistance)*STEP;
+    }
+    return score;
+}
+
 float crat_shift_score(const DrvCar *car,float drag) {
     Phys p = {.m=car->mass,.rd=car->rear_share,.cd=drag,
               .rF=car->wheel_radius[0],.rR=car->wheel_radius[2],
@@ -206,17 +492,27 @@ float crat_shift_score(const DrvCar *car,float drag) {
               .idle=car->idle_rpm,.red=car->shift_rpm,.lim=car->max_rpm,.cnt=car->gear_count};
     memcpy(p.tq,car->torque,sizeof p.tq);
     for(int i=0;i<8;i++)p.ratio[i]=car->ratio[i];
-    float table[64];
-    float end=accel_curve(&p,table);
-    Curve curve={64,0,end,63/end,table};
-    float score=0.0f;
-    for(float speed=0.0f;speed<=end;speed+=STEP) {
-        float resistance=speed*p.cd*speed/p.m;
-        float acceleration=sample(&curve,speed);
-        if(acceleration<resistance)break;
-        score+=(acceleration-resistance)*STEP;
+    return shift_score(&p);
+}
+
+int crat_stock_opponent_score(const CratData *d,const char *name,float *out) {
+    if(!d || !name || !out || !isfinite(d->range[10]) || !isfinite(d->range[11]) ||
+       d->range[11]<=d->range[10])return 0;
+    for(int i=0;i<d->n;i++) {
+        const unsigned char *at=d->rec+(size_t)i*REC;
+        if(strncmp((const char *)at,name,32))continue;
+        /* Nonzero flags use a different rebuild branch. */
+        if(ri(at,0x844))return 0;
+        float torque[9]; Phys p;
+        for(int j=0;j<9;j++)torque[j]=(float)((double)rf(at,0x310+4*j)+rf(at,0x334+4*j));
+        phys(at,torque,&p);
+        float score=shift_score(&p);
+        float normalized=(float)(((double)score-d->range[10])/(d->range[11]-d->range[10]));
+        if(!isfinite(normalized))return 0;
+        *out=normalized;
+        return 1;
     }
-    return score;
+    return 0;
 }
 
 static float top_raw(const Phys *p, const Curve *c) {
@@ -287,6 +583,24 @@ static float part_shares(const CratData *d, const CratParts *parts, int cat, int
         }
     }
     return (float)(3 * sum / axes);
+}
+
+/* The editor reads cached levels before rebuilding the edited vehicle. */
+int crat_aero_preview(const CratData *d, const CratParts *previous, CratParts *edited) {
+    if (!d || !previous || !edited || !d->have_packages) return 0;
+    float a0[3] = {0}, a5[3] = {0}, a8[3] = {0};
+    float v0 = part_shares(d, previous, WEIGHT, 1, a0);
+    float v5 = part_shares(d, previous, SUSPENSION, 3, a5);
+    float v8 = part_shares(d, previous, TIRES, 1, a8);
+    if (!isfinite(v0) || !isfinite(v5) || !isfinite(v8)) return 0;
+    const float third = 0x1.555556p-2f;
+    float first = (float)((double)v8 * third);
+    float pair = (float)((double)v5 * third + first);
+    float target = (float)(((double)v0 * third + pair) * third);
+    if (!isfinite(target)) return 0;
+    if (target < 0) target = 0;
+    if (target > 1) target = 1;
+    return crat_aero_package(d, target, edited);
 }
 
 static void put_float(unsigned char *at, int offset, float value) {

@@ -17,7 +17,20 @@ int main(int argc,char **argv) {
         int n=gps_graph_route(&graph,start,goal,path,8192,&dist);
         printf("airport nearest %d distance %.2f z %.2f; route %d distance %.2f\n",start,d,graph.z[start],n,dist);
         for(int i=0;i<n && i<8;i++){int j=path[i];printf("%d %.2f %.2f %.2f\n",j,graph.roads.xy[2*j],graph.roads.xy[2*j+1],graph.z[j]);}
-        gps_graph_free(&graph);return 0;
+        /* SPEED2.trace drive (docs/parity/GPS-ROUTING.md): start (1695.1,-883.6) to the car lot
+         * (-725,-887.7). The driven retail route is about 3,300 m; before lane-end joins the port's
+         * shortest route was 3,984 m because two lane ends (start node, frame 2460 ramp) dead-ended. */
+        int ls=gps_graph_nearest(&graph,1695.1f,-883.6f,23.9f,1,NULL),lg=gps_graph_nearest(&graph,-725,-887.7f,18,1,NULL);
+        float ld=0;int ln=gps_graph_route(&graph,ls,lg,path,8192,&ld);
+        printf("capture drive route %d nodes %.0f m\n",ln,ld);
+        int fail=!(ln>1 && ld<3600);
+        /* Frame 2460 ramp: lane end 6403 region (1469,-297) to the through road ahead (1408,-276). */
+        int ra=gps_graph_nearest(&graph,1477.5f,-309.8f,26.7f,1,NULL),rb=gps_graph_nearest(&graph,1396.6f,-270.5f,18.5f,1,NULL);
+        float rd=0;int rn=gps_graph_route(&graph,ra,rb,path,8192,&rd);
+        printf("frame 2460 ramp route %d nodes %.0f m\n",rn,rd);
+        fail|=!(rn>1 && rd<200);
+        if(fail)puts("gps_graph_test: FAIL (capture drive)");
+        gps_graph_free(&graph);return fail;
     }
     GpsGraph graph={0};AiRoadNet *r=&graph.roads;r->n=6;
     const float xy[]={0,0, 10,0, 11,0, 20,0, 11,0, 20,0};
@@ -40,6 +53,25 @@ int main(int argc,char **argv) {
     assert(gps_graph_nearest_layer(&graph,11,0,19,5,&d)==4);
     assert(!gps_graph_route(&graph,0,3,path,2,&d));
     gps_graph_free(&graph);
+    /* Two directed alternatives: the search must choose the shorter total
+       distance, not simply the first edge encountered. */
+    {
+        GpsGraph branch={0};branch.roads.n=4;
+        const float points[]={0,0, 10,0, 20,0, 10,10};
+        const int links[]={3,2,-1,2};
+        branch.roads.xy=malloc(sizeof points);memcpy(branch.roads.xy,points,sizeof points);
+        branch.roads.next=malloc(sizeof links);memcpy(branch.roads.next,links,sizeof links);
+        branch.roads.join=malloc(sizeof *branch.roads.join);
+        branch.roads.join[0][0]=0;branch.roads.join[0][1]=1;branch.roads.njoin=1;
+        branch.roads.join_known=malloc(4);memset(branch.roads.join_known,1,4);
+        branch.z=calloc(4,sizeof *branch.z);
+        /* Authored joins farther than the builder's limit are discarded. */
+        branch.roads.xy[2]=4;
+        assert(gps_graph_build(&branch));
+        assert(gps_graph_route(&branch,0,2,path,16,&d)==3);
+        assert(path[0]==0 && path[1]==1 && path[2]==2 && fabsf(d-20)<.01f);
+        gps_graph_free(&branch);
+    }
     /* Exercise geometric seams without authored joins, including a stacked road. */
     for(int stacked=0;stacked<2;stacked++) {
         GpsGraph seam={0};seam.roads.n=4;

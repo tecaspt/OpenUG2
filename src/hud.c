@@ -1,9 +1,11 @@
+#include "data_path.h"
 /* Independent native asset-driven HUD. All placement comes from package data. */
 #include "hud.h"
 #include "hud_asset.h"
 #include "hud_texture.h"
 #include "hud_baseline.h"
 #include "hud_race.h"
+#include "hud_neighbourhood.h"
 #include "ugui/ugui_codec.h"
 #include "ugui/ugui_fng.h"
 #include "race.h"
@@ -68,6 +70,12 @@ struct Hud {
  HaPackage package;
  UgFngPackage script_package;
  HudAnimation drag_pulse,drag_redline,drag_caption;
+ HudAnimation neighbourhood;
+ int neighbourhood_node;
+ int neighbourhood_visible;
+ uint32_t neighbourhood_shown;
+ const char *neighbourhood_text;
+ double neighbourhood_clock;
  unsigned drag_shift_seen;
  const char *drag_caption_text;
  int drag_overrev_caption;
@@ -75,6 +83,12 @@ struct Hud {
  double script_clock;
  int drag_overrev;
  HudStyleQueue style_queue;
+ int popup_nodes[2], popup_active;
+ HudPopupKind popup_kind;
+ double popup_started;
+ HudAccidentChain accident_chain;
+ int popup_score, popup_multiplier;
+ HudAnimation popup_animation[2];
  /* hud_init fills own_packs and points `packs` at it; a split view points `packs` at
     the owner's array instead, because reading a bundle is const. Everything in a
     borrowed array belongs to the owner, which owns only its own_packs. */
@@ -88,8 +102,12 @@ struct Hud {
  struct { int node,skin,scale; Texture texture; } skin_cache[256]; size_t skin_cache_count;
  HaMapFrame pick_frame; unsigned char *mask_alpha; int mask_width,mask_height;
  int layout_mode,layout_ready,race_nodes[HR_FIELD_COUNT];
+ int leaderboard_root, leaderboard_data[4], leaderboard_rank[4], leaderboard_back[4];
+ HudAnimation leaderboard_animation[4][2];
+ int leaderboard_event, leaderboard_ready;
+ double leaderboard_last, leaderboard_cross[6][512];
  int drift_angle_left,drift_angle_right,drift_angle_compact;
- int drift_turbo_fill,drift_turbo_lines,drift_turbo_red[2];
+ int drift_turbo_fill,drift_turbo_lines,drift_turbo_dial,drift_turbo_red[2];
  char *data_root;
  int race_map_event;
  Texture race_map;
@@ -123,7 +141,7 @@ struct Hud {
  double *group_cx;
 };
 static void diagnostic(Hud*h,const char*s){if(!h)return;if(!strstr(h->missing,s)){size_t n=strlen(h->missing);if(n+strlen(s)+2<sizeof h->missing)snprintf(h->missing+n,sizeof h->missing-n,"%s%s",n?"; ":"",s);fprintf(stderr,"HUD: %s\n",s);}}
-static unsigned char *readfile(const char*root,const char*relative,size_t*n){char path[4096];if(snprintf(path,sizeof path,"%s/%s",root,relative)>=(int)sizeof path)return NULL;FILE*f=fopen(path,"rb");if(!f)return NULL;if(fseek(f,0,SEEK_END)){fclose(f);return NULL;}long z=ftell(f);if(z<0||z>256*1024*1024||fseek(f,0,SEEK_SET)){fclose(f);return NULL;}unsigned char*d=malloc(z?(size_t)z:1);if(!d){fclose(f);return NULL;}if(fread(d,1,(size_t)z,f)!=(size_t)z){free(d);fclose(f);return NULL;}fclose(f);*n=(size_t)z;return d;}
+static unsigned char *readfile(const char*root,const char*relative,size_t*n){char path[4096];if(snprintf(path,sizeof path,"%s/%s",root,relative)>=(int)sizeof path)return NULL;FILE*f=n2_data_fopen(path, "rb");if(!f)return NULL;if(fseek(f,0,SEEK_END)){fclose(f);return NULL;}long z=ftell(f);if(z<0||z>256*1024*1024||fseek(f,0,SEEK_SET)){fclose(f);return NULL;}unsigned char*d=malloc(z?(size_t)z:1);if(!d){fclose(f);return NULL;}if(fread(d,1,(size_t)z,f)!=(size_t)z){free(d);fclose(f);return NULL;}fclose(f);*n=(size_t)z;return d;}
 static RhiTexture upload(N2Tex*t){RhiTexture id=upload_tex(t);render_texture_clamp_linear(id);return id;}
 static void catalog(Pack*p,const unsigned char*d,size_t n,unsigned depth){
  if(depth>HA_DEPTH)return;
@@ -422,7 +440,7 @@ static int fit_eligible(Hud*h,int i){
  if(n->kind!=HA_KIND_IMAGE)return 0;
  if(race_image(h,i)||drag_gauge(h,i))return 1;
  if(i==h->drift_angle_left||i==h->drift_angle_right||i==h->drift_angle_compact||
-    i==h->drift_turbo_fill||i==h->drift_turbo_lines||
+    i==h->drift_turbo_fill||i==h->drift_turbo_lines||i==h->drift_turbo_dial||
     i==h->drift_turbo_red[0]||i==h->drift_turbo_red[1])return 1;
  const char*r=resource_name(h,(HaNode*)n);
  if(i==h->needle||i==h->mapnode||i==h->masknode||i==h->north||i==h->player||descendant(h,i,h->border))return 1;
@@ -541,8 +559,16 @@ void hud_configure(Hud*h,const HudSettings*s){if(h&&s){h->settings=*s;if(h->sett
 void hud_style_award(Hud *h,int points,double now_ms){
  if(h)hud_race_style_enqueue(&h->style_queue,points,now_ms);
 }
+void hud_style_popup(Hud *h,HudPopupKind kind,double now_ms){
+ if(h && isfinite(now_ms)){h->popup_started=now_ms;h->popup_kind=kind;h->popup_active=1;
+  h->popup_score=kind==HUD_POPUP_NEAR_MISS?100:55;
+  h->popup_multiplier=kind==HUD_POPUP_NEAR_MISS?hud_accident_chain_event(&h->accident_chain,now_ms):1;}
+}
+void hud_style_slide_score(Hud *h,int score){
+ if(h && h->popup_active && h->popup_kind==HUD_POPUP_POWER_SLIDE && score>0) h->popup_score=score;
+}
 void hud_reset_style(Hud *h){
- if(h)h->style_queue=(HudStyleQueue){0};
+ if(h){h->style_queue=(HudStyleQueue){0};h->popup_active=0;h->accident_chain=(HudAccidentChain){0};}
 }
 static void read_script_package(const unsigned char *data,size_t len,void *context){
  UgFngPackage *package=context;
@@ -557,6 +583,8 @@ static void bind_animation(Hud *h,HudAnimation *animation,int node){
  ug_player_init(&animation->player,object->scripts,object->nscripts,NULL,NULL);
  for(int i=0;i<4;i++)animation->props.w[UG_P_COLOR+i]=art->color[i];
  memcpy(animation->props.w+UG_P_SIZE,art->size,sizeof art->size);
+ memcpy(animation->props.w+UG_P_POS,art->position,sizeof art->position);
+ memcpy(animation->props.w+UG_P_ROT,art->quaternion,sizeof art->quaternion);
 }
 static void animation_tint(const UgProps *props,unsigned char tint[4]){
  for(int i=0;i<4;i++)tint[i]=ug_clamp8(props->w[UG_P_COLOR+i]);
@@ -639,7 +667,7 @@ static void bind_style_scripts(Hud *h){
 static int style_glow(Hud *h,const HudState *s,UgProps *props){
  if(h->glow_node<0)return 0;
  double elapsed;
- HudStyleScript style=hud_race_style_next(&h->style_queue,h->style_scripts,s->clock_ms,&elapsed);
+ HudStyleScript style=hud_race_style_next(&h->style_queue,h->style_scripts,h->split_slot>=0,s->clock_ms,&elapsed);
  if(!style.script||!s->have_nos)return 0;
  const HaNode *art=h->package.nodes+h->glow_node;
  for(int i=0;i<4;i++)props->w[UG_P_COLOR+i]=art->color[i];
@@ -654,6 +682,8 @@ static void release_layout(Hud*h){
  free(h->textures);h->textures=NULL;free(h->mask_alpha);h->mask_alpha=NULL;h->mask_width=h->mask_height=0;
  ug_fng_free(&h->script_package);
  h->drag_pulse=(HudAnimation){0};h->drag_redline=(HudAnimation){0};h->drag_caption=(HudAnimation){0};
+ h->neighbourhood=(HudAnimation){0};h->neighbourhood_node=-1;h->neighbourhood_shown=0;h->neighbourhood_visible=0;
+ h->neighbourhood_text=NULL;h->neighbourhood_clock=NAN;
  h->drag_shift_seen=0;h->drag_overrev_caption=0;h->drag_caption_text=NULL;
  h->style_queue.active=0;
  memset(h->style_scripts,0,sizeof h->style_scripts);
@@ -662,7 +692,7 @@ static void release_layout(Hud*h){
  h->speed=h->gear=h->needle=h->unit=h->mapnode=h->masknode=h->north=h->player=h->border=h->gauge_root=-1;
  h->widget_up=h->widget_icon=-1;
  h->drift_angle_left=h->drift_angle_right=h->drift_angle_compact=-1;
- h->drift_turbo_fill=h->drift_turbo_lines=h->drift_turbo_red[0]=h->drift_turbo_red[1]=-1;
+ h->drift_turbo_fill=h->drift_turbo_lines=h->drift_turbo_dial=h->drift_turbo_red[0]=h->drift_turbo_red[1]=-1;
  for(int k=0;k<HR_FIELD_COUNT;k++)h->race_nodes[k]=-1;
  for(int k=0;k<=HMI_GPS;k++)h->icon_node[k]=-1;
  h->wrongway=h->box_laps=h->getaway_backing=h->getaway_lines=h->getaway_bar=h->getaway_meters=h->getaway_value=h->tach_nos=h->drag_nos_reserve=h->nos_mask=-1;
@@ -750,6 +780,13 @@ static int load_layout(Hud*h,int mode){
   h->package.nodes[h->needle].appearance=0;diagnostic(h,"unsupported needle quaternion decomposition; needle omitted");}
  resolve_amendment_targets(h);
  bind_style_scripts(h);
+ h->popup_nodes[0]=node_key(h,0x27754c7fu,HA_KIND_TEXT);
+ h->popup_nodes[1]=node_key(h,0x15d0e247u,HA_KIND_TEXT);
+ for(int k=0;k<2;k++)bind_animation(h,&h->popup_animation[k],h->popup_nodes[k]);
+ if(mode==0&&!split){
+  h->neighbourhood_node=node_named(h,"Region_Message");
+  bind_animation(h,&h->neighbourhood,h->neighbourhood_node);
+ }
  /* Drag's NOS targets belong to a separate group. */
  if(mode==2){
   h->shift_icon=node_key(h,0x25cf2f74,HA_KIND_IMAGE);
@@ -764,12 +801,24 @@ static int load_layout(Hud*h,int mode){
   h->drift_angle_left=node_resource(h,"Drift_Angle_Backing1.tga");
   h->drift_angle_right=node_resource(h,"Drift_Angle_Backing2.tga");
   h->drift_angle_compact=node_resource(h,"Drift_Angle_Backing3.tga");
+ }
+ if(mode!=2&&mode!=5){
   h->drift_turbo_fill=node_resource(h,"3rdperson_Turbofill.tga");
   h->drift_turbo_lines=node_resource(h,"3rdperson_Turbolines.tga");
+  h->drift_turbo_dial=node_resource(h,"3rdperson_TurboDial.tga");
   h->drift_turbo_red[0]=node_key(h,0x1a33cbb5,HA_KIND_IMAGE);
   h->drift_turbo_red[1]=node_key(h,0x1a33cbb6,HA_KIND_IMAGE);
  }
  for(int k=0;k<HR_FIELD_COUNT;k++)h->race_nodes[k]=mode?node_key(h,hud_race_field_key(kind,k),HA_KIND_TEXT):-1;
+ h->leaderboard_root=node_key(h,0x5ed609a1,HA_KIND_GROUP);
+ for(int k=0;k<4;k++){
+  h->leaderboard_data[k]=node_key(h,0x2af89fd7u+k,HA_KIND_TEXT);
+  h->leaderboard_rank[k]=node_key(h,0x4183e0a1u+k,HA_KIND_TEXT);
+  h->leaderboard_back[k]=node_key(h,0x4fddd64cu+k,HA_KIND_IMAGE);
+  memset(h->leaderboard_animation[k],0,sizeof h->leaderboard_animation[k]);
+  bind_animation(h,&h->leaderboard_animation[k][0],h->leaderboard_data[k]);
+  bind_animation(h,&h->leaderboard_animation[k][1],h->leaderboard_back[k]);
+ }
  if(mode==2)bind_animation(h,&h->drag_caption,h->race_nodes[HR_SHIFT_GRADE]);
  /* M9 [data]: pooled minimap icon art and the free-roam HUD nodes, by resource alias / name. */
  {static const char*const icon_art[HMI_GPS+1]={"Minimap_Icon_Car.tga","Minimap_Icon_Circuit.tga","Minimap_Icon_Safe_House.tga","Minimap_Icon_Cop_star.tga","Minimap_Icon_Start_Line.tga","Minimap_GPS_Selector.tga"};
@@ -893,6 +942,7 @@ static Texture image_texture(Hud*h,int i,int skin,int scale,int*owned){
  }
  else if(i==h->drift_turbo_fill)family="3RDPERSON_TURBOFILL";
  else if(i==h->drift_turbo_lines)family="3RDPERSON_TURBOLINES";
+ else if(i==h->drift_turbo_dial)family="3RDPERSON_TURBODIAL";
  else if(h->layout_mode!=2&&descendant(h,i,h->gauge_root)&&(i==h->needle||skin_resource(resource))){
   if(i==h->needle)family="3RDPERSON_RPMDIAL";
   else if(!strcmp(resource,"Tach_Fill.tga"))family="TACH_FILL";
@@ -1028,6 +1078,43 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
   }
   if(k==HR_BANNER){memset(h->tint_rgba,255,4);h->tint_on=1;}
   text(h,i,buf,w,height);h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
+ }
+}
+/* Record actual shared gate crossings; never invent a gap before both cars have
+   crossed the same gate. The host supplies monotonically ordered course progress. */
+static void leaderboard_text(Hud*h,const HudState*s,int w,int height){
+ int n=s->leaderboard_count;if(n<2||n>6||h->split_slot>=0)return;
+ if(!h->leaderboard_ready||h->leaderboard_event!=s->leaderboard_event||s->elapsed_seconds<h->leaderboard_last){
+  memset(h->leaderboard_cross,0,sizeof h->leaderboard_cross);
+  h->leaderboard_event=s->leaderboard_event;h->leaderboard_ready=1;
+ }
+ h->leaderboard_last=s->elapsed_seconds;
+ int order[6];
+ for(int j=0;j<n;j++){
+  order[j]=j;
+  int gate=(int)floorf(s->leaderboard_progress[j]);
+  if(gate>0&&gate<512&&h->leaderboard_cross[j][gate]==0&&s->race_phase==HUD_RACE_RUNNING)
+   h->leaderboard_cross[j][gate]=s->elapsed_seconds+1;
+  for(int k=j;k>0&&s->leaderboard_progress[order[k]]>s->leaderboard_progress[order[k-1]];k--){int t=order[k];order[k]=order[k-1];order[k-1]=t;}
+ }
+ for(int row=0;row<n&&row<4;row++){
+  char rank[16],value[64];int car=order[row];snprintf(rank,sizeof rank,"%d :",row+1);
+  if(!car || hud_race_leaderboard_names(s->elapsed_seconds))
+   snprintf(value,sizeof value,"%s",s->leaderboard_name[car]&&s->leaderboard_name[car][0]?s->leaderboard_name[car]:"--");
+  else {
+   int gate=(int)floorf(fminf(s->leaderboard_progress[0],s->leaderboard_progress[car]));
+   if(gate>511)gate=511;
+   while(gate>0&&(!h->leaderboard_cross[0][gate]||!h->leaderboard_cross[car][gate]))gate--;
+   if(!gate)snprintf(value,sizeof value,"--");
+   else {double gap=h->leaderboard_cross[car][gate]-h->leaderboard_cross[0][gate];
+    unsigned cs=(unsigned)(fabs(gap)*100);snprintf(value,sizeof value,"%c%u:%02u.%02u",gap<0?'-':'+',cs/6000,cs/100%60,cs%100);}
+  }
+  text(h,h->leaderboard_rank[row],rank,w,height);
+  HudAnimation *a=&h->leaderboard_animation[row][0];
+  if(ug_player_start(&a->player,hud_race_leaderboard_script(!car),&a->props)){
+   animation_tint(&a->props,h->tint_rgba);h->tint_on=1;
+  }
+  text(h,h->leaderboard_data[row],value,w,height);h->tint_on=0;
  }
 }
 static int map_vertex(Hud*h,double x,double y,float*v){
@@ -1171,6 +1258,16 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
    hud_baseline_set_preview(h->auxiliary,h->preview&&!s->racing);
    hud_baseline_draw(h->auxiliary,rp,unused,&base,w,height);}}
  if(!h->hud_shader.id||!h->hud_params)return;
+ if(h->neighbourhood_node>=0){
+  double elapsed=s->clock_ms-h->neighbourhood_clock;
+  h->neighbourhood_clock=s->clock_ms;
+  float dt=isfinite(elapsed)&&elapsed>=0&&elapsed<=FLT_MAX?(float)elapsed:0;
+  ug_player_update(&h->neighbourhood.player,dt,&h->neighbourhood.props);
+  if(hud_neighbourhood_changed(&h->neighbourhood_shown,&h->neighbourhood_visible,s->neighbourhood_key,s->neighbourhood_enabled)){
+   h->neighbourhood_text=s->neighbourhood_text;
+   ug_player_start(&h->neighbourhood.player,ug_hash_upper("ZoomIn"),&h->neighbourhood.props);
+  }
+ }
  h->resolved=h->drawn=0;
  /* Save the caller's raster state and bindings; the pipelines set everything
     the draws need (no depth/cull, source-over alpha). Restored at the end. */
@@ -1250,15 +1347,27 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
  int heat=!s->hide_gauge&&h->layout_mode==2&&s->have_rpm&&isfinite(s->engine_heat)&&r&&!strcmp(r,"Drag_HEAT_Fill.tga");
  int drift_angle=!s->hide_gauge&&(compact_angle?i==h->drift_angle_compact:
                  (i==h->drift_angle_left||i==h->drift_angle_right));
- int drift_turbo=turbo_visible&&(i==h->drift_turbo_fill||i==h->drift_turbo_lines||
+ int drift_turbo=turbo_visible&&(i==h->drift_turbo_fill||i==h->drift_turbo_lines||i==h->drift_turbo_dial||
                   i==h->drift_turbo_red[0]||i==h->drift_turbo_red[1]);
  int laps_box=i==h->box_laps&&hud_race_box_laps(s);
  int getaway=outrun&&(i==h->getaway_backing||i==h->getaway_lines||i==h->getaway_bar);
  int reserve=nos==2&&i==h->drag_nos_reserve&&s->nitro_tank>1;
  int nos_masked=retail_nos&&i==h->tach_nos&&s->nitro_tank>0;
  int extra=laps_box||getaway||(s->wrong_way&&i==h->wrongway)||(nos>=1&&i==h->tach_nos&&!retail_nos)||nos_masked||heat||drift_angle||drift_turbo||(bank>0&&i==h->bank_backing)||(wid.backing&&i==h->widget_backing)||(wid.dpad&&i==h->widget_dpad)||(wid.centre&&i==h->widget_centre)||(wid.mail&&i==h->widget_mail)||(wid.highlight_right&&i==h->widget_highlight)||(s->engage_icon>0&&wid.visible&&(i==h->widget_up||i==h->widget_icon))||(nos>=1&&i==h->nos_backing)||(nos==2&&i==h->nos_alpha)||reserve||(shift&&i==h->shift_icon)||(glow_on&&i==h->glow_node);
- if(!gauge&&!map&&!extra&&!(s->racing&&race_image(h,i)))continue;
+ int leaderboard=s->racing&&s->leaderboard_count>=2&&s->leaderboard_count<=6&&h->split_slot<0&&
+  h->leaderboard_root>=0&&descendant(h,i,h->leaderboard_root)&&
+  ((n->name>=0xfa3d7b71u&&n->name<0xfa3d7b71u+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4))||
+   (n->name>=0x4fddd64cu&&n->name<0x4fddd64cu+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4)));
+ if(!gauge&&!map&&!extra&&!leaderboard&&!(s->racing&&race_image(h,i)))continue;
  h->tint_on=0;h->clip[3]=0;
+ if(leaderboard)for(int row=0;row<4;row++)if(i==h->leaderboard_back[row]){
+  int player_rank=1;for(int j=1;j<s->leaderboard_count;j++)
+   if(s->leaderboard_progress[j]>s->leaderboard_progress[0])player_rank++;
+  HudAnimation *a=&h->leaderboard_animation[row][1];
+  if(ug_player_start(&a->player,hud_race_leaderboard_script(player_rank==row+1),&a->props)){
+   animation_tint(&a->props,h->tint_rgba);h->tint_on=1;
+  }
+ }
  if(i==h->widget_highlight||i==h->widget_up){ha_setting_rgba(cfg->highlight_colour,h->tint_rgba);h->tint_on=1;}
  /* M9 [inferred]: icon_Wrongway is authored at alpha 0 and raised by its Fadein script; drawn at full alpha. */
  if(getaway && i==h->getaway_bar && s->outrun_lead_m<0){
@@ -1369,7 +1478,38 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   }
   text(h,h->unit,s->imperial_units?"MPH":"KM/H",w,height);
  }
+ if(!s->racing && h->popup_active){
+  for(int k=0;k<2;k++){
+   int i=h->popup_nodes[k]; HudAnimation *a=&h->popup_animation[k];
+   if(i<0)continue;
+   const UgScript *in=ug_player_find(&a->player,ug_hash_upper("animate"));
+   const UgScript *out=ug_player_find(&a->player,ug_hash_upper("fadeout"));
+   if(!in||!out)continue;
+   double t; int phase=hud_popup_phase(s->clock_ms-h->popup_started,in->length,out->length,&t);
+   if(!phase){if(s->clock_ms>=h->popup_started+in->length+out->length)h->popup_active=0;continue;}
+   ug_script_apply(phase==1?in:out,(float)t,&a->props);
+   HaNode *n=&h->package.nodes[i], saved=*n;
+   memcpy(n->size,a->props.w+UG_P_SIZE,sizeof n->size);
+   memcpy(n->position,a->props.w+UG_P_POS,sizeof n->position);
+   memcpy(n->quaternion,a->props.w+UG_P_ROT,sizeof n->quaternion);
+   animation_tint(&a->props,h->tint_rgba);h->tint_on=1;
+   char score[48];
+   if(h->popup_kind==HUD_POPUP_NEAR_MISS && h->popup_multiplier>1 && s->clock_ms-h->popup_started>=1000.0/25.3)
+    snprintf(score,sizeof score,"+%d x%d",h->popup_score,h->popup_multiplier);
+   else snprintf(score,sizeof score,"+%d",h->popup_score);
+   text(h,i,k?score:(h->popup_kind==HUD_POPUP_POWER_SLIDE?"POWER SLIDE":"AVOIDED ACCIDENT"),w,height);h->tint_on=0;*n=saved;
+  }
+ }
  if(s->racing)race_text(h,s,w,height,compact_angle);
+ if(s->racing)leaderboard_text(h,s,w,height);
+ if(h->neighbourhood_visible&&h->neighbourhood_node>=0&&h->neighbourhood_text){
+  HaNode *n=&h->package.nodes[h->neighbourhood_node], saved=*n;
+  memcpy(n->size,h->neighbourhood.props.w+UG_P_SIZE,sizeof n->size);
+  memcpy(n->position,h->neighbourhood.props.w+UG_P_POS,sizeof n->position);
+  memcpy(n->quaternion,h->neighbourhood.props.w+UG_P_ROT,sizeof n->quaternion);
+  animation_tint(&h->neighbourhood.props,h->tint_rgba);h->tint_on=1;
+  text(h,h->neighbourhood_node,h->neighbourhood_text,w,height);h->tint_on=0;*n=saved;
+ }
  if(own_fill)rhi_texture_destroy(turbo_fill.id);
  if(own_lines)rhi_texture_destroy(turbo_lines.id);
  if(outrun){text(h,h->getaway_meters,s->imperial_units?"Feet":"Meters",w,height);

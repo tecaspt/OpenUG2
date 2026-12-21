@@ -168,11 +168,14 @@ void      rhi_buffer_destroy(RhiBuffer buf);
 typedef struct RhiTexture { uint32_t id; } RhiTexture;
 typedef struct RhiSceneTarget { uint32_t id; } RhiSceneTarget;
 
+/* Read the whole active pass colour attachment as tightly packed bottom-up RGBA8. */
+RhiResult rhi_read_pass_rgba8(RhiTexture texture, int32_t width, int32_t height, void *dst);
+
 /* Optional logical-main RGBA8 + depth/stencil target (see caps.scene_target).
  * Select/unselect inside a frame and outside ordinary passes. Selection is not
  * part of snapshots; save/restore around ordinary passes to return to the scene.
  * Color is borrowed until destroy. Frame end recovers a missed unselect without
- * compositing. The selection query is CPU-only; Vulkan reports unsupported. */
+ * compositing. The selection query is CPU-only. */
 RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out);
 RhiTexture rhi_scene_target_color(RhiSceneTarget target);
 int rhi_scene_target_is_selected(RhiSceneTarget target);
@@ -503,6 +506,9 @@ void rhi_state_set_texture(RhiStateSnapshot *state, uint32_t slot, RhiTexture te
  * It stays until the next call, rhi_cmd_begin_pass, rhi_cmd_clear_main or
  * rhi_cmd_restore_state. RHI_ERR_INVALID for a negative size. */
 RhiResult rhi_cmd_set_viewport(int32_t x, int32_t y, int32_t width, int32_t height);
+
+/* Scissor rectangle in bottom-left target coordinates; disabled when on is zero. */
+RhiResult rhi_cmd_set_scissor(int on, int32_t x, int32_t y, int32_t width, int32_t height);
 
 /* Debug views: draw triangles as their edges, whatever pipeline is bound,
  * until switched off again. RHI_ERR_UNSUPPORTED without caps.wireframe. */

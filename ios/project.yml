@@ -18,7 +18,7 @@ targets:
     sources:
       - path: ../src
         includes: ["*.c", "frontend/*.c", "ugui/*.c"]
-        excludes: ["rhi_vk.c", "vk_ui_stubs.c"]
+        excludes: ["rhi_vk.c", "vk_ui_stubs.c", "retail_import.c", "retail_save.c", "split_view.c", "ugui/ugui_rhi.c"]
       - path: platform_ios.c
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy

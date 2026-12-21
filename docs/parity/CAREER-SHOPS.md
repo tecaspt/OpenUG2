@@ -88,7 +88,13 @@ the existing preview / acknowledgement / Keep / restoration protocol.
 
 ## Remaining fidelity limits
 
-Paint/material palette ownership, vinyl composition and performance
+[partial] Open work includes paint/material palette ownership and finish
+mapping, vinyl composition and stage eligibility, performance component
+activation and effects, separate inventory for uninstalled parts, and exact
+decal layout selection. Fixed decal placement counts still exceed the recovered menu evidence.
+Full customization and physical-device verification remain open.
+
+[historical] At the time of the entry-only implementation, paint/material palette ownership, vinyl composition and performance
 component effects remain undecoded (see GARAGE.md). Their shop entry pages
 must state that no installable choices are available; a successful entry
 is not a successful paint or performance purchase. There is no claim of
@@ -113,6 +119,13 @@ zone. Once touch driving is active, the normal controls are drawn, with
 pause/camera moved to the upper-left to keep the shop notice readable.
 
 ## Verification
+
+[observed] Neon menu correction: `make -j2` and `make tests` exit 0;
+the career test passes 6,355 checks with zero failures. No game run.
+
+[observed] Decal root correction: `source ../env.sh; make -j2` and
+`make tests` exit 0. The career test passes 6,353 checks with zero failures.
+No game run was performed for this correction.
 
 [observed] Final desktop/GLES/iOS-host builds exit 0 with 24/29/29 warnings.
 All nine requested test targets pass: career 816 checks, career-data 14396,
@@ -172,7 +185,7 @@ offsets when inspecting the table. Descriptor +64/+68 at the first
 descriptor have signed ranges -1..57 and
 -1..58. Header category/level pairs are unique across all 30 records.
 
-[observed] This establishes named component composition candidates, but
+[historical] This established named component composition candidates, but
 not their activation, unlock, handling or engine attribute mapping. The
 existing power-level implementation and documentation draw partly on
 executable research and cannot supply the missing data-only proof.
@@ -233,9 +246,15 @@ language keys. Zero clears an installed selection. The showroom applies browsed 
 and material paths described in [Career shop showroom parts](CAREER-SHOWROOM-PARTS.md).
 
 The port uses the existing mesh flow for legacy body and rim rows.
-The cabin options, audio paint via GLOSS, hood decal zone and fixed decal
-placement counts expose catalogue entries beyond the retail root builders
-listed above. The existing rating includes slots 3 and 4, whose parts-table
+The neon shop menu now exposes only undercar, engine and trunk, matching
+the builder at `0x548010–0x54805B`; cabin slots remain supported for
+existing saved selections. The paint target builder at `0x53BE64–0x53C106`
+does not insert audio paint, and `0x50F5B0–0x50F5FC` maps slot 72 to zero
+rather than GLOSS; it is no longer offered. Existing saved audio paint remains
+supported. Fixed decal placement counts expose catalogue entries beyond the retail root builders
+listed above. The decal root now contains only the six destinations at
+`0x546A00–0x546E66`; the hood branch remains available internally but is
+not exposed by that root. The existing rating includes slots 3 and 4, whose parts-table
 types contain no selectable rows. Separate inventory for uninstalled parts and exact
 decal layout selection remain outside the shop flow.
 

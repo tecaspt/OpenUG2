@@ -1,3 +1,4 @@
+#include "data_path.h"
 #include "preset_car.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +113,7 @@ int pc_list(const char *dataroot, char names[][32], int max) {
     size_t co, n, i, got = 0;
     int cnt = 0;
     if (!dataroot || !names || max <= 0 || snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", dataroot) >= (int)sizeof path) return 0;
-    if (!(f = fopen(path, "rb"))) return 0;
+    if (!(f = n2_data_fopen(path, "rb"))) return 0;
     if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) <= 0 || (unsigned long)sz > PC_MAX_FILE || fseek(f, 0, SEEK_SET)) { fclose(f); return 0; }
     b = (uint8_t *)malloc((size_t)sz);
     if (b) got = fread(b, 1, (size_t)sz, f);
@@ -154,7 +155,7 @@ static void scan_file(PresetCar *pc, const Want *w, int nw, const char *root, co
     uint8_t *b;
     size_t i, got = 0;
     if (snprintf(path, sizeof path, "%s/%s", root, rel) >= (int)sizeof path) return;
-    if (!(f = fopen(path, "rb"))) return;
+    if (!(f = n2_data_fopen(path, "rb"))) return;
     if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) <= 0 || (unsigned long)sz > PC_MAX_FILE || fseek(f, 0, SEEK_SET)) { fclose(f); return; }
     b = (uint8_t *)malloc((size_t)sz);
     if (b) got = fread(b, 1, (size_t)sz, f);
@@ -233,6 +234,17 @@ static void map_look(PresetCar *pc) {
     v = num_after(slot_name(pc, 132), "_STYLE"); if (v >= 0) pc->cfg.parts[N2_PART_HEADLIGHT] = 101 + v;
     v = num_after(slot_name(pc, 136), "_STYLE"); if (v >= 0) pc->cfg.parts[N2_PART_TAILLIGHT] = 101 + v;
     v = num_after(slot_name(pc, 128), "_STYLE"); if (v >= 0) pc->cfg.parts[N2_PART_ENGINE] = 101 + v;
+    /* GLOBAL 0x34604 records: Twister carbon hood, Ace tip, CP-FTune R. */
+    if (slot_hash(pc, 112) == 0x117e4a59u) {
+        pc->cfg.parts[N2_PART_HOOD] = 108;
+        pc->cfg.showroom_carbon |= 1u << N2_PART_HOOD;
+    }
+    if (slot_hash(pc, 140) == 0x5306e1a1u) pc->cfg.parts[N2_PART_EXHAUST] = 4008;
+    pc->rim_brand[0] = 0; pc->rim_style = 0;
+    if (slot_hash(pc, 192) == 0x025f1121u && slot_hash(pc, 196) == 0x025f1121u) {
+        snprintf(pc->rim_brand, sizeof pc->rim_brand, "RACINGHART");
+        pc->rim_style = 7;
+    }
     memset(pc->paint, 0, sizeof pc->paint);
     pc->paint[0] = slot_hash(pc, 328); pc->paint[1] = slot_hash(pc, 368); pc->paint[2] = slot_hash(pc, 356); pc->paint[3] = slot_hash(pc, 360);
     pc->paint_hose = slot_hash(pc, 348); pc->paint_aux = slot_hash(pc, 352);
@@ -282,7 +294,7 @@ int pc_load(const char *dataroot, const char *preset_name, PresetCar *out) {
     memset(out, 0, sizeof *out);
     out->widebody = -1;
     if (!dataroot || !preset_name || snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", dataroot) >= (int)sizeof path) return 0;
-    if (!(f = fopen(path, "rb"))) return 0;
+    if (!(f = n2_data_fopen(path, "rb"))) return 0;
     if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) <= 0 || (unsigned long)sz > PC_MAX_FILE || fseek(f, 0, SEEK_SET)) { fclose(f); return 0; }
     b = (uint8_t *)malloc((size_t)sz);
     if (b) got = fread(b, 1, (size_t)sz, f);

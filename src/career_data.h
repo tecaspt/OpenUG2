@@ -57,6 +57,14 @@ typedef struct CdRace {
     uint8_t  raw[CD_RACE_BYTES];
 } CdRace;
 #define CD_MAX_SPONSORS 20
+/* GLOBALB 0x34A1A tuning range descriptors, 24 bytes each [RE 0x59ae40, 0x512d54]: part ref +0, signed grade +4,
+ * tuning id +5, interval rule +6 (see reports/parity/tuning-setter-RE.md), floats +8 / +0xC. Retail data has 62. */
+#define CD_TUNE_DESC_BYTES 24
+#define CD_MAX_TUNE_DESC 96
+#ifndef CD_TUNE_DESC_DEFINED
+#define CD_TUNE_DESC_DEFINED
+typedef struct CdTuneDesc { uint32_t part; int8_t grade; uint8_t id, rule; float a, b; } CdTuneDesc;
+#endif
 #define CD_SPONSOR_BYTES 16
 typedef struct CdSponsor {
     char name[32];
@@ -70,10 +78,13 @@ typedef struct CdStage {
     uint16_t outrun_stake;                                                    /* +0x02 */
     uint32_t sponsor[5];                                                       /* +0x08 hashes */
     uint32_t final_race;                 /* +0x28 race hash [inferred] the stage's final event (0 = none) */
+    int16_t opponent_threshold;          /* +0x42, mode-3 occupied-entry threshold */
+    float opponent_low, opponent_high;    /* +0x44, +0x48 */
     uint8_t  raw[CD_STAGE_BYTES];
 } CdStage;
 typedef struct CdShop {
-    char     name[32];                   /* +0x00 (char[0x38], truncated) */
+    char     name[32];                   /* +0x00 char[0x20] */
+    char     movie[24];                  /* +0x20 char[0x18] story movie for the visit (CC_CAR_LOT_1 SCENE05, CRIB_1 SCENE06), "" = none */
     uint32_t hash, zone_hash;            /* +0x38 ug_hash(name) = marker name; +0x3C zone hash in PathsFreeRoam */
     char     platform[16];               /* +0x40 platform file, e.g. CARLOT01.BIN */
     uint8_t  type, known, open_stage;    /* +0x50 CD_SHOP_*; +0x9C [inferred] known at start; +0x9D [inferred] stage */
@@ -116,6 +127,7 @@ typedef struct CdPerfComp {
     uint32_t brand[8];                  /* ug_hash of brand keys (0x34A14) */
     float    axis[4];                   /* share of the category upgrade fraction; -1 = unused */
     int8_t   excl[5];                   /* mutually exclusive component indices, -1 = none */
+    uint8_t  require[2];                /* prerequisite component index + 1; zero = none */
 } CdPerfComp;
 typedef struct CdPerfPkg { uint8_t n; int8_t comp[4]; } CdPerfPkg;
 typedef struct CdBrand { char key[32], display[32]; uint32_t hash; } CdBrand;
@@ -188,9 +200,16 @@ typedef struct CdVisualPart {
 typedef struct CareerData {
     CarRegion car_region;
     CdSponsor sponsor[CD_MAX_SPONSORS]; int nsponsor;
+    CdTuneDesc tune_desc[CD_MAX_TUNE_DESC]; int ntune_desc;
+    uint8_t tune_default_display[CD_MAX_TUNE_DESC];
+    uint8_t tune_ascending_display[CD_MAX_TUNE_DESC]; /* default or explicit ascending bounds */
+    float tune_display_low[CD_MAX_TUNE_DESC], tune_display_high[CD_MAX_TUNE_DESC];
     CdRace   race[CD_MAX_RACES];   int nrace;
     CdStage  stage[CD_MAX_STAGES]; int nstage;
     CdZone   zone[CD_MAX_ZONES];   int nzone;
+    /* Neighbourhood polygons (PathsFreeRoam 0x3414A records whose hash is one of the retail district names in the
+     * static table at 0x800c38; retail queries zone type 0x11 at the car every 8 frames, 0x5eb060). */
+    struct { uint32_t hash; char name[24]; int n; float poly[16][2]; } hood[16]; int nhood;
     CdMarker marker[CD_MAX_MARKERS]; int nmarker;
     CdShop   shop[CD_MAX_SHOPS];   int nshop;       /* 0 when the table is missing */
     CdCarUnlock unlock[CD_MAX_UNLOCKS]; int nunlock; /* 0 when the table is missing */
@@ -204,6 +223,7 @@ typedef struct CareerData {
     CdMagazine magazine[CD_MAG_COVERS]; int nmagazine;
     CdUniqueOpportunity unique[CD_UNIQUE_OPPORTUNITIES]; int nunique;
     CdAwardDestination dvd_destination[CD_DVD_COVERS];
+    uint32_t dvd_title_key[CD_DVD_COVERS]; /* award +0x28, base for _TITLE and _BODY */
     CdVisualPart visual_part[CD_MAX_VISUAL_PARTS]; int nvisual_part;
     int16_t visual_points[CD_VISUAL_CATEGORIES + 1][3];
     uint8_t widebody_stage, widebody_wins;
@@ -217,6 +237,9 @@ typedef struct CareerData {
     uint8_t dvd_stage[CD_DVD_COVERS];     /* indexed by stars minus one; 0 = absent */
     char     error[96];
 } CareerData;
+/* Highest-grade descriptor for tuning `id` among those whose part is installed (installed(part) != 0);
+ * NULL when none applies [RE 0x59ae40]. */
+const CdTuneDesc *cd_tune_desc(const CareerData *cd, int id, int (*installed)(uint32_t part, void *ctx), void *ctx);
 int cd_find_ulk(const CareerData *cd, uint32_t id);   /* index into ulk[] or -1 */
 int cd_parse_paint(CdPaint paint[CD_MAX_PAINT], const uint8_t *buf, size_t len);
 uint32_t cd_spoiler_family(const CareerData *cd, const char *car);
@@ -237,6 +260,8 @@ int cd_find_preset(const CareerData *cd, uint32_t name_hash); /* index into pres
  * locator zones up to CD_RACE_ZONE_MAX and shop zones (cd->shop[].zone_hash) up to CD_SHOP_ZONE_MAX; when no races
  * and no shops are loaded it keeps every zone up to CD_RACE_ZONE_MAX. */
 int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len);
+/* Index of the neighbourhood containing (x, y), or -1. */
+int cd_hood_at(const CareerData *cd, float x, float y);
 int cd_parse_zones(CareerData *cd, const uint8_t *paths_freeroam, size_t len);
 int cd_parse_markers(CareerData *cd, const uint8_t *trackpos, size_t len);
 /* Loads all three files under dataroot (career city L4RA). 1 ok (races, stages and zones all > 0), 0 error. */

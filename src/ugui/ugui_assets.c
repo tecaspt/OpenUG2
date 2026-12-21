@@ -9,46 +9,16 @@
 #include <strings.h>
 #include <sys/stat.h>
 
-/* ---- case-insensitive path resolution ---- */
-static int dir_exists(const char *p) {
-    struct stat st;
-    return stat(p, &st) == 0 && S_ISDIR(st.st_mode);
-}
+#include "../data_path.h"
 
-/* resolves "A/b/C" below `base` ignoring case; returns 1 and writes the real path */
+static int dir_exists(const char *p) {
+    struct stat st; char resolved[4096];
+    return n2_resolve_path(p, resolved, sizeof resolved) && !stat(resolved, &st) && S_ISDIR(st.st_mode);
+}
 static int resolve_ci(const char *base, const char *rel, char *out, size_t outlen) {
-    char cur[1024];
-    snprintf(cur, sizeof cur, "%s", base[0] ? base : ".");
-    char part[256];
-    const char *p = rel;
-    while (*p) {
-        size_t n = 0;
-        while (p[n] && p[n] != '/') n++;
-        if (n == 0) { p++; continue; }
-        if (n >= sizeof part) return 0;
-        memcpy(part, p, n);
-        part[n] = 0;
-        DIR *d = opendir(cur);
-        if (!d) return 0;
-        struct dirent *e;
-        int found = 0;
-        char real[256] = "";
-        while ((e = readdir(d)) != NULL) {
-            if (!strcasecmp(e->d_name, part)) {
-                if (!found || !strcmp(e->d_name, part)) snprintf(real, sizeof real, "%s", e->d_name);
-                found = 1;
-            }
-        }
-        closedir(d);
-        if (!found) return 0;
-        size_t cl = strlen(cur);
-        if (cl + 1 + strlen(real) + 1 > sizeof cur) return 0;
-        cur[cl] = '/';
-        strcpy(cur + cl + 1, real);
-        p += n;
-    }
-    snprintf(out, outlen, "%s", cur);
-    return 1;
+    char path[4096];
+    int n = snprintf(path, sizeof path, "%s/%s", base[0] ? base : ".", rel);
+    return n >= 0 && (size_t)n < sizeof path && n2_resolve_path(path, out, outlen);
 }
 
 const char *ug_assets_find_dir(const char *explicit_dir, char *out, size_t outlen) {
@@ -290,6 +260,19 @@ int ug_assets_open(UgAssets *a, const char *dir, const char *language, char *msg
 
 int ug_assets_open_ingame(UgAssets *a, const char *dir, const char *language, char *msg, size_t msglen) {
     return assets_open(a, dir, language, msg, msglen, 1);
+}
+
+int ug_assets_load_tuning(UgAssets *a) {
+    static const char *paths[] = {"GLOBAL/InGamePerformanceTuning.bun", "GLOBAL/InGamePerformanceTuning.lzc"};
+    char used[128]; UgBuf b;
+    if (!a) return 0;
+    if (ug_assets_package(a, "UI_PerformanceDyno_MAIN.fng")) return 1;
+    if (!load_first(a, paths, 2, paths[0], &b, used, sizeof used)) return 0;
+    int before = a->npk;
+    walk_file(a, &b, used, 0);
+    ug_texlib_index(&a->tex);
+    if (a->npk > 1) qsort(a->pk, (size_t)a->npk, sizeof(UgAssetPackage), cmp_pkg);
+    return a->npk > before && ug_assets_package(a, "UI_PerformanceDyno_MAIN.fng") != NULL;
 }
 
 void ug_assets_close(UgAssets *a) {

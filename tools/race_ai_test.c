@@ -5,6 +5,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+static void test_root(char *root,size_t cap,const char *name) {
+    const char *tmp=getenv("TMPDIR");
+    if(!tmp || !*tmp)tmp="/tmp";
+    int n=snprintf(root,cap,"%s/%s-XXXXXX",tmp,name);
+    assert(n>0 && (size_t)n<cap && mkdtemp(root));
+}
+
 /* Three scrambled segment runs: explicit links order them into one road. */
 static void segmented_file(const char *root,int broken) {
     char file[512];snprintf(file,sizeof file,"%s/ROUTESTEST/Paths1.bin",root);
@@ -117,7 +124,7 @@ static void tight_street_file(const char *root,float height,int mirror,int alter
 }
 
 static void street_turn_course_test(void) {
-    char root[]="/tmp/openug2-street-turn-XXXXXX";assert(mkdtemp(root));char folder[512];
+    char root[256];test_root(root,sizeof root,"openug2-street-turn");char folder[512];
     snprintf(folder,sizeof folder,"%s/ROUTESTEST",root);assert(!mkdir(folder,0700));tight_street_file(root,0,0,1);
     float floor[]={-30,-90,0,0,0,130,-90,0,0,0,130,90,0,0,0,-30,90,0,0,0};
     uint16_t idx[]={0,1,2,0,2,3};N2Mesh meshes[2]={{.verts=floor,.nverts=4,.idx=idx,.nidx=6,.cat=N2_ROAD}};
@@ -235,7 +242,7 @@ static void street_turn_course_test(void) {
 
 /* Different steering/grip profiles must retain a feasible lane and pace together. */
 static void street_turn_pace_test(void) {
-    char root[]="/tmp/openug2-street-pace-XXXXXX";assert(mkdtemp(root));char file[512];
+    char root[256];test_root(root,sizeof root,"openug2-street-pace");char file[512];
     snprintf(file,sizeof file,"%s/ROUTESTEST",root);assert(!mkdir(file,0700));tight_street_file(root,0,0,1);
     float floor[]={-40,-80,0,0,0,140,-80,0,0,0,140,100,0,0,0,-40,100,0,0,0};
     uint16_t idx[]={0,1,2,0,2,3};N2Mesh mesh={.verts=floor,.nverts=4,.idx=idx,.nidx=6,.cat=N2_ROAD};
@@ -720,11 +727,14 @@ static void checkpoint_hop_test(const char *root) {
 
 /* Source settings affect intent/pace while the shared physical limits remain. */
 static void source_ai_test(const char *root){
-    RaceAiSource source={.count=1};
+    RaceAiSource source={.count=2};
     for(int j=0;j<11;j++){source.catchup[j][0]=-500+100.0f*j;source.catchup[j][1]=.5f-.1f*j;}
     for(int j=0;j<10;j++)source.skill_scale[j]=.5f+.03f*j;
     RaceAiSourceEvent *profile=source.event;strcpy(profile->name,"SYNTHETIC_SOURCE");profile->track[0]=1;profile->count=3;
+    profile->key=race_ai_source_hash("SYNTHETIC_SOURCE");
     for(int j=0;j<3;j++){profile->driver[j].skill[0]=1;profile->driver[j].skill[1]=4;profile->driver[j].skill[2]=8;profile->driver[j].catch_up=1;}
+    source.event[1]=*profile;source.event[1].key=race_ai_source_hash("CAREER_SOURCE");
+    for(int j=0;j<3;j++)source.event[1].driver[j].skill[2]=2;
     WRace player_race={.active=1,.ev=7,.maxlaps=1,.lap=1,.next=1,.ngate=3,
         .gate={{.x=0},{.x=200},{.x=400}}};
     AiTrafficWorld w={.race_pace=100,.race_source=&source,.race_source_choice=-1,.race_difficulty=1,.race_player=&player_race};
@@ -771,6 +781,21 @@ static void source_ai_test(const char *root){
             if(difficulty==3)assert(!drivers[j].source);
             else {assert(drivers[j].source==&source && drivers[j].source_skill==profile->driver[j].skill[difficulty]);
                 assert(drivers[j].source_scale==source.skill_scale[drivers[j].source_skill]);}
+        }
+        free(path.xy);
+    }
+    for(int missing=0;missing<2;missing++){
+        WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,
+            .gate={{.x=-20,.dx=1,.half=10},{.x=20,.dx=1,.half=10},{.x=60,.dx=1,.half=10}},
+            .grid={{-10,0,0},{-4,0,0},{2,0,0}}};
+        AiCar cars[N_RACE_AI]={0},pl={.pos={-30,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
+        AiRace drivers[N_RACE_AI]={0};for(int j=0;j<3;j++)cars[j]=pl;
+        w.race_difficulty=2;w.race_source_exact=1;
+        w.race_source_key=missing?race_ai_source_hash("MISSING"):source.event[1].key;
+        N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&w,&path,cars,drivers,&pl)==3);
+        for(int j=0;j<3;j++){
+            if(missing)assert(!drivers[j].source);
+            else assert(drivers[j].source==&source && drivers[j].source_skill==2);
         }
         free(path.xy);
     }
@@ -2154,7 +2179,7 @@ int main(void) {
     assert(world_race_progress_update(&misplaced,0,110,0) && misplaced.finished);
     assert(!world_race_bind_course(&misplaced,&source_course,10)); /* no mid-race reordering */
 
-    char root[]="/tmp/openug2-race-XXXXXX";assert(mkdtemp(root));
+    char root[256];test_root(root,sizeof root,"openug2-race");
     char dir[512];snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!mkdir(dir,0700));
     starting_grid_test(root);
     WEvent segmented={.id=1,.reg="TEST",.npoly=3,.poly={{0,0},{160,0},{320,0}}};

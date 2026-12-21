@@ -32,6 +32,7 @@ static void configuration_checks(void) {
     CHECK(gps_marker_parse(" 0 , -1 , -180 , 0.01  ",&p),"whitespace and boundary");
     CHECK(!gps_marker_parse(NULL,&p) && !gps_marker_parse("1,2,3,4",NULL),"null inputs");
     for(int bits=0;bits<16;bits++) CHECK(gps_marker_visible(bits&1,bits&2,bits&4,bits&8)==(bits==1),"visibility mask %d",bits);
+    CHECK(gps_marker_pass_depth_write(0) && !gps_marker_pass_depth_write(1),"core writes depth, additive rim does not");
     p=(GpsMarkerPose){30,12,-90,2};float at[3]={1,2,3},m[16],o[3];
     gps_marker_model_configured(&p,at,0,m);
     xform(m,(float[]){0,0,-1},o);
@@ -45,32 +46,27 @@ static void configuration_checks(void) {
     }
     float det=m[0]*(m[5]*m[10]-m[9]*m[6])-m[4]*(m[1]*m[10]-m[9]*m[2])+m[8]*(m[1]*m[6]-m[5]*m[2]);
     CHECK(near(det,8,1e-4f),"proper tilted basis determinant");
-    p=(GpsMarkerPose){30,12,0,1};const float car[3]={100,200,10};
-    gps_marker_transform(&p,car,1.57079632679f,0,0,m);
-    CHECK(near(m[12],100+GPS_MARKER_TURN_SIDE_M,1e-4f)&&near(m[13],230,1e-4f)&&near(m[14],22+GPS_MARKER_TURN_UP_M,1e-4f),"side pose stays ahead and moves toward the route");
-    xform(m,(float[]){0,0,-1},o);
-    CHECK(near(o[0],m[12]+GPS_MARKER_TURN_SCALE,1e-4f)&&near(o[1],230,1e-4f),"orientation independently follows route");
-    gps_marker_transform(&p,car,0,1.57079632679f,0,m);
-    CHECK(near(m[12],130,1e-4f)&&near(m[13],200+GPS_MARKER_TURN_SIDE_M,1e-4f),"left turn preserves forward anchor");
-    xform(m,(float[]){0,0,-1},o);CHECK(near(o[0],130,1e-4f)&&near(o[1],200+GPS_MARKER_TURN_SIDE_M+GPS_MARKER_TURN_SCALE,1e-4f),"turned tip follows route");
-    /* Straight framing is an exact invariant of the new side-facing law. */
-    p=(GpsMarkerPose){30,12,.45f,3.9f};float expected[16],pos[3],yaw;
-    gps_marker_pose_configured(&p,car,.7f,0,pos,&yaw);
-    gps_marker_model_configured(&p,pos,.7f,expected);
-    gps_marker_transform(&p,car,.7f,.7f,0,m);
-    CHECK(!memcmp(m,expected,sizeof m),"straight transform unchanged bit-for-bit");
-    float right[16],left[16];
-    gps_marker_transform(&p,car,0,-1.57079632679f,0,right);
-    gps_marker_transform(&p,car,0,1.57079632679f,0,left);
-    CHECK(near(right[12],left[12],1e-5f)&&near(right[13]-200,200-left[13],1e-5f),"left/right offsets reflect symmetrically");
-    CHECK(near(right[14],left[14],1e-5f)&&near(right[14],22+GPS_MARKER_TURN_UP_M,1e-5f),"side height symmetric");
-    CHECK(near(right[10],0,1e-5f)&&near(left[10],0,1e-5f),"side-facing pitch flat");
-    float wrapped[16];gps_marker_transform(&p,car,0,-1.57079632679f+6.28318530718f,0,wrapped);
-    for(int a=0;a<16;a++)CHECK(near(right[a],wrapped[a],1e-4f),"bearing wrap invariant %d",a);
-    float near_a[16],near_b[16];
-    gps_marker_transform(&p,car,0,1.57079632679f-1e-5f,0,near_a);
-    gps_marker_transform(&p,car,0,1.57079632679f+1e-5f,0,near_b);
-    for(int a=0;a<16;a++)CHECK(near(near_a[a],near_b[a],1e-3f),"continuous across side bearing %d",a);
+    /* Symmetric perspective, translated eye (10,20,30), looking along -Z. */
+    const float vp[16]={2,0,0,0, 0,3,0,0, 0,0,-1,-1, -20,-60,29,30};
+    p=gps_marker_defaults();
+    CHECK(gps_marker_camera_transform(&p,vp,0,m),"camera transform");
+    CHECK(near(m[12],10,1e-4f)&&near(m[13],20+GPS_MARKER_HEIGHT_M,1e-4f)&&
+          near(m[14],30-GPS_MARKER_AHEAD_M,1e-4f),"camera-relative origin");
+    float turned[16];
+    CHECK(gps_marker_camera_transform(&p,vp,1.57079632679f,turned),"turned transform");
+    for(int i=12;i<15;i++)CHECK(near(m[i],turned[i],1e-5f),"bearing does not move origin %d",i);
+    xform(turned,(float[]){0,0,-1},o);
+    CHECK(near(o[1],turned[13]+1,1e-5f),"tip follows route at unit scale");
+    /* Frame 3000 main-view projection, transposed into column-major form. */
+    const float capture_vp[16]={-.92774f,-.01659f,-.64980f,-.64978f,
+        .79307f,.01418f,-.76015f,-.76012f,-.01792f,1.48686f,0,0,
+        916.54773f,-12.57615f,-132.12596f,-131.62155f};
+    CHECK(gps_marker_camera_transform(&p,capture_vp,0,m),"capture camera transform");
+    float clip[4];for(int i=0;i<4;i++)clip[i]=capture_vp[i]*m[12]+capture_vp[4+i]*m[13]+capture_vp[8+i]*m[14]+capture_vp[12+i];
+    CHECK(near(clip[0],0,0.02f)&&near(clip[1],3.70397f,0.02f)&&
+          near(clip[3],7.72353f,0.02f),"capture origin clip %.4f %.4f %.4f",clip[0],clip[1],clip[3]);
+    float invalid[16]={0};
+    CHECK(!gps_marker_camera_transform(&p,invalid,0,turned),"degenerate camera rejected");
     float vertices[15]={-.5f,-.5f,0,0,0, .5f,-.5f,0,0,0, 0,.5f,0,0,0};
     uint16_t indices[3]={0,1,2};N2Mesh mesh={0};mesh.verts=vertices;mesh.idx=indices;mesh.nidx=3;
     GpsMarkerGeom geom={0};geom.scene.meshes=&mesh;geom.scene.count=1;
@@ -117,11 +113,11 @@ static void pose_checks(void) {
     CHECK(near(pos[0], 100.0f, 1e-3f) && near(pos[1], 200.0f + GPS_MARKER_AHEAD_M, 1e-3f),
           "bearing pi/2 pose (%.3f %.3f)", pos[0], pos[1]);
 
-    /* bob: a quarter period is the crest, three quarters the trough */
-    gps_marker_pose(car, 0.0f, GPS_MARKER_BOB_PERIOD_MS / 4, pos, &yaw);
-    CHECK(near(pos[2], 10.0f + GPS_MARKER_HEIGHT_M + GPS_MARKER_BOB_M, 1e-3f), "bob crest %.4f", pos[2]);
-    gps_marker_pose(car, 0.0f, 3 * GPS_MARKER_BOB_PERIOD_MS / 4 + 5 * GPS_MARKER_BOB_PERIOD_MS, pos, &yaw);
-    CHECK(near(pos[2], 10.0f + GPS_MARKER_HEIGHT_M - GPS_MARKER_BOB_M, 1e-3f), "bob trough %.4f", pos[2]);
+    /* The captured transform has no periodic translation. */
+    gps_marker_pose(car, 0.0f, 400, pos, &yaw);
+    CHECK(near(pos[2], 10.0f + GPS_MARKER_HEIGHT_M, 1e-4f), "no synthetic bob at 400 ms");
+    gps_marker_pose(car, 0.0f, 1200, pos, &yaw);
+    CHECK(near(pos[2], 10.0f + GPS_MARKER_HEIGHT_M, 1e-4f), "no synthetic bob at 1200 ms");
 
     /* model matrix: the authored tip (-Z) leads along the bearing, +Y is up,
        +X is the right of travel, and the rotation is proper (no mirror). */
@@ -169,7 +165,7 @@ int main(void) {
            authored arrow axis Z (the pose relies on it) */
         for (int a = 0; a < 3; a++) CHECK(span[a] > 0.1f && span[a] < 10.0f, "span[%d] %.3f", a, span[a]);
         CHECK(span[2] > span[0] && span[2] > span[1], "longest axis is not Z");
-        /* recentred: the drawn bounds straddle the origin */
+        /* Captured runtime mesh centres Y while retaining authored X and Z. */
         float lo[3] = {1e30f, 1e30f, 1e30f}, hi[3] = {-1e30f, -1e30f, -1e30f};
         for (int i = 0; i < g.scene.count; i++) {
             const N2Mesh *m = &g.scene.meshes[i];
@@ -181,7 +177,9 @@ int main(void) {
                 }
             CHECK(m->vcol != NULL, "range %d has no vertex colour", i);
         }
-        for (int a = 0; a < 3; a++) { c[a] = 0.5f * (lo[a] + hi[a]); CHECK(near(c[a], 0, 1e-4f), "centre[%d] %.4f", a, c[a]); }
+        for (int a = 0; a < 3; a++) c[a] = 0.5f * (lo[a] + hi[a]);
+        CHECK(near(c[0],0.000904f,0.0001f) && near(c[1],0,0.0001f) &&
+              near(c[2],-0.975344f,0.0001f),"captured mesh origin %.6f %.6f %.6f",c[0],c[1],c[2]);
         /* the tip (narrowest end) is on -Z: the vertices within 0.2 m of each
            Z end, widest |x| at that end -- the -Z end must be the narrow one */
         float wneg = 0, wpos = 0;

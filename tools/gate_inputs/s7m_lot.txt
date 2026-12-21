@@ -22,7 +22,7 @@
 #
 # After the last Return the hand-over runs: loaned 350Z, objective CC_CAR_LOT_1 - and the host owes a
 # must-buy lot to a career that ends stage 0 with no car, so the pause-exit reload lands INSIDE the lot
-# (lot_pending). The reload holds the loop in the pause branch, so the loop head never samples the lot
+# (lot_pending). First dismiss the hand-over SMS with Return after it opens. The reload holds the loop in the pause branch, so the loop head never samples the lot
 # screen; main.c names it to the gate clock directly (is_screen at the hand-over), and wait=CAREER_LOT
 # releases on the first frame the clock reads next - wherever that lands in real time. From there the
 # deal cell is highlighted. Return opens the question, Left selects Yes, and Return confirms
@@ -60,6 +60,8 @@
                            # 90-frame cadence in task BN's run, so the value is not one script's guess; the
                            # failure an earlier task logged at 15 frames was a key landing inside that
                            # 320 ms window, which is why the margin sits on the window and not on the hop
+6500:wait=SMS             # wait for the hand-over instruction before dismissing it
+6510:key=Return           # close the SMS as a player would
 7081:wait=CAREER_LOT      # the hand-over queues the must-buy lot; main.c names that screen to the
                            # gate clock, so this releases on the first frame after the reload
 7180:key=Return           # 99 frames into the lot: the deal cell is highlighted; Return opens the prompt

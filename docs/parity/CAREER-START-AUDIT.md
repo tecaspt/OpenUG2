@@ -1,0 +1,30 @@
+# Career start audit
+
+Static review of the PC retail evidence and current host paths. No game or device run
+was performed for this audit. “Visible” includes blocked input, wrong screens, and
+potentially visible differences; “static” means there is enough evidence to attempt a
+code fix without a new retail capture, not that the result has been visually verified.
+Older documents contain superseded implementation notes; current code takes precedence.
+
+| Flow | Finding and evidence | Severity | Static fix? |
+| --- | --- | --- | --- |
+| Boot/title | Boot movies and the timed splash are present on normal front-end startup; language selection and conditional boot transitions remain untraced. `docs/parity/M1-PLAN.md:62`, `src/main.c:8592`, `src/main.c:8633`. Partial executable and package trace, including the splash timeout, is in `docs/parity/BOOT-INTRO-TRACE.md`; conditional ordering and presentation remain UNVERIFIED. | Visible | Partial: traced movie order and splash timeout implemented; conditional transitions need evidence. |
+| Main | Online and LAN are selectable but inert: `src/fe_entries.c:46`; retail order is documented in `docs/parity/MAIN-MENU-COMPARE.md:20`. Network service support is out of this flow. | Visible | No, working services require a design. |
+| Main | Matched preview still differs in lighting and reflections; capture and diagnostic comparisons are in `docs/parity/MAIN-MENU-COMPARE.md:55` and `docs/parity/MAIN-MENU-COMPARE.md:78`. Rendering inputs and full composite are unresolved (`docs/parity/FE-SHOWROOM.md:188`). | Visible | Partial; final appearance needs capture. |
+| Career | New over an existing career changes the carousel label and requires a second selection, an inferred confirmation rather than a verified retail dialog: `src/fe_entries.c:55`, `docs/parity/M6-CAREER.md:192`. | Visible | No, retail presentation unverified. |
+| Career/load | Continue reads the port's separate career state (`src/career_host.c:195`); imported retail profile career bytes are preserved but not translated into engine state (`docs/parity/RETAIL-SAVE.md:318`). | Visible | No, record interpretation is incomplete. |
+| Profile | Create/load/save exist (`src/fe_profile.c:51`, `src/fe_profile.c:60`); the exact first-boot profile prompt, naming and error presentation against retail are UNVERIFIED (`src/fe_menu.c:561`). | Visible | No, needs comparison. |
+| Intro | Default startup deliberately skips the scripted prologue drive (`src/main.c:4303`, `src/main.c:8628`, `src/career_host.c:170`), while `docs/parity/M6-CAREER.md:179` describes it. Movie/drive/airport order and the actual retail trigger require renewed verification; the opt-in prologue path does not enter the movie playback branch at `src/main.c:9956`. | Visible | Partial; trigger and intended default need evidence. |
+| Intro | Story movie is selected as English (`src/main.c:9960`, `src/main.c:10428`); locale selection is UNVERIFIED. The airport story reel is unresolved (`docs/parity/M6-CAREER.md:212`). | Visible | No, mapping and airport trigger need evidence. |
+| Lot entry | First objective visit plays the shop movie after the drive-in or its missing-scene/marker fallback (`src/main.c`); the objective trigger is inferred and first-visit coverage is unverified (`docs/parity/M6-CAREER.md:219`). | Visible | Partial: fallback fixed; retail trigger needs evidence. |
+| Lot | On a normal return visit, the host rejected the menu's Back request because its guard was inverted. Fixed by `fel_leave_allowed` in `src/main.c:9893` and `src/fe_lot.c:45`; must-buy Back remains blocked. `tools/fe_lot_test.c:39` covers both policies. | Visible | Yes, fixed. |
+| Lot | Default US manufacturer branch may not match the installation; in/out camera activation, limits and device binding, and capture car identifications are UNVERIFIED (`docs/parity/CAR-LOT.md:67`, `docs/parity/CAR-LOT.md:100`, `docs/parity/CAR-LOT.md:128`; `src/fe_lot.c:1`). Live entry motion and purchase exit scene have no visual verification (`docs/parity/CAREER-LOT-CAMERA.md:74`, `docs/parity/CAREER-START-TRANSITIONS.md:5`). | Potentially visible | No, needs region/device and capture evidence. |
+| Crib | Save writes immediately and returns to the crib without a visible error (`src/main.c:9679`). Retail's Save entry handler at `0x4af740` calls `0x4a3100` with flags `0xc41`; that opens `MC_Main.fng` at `0x4a3171`–`0x4a318b`. Its save steps, timing and error handling still need tracing. | Visible | No: save flow needs tracing. |
+| Crib | Reward empty-record handling and animations are UNVERIFIED (`docs/parity/CRIB-REWARDS.md:75`); crib dispatch is `src/main.c:9638`. | Potentially visible | No, needs retail evidence. |
+| World map | Discrete retail region windows are not applied to texture and markers; stage-to-window limits remain unresolved (`docs/parity/WORLD-MAP.md:368`, `docs/parity/WORLD-MAP.md:385`; `src/fe_worldmap.c:84`). | Visible | Partial: window geometry is known; progression and input require tracing. |
+| World map | GPS destination confirmation is wired with the retail question and Yes/No messages; Yes sets guidance while the map stays open (`docs/parity/WORLD-MAP.md`, `tools/fe_screens_check.c`). Exact target coordinates, marker selection and generic tints remain unverified. | Visible | Partial: confirmation fixed; target mapping needs evidence. |
+| First event | Retail dialog is wired in the current host (`src/main.c:10354`), superseding the old plain-text claim at `docs/parity/M6-CAREER.md:191`; matching locations and poses for visual parity remain unverified (`docs/parity/ENGAGE.md:18`). | Potentially visible | No, needs matched capture. |
+| Free roam | First SMS and lot-exit scene are wired (`docs/parity/CAREER-START-TRANSITIONS.md:4`); HUD detector thresholds and some visual timing remain unverified (`docs/parity/FREEROAM-HUD.md:34`, `docs/parity/FREEROAM-HUD.md:88`; `src/main.c:16012`). | Potentially visible | No, needs retail tracing/capture. |
+
+This inventory is limited to evidence encountered in the named startup path; it is not
+proof that other parity documents or untraced branches contain no further issues.

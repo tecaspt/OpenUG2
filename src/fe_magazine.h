@@ -9,17 +9,16 @@ AS census), so a page is a whole-package swap, the SMS precedent.
 
 The magazine covers are the career award table's magazine rows (career.h cr_cover_magazine,
 docs/parity/CAREER-STATUS.md); the list shows the ones cr_mag_won() marks earned. The retail reader
-frame (UI_MagazineView.fng) draws U2_magazine_texture.tga cover strips around a runtime photo and no
-cover artwork ships in the data, so the "photo" is substituted with the player's current car render
-(decision 4 in TASK-AS-LOG.md, recorded in docs/parity/CAREER-STATUS.md): fmag_open() is told the car
-body's render texture index and fmag_sync() points the reader frame's photo slot at it. Pure C99: no
-SDL, no GL. */
+frame (UI_MagazineView.fng) displays a saved runtime image. The host loads its
+per-profile captured image when available and retains its earlier artwork/photo
+fallback for awards without one. Pure C99: no SDL, no GL. */
 #ifndef OPENUG2_FE_MAGAZINE_H
 #define OPENUG2_FE_MAGAZINE_H
 
 #include <stdint.h>
 
 #include "career.h"        /* CareerState, CareerData (borrowed, read-only), CrCover */
+#include "ugui/ugui_canvas.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,10 +38,14 @@ typedef struct FeMagazine {
     int nwon;                  /* how many of the 20 magazine covers the player has earned */
     int won[CR_MAG_COVERS];    /* mask indices (cr_mag_index space) of the earned covers, in career order */
     int photo;                 /* texture (library index + 1) for the reader photo = the car render, or 0 */
+    int dvd;                   /* DVD awards use the same selector and reader packages */
+    char cover_root[1024], cover_profile[64];
+    int saved_checked, saved_cover, saved_texture;
     const CareerState *cs;     /* borrowed; NULL -> the list reads as empty */
     const CareerData *cd;      /* borrowed */
     char caption[48];          /* owned storage for the select-page caption; the scene's text_override
                                 * borrows it until the next bind (same lifetime rule as FeStatus.fill). */
+    char body[256];
     char status[160];
 } FeMagazine;
 
@@ -50,6 +53,8 @@ typedef struct FeMagazine {
  * cr_mag_won() in career order (the same order cr_cover_magazine() publishes). `photo` is the render
  * texture the reader shows (library index + 1, or 0 to leave the authored frame placeholder). */
 void fmag_open(FeMagazine *s, const CareerState *cs, const CareerData *cd, int photo);
+void fmag_open_dvds(FeMagazine *s, const CareerState *cs, const CareerData *cd);
+void fmag_set_storage(FeMagazine *s, const char *root, const char *profile);
 
 /* Page now shown. */
 FmagPage fmag_page(const FeMagazine *s);
@@ -72,6 +77,7 @@ int fmag_bind(FeMagazine *s, struct GvScreen *scr, const struct UgAssets *a);
 /* Fills the reader frame's photo slot with the car render (VIEW) and hides the browse-strip slots the
  * player has not earned (SELECT), then relayouts. No-op when the screen is not loaded. */
 void fmag_sync(FeMagazine *s, struct GvScreen *scr);
+void fmag_draw(FeMagazine *s, struct GvScreen *scr, UgCanvas *cv);
 
 #ifdef __cplusplus
 }

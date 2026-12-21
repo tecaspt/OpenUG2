@@ -64,9 +64,11 @@ static void copy_tests(SDL_Window *window) {
 }
 
 int main(void) {
-    assert(SDL_Init(SDL_INIT_VIDEO)==0);
-    SDL_Window *w=SDL_CreateWindow("rhi pass",0,0,32,32,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);assert(w);
-    SDL_GLContext ctx=SDL_GL_CreateContext(w);assert(ctx);
+    if(SDL_Init(SDL_INIT_VIDEO)!=0)return 77;
+    SDL_Window *w=SDL_CreateWindow("rhi pass",0,0,32,32,SDL_WINDOW_OPENGL|SDL_WINDOW_HIDDEN);
+    if(!w){SDL_Quit();return 77;}
+    SDL_GLContext ctx=SDL_GL_CreateContext(w);
+    if(!ctx){SDL_DestroyWindow(w);SDL_Quit();return 77;}
     RhiTexture color=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,4,4,RHI_TEXTURE_SAMPLED|RHI_TEXTURE_COLOR_TARGET});assert(color.id);
     assert(rhi_texture_upload(color,0,0,NULL,0)==RHI_OK);
     RhiTexture a=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_D16,4,4,RHI_TEXTURE_DEPTH_TARGET});assert(a.id);
@@ -77,6 +79,18 @@ int main(void) {
     assert(rhi_cmd_begin_pass(&pass)==RHI_OK);
     GLboolean mask[4],dm;glGetBooleanv(GL_COLOR_WRITEMASK,mask);glGetBooleanv(GL_DEPTH_WRITEMASK,&dm);
     assert(!mask[0] && mask[1] && !mask[2] && mask[3] && !dm);
+    unsigned char pass_pixels[4*4*4];
+    g_rhi.in_frame=1;
+    assert(rhi_read_pass_rgba8(color,4,4,pass_pixels)==RHI_OK);
+    assert(pass_pixels[0]==255 && pass_pixels[1]==0 && pass_pixels[3]==255);
+    assert(rhi_read_pass_rgba8(color,3,4,pass_pixels)==RHI_ERR_INVALID);
+    /* Readback must leave the pass bound and writable. */
+    glColorMask(1,1,1,1);glClearColor(0,0,1,1);glClear(GL_COLOR_BUFFER_BIT);
+    assert(rhi_read_pass_rgba8(color,4,4,pass_pixels)==RHI_OK);
+    assert(pass_pixels[0]==0 && pass_pixels[2]==255);
+    glClearColor(1,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+    glColorMask(0,1,0,1);
+    g_rhi.in_frame=0;
     unsigned char cleared[4];glReadPixels(0,0,1,1,GL_RGBA,GL_UNSIGNED_BYTE,cleared);
     assert(cleared[0]==255 && !cleared[1] && !cleared[2] && cleared[3]==255);
     float cleared_depth=0;glReadPixels(0,0,1,1,GL_DEPTH_COMPONENT,GL_FLOAT,&cleared_depth);assert(cleared_depth>.999f);

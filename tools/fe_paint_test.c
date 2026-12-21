@@ -47,6 +47,11 @@ int main(void) {
  fem_close(m);CK(!fem_paint_preview(m,0));fem_destroy(m);
  shop.visual=1;
  fpt_open(&p,&shop);
+ for(int i=0;i<p.ncats;i++) CK(p.cats[i]!=CD_PAINT_GROUPS+72);
+ CrVisualMenu colours[CR_VIS_MAX_MENU];
+ int ncolours=cr_visual_menu(CR_VIS_COLOURS,colours);
+ CK(ncolours==4);
+ for(int i=0;i<ncolours;i++) CK(colours[i].id!=72);
  CK(fpt_input(&p,FES_IN_ACCEPT)==FPT_EV_PAGE && !fpt_selected(&p));
  fpt_input(&p,FES_IN_RIGHT);
  fpt_input(&p,FES_IN_RIGHT);

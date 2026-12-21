@@ -48,7 +48,10 @@ typedef struct {
     float elapsed, duration;
     float lot_yaw, lot_steer;
     float yaw_start, yaw_arc, steer_start, steer_target;
-    double idle_seconds, step_seconds;
+    float yaw_elapsed, yaw_duration;
+    double idle_seconds;
+    unsigned step_ticks;
+    float step_clock_remainder;
     unsigned idle_row;
     int initialized, suv, lot, idle_armed, wheel_active;
 } FeShowroomCamera;
@@ -56,9 +59,11 @@ typedef struct {
 /* GarageMain uses half the mouse delta (0x4a5e16), integrates at 60
  * degrees/s per input unit (0x4d8a60), and wraps at 360 (0x4d8b2a). */
 static inline float fe_showroom_spin_yaw(float yaw, int mouse_dx, float frame_seconds) {
-    if (!mouse_dx) return yaw;
-    yaw = fmodf(yaw + 30.0f * mouse_dx * frame_seconds, 360.0f);
-    return yaw < 0 ? yaw + 360.0f : yaw;
+    yaw += 30.0f * mouse_dx * frame_seconds;
+    /* 0x4d8b2a–0x4d8b6e performs at most one correction in each direction. */
+    if (yaw >= 360.0f) yaw -= 360.0f;
+    if (yaw < 0.0f) yaw += 360.0f;
+    return yaw;
 }
 
 /* 0x4455d0 treats vectors within .001 on every axis as equal. */
@@ -73,6 +78,10 @@ static inline float fe_showroom_vector_distance(const float a[3], const float b[
 static inline float fe_showroom_duration(float requested, float angular_delta,
                                          float eye_distance, float target_distance, float frame_seconds) {
     float move = fabsf(requested);
+    /* 0x44d1e0 divides nonzero scalar travel by the frame delta, while
+     * 0x4455f4 rejects vector travel at zero speed. The scalar infinity
+     * is capped at 0x44d361–0x44d374. */
+    if (frame_seconds == 0 && angular_delta != 0) return 2.5f;
     if (frame_seconds > 0) {
         move = fmaxf(move, fabsf(angular_delta) / (50.0f * frame_seconds));
         move = fmaxf(move, fmaxf(eye_distance, target_distance) / (2.2f * frame_seconds));
@@ -87,16 +96,26 @@ static inline float fe_showroom_ease(float elapsed, float duration) {
 }
 
 typedef struct {
-    int middle_held, middle_dx;
+    int middle_held, middle_dx, middle_dy;
     int wheel_delta, dialog_open;
+    /* 0x4a56b5–0x4a56cd supplies signed vertical orbit to the mover. */
     int orbit_active;
+    float orbit_vertical;
+    /* TODO(0x4a5660–0x4a5740, 0x579410–0x579490): identify retail
+     * device bindings for the in/out channel and its global enable byte. */
+    int zoom_gate;
+    float zoom_input;
 } FeShowroomLotInput;
 
 union SDL_Event;
 void fe_showroom_lot_mouse_event(FeShowroomLotInput *input, const union SDL_Event *event);
 
-void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float frame_seconds,
-                               FeShowroomLotInput input);
+void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, float frame_seconds,
+                                   float simulation_seconds, FeShowroomLotInput input);
+static inline void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, int lot, float frame_seconds,
+                                             FeShowroomLotInput input) {
+    fe_showroom_camera_update_sim(camera, suv, lot, frame_seconds, frame_seconds, input);
+}
 int fe_showroom_camera_class(const unsigned char *data, long length, const char *car);
 
 FeShowroom *fe_showroom_load(const char *root);

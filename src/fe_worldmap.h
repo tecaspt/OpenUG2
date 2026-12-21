@@ -10,6 +10,7 @@
 #define FWM_EV_NONE 0
 #define FWM_EV_DESTINATION 1
 #define FWM_EV_LEAVE 2
+#define FWM_EV_CONFIRM 3
 typedef struct FeMapIcon { float x,y; int kind,variant; uint32_t id,label_key; } FeMapIcon;
 typedef struct FeMapDestination { float x,y; int kind; uint32_t id; } FeMapDestination;
 typedef struct FeMapProjection { double origin_x,origin_y,extent; float cx,cy,a,b,c,d; } FeMapProjection;

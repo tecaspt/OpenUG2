@@ -47,10 +47,7 @@ void hud_baseline_status_text(const HudState *s, char *out, int cap);
 
 /* Is the N2O section present at all? Fitted parts are removed, not greyed
  * out: an unfitted car shows no nitrous bar and the cluster closes up around
- * the gap. `have_turbo` is the matching switch for a boost dial; the standard
- * HUD has no turbo art to draw (the only turbo gauge in the game is
- * DRAG_TURBO_* inside InGameDrag.bun, which belongs to the drag HUD), so
- * nothing consumes it yet and an unfitted turbo is simply the whole story. */
+ * the gap. The fallback cluster does not draw the authored boost widget. */
 int hud_baseline_shows_nos(const HudState *s);
 
 /* Money is hidden during a race, and shown in free roam only when a career

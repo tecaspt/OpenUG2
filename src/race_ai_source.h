@@ -12,7 +12,9 @@
 
 typedef struct {
     char name[32];
-    uint16_t stats_multiplier; /* retained only; no verified conversion */
+    uint16_t stats_multiplier; /* raw two-byte field, retained for compatibility */
+    unsigned char setup_mode;
+    int setup_parameter; /* signed byte; used as the input when setup_mode is 0 */
     uint32_t preset_hash;
     unsigned char skill[3],catch_up;
 } RaceAiSourceDriver;
@@ -86,7 +88,9 @@ static int race_ai_source_visit(const unsigned char *d,uint32_t tag,long beg,lon
             for(int j=0;j<e->count;j++){
                 const unsigned char *b=d+at+64+12*j;RaceAiSourceDriver *v=e->driver+j;
                 if(!race_ai_source_string(d,p.pool,p.end,race_ai_source_u16(b),v->name,sizeof v->name))r->ok=0;
-                v->stats_multiplier=(uint16_t)race_ai_source_u16(b+2);v->preset_hash=asset_chunk_u32(b+4);
+                v->stats_multiplier=(uint16_t)race_ai_source_u16(b+2);
+                v->setup_mode=b[2];v->setup_parameter=b[3]<128 ? b[3] : (int)b[3]-256;
+                v->preset_hash=asset_chunk_u32(b+4);
                 for(int k=0;k<3;k++){v->skill[k]=b[8+k];if(v->skill[k]>=RACE_AI_SOURCE_SKILLS)r->ok=0;}
                 v->catch_up=b[11];if(v->catch_up>1)r->ok=0;
             }
@@ -117,6 +121,18 @@ static int race_ai_source_select(const RaceAiSource *s,int track,int drivers,int
     if(requested>=0)return requested<s->count && race_ai_source_matches(s->event+requested,track,drivers)?requested:-1;
     for(int j=0;j<s->count;j++)if(race_ai_source_matches(s->event+j,track,drivers))return j;
     return -1;
+}
+/* A career event supplies its descriptor key; the first matching record must
+ * also match track/count. An explicit debug choice keeps the existing policy. */
+static int race_ai_source_select_event(const RaceAiSource *s,int track,int drivers,int requested,int exact,uint32_t key){
+    if(requested>=0 || !exact)return race_ai_source_select(s,track,drivers,requested);
+    if(!s || s->count<1 || s->count>RACE_AI_SOURCE_EVENTS)return -1;
+    for(int j=0;j<s->count;j++)
+        if(s->event[j].key==key)return race_ai_source_matches(s->event+j,track,drivers)?j:-1;
+    return -1;
+}
+static int race_ai_source_difficulty(int fallback,int career,uint32_t profile_difficulty){
+    return career && profile_difficulty<=2 ? (int)profile_difficulty : fallback;
 }
 static float race_ai_source_curve(const RaceAiSource *s,float gap){
     if(!s || !isfinite(gap))return 0;

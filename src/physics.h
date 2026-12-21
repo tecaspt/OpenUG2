@@ -74,7 +74,7 @@ typedef struct {
     int gear,failed;float rpm,heat,shift;
     /* [inferred] Optional caller-supplied per-gear shift center; zero uses redline.
      * Feedback is presentation only and does not change thrust/shift timing. */
-    float shift_point_rpm,feedback_seconds;
+    float shift_point_rpm,shift_window_rpm,feedback_seconds;
     float shift_sample_rpm;
     int shift_quality; /* RR_SHIFT_* */
 } PhysManual;

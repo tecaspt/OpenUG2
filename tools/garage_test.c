@@ -39,7 +39,7 @@ static void test_store(void) {
  assert(garage_store_get(duplicate,badn,"CAR_A",&out)==ST_E_CORRUPT);
  bx[11+8]='!';badn=st_container_build(bad,sizeof bad,ax,sizeof ax,bx,sizeof bx);assert(garage_store_get(bad,badn,"CAR_A",&out)==ST_E_CORRUPT);
  #ifndef _WIN32
- char root[]="/tmp/openug2-garage-XXXXXX";assert(mkdtemp(root));char dir[512],path[600],linkpath[600];
+ char root[256]; snprintf(root,sizeof root,"%.200s/openug2-garage-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");assert(mkdtemp(root));char dir[512],path[600],linkpath[600];
  snprintf(dir,sizeof dir,"%s/PROFILE",root);assert(garage_load(root,"PROFILE","CAR_A",&out)==ST_E_NOTFOUND);
  snprintf(linkpath,sizeof linkpath,"%s/MISSING",root);assert(garage_load(linkpath,"PROFILE","CAR_A",&out)==ST_E_NOTFOUND);
  snprintf(linkpath,sizeof linkpath,"%s/PROFILE",root);assert(!symlink(root,linkpath));assert(garage_load(root,"PROFILE","CAR_A",&out)==ST_E_IO);assert(!unlink(linkpath));

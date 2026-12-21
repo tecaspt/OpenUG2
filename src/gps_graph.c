@@ -5,11 +5,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#ifdef _WIN32
 #include "dir_scan.h"
-#endif
+#include <strings.h>
 
 #define GPS_JOIN_M 5.0f
+/* Lane ends: 1,084 of 1,154 have another node within 5 m, 52 more within 10 m (capture start
+ * and frame 2460 junctions, docs/parity/GPS-ROUTING.md); 10 m joins those, never 2*GPS_JOIN_M more. */
+#define GPS_LANE_END_M 10.0f
 static float gap(const GpsGraph *g,int a,int b) {
     float dx=g->roads.xy[2*a]-g->roads.xy[2*b],dy=g->roads.xy[2*a+1]-g->roads.xy[2*b+1],dz=g->z[a]-g->z[b];
     return sqrtf(dx*dx+dy*dy+dz*dz);
@@ -34,6 +36,14 @@ int gps_graph_build(GpsGraph *g) {
     if(!g->head || !bucket || !chain){free(bucket);free(chain);return 0;}
     for(int i=0;i<n;i++)g->head[i]=-1;
     for(unsigned i=0;i<size;i++)bucket[i]=-1;
+    /* Lane ends (no successor or no predecessor) dead-end unless something joins them: the start
+     * of the capture drive (SPEED2.trace frame 1903) sits on such an end, 2 m from the through road
+     * the retail route takes (docs/parity/GPS-ROUTING.md). Geometric junctions are allowed there. */
+    unsigned char *lane_end=calloc((size_t)n,1);
+    if(!lane_end){free(bucket);free(chain);return 0;}
+    for(int i=0;i<n;i++)lane_end[i]|=1;
+    for(int i=0;i<n;i++){int j=g->roads.next[i];if(j>=0&&j<n){lane_end[i]&=(unsigned char)~1u;lane_end[j]|=4;}}
+    for(int i=0;i<n;i++)lane_end[i]=(unsigned char)((lane_end[i]&1)||!(lane_end[i]&4));
     int ok=1;
     for(int i=0;i<n && ok;i++) {
         int j=g->roads.next[i];
@@ -42,26 +52,28 @@ int gps_graph_build(GpsGraph *g) {
     }
     for(int i=0;i<g->roads.njoin && ok;i++) {
         int a=g->roads.join[i][0],b=g->roads.join[i][1];
-        if(a>=0 && a<n && b>=0 && b<n && gap(g,a,b)<=GPS_JOIN_M)ok=edge(g,a,b);
+        if(a>=0 && a<n && b>=0 && b<n && gap(g,a,b)<=GPS_JOIN_M)ok=edge(g,a,b)&&edge(g,b,a);
     }
     /* Geometric junctions join only close points in all three dimensions. */
     for(int i=0;i<n && ok;i++) {
         int x=(int)floorf(g->roads.xy[2*i]/GPS_JOIN_M),y=(int)floorf(g->roads.xy[2*i+1]/GPS_JOIN_M),z=(int)floorf(g->z[i]/GPS_JOIN_M);
-        for(int dx=-1;dx<=1 && ok;dx++)for(int dy=-1;dy<=1 && ok;dy++)for(int dz=-1;dz<=1 && ok;dz++) {
+        const int reach=2;   /* two cells: a lane end on either side may join up to GPS_LANE_END_M */
+        for(int dx=-reach;dx<=reach && ok;dx++)for(int dy=-reach;dy<=reach && ok;dy++)for(int dz=-1;dz<=1 && ok;dz++) {
             unsigned h=hash_cell(x+dx,y+dy,z+dz,size-1);
             for(int j=bucket[h];j>=0;j=chain[j]) {
                 int jx=(int)floorf(g->roads.xy[2*j]/GPS_JOIN_M),jy=(int)floorf(g->roads.xy[2*j+1]/GPS_JOIN_M),jz=(int)floorf(g->z[j]/GPS_JOIN_M);
-                if(jx==x+dx && jy==y+dy && jz==z+dz && gap(g,i,j)<=GPS_JOIN_M) {
+                float limit=(lane_end[i]||lane_end[j])?GPS_LANE_END_M:GPS_JOIN_M;
+                if(jx==x+dx && jy==y+dy && jz==z+dz && gap(g,i,j)<=limit) {
                     /* Authored joins are directional; do not invent reverse links within a file. */
                     if(g->roads.join_known && g->roads.join_known[i] && g->roads.join_known[j] &&
-                       (!g->region || g->region[i]==g->region[j]))continue;
+                       (!g->region || g->region[i]==g->region[j]) && !lane_end[i] && !lane_end[j])continue;
                     if(!(edge(g,i,j)&&edge(g,j,i))){ok=0;break;}
                 }
             }
         }
         unsigned h=hash_cell(x,y,z,size-1);chain[i]=bucket[h];bucket[h]=i;
     }
-    free(bucket);free(chain);return ok;
+    free(bucket);free(chain);free(lane_end);return ok;
 }
 void gps_graph_free(GpsGraph *g) {
     if(!g)return;
@@ -70,15 +82,11 @@ void gps_graph_free(GpsGraph *g) {
 int gps_graph_load(GpsGraph *g,const char *root) {
     if(!g || !root)return 0;
     struct dirent **files=NULL;
-#ifdef _WIN32
     int nf=n2_dir_scan(root,&files);
-#else
-    int nf=scandir(root,&files,NULL,alphasort);
-#endif
     if(nf<0)return 0;
     int cap=0,loaded=0;
     for(int i=0;i<nf;i++) {
-        if(!strncmp(files[i]->d_name,"ROUTES",6)) {
+        if(!strncasecmp(files[i]->d_name,"ROUTES",6)) {
             char path[1024];snprintf(path,sizeof path,"%s/%s/RoutesFreeRoam.bin",root,files[i]->d_name);
             long len=0;unsigned char *data=n2_read_file(path,&len);
             if(data){

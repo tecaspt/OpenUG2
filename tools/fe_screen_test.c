@@ -57,6 +57,89 @@ static void test_entries(void) {
     fe_career_entries(e, 0, 1);   /* no save: nothing to confirm */
     CHECK(e[1].label_key == ug_hash_upper("NEW_CAREER"));
     CHECK(fe_career_entries(NULL, 1, 0) == 0);
+    CHECK(fe_reward_entries(NULL, 0) == 0);
+    /* Unrelated host mask bits must not unlock any category
+     * (the three independent count checks at 0x4afbc0–0x4afcd1). */
+    CHECK(fe_reward_entries(e, ~7u) == FE_REWARD_COUNT);
+    for (int i = 0; i < FE_REWARD_COUNT; i++) CHECK(e[i].disabled);
+    for (unsigned mask = 0; mask < 8; mask++) {
+        static const uint32_t reward_labels[] = {0xc7993f9au, 0x7647b08cu, 0xe0004602u};
+        CHECK(fe_reward_entries(e, mask) == FE_REWARD_COUNT);
+        for (int i = 0; i < FE_REWARD_COUNT; i++) {
+            CHECK(e[i].id == i && e[i].disabled == !(mask & (1u << i)));
+            CHECK(e[i].label_key == reward_labels[i]);
+        }
+        FeCarouselScreen rewards;
+        fes_open(&rewards, e, FE_REWARD_COUNT, 0, 562.0f);
+        int chosen = -1;
+        for (int i = 0; i < FE_REWARD_COUNT; i++) if (e[i].disabled) {
+            rewards.car.cur = i;
+            fes_input(&rewards, FES_IN_ACCEPT);
+            CHECK(fes_poll(&rewards, &chosen) == FES_EV_NONE && !rewards.exiting);
+        }
+        fes_open(&rewards, e, FE_REWARD_COUNT, 0, 562.0f);
+        fes_input(&rewards, FES_IN_ACCEPT);
+        if (!mask) {
+            CHECK(fes_poll(&rewards, &chosen) == FES_EV_NONE && !rewards.exiting);
+            fes_input(&rewards, FES_IN_LEFT);
+            fes_input(&rewards, FES_IN_RIGHT);
+            CHECK(e[rewards.car.cur].disabled);
+            fes_input(&rewards, FES_IN_BACK);
+            run_exit(&rewards);
+            CHECK(fes_poll(&rewards, &chosen) == FES_EV_BACK);
+        } else {
+            CHECK(mask & (1u << rewards.car.cur));
+            run_exit(&rewards);
+            CHECK(fes_poll(&rewards, &chosen) == FES_EV_CHOSEN);
+            CHECK(mask & (1u << chosen));
+            fes_open(&rewards, e, FE_REWARD_COUNT, 0, 562.0f);
+            for (int step = 0; step < FE_REWARD_COUNT; step++) {
+                fes_input(&rewards, FES_IN_RIGHT);
+                CHECK(mask & (1u << rewards.car.cur));
+            }
+            for (int step = 0; step < FE_REWARD_COUNT; step++) {
+                fes_input(&rewards, FES_IN_LEFT);
+                CHECK(mask & (1u << rewards.car.cur));
+            }
+        }
+    }
+    /* Reward locks block acceptance, but do not hide entries from navigation. */
+    for (unsigned mask = 0; mask < 8; mask++) {
+        FeCarouselScreen rewards;
+        fe_reward_entries(e, mask);
+        fes_open(&rewards, e, FE_REWARD_COUNT, 0, 562.0f);
+        fes_focus_disabled(&rewards, 0);
+        /* Movement clamps at both ends, including when those entries are locked
+         * (0x543efc–0x543f71, 0x51f9f0–0x51fa73). */
+        fes_input(&rewards, FES_IN_LEFT);
+        CHECK(rewards.car.cur == 0);
+        for (int i = 0; i < FE_REWARD_COUNT; i++) {
+            int chosen = -1;
+            CHECK(rewards.car.cur == i);
+            /* Back remains available regardless of the category gate
+             * (shared handler 0x543d30–0x54411d). */
+            FeCarouselScreen backed = rewards;
+            fes_input(&backed, FES_IN_BACK);
+            run_exit(&backed);
+            CHECK(fes_poll(&backed, &chosen) == FES_EV_BACK);
+            if (!(mask & (1u << i))) {
+                fes_input(&rewards, FES_IN_ACCEPT);
+                CHECK(!rewards.exiting && fes_poll(&rewards, &chosen) == FES_EV_NONE);
+            } else {
+                FeCarouselScreen selected = rewards;
+                fes_input(&selected, FES_IN_ACCEPT);
+                run_exit(&selected);
+                CHECK(fes_poll(&selected, &chosen) == FES_EV_CHOSEN && chosen == i);
+            }
+            if (i + 1 < FE_REWARD_COUNT) fes_input(&rewards, FES_IN_RIGHT);
+        }
+        fes_input(&rewards, FES_IN_RIGHT);
+        CHECK(rewards.car.cur == FE_REWARD_COUNT - 1);
+        fes_input(&rewards, FES_IN_LEFT);
+        CHECK(rewards.car.cur == 1);
+        fes_focus_disabled(&rewards, 0);
+        CHECK(rewards.car.cur == 0);
+    }
     n = fe_mode_entries(e);
     CHECK(n == 7);
     for (int i = 0; i < 7; i++) {

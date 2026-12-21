@@ -975,7 +975,7 @@ the racing line/navigation record: **24-byte records**:
 |---:|---|---|
 | `+0x00` | `f32 x` | **PROVEN**, STREAM world X |
 | `+0x04` | `f32 y` | **PROVEN**, STREAM world Y |
-| `+0x08` | `u16` segment index, `u16` flags | segment index **PROVEN** against `0x34149`; flags **UNKNOWN** |
+| `+0x08` | `u16` segment index, two `u8` distance gates | segment index **PROVEN** against `0x34149`; `+0x0a/+0x0b` select alternate-node searches at `0x5d9f06`, with `0xff` at `+0x0a` disabling them |
 | `+0x0c`, `+0x0e`, `+0x10` | `u16` links, `0xffff` absent | bounded node-index links; used by the topology fallback, direction/priority **UNKNOWN** |
 | `+0x14` | `f32` | cumulative segment distance, **PROVEN** by monotonic runs |
 
@@ -989,6 +989,26 @@ Chunk `0x34149` contains 220-byte segment records. Across the 105 event
 files, all 2,923 records have a node start/end range (`u16` at `+28/+30`,
 end exclusive) whose size equals the `u16` count at `+32`. Every node in
 that range identifies the same segment index at its `0x34148 +8` field.
+Bytes `+0x22/+0x23` count two groups of up to four directed segment links;
+their eight-byte records begin at `+0x24/+0x44` and contain a `u16` segment
+index at `+0` and a direction byte at `+2`. Retail `0x5d5630` resolves each
+index to a runtime pointer at record `+4`, and `0x5d53d0` traverses the
+appropriate group. All 6,100 links in those 105 files have valid indices and
+direction bytes 0 or 1. See `parity/DRIFT-SCORING-TRACE.md` for the route
+selection limitations.
+Bytes `+0xac/+0xad` count event allowlist and denylist entries in the shared
+`u16` list at `+0xae`; a nonempty allowlist takes precedence. Retail checks
+this filter at `0x5d4f60` before traversing a segment.
+Four floats at `+0x98..+0xa4` give minimum XY and maximum XY bounds used by
+the node search (`0x5d57a0`).
+The float at `+0x64` is the segment traversal cost; sampling the prepared
+spline at 16 subdivisions per interval reproduces all 2,923 installed event
+segment values within 0.01 metres (`tools/drift_route_source_test.c`).
+The signed 16-bit count at `+0xbc` and following indices at `+0xbe` refer to
+36-byte `0x3414d` records. Retail also rejects a segment when any referenced
+record has its active barrier byte set (`0x5d53d0`).
+Those records store the runtime active byte at `+0x10`, a hash count at
+`+0x11`, and up to four group-name hashes starting at `+0x14` (`0x5d5010`).
 The first 16 bytes hold the segment name. The last-resort event reader consumes
 these ranges and node links through the shared checked recursive chunk walker.
 It validates range/count/ownership, finite coordinates, complete node coverage
@@ -1299,19 +1319,25 @@ containers in the inspected GLOBALB have a `0x34a1d` string pool and a
 | +64 | Five candidate opponent descriptors, each 12 bytes |
 | +124 | Byte in 0..5; that many prefix descriptors have nonempty bounded names |
 
-Each descriptor has a pool-name offset (`u16` +0), an undecoded `u16` +2,
-a preset-like hash (`u32` +4), and four opaque bytes at +8. Seven counted
+Each descriptor has a pool-name offset (`u16` +0), a mode byte at +2, a
+signed value byte at +3, a preset-like hash (`u32` +4), and four bytes at
++8. The participant setup uses modes 0–3 to select tuning behavior; mode 0
+uses the signed value, and mode 3 derives a value from the current stage.
+See [TUNING-PHYSICS.md](parity/TUNING-PHYSICS.md) for the executable trace.
+Seven counted
 descriptor hashes match named character car presets, with matching character
 names. The other 690 counted hashes equal the rolling hash of `RANDOM`.
-That equality supports a generic opponent-selection hypothesis; it does not
-recover the random pool, weights, difficulty fields or actual spawn loop.
+The participant setup dispatches the latter to the random-car builder; its
+runtime state and random draws determine the actual selection.
 Unused descriptor slots can retain stale values: do not count all five slots.
 
 The track-definition leaf `0x34201` has 131 records of 296 bytes in this
 dump, with a name at +0 and track ID at +140. These links establish static
 event/name/track/preset associations, not executed race rosters. Validate each
 record stride, string start/termination, count and reference before importing.
-OpenUG2 currently has no production importer for these career descriptors.
+OpenUG2's race AI source reader imports the descriptor fields, including
+the mode and signed value. It does not yet construct the retail vehicle
+packages from them.
 
 The exact free-roaming rival selection table is **UNKNOWN**. Outrun-related
 message identifiers in the pools do not bind an event record to roaming-car

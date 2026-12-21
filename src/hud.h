@@ -60,6 +60,9 @@ typedef struct {
     float shift_quality_seconds;     /* remaining feedback time */
     const char *shift_quality_text;  /* M9: host-resolved retail caption for shift_quality_key, NULL = hide */
     int   racing;             /* 0 = free roam, 1 = in an event */
+    uint32_t neighbourhood_key;
+    const char *neighbourhood_text;
+    int neighbourhood_enabled; /* retail feature-mask bit 0 */
     int   circuit;            /* race only: 1 = laps, 0 = sprint (progress) */
     int   lap, laps;          /* circuit only */
     float sprint_progress;    /* sprint only, 0..1 */
@@ -67,6 +70,10 @@ typedef struct {
     int race_phase;           /* HUD_RACE_*; zero withholds phase/banner */
     unsigned char have_race_time;
     double elapsed_seconds, countdown_seconds;
+    /* Ordered race progress: player first, then rivals. Negative count means unavailable. */
+    int leaderboard_count, leaderboard_event;
+    float leaderboard_progress[6];
+    const char *leaderboard_name[6]; /* borrowed racer names */
     float drift_angle;
 
     /* --- minimap geometry: world-space polyline, borrowed, not owned --- */
@@ -242,6 +249,9 @@ void hud_configure(Hud *h, const HudSettings *settings);
 /* Queue a signed style award for the authored Gamebreaker response. */
 void hud_style_award(Hud *h, int points, double now_ms);
 void hud_reset_style(Hud *h);
+typedef enum { HUD_POPUP_NEAR_MISS, HUD_POPUP_POWER_SLIDE } HudPopupKind;
+void hud_style_popup(Hud *h, HudPopupKind kind, double now_ms);
+void hud_style_slide_score(Hud *h, int score);
 
 /* Retained preview request flag; telemetry is never fabricated by this HUD. */
 void hud_set_preview(Hud *h, int on);

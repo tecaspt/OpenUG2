@@ -164,11 +164,14 @@ static int is_dir(const char *path) {
     return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
-/* Exact-case check of every required file under root. */
+static int resolve_ci(const char *root, const char *rel, char *out, size_t cap);
+
+/* Check each required file using its on-disk spelling. */
 static int root_valid(const char *root) {
-    char p[IOS_PATH_MAX];
+    char p[IOS_PATH_MAX], rel[IOS_PATH_MAX];
     for (int i = 0; i < N_REQUIRED; i++) {
-        if (snprintf(p, sizeof p, "%s/%s", root, k_required[i]) >= (int)sizeof p) return 0;
+        if (!resolve_ci(root, k_required[i], rel, sizeof rel)) return 0;
+        if (snprintf(p, sizeof p, "%s/%s", root, rel) >= (int)sizeof p) return 0;
         if (!is_file(p)) return 0;
     }
     return 1;
@@ -178,6 +181,7 @@ static int root_valid(const char *root) {
  * on-disk spelling (relative to root) to out. Returns 1 if found. */
 static int resolve_ci(const char *root, const char *rel, char *out, size_t cap) {
     char cur[IOS_PATH_MAX], part[256];
+    if (!cap) return 0;
     out[0] = 0;
     if (!copy_str(cur, sizeof cur, root)) return 0;
     const char *s = rel;
@@ -200,7 +204,7 @@ static int resolve_ci(const char *root, const char *rel, char *out, size_t cap) 
         if (l + 1 + strlen(found) >= sizeof cur) return 0;
         snprintf(cur + l, sizeof cur - l, "/%s", found);
         l = strlen(out);
-        snprintf(out + l, cap - l, "%s%s", l ? "/" : "", found);
+        if (snprintf(out + l, cap - l, "%s%s", l ? "/" : "", found) >= (int)(cap - l)) return 0;
         s += n;
         if (*s == '/') s++;
     }
@@ -296,7 +300,6 @@ int n2_ios_startup(int *pargc, char ***pargv) {
     if (snprintf(docs, sizeof docs, "%s/Documents", home) >= (int)sizeof docs) return 1;
 
     static char cand[IOS_MAX_DIRS + 2][IOS_PATH_MAX];
-    char hint[1024];
     for (int attempt = 0;; attempt++) {
         int n = collect_candidates(docs, cand, IOS_MAX_DIRS + 2);
         const char *root = NULL;
@@ -319,26 +322,13 @@ int n2_ios_startup(int *pargc, char ***pargv) {
             *pargc = k; *pargv = new_argv;
             return 0;
         }
-        /* Look for the right files with the wrong capitalisation. */
-        hint[0] = 0;
-        for (int i = 0; i < n && !hint[0]; i++) {
-            for (int j = 0; j < N_REQUIRED; j++) {
-                char got[IOS_PATH_MAX];
-                if (!resolve_ci(cand[i], k_required[j], got, sizeof got)) continue;
-                if (strcmp(got, k_required[j]) == 0) continue;
-                const char *rel = cand[i] + strlen(docs);
-                snprintf(hint, sizeof hint, "\n\nFound \"%s%s%s\" but the game needs \"%s\" (capital letters matter).",
-                         rel + (rel[0] == '/'), rel[0] ? "/" : "", got, k_required[j]);
-                break;
-            }
-        }
         write_readme(docs);
         char text[2048];
         snprintf(text, sizeof text,
                  "OpenUG2 needs the game data from your own PC copy of Need for Speed: Underground 2.\n\n"
                  "Take the PC game's install folder (the one containing TRACKS, CARS and GLOBAL) and rename it NFSU2. "
                  "In the Files app open On My iPhone or On My iPad, then the OpenUG2 folder, and copy NFSU2 into it. "
-                 "Then tap Check again.%s", hint);
+                 "Then tap Check again.");
         if (attempt == 0) fprintf(stderr, "OpenUG2: no game data found in %s\n%s\n", docs, text);
         SDL_MessageBoxButtonData btn = { SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT |
                                          SDL_MESSAGEBOX_BUTTON_ESCAPEKEY_DEFAULT, 0, "Check again" };

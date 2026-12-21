@@ -55,7 +55,7 @@ static float tween_value(const GuiCarousel *c, float t, float *vel) {
 int gc_step(GuiCarousel *c, int dir) {
     if (c->n <= 0 || dir == 0) return 0;
     int step = dir < 0 ? -1 : 1, k = c->cur + step;
-    while (k >= 0 && k < c->n && c->disabled[k]) k += step;
+    while (k >= 0 && k < c->n && c->disabled[k] && !c->focus_disabled) k += step;
     if (k < 0 || k >= c->n) return 0;                      /* no wrap: nothing happens at the ends */
     float v = 0;
     float s = c->tweening ? tween_value(c, c->t, &v) : c->scroll;

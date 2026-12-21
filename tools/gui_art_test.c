@@ -377,6 +377,12 @@ static void test_tvg10(void) {
     gd_spec(&d, GD_DEFAULTS, &none);
     CHECK(!strcmp(d.package, "GenericDialog_SMALL.fng") && d.package_key == 0x6962C0CDu, "defaults dialog package");
     CHECK(d.message_key == 0x2BBCCA6Bu && !strcmp(d.message, "Reset to default settings?"), "defaults message");
+    GdSpec gps; gd_spec(&gps, GD_MAP_GPS, NULL);
+    CHECK(!strcmp(gps.package, "GenericDialog_SMALL.fng") && gps.message_key == 0x63477036u &&
+          !strcmp(gps.message, "Are you sure you want to engage the GPS system?") &&
+          gps.label_key[0] == 0xf770u && gps.label_key[1] == 0x61cu &&
+          gps.result_msg[0] == 0x51123592u && gps.result_msg[1] == 0xb4623f67u &&
+          gps.back_msg == 0xb4623f67u && gps.initial_focus == 1, "map GPS confirmation specification");
     CHECK(d.label_key[0] == 0x0000F770u && !strcmp(d.label[0], "Yes") && d.label_key[1] == 0x0000061Cu && !strcmp(d.label[1], "No"), "defaults buttons");
     CHECK(d.initial_focus == 1 && d.back_msg == 0x34DC1BCFu, "defaults: focus on No, Back = No (0x34DC1BCF)");
     GdSpec en;   /* M6 career engage: same package, Yes/No, retail message key */

@@ -5,9 +5,8 @@
 #include <string.h>
 #include <dirent.h>
 #include <limits.h>
-#ifdef _WIN32
 #include "dir_scan.h"
-#endif
+#include <strings.h>
 
 #include "ai.h"
 #include "physics.h"   /* PHYS_MAXSPD paces the AI against the player's cap */
@@ -477,14 +476,10 @@ int ai_roads_load(AiRoadNet *roads,const char *troot) {
     if(!roads || !troot)return 0;
     ai_roads_free(roads);
     struct dirent **files=NULL;
-#ifdef _WIN32
     int nf=n2_dir_scan(troot,&files),cap=0,nfiles=0;
-#else
-    int nf=scandir(troot,&files,NULL,alphasort),cap=0,nfiles=0;
-#endif
     if(nf<0)return 0;
     for(int f=0;f<nf;f++) {
-        if(strncmp(files[f]->d_name,"ROUTES",6))continue;
+        if(strncasecmp(files[f]->d_name,"ROUTES",6))continue;
         char path[1024];
         snprintf(path,sizeof path,"%s/%s/RoutesFreeRoam.bin",troot,files[f]->d_name);
         long len=0;unsigned char *data=n2_read_file(path,&len);
@@ -2971,7 +2966,8 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
         }
     }
     int source_profile=world && world->race_difficulty>=0 && world->race_difficulty<3
-        ?race_ai_source_select(world->race_source,event->id,wanted,world->race_source_choice):-1;
+        ?race_ai_source_select_event(world->race_source,event->id,wanted,world->race_source_choice,
+                                     world->race_source_exact,world->race_source_key):-1;
     for(int k=0;k<count;k++) {
         drivers[k].entrant_id=k+1;
         drivers[k].progress=*race;
@@ -3724,9 +3720,10 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
         input.throttle=ai_throttle(car->target_speed,car->spd);
     float before[3]={car->pos[0],car->pos[1],car->pos[2]};
     int collision=race_vehicle_step(car,driver,input,world);
-    if(driver->progress.kind==N2_RACE_DRIFT)race_drift_step(&driver->progress.drift,
+    if(driver->progress.kind==N2_RACE_DRIFT)race_drift_step_factors(&driver->progress.drift,
         car->vel,car->head,hypotf(car->pos[0]-before[0],car->pos[1]-before[1]),
-        car->ride.contact_mask!=0,collision,1/PHYS_TICKRATE);
+        car->ride.contact_mask!=0,collision,1/PHYS_TICKRATE,0,
+        race_drift_source_opponent_factor(driver->source!=NULL,world?world->race_difficulty:-1));
     world_race_progress_update(&driver->progress,circuit,car->pos[0],car->pos[1]);
     if(driver->progress.finished && !driver->finishing){driver->finishing=1;driver->finish_at=driver->drive.progress;}
     car->lap=fmaxf(0,driver->progress.lap-1);car->prevrel=driver->drive.segment;

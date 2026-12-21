@@ -86,6 +86,17 @@ int main(int argc, char **argv)
     add_cars(&cat, argv[1]);
     if (!ch_init(&ch, argv[1], &cat)) { printf("SKIP: %s\n", ch.last); return 77; }
     printf("%s\n", ch.last);
+    {
+        static CareerHost msg;
+        char name[40]; uint32_t hash=0;
+        msg=ch; msg.active=1; msg.first_msg_armed=1;
+        cr_sms_receive(&msg.st,cd_hash("SMS_LOC_GO_TO_CAR_LOT_NOW"),0);
+        CHECK(ch_first_message(&msg,name,&hash) && hash==cd_hash("SMS_INSTRUCTION") &&
+              !strcmp(name,"SMS_INSTRUCTION"), "startup selects instruction over other unread messages");
+        CHECK(ch_first_message(&msg,name,&hash) && msg.st.nsms==2, "startup receipt is idempotent");
+        ch_first_message_shown(&msg);
+        CHECK(!ch_first_message(&msg,name,&hash), "startup message opens only once");
+    }
     CHECK(ch.cd.nshop == 24 && ch.cd.nunlock == 24, "shops %d unlocks %d", ch.cd.nshop, ch.cd.nunlock);
     char prof[512]; snprintf(prof, sizeof prof, "%s/CAREERT", argv[2]); mkdir(prof, 0700);
     { char f[640]; snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f); }   /* start without a save */
@@ -108,6 +119,32 @@ int main(int argc, char **argv)
         CHECK(ch_begin(&ch, 1, argv[2], "CAREERP", "GOLF", &gl) == CH_BEGIN_INTRO, "new career: %s", ch.last);
         CHECK(!gl.free_run && gl.event_id == 4011 && !strcmp(gl.car, "350Z") && gl.laps == 2,
               "prologue launch event %d car %s laps %d", gl.event_id, gl.car, gl.laps);
+        {
+            CareerState loan;
+            const PresetCar *look = ch_loan_look(&ch, "350Z");
+            PresetCar raw;
+            int raw_ok = pc_load(ch.dataroot, "DDAY_PLAYER_CAR", &raw);
+            CHECK(look && raw_ok, "loan preset available");
+            if (look && raw_ok) {
+                CHECK(look->nslot == raw.nslot, "all preset words retained");
+                for (int i = 0; i < look->nslot && i < raw.nslot; i++)
+                    CHECK(look->slot[i].off == raw.slot[i].off && look->slot[i].hash == raw.slot[i].hash,
+                          "preset word %d retained", i);
+                CHECK(look->cfg.widebody == 3 && look->cfg.parts[N2_PART_HOOD] == 108 &&
+                      look->cfg.parts[N2_PART_HEADLIGHT] == 103 && look->cfg.parts[N2_PART_TAILLIGHT] == 105 &&
+                      look->cfg.parts[N2_PART_SPOILER] == 1002 && look->cfg.parts[N2_PART_EXHAUST] == 4008,
+                      "loan geometry selections");
+                CHECK(!strcmp(look->rim_brand, "RACINGHART") && look->rim_style == 7, "loan wheels");
+            }
+            float u[CD_PERF_CATS][4];
+            CHECK(ch_loan_performance(&ch, "350Z", &loan), "loan performance available");
+            CHECK(loan.perf[0][0] == 0xc83f26cfu && loan.perf[0][1] == 0x9247e691u && loan.perf[0][2] == 4,
+                  "loan component mask %08x %08x %08x", loan.perf[0][0], loan.perf[0][1], loan.perf[0][2]);
+            cr_perf_fraction(&loan, &ch.cd, u);
+            CHECK(u[2][0] > 0.6f && u[4][0] > 0.6f && u[7][0] > 0.6f,
+                  "loan nitrous %.3f turbo %.3f ECU %.3f", u[2][0], u[4][0], u[7][0]);
+            CHECK(!ch_loan_performance(&ch, "GOLF", &loan), "other cars do not get loan performance");
+        }
         CHECK(ch_intro_pending(&ch) && !ch.st.intro_done && ch.st.nowned == 0, "the drive is still open mid-drive");
         /* The installed catalogue includes the stage-0 starters, so the lot stays readable; what the drive
          * holds back is the state: Stage 0, no car, no objective answered. */
@@ -120,7 +157,12 @@ int main(int argc, char **argv)
          * borrowed car, 3 km of route to the lot. Stage 0 with no owned car IS the must-buy condition,
          * so the host queues the lot for both. Armed here the way main.c's dev path does. */
         ch.intro_lot_open = 1;   /* this is what main.c's --career-dev path does at its DNF hook */
-        CHECK(ch_intro_finish(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
+        CHECK(ch_intro_finish_deferred(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
+        { CareerState loan; CHECK(ch_loan_performance(&ch, "350Z", &loan), "loan performance persists after prologue"); }
+        { static CareerState before_handover;
+          int rc=cr_load_file(argv[2],"CAREERP",&before_handover);
+          CHECK(rc!=ST_OK || !before_handover.intro_done,"declined save does not write handover");
+          CHECK(cr_save_file(ch.root,ch.profile,&ch.st)==ST_OK,"confirmed handover can be saved"); }
         printf("%s\n", ch.last);
         CHECK(ch.lot_pending, "the hand-over queues the must-buy lot");
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
@@ -207,6 +249,7 @@ int main(int argc, char **argv)
     CHECK(!ch_lot_buy(&ch, "SKYLINE", &gl) && ch.lot_rc == CR_LOT_E_LOCKED, "locked car refused (%s)", ch.last);
     CHECK(!ch_lot_buy(&ch, "BUS", &gl) && ch.lot_rc == CR_LOT_E_ARG, "traffic car refused");
     CHECK(ch_lot_buy(&ch, "FOCUS", &gl), "buy FOCUS: %s", ch.last);
+    { CareerState loan; CHECK(!ch_loan_performance(&ch, "350Z", &loan), "loan performance ends after purchase"); }
     printf("%s\n", ch.last);
     CHECK(!strncmp(ch.last, "career: bought FOCUS", 20), "bought log");
     CHECK(gl.free_run && !strcmp(gl.car, "FOCUS") && !strcmp(ch.st.car, "FOCUS") && cr_owns(&ch.st, "FOCUS"), "now FOCUS");
@@ -303,8 +346,18 @@ int main(int argc, char **argv)
         CHECK(ch_zone(&ch, x, y, 50.0f) < 0, "too fast must not engage");
         CHECK(ch_prompt(&ch, x, y, 0.0f, NULL, buf, sizeof buf) != NULL, "prompt in zone %s", ch.cd.race[r].name);
         CHECK(ch_prompt(&ch, x + 500.0f, y + 500.0f, 0.0f, NULL, buf, sizeof buf) == NULL, "no prompt far away");
-        int e = ch_engage(&ch, x, y, 1.0f, 0.0f, "GOLF", &gl);
+        /* Retail copies the vehicle pose (0x5411dc), so supply a nonzero vehicle height at this data event. */
+        const float vehicle_z = 37.25f, vehicle_heading = 1.0f;
+        int e = ch_engage(&ch, x, y, vehicle_z, vehicle_heading, 0.0f, "GOLF", &gl);
         CHECK(e == r, "engage %s -> %d (%s)", ch.cd.race[r].name, e, ch.last);
+        CHECK(ch_tuning_slot(&ch)==cr_race_tuning_slot(ch.cd.race[r].type), "event tuning slot");
+        if (k==0) {
+            unsigned char type=ch.cd.race[r].type;
+            ch.cd.race[r].type=2;CHECK(ch_tuning_slot(&ch)==3,"street event selects street slot");
+            ch.cd.race[r].type=4;CHECK(ch_tuning_slot(&ch)==1,"drag event selects drag slot");
+            ch.cd.race[r].type=5;CHECK(ch_tuning_slot(&ch)==2,"drift event selects drift slot");
+            ch.cd.race[r].type=type;
+        }
         printf("%s\n", ch.last);
         CHECK(!gl.free_run && gl.event_id == ch.cd.race[r].heat[0].track, "launch event %d", gl.event_id);
         CHECK(ch_icons(&ch, ic, 64) == 0, "no icons while racing");
@@ -314,14 +367,22 @@ int main(int argc, char **argv)
             CHECK(ch.st.bank == bank, "loss pays nothing");
             CHECK(!ch_on_result(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 100.0}), "second apply ignored");
             CHECK(ch_return(&ch, "GOLF", &gl) && gl.free_run, "return");
-            float sp[4]; CHECK(ch_take_spawn(&ch, sp) && sp[0] == x && sp[1] == y, "spawn at engage pose");
-            e = ch_engage(&ch, x, y, 1.0f, 0.0f, "GOLF", &gl);
+            float sp[4]; CHECK(ch_take_spawn(&ch, sp) && sp[0] == x && sp[1] == y && sp[2] == vehicle_z && sp[3] == vehicle_heading, "spawn preserves vehicle pose at real event");
+            e = ch_engage(&ch, x, y, vehicle_z, vehicle_heading, 0.0f, "GOLF", &gl);
             CHECK(e == r, "re-engage after loss");
         }
-        CHECK(ch_on_result(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 90.0}), "apply win");
+        if(k==0) {
+            CHECK(ch_on_result_deferred(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 90.0}), "apply deferred win");
+            CHECK(cr_load_file(argv[2],"CAREERT",&loaded)==ST_OK && loaded.bank==bank,
+                  "deferred result leaves saved bank unchanged");
+            CHECK(cr_save_file(ch.root,ch.profile,&ch.st)==ST_OK &&
+                  cr_load_file(argv[2],"CAREERT",&loaded)==ST_OK && loaded.bank==ch.st.bank,
+                  "confirmed result saves the new bank");
+        } else CHECK(ch_on_result(&ch, (CrResult){.place = 1, .ncars = 4, .seconds = 90.0}), "apply win");
         printf("%s\n", ch.last);
         CHECK(ch.st.bank == bank + (int64_t)ch.cd.race[r].purse, "win pays purse %u", ch.cd.race[r].purse);
         CHECK(ch_return(&ch, "GOLF", &gl), "return");
+        CHECK(ch_tuning_slot(&ch)==0, "free-roam tuning slot");
         done++;
     }
     CHECK(done == 5, "five races");

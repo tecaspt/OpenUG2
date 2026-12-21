@@ -1,3 +1,4 @@
+#include "../src/tune_range.h"
 /* Synthetic gameplay adapter regressions; no retail assets. */
 #include <assert.h>
 #include <float.h>
@@ -63,6 +64,100 @@ static void parser_test(void){
     PUT(c.torque_primary,0x310);PUT(c.torque_secondary,0x334);PUT(c.engine_brake,0x358);
     assert(stage1_car_read(bytes,sizeof bytes,"SYNTH",&out));
     assert(!memcmp(&out,&c,sizeof c));
+    {
+        unsigned char tune[41]; memset(tune,100,sizeof tune); tune[23]=160; tune[27]=80;
+        DrvUpgrade up={0}; up.tune=tune;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        /* Without an installed descriptor saved curve bytes do not apply. */
+        for(int i=0;i<9;i++) assert(out.torque[i]==c.torque[i]);
+    }
+    {
+        unsigned char tune[41];memset(tune,100,sizeof tune);tune[19]=0;
+        float pk=c.mu_peak[0]+.4f,sl=c.mu_slide[0]+.4f;
+        PUT(pk,0x65c);PUT(sl,0x660);
+        DrvTuneDesc desc={1,1,19,2,0,0};
+        DrvUpgrade up={0};up.tires=.5f;up.tune=tune;up.tune_desc=&desc;up.ntune_desc=1;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.mu_peak[0]-c.mu_peak[0])<1e-5f && fabsf(out.mu_slide[0]-c.mu_slide[0])<1e-5f);
+        assert(out.mu_peak[1]==c.mu_peak[1] && out.mu_slide[1]==c.mu_slide[1]);
+        tune[19]=100;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.mu_peak[0]-c.mu_peak[0]-.2f)<1e-5f);
+        assert(fabsf(out.mu_slide[0]-c.mu_slide[0]-.2f)<1e-5f);
+        pk=c.mu_peak[1]+.4f;sl=c.mu_slide[1]+.4f;PUT(pk,0x67c);PUT(sl,0x680);
+        desc.id=20;tune[20]=0;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.mu_peak[1]-c.mu_peak[1])<1e-5f && fabsf(out.mu_slide[1]-c.mu_slide[1])<1e-5f);
+        memset(row+0x67c,0,8);
+        memset(row+0x65c,0,8);out=c;
+    }
+    {
+        unsigned char tune[41]; memset(tune,100,sizeof tune);
+        DrvTuneDesc desc[]={{8,1,9,1,-.05f,.1f},{9,2,9,1,-.1f,.2f}};
+        DrvUpgrade up={0}; up.tune=tune; up.tune_desc=desc; up.ntune_desc=2;
+        float top=c.final_front+.5f; PUT(top,0x4e8);
+        tune[9]=200;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.final_front-(c.final_front+.2f))<1e-5f);
+        assert(out.final_front==out.final_rear);
+        tune[9]=0;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.final_front-(c.final_front-.1f))<1e-5f);
+        memset(row+0x4e8,0,4); out=c;
+    }
+    {   /* Coupled nitrous tune changes both burn time and engine torque. */
+        float cap=6.0f, torque=.5f; PUT(cap,0x690); PUT(torque,0x69c);
+        unsigned char tune[41]; memset(tune,100,sizeof tune);
+        DrvTuneDesc desc[]={{2,1,16,4,1,11},{2,1,17,4,.1f,.9f}};
+        DrvUpgrade up={0}; up.nitrous=1; up.tune=tune; up.tune_desc=desc; up.ntune_desc=2;
+        DrvCar strong,longer; DrvTune engine_tune={.torque_scale=1};
+        tune[16]=75;tune[17]=125;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&strong));
+        tune[16]=125;tune[17]=75;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&longer));
+        assert(fabsf(strong.nos_capacity-3.5f)<1e-5f && fabsf(strong.nos_torque-.7f)<1e-5f);
+        assert(fabsf(longer.nos_capacity-8.5f)<1e-5f && fabsf(longer.nos_torque-.3f)<1e-5f);
+        assert(drv_engine_torque_nos_at(&strong,&engine_tune,1,0,2000,1,1) >
+               drv_engine_torque_nos_at(&longer,&engine_tune,1,0,2000,1,1));
+        Stage1Drive short_bottle={0}, long_bottle={0};
+        short_bottle.ready=long_bottle.ready=1;
+        short_bottle.nos_capacity=strong.nos_capacity; long_bottle.nos_capacity=longer.nos_capacity;
+        stage1_nos_fill(&short_bottle); stage1_nos_fill(&long_bottle);
+        stage1_nos_update(&short_bottle,1,4.0f); stage1_nos_update(&long_bottle,1,4.0f);
+        assert(short_bottle.nos_remaining==0 && fabsf(long_bottle.nos_remaining-4.5f)<1e-5f);
+        float unique=.05f; PUT(unique,0x3c8); up.unique=CRAT_UNIQUE_NITROUS;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.nos_capacity-longer.nos_capacity)<1e-5f &&
+               fabsf(out.nos_torque-longer.nos_torque-unique)<1e-5f);
+        memset(row+0x3c8,0,4);memset(row+0x690,0,4);memset(row+0x69c,0,4);out=c;
+    }
+    {   /* Saved gear settings change the effective drivetrain ratio. */
+        unsigned char tune[41]; memset(tune,100,sizeof tune);
+        DrvTuneDesc desc[6];
+        const float a[6]={-.8f,-.6f,-.4f,-.3f,-.1f,0};
+        const float b[6]={1,.8f,.6f,.4f,.25f,.1f};
+        for(int i=0;i<6;i++)desc[i]=(DrvTuneDesc){11,3,10+i,1,a[i],b[i]};
+        DrvUpgrade up={0};up.tune=tune;up.tune_desc=desc;up.ntune_desc=6;
+        tune[10]=0;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.ratio[2]-2.2f)<1e-5f);
+        assert(fabsf(out.ratio[3]-2.f)<1e-5f);
+        tune[10]=200;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.ratio[2]-4.f)<1e-5f);
+        float close=2.7f; PUT(close,0x2e8);
+        tune[10]=100; tune[11]=200;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.ratio[3]-2.8f)<1e-5f);
+        assert(fabsf(out.ratio[2]-2.85f)<1e-5f);
+        PUT(c.ratio[2],0x2e8);
+        tune[10]=200; tune[11]=100;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        Stage1Drive drive;
+        assert(stage1_drive_init(&drive,&out,&resistance,0)==0);
+        assert(fabsf(drive.drivetrain.car.ratio[2]-4.f)<1e-5f);
+        out=c;
+    }
     {   /* career upgrades (stage1_car_read_upgraded) */
         DrvCar st=out,u;DrvUpgrade z={0};
         assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",NULL,&u)&&!memcmp(&u,&st,sizeof st));
@@ -99,6 +194,19 @@ static void parser_test(void){
     ResCar air= { .drag=.0007f,.front=.13f,.rear=.27f,.limit_mph=137 },air_out;
     PUT(air.drag,0x370);PUT(air.front,0x374);PUT(air.rear,0x378);PUT(air.limit_mph,0x3a0);
     assert(stage2_car_read(bytes,sizeof bytes,"SYNTH",&air_out));assert(!memcmp(&air,&air_out,sizeof air));
+    {
+        float f=.2f,r=.1f,z=0; PUT(f,0x6a0);PUT(r,0x6a4);PUT(z,0x6b0);PUT(z,0x6b4);
+        unsigned char tune[41];memset(tune,100,sizeof tune);tune[21]=200;tune[22]=0;
+        DrvTuneDesc desc[2]={{0,1,21,4,0,.5f},{0,1,22,4,0,.5f}};
+        DrvUpgrade up={0};up.aero_front=.5f;up.aero_rear=1;up.tune=tune;up.tune_desc=desc;up.ntune_desc=2;
+        assert(stage2_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&air_out));
+        assert(fabsf(air_out.front-.5f)<1e-6f && fabsf(air_out.rear)<1e-6f);
+        ResBody body={0};body.velocity[0]=10;ResBasis basis=res_basis_level(0);
+        ResInput input={0};input.scale=1;input.enable=1;input.surface=1;input.contacts=4;
+        ResAero loads;res_prepare_aero(&body,&air_out,&input,&basis,&loads);
+        assert(fabs(loads.front_load-5)<1e-4 && fabs(loads.rear_load)<1e-6);
+        memset(row+0x6a0,0,8);
+    }
     float huge_drag=FLT_MAX;PUT(huge_drag,0x370);
     assert(stage2_car_read(bytes,sizeof bytes,"SYNTH",&air_out));
     Trace t={0};assert(configured_init(&t.drive,&c,&air_out,0)==0);
@@ -112,6 +220,84 @@ static void parser_test(void){
     BrkCar brake_out;float adjacent=99;
     PUT(adjacent,0x380);PUT(brakes.service,0x384);PUT(brakes.handbrake,0x388);PUT(brakes.rear_share,0x38c);
     assert(stage3_car_read(bytes,sizeof bytes,"SYNTH",&brake_out));assert(!memcmp(&brakes,&brake_out,sizeof brakes));
+    {
+        float mounts[4][3]={{1,1,0},{1,-1,0},{-1,1,0},{-1,-1,0}};
+        float dim[3]={4,2,1},angle=1,reference=1,factor=1,gain=2,top=3;
+        for(int i=0;i<4;i++)memcpy(row+0x120+0x30*i,mounts[i],12);
+        for(int i=0;i<2;i++){PUT(angle,0x1e0+0x20*i);PUT(reference,0x1e4+0x20*i);PUT(factor,0x1e8+0x20*i);}
+        PUT(dim,0x224);PUT(gain,0x380);PUT(top,0x6cc);
+        unsigned char tune[41];memset(tune,100,sizeof tune);tune[8]=200;
+        DrvTuneDesc desc={1,2,8,1,-.1f,.1f};
+        DrvUpgrade up={0};up.tune=tune;up.tune_desc=&desc;up.ntune_desc=1;
+        LatCar lateral;
+        assert(stage4_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&lateral));
+        assert(fabsf(lateral.gain-2.1f)<1e-5f);
+        tune[8]=0;
+        assert(stage4_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&lateral));
+        assert(fabsf(lateral.gain-1.9f)<1e-5f);
+    }
+    {
+        float yaw=1,upper=1,lower=-1,front_a=10,front_b=20,top_a=30,top_b=40;
+        PUT(yaw,0x270);
+        for(int i=0;i<2;i++){PUT(upper,0x294+0x20*i);PUT(lower,0x298+0x20*i);}
+        PUT(front_a,0x288);PUT(front_b,0x28c);PUT(top_a,0x6d8);PUT(top_b,0x6dc);
+        unsigned char tune[41];memset(tune,100,sizeof tune);tune[1]=200;
+        DrvTuneDesc desc={1,1,1,2,0,.5f};
+        DrvUpgrade up={0};up.tune=tune;up.tune_desc=&desc;up.ntune_desc=1;
+        CtCar contact;
+        assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+        assert(fabsf(contact.axle[0].d_positive-25)<1e-4f);
+        assert(fabsf(contact.axle[0].d_nonpositive-35)<1e-4f);
+        assert(contact.axle[1].d_positive==0 && contact.axle[1].d_nonpositive==0);
+        PUT(front_a,0x2a8);PUT(front_b,0x2ac);PUT(top_a,0x6f8);PUT(top_b,0x6fc);
+        desc.id=5;tune[5]=200;
+        assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+        assert(fabsf(contact.axle[1].d_positive-25)<1e-4f && fabsf(contact.axle[1].d_nonpositive-35)<1e-4f);
+        float front_raise=.2f,rear_raise=.4f;
+        PUT(front_raise,0x714);PUT(rear_raise,0x718);
+        desc=(DrvTuneDesc){1,2,3,2,-.1f,.1f};tune[3]=200;
+        LatCar lateral;
+        assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+        assert(stage4_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&lateral));
+        assert(fabsf(contact.mount[0][2]+.04f)<1e-5f && fabsf(contact.mount[1][2]+.04f)<1e-5f);
+        assert(contact.mount[2][2]==0 && lateral.mount[0][2]==contact.mount[0][2]);
+        desc.id=7;tune[7]=200;
+        assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+        assert(stage4_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&lateral));
+        assert(fabsf(contact.mount[2][2]+.04f)<1e-5f && contact.mount[2][2]==lateral.mount[2][2]);
+        {
+            const int ids[4]={0,4,2,6}, offsets[4]={0x284,0x2a4,0x290,0x2b0};
+            for(int i=0;i<4;i++){float v=i%2?20:10,top=i%2?40:30;PUT(v,offsets[i]);PUT(top,offsets[i]+0x450);}
+            for(int i=0;i<4;i++){
+                desc=(DrvTuneDesc){1,1,ids[i],2,0,.5f};tune[ids[i]]=200;
+                assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+                float actual=i<2?contact.axle[i].stiffness:contact.axle[i-2].antiroll;
+                assert(fabsf(actual-42.5f)<1e-4f);
+            }
+        }
+    }
+    {
+        unsigned char tune[41]; memset(tune,100,sizeof tune);
+        DrvTuneDesc desc[]={{1,1,18,4,.4f,.6f},{2,3,18,4,.25f,.75f},{3,2,18,4,.325f,.675f}};
+        DrvUpgrade up={0}; up.tune=tune; up.tune_desc=desc; up.ntune_desc=3;
+        BrkCar tuned; BrkFrame frame; BrkPedals pedal={0}; pedal.service=1;
+        assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        assert(fabsf(tuned.rear_share-.3f)<1e-6f);
+        tune[18]=200;
+        assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        assert(fabsf(tuned.rear_share-.75f)<1e-6f);
+        brk_distribute(&tuned,&pedal,20,&frame);
+        assert(fabsf(frame.coefficient[0]-.5f)<1e-6f && fabsf(frame.coefficient[2]-1.5f)<1e-6f);
+        tune[18]=0;
+        assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        assert(fabsf(tuned.rear_share-.25f)<1e-6f);
+        up.ntune_desc=1; tune[18]=100;
+        assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        assert(fabsf(tuned.rear_share-.4f)<1e-6f);
+        up.ntune_desc=0;
+        assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        assert(!memcmp(&tuned,&brakes,sizeof brakes));
+    }
     assert(!stage3_car_read(bytes,sizeof bytes-1,"SYNTH",&brake_out));
     assert(!stage3_car_read(bytes,sizeof bytes,"MISSING",&brake_out));
     invalid=-1;PUT(invalid,0x384);assert(!stage3_car_read(bytes,sizeof bytes,"SYNTH",&brake_out));
@@ -157,24 +343,11 @@ static void tests(void){
     for(int k=0;k<60;k++)step(&a,-1,0,15);
     assert(a.s<coast);
     for(int k=0;k<600;k++)step(&a,-1,0,15);
-    /* TASK-BS: a brake pedal that is still held at standstill stays a brake.
-     * The car reaches reverse gear but the gearbox is not driven into it, so
-     * idle thrust cannot rock the car back and forth frame by frame. */
-    /* TASK-BS: the same pedal held after the stop stays a service brake instead of
-     * reinterpreting itself as a reverse launch. Pre-fix the braking deadband recognised
-     * braking only beyond 0.3 m/s, so the moment this fixture crossed zero the held pedal
-     * became full throttle into a gearbox already latched to reverse: 10 s of that reached
-     * -70 km/h and 194 m away, and on the real car the same thrust crept it by half a
-     * millimetre a frame - the shimmer. The pedal now keeps braking and only the gear
-     * *command* is withheld, so the latch is unchanged and the reverse handoff still
-     * happens. This is the synthetic sub-kilogram fixture, whose brake is far too weak for
-     * its mass to reach an exact zero, so an exact-zero pose is not this fixture's to
-     * show; on the shipping path with real masses the same pedal settles the car dead
-     * still, measured 0.000 mm per frame in tools/gate_inputs/bs_rest.txt. */
+    /* The held pedal becomes a reverse request after the rest hold expires. */
     assert(stage1_drive_gear(&a.drive)==-1);
     float braked=a.p[0];
     for(int k=0;k<600;k++)step(&a,-1,0,15);
-    assert(fabsf(a.p[0]-braked)<0.21f);          /* held: idle creep, never a launch */
+    assert(a.p[0]<braked && a.s<0);               /* sustained reverse motion */
     assert(stage1_drive_gear(&a.drive)==-1);
     for(int k=0;k<60;k++)step(&a,0,0,15);        /* released: the pedal stops braking */
     assert(stage1_drive_gear(&a.drive)==-1);     /* the latch is pre-existing policy */
@@ -352,6 +525,18 @@ static void retail_car(long row,const char *name){
     DrvUpgrade z={0};
     assert(stage1_car_read_upgraded(g_data,g_len,name,&z,&up)&&same_car(&up,&stock));
     memcpy(rec,g_data+row,0x890);
+    /* Real composed samples, with explicit test intervals: the retail setter
+     * keeps ECU and turbo components distinct (0x5b2db8–0x5b2ebd). */
+    for (int k=0;k<9;k++) {
+        float t=stock.torque_secondary[k], p=stock.torque_primary[k]+t;
+        float ecu=p-t, before=p;
+        assert(tune_curve_point(23,200,ecu,ecu-.01f,ecu+.02f,&p,&t));
+        assert(fabsf(p-(before+.02f))<1e-5f);
+        assert(tune_curve_point(24,0,t,t-.01f,t+.02f,&p,&t));
+        assert(fabsf(p-(before+.01f))<1e-5f);
+        assert(fabsf(t-(stock.torque_secondary[k]-.01f))<1e-5f);
+    }
+
     /* tyres: the max block is the lerp ceiling, axle by axle, where the guard allows it */
     for(int a=0;a<2;a++){
         float pk=rec_f(rec,0x650+0x20*a+0xc,0),sl=rec_f(rec,0x650+0x20*a+0x10,0);
@@ -594,8 +779,35 @@ static void retail_test(void){
     assert(s.mu_peak[0]>=1.9f&&s.mu_slide[0]>=1.5f);   /* template grip, per record */
     free(b);g_data=0;g_len=0;
 }
+static void drag_composition_test(void){
+    Trace stock,tuned;init(&stock,1.2f);init(&tuned,1.2f);
+    DrvCar changed=car(1.2f);changed.ratio[2]=4;
+    for(int i=0;i<9;i++)changed.torque_primary[i]=.6f;
+    assert(!drv_car_finalize(&changed));
+    assert(!configured_init(&tuned.drive,&changed,&resistance,0));
+    N2PhysicsAttr a,b;PhysDragConfig ac,bc;
+    assert(stage1_drag_config(&stock.drive,&a,&ac)&&stage1_drag_config(&tuned.drive,&b,&bc));
+    assert(ac.source==&a&&bc.source==&b&&bc.power_level==0&&bc.transmission_level==0);
+    assert(b.gearbox[0].forward[0]==4&&b.torque[0]==.6f&&b.mass_tonnes==changed.mass);
+    PhysManual am={0},bm={0};
+    phys_drag_step(&am,&ac,stock.p,stock.v,&stock.h,&stock.s,.1f,0,0,0,NULL,NULL,NULL);
+    phys_drag_step(&bm,&bc,tuned.p,tuned.v,&tuned.h,&tuned.s,.1f,0,0,0,NULL,NULL,NULL);
+    assert(tuned.v[0]>stock.v[0]&&stock.v[0]>0);
+    /* The drift adapter's existing acceleration policy also consumes the
+       composed curve and mass, without adding the legacy upgrade a second time. */
+    for(int i=0;i<9;i++){a.torque[i]*=.5f;b.torque[i]*=.5f;}
+    a.steer_ratio=b.steer_ratio=1.1f;
+    PhysVehicle av=phys_vehicle_from_source(&a,0,0,1.4f,2.5f,1.5f,.2f);
+    PhysVehicle bv=phys_vehicle_from_source(&b,0,0,1.4f,2.5f,1.5f,.2f);
+    assert(bv.accel>av.accel&&bv.steer==av.steer);
+    N2PhysicsAttr old=b;PhysDragConfig old_config=bc;tuned.drive.resistance_car.drag=-1;
+    assert(!stage1_drag_config(&tuned.drive,&b,&bc));
+    assert(!memcmp(&b,&old,sizeof b)&&!memcmp(&bc,&old_config,sizeof bc));
+}
 int main(int argc,char **argv){
-    parser_test();numeric_boundaries();tests();resistance_integration();braking_integration();phys_selftest();
+    parser_test();
+    if(argc>1 && !strcmp(argv[1],"--parser-only")) { puts("Stage 1 parser tests passed"); return 0; }
+    numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();phys_selftest();
     if(argc>1&&argv[1]&&argv[1][0])setenv("OPENUG2_TEST_DATA",argv[1],1);
     retail_test();
     puts("Stage 1 gameplay adapter tests passed");return 0;

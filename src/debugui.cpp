@@ -3,10 +3,17 @@
  * Backends: SDL2 + legacy OpenGL2 (matches the app's 2.1/compat GL context). */
 #include <cstdio>
 #include <SDL.h>
+#ifndef N2_VULKAN
 #include "rhi_gl_state.h"   /* GL headers + CPU state tracker (no glGet* readback) */
+#endif
 #include "imgui.h"
 #include "backends/imgui_impl_sdl2.h"
+#ifdef N2_VULKAN
+#include "debugui_rhi.h"
+#include <algorithm>
+#else
 #include "backends/imgui_impl_opengl2.h"
+#endif
 #include "debug.h"
 extern "C" {
     extern int   g_tex_aniso_max;
@@ -22,8 +29,19 @@ extern "C" void dbgui_init(struct SDL_Window *win, void *glctx) {
     io.ConfigWindowsMoveFromTitleBarOnly = false;  /* keep panels draggable */
     io.ConfigWindowsResizeFromEdges = true;
     ImGui::StyleColorsDark();
+#ifdef N2_VULKAN
+    (void)glctx;
+    ImGui_ImplSDL2_InitForVulkan(win);
+    unsigned char *pixels; int w, h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels, &w, &h);
+    if (debugui_rhi_init(pixels, w, h)) {
+        io.Fonts->SetTexID((ImTextureID)debugui_rhi_font().id);
+        io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;
+    }
+#else
     ImGui_ImplSDL2_InitForOpenGL((SDL_Window *)win, glctx);
     ImGui_ImplOpenGL2_Init();
+#endif
 }
 
 extern "C" void dbgui_event(const union SDL_Event *e) {
@@ -202,7 +220,9 @@ static void mark_text(char *out, size_t cap) {
 }
 
 extern "C" void dbgui_frame(void) {
+#ifndef N2_VULKAN
     ImGui_ImplOpenGL2_NewFrame();
+#endif
     ImGui_ImplSDL2_NewFrame();
     ImGui::NewFrame();
 
@@ -1063,6 +1083,33 @@ extern "C" void dbgui_frame(void) {
 
 extern "C" void dbgui_render(void) {
     ImGui::Render();
+#ifdef N2_VULKAN
+    ImDrawData *data = ImGui::GetDrawData();
+    int fw = (int)(data->DisplaySize.x * data->FramebufferScale.x);
+    int fh = (int)(data->DisplaySize.y * data->FramebufferScale.y);
+    if (fw <= 0 || fh <= 0 || !debugui_rhi_font().id) return;
+    static_assert(sizeof(ImDrawVert) == 20 && sizeof(ImDrawIdx) == 2, "unsupported ImGui vertex or index layout");
+    debugui_rhi_begin(data->DisplayPos.x, data->DisplayPos.y, data->DisplaySize.x, data->DisplaySize.y, fw, fh);
+    for (int n = 0; n < data->CmdListsCount; ++n) {
+        const ImDrawList *list = data->CmdLists[n];
+        if (!debugui_rhi_upload(list->VtxBuffer.Data, list->VtxBuffer.Size * sizeof(ImDrawVert),
+                                list->IdxBuffer.Data, list->IdxBuffer.Size * sizeof(ImDrawIdx))) continue;
+        for (const ImDrawCmd &cmd : list->CmdBuffer) {
+            if (cmd.UserCallback) { if (cmd.UserCallback != ImDrawCallback_ResetRenderState) cmd.UserCallback(list, &cmd); continue; }
+            float x0 = (cmd.ClipRect.x-data->DisplayPos.x)*data->FramebufferScale.x;
+            float y0 = (cmd.ClipRect.y-data->DisplayPos.y)*data->FramebufferScale.y;
+            float x1 = (cmd.ClipRect.z-data->DisplayPos.x)*data->FramebufferScale.x;
+            float y1 = (cmd.ClipRect.w-data->DisplayPos.y)*data->FramebufferScale.y;
+            x0 = std::max(0.0f, x0); y0 = std::max(0.0f, y0);
+            x1 = std::min((float)fw, x1); y1 = std::min((float)fh, y1);
+            if (x1 <= x0 || y1 <= y0) continue;
+            RhiTexture tex = {(uint32_t)cmd.GetTexID()};
+            debugui_rhi_draw(cmd.VtxOffset, cmd.IdxOffset, cmd.ElemCount, tex,
+                             (int)x0, fh-(int)y1, (int)x1-(int)x0, (int)y1-(int)y0);
+        }
+    }
+    debugui_rhi_end();
+#else
     /* the app binds its shader program once and never rebinds; the GL2 backend
        is fixed-function, so unbind the program around it and restore after. */
     GLint prev = 0; gls_get_integerv(GL_CURRENT_PROGRAM, &prev);
@@ -1074,10 +1121,15 @@ extern "C" void dbgui_render(void) {
     glDisableVertexAttribArray(0);
     ImGui_ImplOpenGL2_RenderDrawData(ImGui::GetDrawData());
     glUseProgram(prev);
+#endif
 }
 
 extern "C" void dbgui_shutdown(void) {
+#ifdef N2_VULKAN
+    debugui_rhi_shutdown();
+#else
     ImGui_ImplOpenGL2_Shutdown();
+#endif
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
 }

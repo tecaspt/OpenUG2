@@ -25,7 +25,7 @@ void fpt_open(FePaint *p,const FePaintShop *shop) {
  p->shop.n=clamp(p->shop.n,CD_MAX_PAINT+1);
  static const int career_order[]={
   CD_PAINT_GLOSS,CD_PAINT_METAL,CD_PAINT_PEARL,VISUAL_TARGET+69,VISUAL_TARGET+75,VISUAL_TARGET+76,
-  CD_PAINT_RIM,VISUAL_TARGET+74,CD_PAINT_CALIPER,CD_PAINT_HOSE,CD_PAINT_MUFFLER,VISUAL_TARGET+72
+  CD_PAINT_RIM,VISUAL_TARGET+74,CD_PAINT_CALIPER,CD_PAINT_HOSE,CD_PAINT_MUFFLER
  };
  int count=p->shop.visual?(int)(sizeof career_order/sizeof career_order[0]):CD_PAINT_GROUPS;
  for(int j=0;j<count;j++) {

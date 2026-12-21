@@ -4,12 +4,110 @@
 #include <stdlib.h>
 
 static void check(const char *name, float actual, float expected) {
-    if (fabsf(actual - expected) <= .00001f) return;
+    if (fabsf(actual - expected) <= .00001f + fabsf(expected) * .0000002f) return;
     fprintf(stderr, "%s expected %.8f, got %.8f\n", name, expected, actual);
     exit(1);
 }
 
 static const FeShowroomLotInput neutral;
+
+/* GarageMain seeds the mover directly on construction (0x4eaec8–0x4eaf13). */
+static void check_lot_entry(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 1, 0, dt, neutral);
+    c.current.eye[0] = 3;
+    c.current.fov = 17;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("entry eye x", c.current.eye[0], 0);
+    check("entry eye y", c.current.eye[1], -4);
+    check("entry target z", c.current.target[2], 1.3f);
+    check("entry fov", c.current.fov, 32);
+    check("entry has no blend", c.duration, 0);
+    fe_showroom_camera_update(&c, 1, 1, dt, neutral);
+    check("class change starts blend", c.current.target[2], 1.3f);
+    if (c.duration <= 0) { fprintf(stderr, "class change must blend\n"); exit(1); }
+
+    /* A fresh SUV uses the adjacent record at 0x7f60b8, copied by
+     * 0x4eaee3–0x4eaf1b, without blending from the previous scene. */
+    FeShowroomCamera suv = {0};
+    fe_showroom_camera_update(&suv, 1, 1, dt, neutral);
+    check("SUV entry eye y", suv.current.eye[1], -4);
+    check("SUV entry eye z", suv.current.eye[2], 1.3997f);
+    check("SUV entry target z", suv.current.target[2], 1.4996f);
+    check("SUV entry fov", suv.current.fov, 37);
+    check("SUV entry yaw", suv.lot_yaw, 305.772888f);
+    check("SUV entry has no blend", suv.duration, 0);
+}
+
+static void check_zoom(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.0f / 60.0f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    FeShowroomLotInput z = {.zoom_input = 1};
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("disabled zoom", c.current.eye[1], -4);
+    z.zoom_gate = 1;
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("out speed", c.current.eye[1], -4.5f);
+    check("zoom resets idle", (float)c.idle_seconds, 0);
+    z.zoom_input = -1;
+    fe_showroom_camera_update(&c, 0, 1, dt * 2, z);
+    check("in speed scales with time", c.current.eye[1], -3.5f);
+    c.current.eye[1] = c.end.eye[1] = -7;
+    z.zoom_input = 0;
+    c.idle_seconds = 301;
+    c.step_ticks = 1260;
+    c.lot_yaw = 123;
+    c.lot_steer = -12;
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("enabled skips clamp", c.current.eye[1], -7);
+    check("gate allows idle arm", c.idle_armed, 1);
+    check("gate blocks idle dispatch", c.idle_row, 0);
+    check("arming preserves manual yaw", c.lot_yaw, 123);
+    check("arming preserves steering", c.lot_steer, -12);
+    z.zoom_gate = 0;
+    c.idle_seconds = 0;
+    c.idle_armed = 0;
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("disabled clamps eye", c.current.eye[1], -6.5f);
+    /* Eye Z occupies mover +0xa8 (0x445565–0x44557c); the same gate
+     * bypasses its bounds at 0x44ce63–0x44cea1. */
+    c.current.eye[2] = c.end.eye[2] = 6;
+    z.zoom_gate = 1;
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("enabled skips vertical clamp", c.current.eye[2], 6);
+    z.zoom_gate = 0;
+    fe_showroom_camera_update(&c, 0, 1, dt, z);
+    check("disabled clamps vertical eye", c.current.eye[2], 5.2f);
+}
+
+/* Analog vertical input reaches mover +0x144 (0x4a5807–0x4a5822,
+ * 0x4454e0) and advances eye Z by input * 0.1 * 60 * dt (0x44ce49). */
+static void check_vertical_orbit(void) {
+    FeShowroomCamera c = {0};
+    fe_showroom_camera_update(&c, 0, 1, 1.f / 60.f, neutral);
+    FeShowroomLotInput up = {.orbit_vertical = 1};
+    fe_showroom_camera_update(&c, 0, 1, 1.f / 60.f, up);
+    check("vertical orbit up", c.current.eye[2], 1.4997f);
+    up.orbit_vertical = -.5f;
+    fe_showroom_camera_update(&c, 0, 1, 1.f / 30.f, up);
+    check("vertical orbit down scales with time", c.current.eye[2], 1.3997f);
+    up.orbit_vertical = -1;
+    fe_showroom_camera_update(&c, 0, 1, 1, up);
+    check("vertical orbit clamps", c.current.eye[2], 1.2f);
+
+    /* 0x4454e0 ignores callbacks in blend mode 0, even on the final frame. */
+    FeShowroomCamera blend = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&blend, 0, 1, dt, neutral);
+    fe_showroom_camera_update(&blend, 1, 1, dt, neutral);
+    up.orbit_vertical = 1;
+    fe_showroom_camera_update(&blend, 1, 1, blend.duration, up);
+    check("orbit ignored on blend completion", blend.current.eye[2], 1.3997f);
+    fe_showroom_camera_update(&blend, 1, 1, dt, up);
+    check("orbit resumes after blend", blend.current.eye[2], 1.4997f);
+}
 
 static void check_idle_cycle(void) {
     FeShowroomCamera camera = {0};
@@ -29,7 +127,17 @@ static void check_idle_cycle(void) {
     check("yaw crosses zero by shortest arc", camera.yaw_arc,
           179.51561f);
 
-    fe_showroom_camera_update(&camera, 0, 1, camera.duration - dt, neutral);
+    /* Camera uses half-cosine easing (0x44cf0b–0x44cf86), while the
+     * car yaw and front steer use linear progress (0x4d8a85–0x4d8b09). */
+    camera.elapsed = camera.duration * .25f - dt;
+    camera.yaw_elapsed = camera.yaw_duration * .25f - dt;
+    fe_showroom_camera_update(&camera, 0, 1, dt, neutral);
+    check("quarter blend camera eye", camera.current.eye[0], -.3001f * .14644661f);
+    check("quarter blend camera fov", camera.current.fov, 32.f - 2.f * .14644661f);
+    check("quarter blend yaw", camera.lot_yaw, 305.772888f + 179.51561f * .25f);
+    check("quarter blend steer", camera.lot_steer, 28.5f);
+
+    fe_showroom_camera_update(&camera, 0, 1, camera.duration, neutral);
     check("arrived at row yaw", camera.lot_yaw, 125.2885f);
     check("arrived at row steer", camera.lot_steer, 24);
     for (int i = 0; i < 160; i++)
@@ -49,18 +157,178 @@ static void check_idle_cycle(void) {
     fe_showroom_camera_update(&cycle, 0, 1, 0, neutral);
     for (int i = 0; i <= 2400; i++)
         fe_showroom_camera_update(&cycle, 0, 1, .125f, neutral);
-    const float next_fov[] = {20, 30, 17, 33, 20, 30, 30};
-    for (unsigned row = 0; row < sizeof next_fov / sizeof next_fov[0]; row++) {
+    /* Enabled view-0 records 0x7f4fe0–0x7f5183, dispatched by
+     * 0x4d895f–0x4d89cf. Check every camera and car destination. */
+    static const struct { float yaw, steer, fov, target_x, target_z, eye_x, eye_z; } next[] = {
+        {115.8436f, 33, 20, .09904f, 1.1585f, -.201f, 1.3216f},
+        {63.8488f, -20, 30, -.0004f, 1.3996f, 0, 3.1688f},
+        {248.8915f, -28, 17, -.3004f, .99888f, -.4007f, 1.27f},
+        {359, 25, 33, -.1001f, 1.83836f, -.2003f, 3.5981f},
+        {233.1009f, -35, 20, -.1004f, .99888f, .19932f, 1.27f},
+        {307, 20, 30, .09996f, 1.2f, 0, 1.27f},
+        {125.2885f, 24, 30, .19976f, 1.3596f, -.3001f, 1.23f},
+    };
+    for (unsigned row = 0; row < sizeof next / sizeof next[0]; row++) {
         unsigned previous = cycle.idle_row;
         for (int frame = 0; frame < 185 && cycle.idle_row == previous; frame++)
             fe_showroom_camera_update(&cycle, 0, 1, .125f, neutral);
         check("advance to next enabled row", cycle.idle_row, (row + 2) % 7);
-        check("preset order and wrap", cycle.end.fov, next_fov[row]);
+        check("preset order and wrap", cycle.end.fov, next[row].fov);
+        check("preset target x", cycle.end.target[0], next[row].target_x);
+        check("preset target y", cycle.end.target[1], 4);
+        check("preset target z", cycle.end.target[2], next[row].target_z);
+        check("preset eye x", cycle.end.eye[0], next[row].eye_x);
+        check("preset eye y", cycle.end.eye[1], -4);
+        check("preset eye z", cycle.end.eye[2], next[row].eye_z);
+        check("preset yaw destination", cycle.yaw_start + cycle.yaw_arc,
+              next[row].yaw + 360.f * roundf((cycle.yaw_start + cycle.yaw_arc - next[row].yaw) / 360.f));
+        check("preset steer destination", cycle.steer_target, next[row].steer);
     }
 
     fe_showroom_camera_update(&camera, 0, 0, dt, neutral);
     fe_showroom_camera_update(&camera, 0, 1, dt, neutral);
-    check("reenter starts from first row", camera.idle_row, 0);
+    check("reentry preserves the global preset index", camera.idle_row, 2);
+    for (int i = 0; i < 2401; i++)
+        fe_showroom_camera_update(&camera, 0, 1, .125f, neutral);
+    check("reentry resumes with the next preset", camera.idle_row, 3);
+    check("reentry selects the third preset", camera.end.eye[2], 3.1688f);
+
+    /* Scripted yaw takes the same single correction as manual yaw
+     * (0x4d8adb–0x4d8b6e), even after an unusually large input. */
+    FeShowroomCamera wrap = {0};
+    fe_showroom_camera_update(&wrap, 0, 1, dt, neutral);
+    wrap.idle_armed = 1;
+    wrap.yaw_start = 900;
+    fe_showroom_camera_update(&wrap, 0, 1, dt, neutral);
+    check("scripted yaw uses one wrap", wrap.lot_yaw, 540);
+}
+
+/* A class change restarts the mover (0x4d855b) without restarting the
+ * GarageMain yaw and steering clock (0x4d8a85–0x4d8b09). */
+static void check_class_change_during_preset(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    c.idle_armed = 1;
+    c.step_ticks = 1201;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    float before = c.yaw_elapsed;
+    float start = c.yaw_start, arc = c.yaw_arc, duration = c.yaw_duration;
+    fe_showroom_camera_update(&c, 1, 1, dt, neutral);
+    check("class change preserves preset yaw start", c.yaw_start, start);
+    check("class change preserves preset yaw arc", c.yaw_arc, arc);
+    check("class change preserves preset yaw duration", c.yaw_duration, duration);
+    check("class change advances preset yaw clock", c.yaw_elapsed, before + dt);
+    check("class change continues preset yaw", c.lot_yaw,
+          start + arc * c.yaw_elapsed / duration);
+    check("class change continues preset steering", c.lot_steer,
+          30.f - 6.f * c.yaw_elapsed / duration);
+}
+
+/* Equal-length arcs choose decreasing yaw at 0x4a5d0e–0x4a5d3a;
+ * row 46 has an exactly representable target of 359 degrees (0x7f50d0). */
+static void check_idle_half_turn(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    c.lot_yaw = 179;
+    c.idle_row = 4;
+    c.idle_armed = 1;
+    c.step_ticks = 1201;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("half turn takes decreasing arc", c.yaw_arc, -180);
+    fe_showroom_camera_update(&c, 0, 1, c.duration, neutral);
+    check("half turn reaches preset", c.lot_yaw, 359);
+}
+
+/* Enabled view-0 rows at 0x7f4fe0–0x7f5183, dispatched by 0x4d8964–0x4d89cf. */
+static void check_preset_path(void) {
+    static const struct { float yaw, steer, fov, target[3], eye[3]; } rows[] = {
+        {125.2885f, 24, 30, {.19976f, 4, 1.3596f}, {-.3001f, -4, 1.23f}},
+        {115.8436f, 33, 20, {.09904f, 4, 1.1585f}, {-.201f, -4, 1.3216f}},
+        {63.8488f, -20, 30, {-.0004f, 4, 1.3996f}, {0, -4, 3.1688f}},
+        {248.8915f, -28, 17, {-.3004f, 4, .99888f}, {-.4007f, -4, 1.27f}},
+        {359, 25, 33, {-.1001f, 4, 1.83836f}, {-.2003f, -4, 3.5981f}},
+        {233.1009f, -35, 20, {-.1004f, 4, .99888f}, {.19932f, -4, 1.27f}},
+        {307, 20, 30, {.09996f, 4, 1.2f}, {0, -4, 1.27f}},
+    };
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("initial eye Y", c.current.eye[1], -4);
+    check("initial target Z", c.current.target[2], 1.3f);
+    check("initial yaw", c.lot_yaw, 305.772888f);
+    for (unsigned row = 0; row < sizeof rows / sizeof rows[0]; row++) {
+        c.idle_seconds = 301;
+        c.step_ticks = 1260;
+        c.elapsed = c.duration;
+        fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+        check("preset FOV", c.end.fov, rows[row].fov);
+        for (int axis = 0; axis < 3; axis++) {
+            check("preset target", c.end.target[axis], rows[row].target[axis]);
+            check("preset eye", c.end.eye[axis], rows[row].eye[axis]);
+        }
+        fe_showroom_camera_update(&c, 0, 1, c.duration + dt, neutral);
+        check("preset settled yaw", c.lot_yaw, rows[row].yaw);
+        check("preset settled steer", c.lot_steer, rows[row].steer);
+    }
+}
+
+/* 0x4d8946–0x4d895a requires strictly more than 1200 counter ticks. */
+static void check_step_boundary(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    c.idle_armed = 1;
+    for (int i = 0; i < 1200; i++)
+        fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("1200 ticks hold preset", c.idle_row, 0);
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("1201 ticks start preset", c.idle_row, 1);
+}
+
+/* 0x4d8919–0x4d8941 bypasses the blend clock refresh when gated. */
+static void check_gated_blend_clock(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    c.idle_armed = 1;
+    c.step_ticks = 100;
+    c.duration = 2;
+    c.elapsed = 0;
+    fe_showroom_camera_update(&c, 0, 1, dt, (FeShowroomLotInput){.zoom_gate = 1});
+    check("gated blend leaves step clock running", c.step_ticks, 101);
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("eligible blend refreshes step clock", c.step_ticks, 0);
+    c.idle_armed = 0;
+    c.idle_seconds = 301;
+    c.step_ticks = 1201;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    check("arming during blend refreshes before dispatch", c.step_ticks, 0);
+    check("arming during blend does not dispatch", c.idle_row, 0);
+}
+
+static void check_sim_clock(void) {
+    FeShowroomCamera camera = {0};
+    fe_showroom_camera_update_sim(&camera, 0, 1, .1f, 0, neutral);
+    fe_showroom_camera_update_sim(&camera, 0, 1, .1f, 0, neutral);
+    check("idle holds when simulation does not advance", (float)camera.idle_seconds, 0);
+    fe_showroom_camera_update_sim(&camera, 0, 1, .001f, .05f, neutral);
+    check("idle follows simulation, not render time", (float)camera.idle_seconds, .05f);
+    check("preset clock retains fractional ticks", (float)camera.step_ticks, 4);
+    fe_showroom_camera_update_sim(&camera, 0, 1, .001f, 0, neutral);
+    check("zero delta advances minimum preset tick", (float)camera.step_ticks, 5);
+    fe_showroom_camera_update_sim(&camera, 0, 1, .001f, .00013f, neutral);
+    check("input clock rounds to 1/4000 second", (float)camera.idle_seconds, .05025f);
+    /* Manual yaw uses the frame delta at 0x4d8a60–0x4d8a7a, not
+     * the separately quantized idle clock at 0x57a050–0x57a0c9. */
+    float yaw = camera.lot_yaw;
+    FeShowroomLotInput drag = {.middle_held = 1, .middle_dx = 4};
+    fe_showroom_camera_update_sim(&camera, 0, 1, 1.f / 30.f, 0, drag);
+    check("spin follows frame time with stopped simulation", camera.lot_yaw, yaw + 4);
+    yaw = camera.lot_yaw;
+    fe_showroom_camera_update_sim(&camera, 0, 1, 0, .1f, drag);
+    check("simulation time alone does not spin", camera.lot_yaw, yaw);
 }
 
 static void check_idle_input(void) {
@@ -69,9 +337,11 @@ static void check_idle_input(void) {
     const float dt = .125f;
     fe_showroom_camera_update(&camera, 0, 1, dt, neutral);
 
-    SDL_Event event = {.motion = {.type = SDL_MOUSEMOTION, .xrel = 20}};
+    SDL_Event event = {.motion = {.type = SDL_MOUSEMOTION, .xrel = 20, .yrel = 2}};
     fe_showroom_lot_mouse_event(&input, &event);
     event.motion.state = SDL_BUTTON_RMASK;
+    fe_showroom_lot_mouse_event(&input, &event);
+    event.motion.which = SDL_TOUCH_MOUSEID;
     fe_showroom_lot_mouse_event(&input, &event);
     event = (SDL_Event){.wheel = {.type = SDL_MOUSEWHEEL, .x = 1}};
     fe_showroom_lot_mouse_event(&input, &event);
@@ -82,10 +352,26 @@ static void check_idle_input(void) {
     fe_showroom_lot_mouse_event(&input, &event);
     event.type = SDL_CONTROLLERBUTTONDOWN;
     fe_showroom_lot_mouse_event(&input, &event);
-    check("ordinary motion and right drag ignored", input.middle_dx, 0);
+    check("motion counts accumulated before held-state gate", input.middle_dx, 40);
+    check("vertical counts accumulated before held-state gate", input.middle_dy, 4);
     check("horizontal and touch wheel ignored", input.wheel_delta, 0);
     fe_showroom_camera_update(&camera, 0, 1, dt, input);
     check("non-camera events leave timer running", (float)camera.idle_seconds, dt);
+    check("motion without middle held does not spin", camera.lot_yaw, 305.772888f);
+    check("motion without middle held does not move camera", camera.current.eye[2], 1.3997f);
+
+    /* 0x5bf88a–0x5bf935 samples relative motion and the held state together,
+     * so motion before a middle press in the same sample still contributes. */
+    FeShowroomCamera sample = {0};
+    fe_showroom_camera_update(&sample, 0, 1, 1.f / 60.f, neutral);
+    input.middle_held = 1;
+    fe_showroom_camera_update(&sample, 0, 1, 1.f / 60.f, input);
+    check("final middle state gates whole sample", sample.lot_yaw, 325.772888f);
+    check("middle Y reaches vertical mover", sample.current.eye[2], 1.5997f);
+    fe_showroom_camera_update(&sample, 0, 1, 1.f / 60.f,
+                              (FeShowroomLotInput){.middle_held = 1, .orbit_vertical = 1});
+    check("stationary middle Y holds camera", sample.current.eye[2], 1.5997f);
+    input = (FeShowroomLotInput){0};
 
     event = (SDL_Event){.wheel = {.type = SDL_MOUSEWHEEL, .y = 1}};
     fe_showroom_lot_mouse_event(&input, &event);
@@ -109,11 +395,35 @@ static void check_idle_input(void) {
     fe_showroom_camera_update(&camera, 0, 1, 1.0f / 60.0f, input);
     check("middle drag spins", camera.lot_yaw, yaw + 2);
 
+    /* Mouse counts are accumulated before the 0x4a5e16 and 0x4d8a60
+     * scaling; a stationary held frame must retain the resulting yaw. */
+    input = (FeShowroomLotInput){.middle_held = 1};
+    event.motion.xrel = 7;
+    fe_showroom_lot_mouse_event(&input, &event);
+    event.motion.xrel = -3;
+    fe_showroom_lot_mouse_event(&input, &event);
+    fe_showroom_camera_update(&camera, 0, 1, 1.0f / 30.0f, input);
+    check("accumulated drag uses frame delta", camera.lot_yaw, yaw + 6);
+    input.middle_dx = 0;
+    fe_showroom_camera_update(&camera, 0, 1, dt, input);
+    check("stationary hold preserves yaw", camera.lot_yaw, yaw + 6);
+    /* Releasing the middle button stops integrating counts while retaining
+     * the camera pose (0x4a5e0e–0x4a5e34, 0x4d8a60–0x4d8a7a). */
+    const FeShowroomPose pose = camera.current;
+    fe_showroom_camera_update(&camera, 0, 1, dt,
+                              (FeShowroomLotInput){.middle_dx = 12});
+    check("released middle ignores motion", camera.lot_yaw, yaw + 6);
+    check("horizontal drag preserves camera eye", camera.current.eye[1], pose.eye[1]);
+    check("horizontal drag preserves camera target", camera.current.target[2], pose.target[2]);
+    camera.lot_yaw = 540;
+    fe_showroom_camera_update(&camera, 0, 1, dt, neutral);
+    check("neutral frame finishes yaw wrap", camera.lot_yaw, 180);
+
     fe_showroom_camera_update(&camera, 0, 1, dt, neutral);
     fe_showroom_camera_update(&camera, 1, 1, dt, neutral);
-    check("class change preserves timer", (float)camera.idle_seconds, 2 * dt);
+    check("class change preserves timer", (float)camera.idle_seconds, 4 * dt);
     camera.idle_seconds = 301;
-    camera.step_seconds = 21;
+    camera.step_ticks = 1260;
     camera.elapsed = camera.duration;
     fe_showroom_camera_update(&camera, 1, 1, dt, neutral);
     check("preset refreshes timestamp", (float)camera.idle_seconds, 0);
@@ -122,6 +432,30 @@ static void check_idle_input(void) {
     check("orbit restores base", camera.end.fov, 37);
     fe_showroom_camera_update(&camera, 1, 1, dt, (FeShowroomLotInput){.orbit_active = 1});
     check("held orbit keeps clock reset", (float)camera.idle_seconds, 0);
+}
+
+/* Horizontal orbit's mover callback ignores the value (0x4a56a5–0x4a56b0,
+ * 0x4454a0–0x4454ae). Activity alone must not rotate a settled car. */
+static void check_orbit_activity(void) {
+    FeShowroomCamera c = {0};
+    const float dt = 1.f / 60.f;
+    fe_showroom_camera_update(&c, 0, 1, dt, neutral);
+    const float yaw = c.lot_yaw, eye_z = c.current.eye[2];
+    c.idle_seconds = 42;
+    fe_showroom_camera_update(&c, 0, 1, dt, (FeShowroomLotInput){.orbit_active = 1});
+    check("orbit activity resets idle", (float)c.idle_seconds, 0);
+    check("orbit activity alone holds yaw", c.lot_yaw, yaw);
+    check("orbit activity alone holds eye", c.current.eye[2], eye_z);
+
+    /* Mouse clears the idle arm at 0x4a5e40 before orbit's restore
+     * check at 0x4d8a05–0x4d8a25. */
+    c.idle_armed = 1;
+    c.current.fov = c.end.fov = 20;
+    fe_showroom_camera_update(&c, 0, 1, dt,
+        (FeShowroomLotInput){.middle_held = 1, .middle_dx = 4, .orbit_active = 1});
+    check("combined input disarms", c.idle_armed, 0);
+    check("combined input spins", c.lot_yaw, yaw + 2);
+    check("mouse suppresses orbit restore", c.end.fov, 20);
 }
 
 int main(void) {
@@ -136,6 +470,10 @@ int main(void) {
     check("target travel", fe_showroom_duration(0, 0, 0, 5, dt), .75f);
     check("eye travel", fe_showroom_duration(0, 0, 5, 0, dt), .75f);
     check("duration cap", fe_showroom_duration(0, 0, 20, 0, dt), 2.5f);
+    /* Scalar and vector travel take different zero-delta paths at
+     * 0x44d1e0 and 0x4455f4 respectively. */
+    check("zero delta scalar travel caps", fe_showroom_duration(0, 5, 0, 0, 0), 2.5f);
+    check("zero delta vector travel is ignored", fe_showroom_duration(0, 0, 20, 20, 0), 0);
     check("instant move", fe_showroom_ease(0, 0), 1);
     check("before start", fe_showroom_ease(-1, 2), 0);
     check("start", fe_showroom_ease(0, 2), 0);
@@ -148,10 +486,31 @@ int main(void) {
     check("left drag", fe_showroom_spin_yaw(305.772888f, -4, dt), 303.772888f);
     check("frame-scaled drag", fe_showroom_spin_yaw(100, 4, dt * 2), 104);
     check("idle holds turned pose", fe_showroom_spin_yaw(104, 0, 5), 104);
+    /* 0x4a5e16–0x4a5e34 and 0x4d8a60–0x4d8a7a: signed
+     * counts and frame time both affect the manual spin. */
+    check("half-frame negative drag", fe_showroom_spin_yaw(100, -8, dt * .5f), 98);
     check("wrap above 360", fe_showroom_spin_yaw(359, 4, dt), 1);
     check("wrap below zero", fe_showroom_spin_yaw(1, -4, dt), 359);
+    /* 0x4d8b2a–0x4d8b6e includes 360 in the upper correction and
+     * leaves zero at the lower boundary. */
+    check("wrap exactly 360", fe_showroom_spin_yaw(359, 2, dt), 0);
+    check("keep exactly zero", fe_showroom_spin_yaw(1, -2, dt), 0);
+    /* Retail makes one correction, even for unusually large input (0x4d8b2a–0x4d8b6e). */
+    check("single positive wrap", fe_showroom_spin_yaw(100, 1600, dt), 540);
+    check("single negative wrap", fe_showroom_spin_yaw(100, -1600, dt), -340);
+    check("stationary frame finishes wrap", fe_showroom_spin_yaw(540, 0, dt), 180);
+    check_step_boundary();
+    check_gated_blend_clock();
+    check_sim_clock();
+    check_lot_entry();
+    check_zoom();
     check_idle_cycle();
+    check_class_change_during_preset();
+    check_idle_half_turn();
+    check_preset_path();
     check_idle_input();
+    check_orbit_activity();
+    check_vertical_orbit();
     puts("fe_showroom_camera_test: PASS");
     return 0;
 }

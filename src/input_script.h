@@ -53,7 +53,7 @@ enum { IS_KEY, IS_PAD, IS_CLICK, IS_FDOWN, IS_FUP, IS_TDOWN, IS_TUP, IS_SHOT, IS
 /* Screen names of wait=, matched against main.c's SCRIPT screen= token table (the FEM_SCR_* names plus
  * PAUSE). Stored by index so is_screen_name can reject a bad one at parse time. */
 extern const char *const IS_SCREEN_NAMES[];
-#define IS_SCREEN_COUNT 16
+#define IS_SCREEN_COUNT 19
 
 /* Menu actions of hold/rel/tap, above the CB_ACT_* range (which stays below 32 so it fits a held-bit mask). */
 enum { IS_ACT_START = 32, IS_ACT_ACCEPT = 33, IS_ACT_BACK = 34 };

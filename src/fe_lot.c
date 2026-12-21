@@ -2,15 +2,16 @@
 #include "fe_lot.h"
 #include "fe_rating_bars.h"
 #include "car_rating.h"
-#include "car_region.h"
 #include "fe_binding.h"
 #include "fe_screen.h"
 #include "gui_view.h"
 #include "ugui/ugui_core.h"
 #include "ugui/ugui_canvas.h"
 #include "ugui/ugui_face.h"
+#include "ugui/ugui_bundle.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define FEL_PREVIEW_DELAY 0.3f   /* same debounce as fec_sync */
@@ -30,6 +31,19 @@ void fel_open(FeLot *l, const FeLotCar *cars, int n, int must_buy, long long ban
 }
 
 const char *fel_selected(const FeLot *l) { return l && l->n ? l->car[l->sel].name : ""; }
+
+void fel_format_cash(char *out, unsigned cap, long long bank) {
+    char raw[32];
+    snprintf(raw, sizeof raw, "%lld", bank);
+    unsigned len = (unsigned)strlen(raw), start = raw[0] == '-', pos = 0;
+    for (unsigned i = 0; i < len; i++) {
+        if (i > start && (len - i) % 3 == 0 && pos + 1 < cap) out[pos++] = ',';
+        if (pos + 1 < cap) out[pos++] = raw[i];
+    }
+    if (cap) out[pos] = 0;
+}
+
+int fel_leave_allowed(int must_buy) { return !must_buy; }
 
 FelEvent fel_input(FeLot *l, int in) {
     if (!l) return FEL_EV_NONE;
@@ -59,7 +73,7 @@ FelEvent fel_input(FeLot *l, int in) {
         return FEL_EV_NONE;
     }
     case FES_IN_BACK:
-        if (l->must_buy) { l->msg = FEL_MSG_MUST_BUY; return FEL_EV_NONE; }
+        if (!fel_leave_allowed(l->must_buy)) { l->msg = FEL_MSG_MUST_BUY; return FEL_EV_NONE; }
         l->msg = FEL_MSG_NONE;
         return FEL_EV_LEAVE;
     default: return FEL_EV_NONE;
@@ -89,51 +103,29 @@ static int lot_set(void) {
     return -1;
 }
 
-typedef enum { LOT_REGION_US, LOT_REGION_EU, LOT_REGION_JP, LOT_REGION_OTHER } LotRegion;
-
 typedef struct {
     FeLot *lot;
-    LotRegion region;
+    FelRegion region;
     int english;
 } LotLogoContext;
 
-static int lot_has_language(const UgAssets *assets, const char *name) {
-    char path[576];
-    snprintf(path, sizeof path, "%s/LANGUAGES/%s.bin", assets->dir, name);
-    FILE *file = fopen(path, "rb");
-    if (!file) {
-        snprintf(path, sizeof path, "%s/LANGUAGES/%s.bin.bacc", assets->dir, name);
-        file = fopen(path, "rb");
-    }
-    if (!file) return 0;
-    fclose(file);
-    return 1;
+FelRegion fel_logo_region(const char *setting) {
+    if (!setting || !*setting || !strcmp(setting, "us")) return FEL_REGION_US;
+    if (!strcmp(setting, "eu")) return FEL_REGION_EU;
+    if (!strcmp(setting, "jp")) return FEL_REGION_JP;
+    if (!strcmp(setting, "other")) return FEL_REGION_OTHER;
+    fprintf(stderr, "unknown OPENUG2_RETAIL_REGION '%s'; using us\n", setting);
+    return FEL_REGION_US;
 }
 
-static LotRegion lot_data_region(const UgAssets *assets) {
-    /* Retail's build region is separate from the language and career unlock column.
-     * The European distribution includes Dutch and Danish alongside Japanese.
-     * One source of truth with the car filter: a US root (agree.usa) is US even
-     * when every language is installed. */
-    if (car_region_from_root(assets->dir) == CAR_REGION_US) return LOT_REGION_US;
-    if (lot_has_language(assets, "Dutch") || lot_has_language(assets, "Danish"))
-        return LOT_REGION_EU;
-    if (lot_has_language(assets, "Japanese")) return LOT_REGION_JP;
-    if (lot_has_language(assets, "Korean") || lot_has_language(assets, "Chinese") ||
-        lot_has_language(assets, "Thailand"))
-        return LOT_REGION_OTHER;
-    return LOT_REGION_US;
-}
-
-static const char *lot_logo_make(const LotLogoContext *logos, const char *model,
-                                 const char *make) {
-    /* Retail 0x511ea7–0x511f2c. Use model names so the lookup survives reordered data. */
-    if (logos->region == LOT_REGION_JP) {
-        if (!strcmp(model, "G35")) return "NISSAN";
-        if (!strcmp(model, "IS300")) return "TOYOTA";
+const char *fel_logo_make(FelRegion region, int english, unsigned index, const char *make) {
+    /* Retail 0x511ea7–0x511f2c. */
+    if (region == FEL_REGION_JP) {
+        if (index == 0x17) return "NISSAN";
+        if (index == 0x0e) return "TOYOTA";
     }
-    if (logos->region != LOT_REGION_US && !strcmp(model, "CORSA"))
-        return logos->region == LOT_REGION_EU && logos->english ? "VAUXHALL" : "OPEL";
+    if (region != FEL_REGION_US && index == 7)
+        return region == FEL_REGION_EU && english ? "VAUXHALL" : "OPEL";
     return make;
 }
 
@@ -147,11 +139,15 @@ static int lot_make_logos(void *context, const UgChunkRef *chunk) {
     for (size_t off = 8; off < chunk->size; off += stride) {
         const char *model = (const char *)chunk->payload + off;
         const char *make = model + 0xc0;
-        if (!memchr(model, 0, 32) || !*make || !memchr(make, 0, 32)) continue;
+        /* 0x511e83–0x511e8e hashes even an empty make before applying
+         * the regional overrides at 0x511ea7–0x511f2c. */
+        if (!memchr(model, 0, 32) || !memchr(make, 0, 32)) continue;
         for (int i = 0; i < l->n; i++) {
-            if (strcmp(model, l->car[i].name)) continue;
+            /* 0x511e60 reads one active GLOBALB record. Preserve a
+             * resolved key if another asset or the disk fallback repeats it. */
+            if (l->make_logo[i] || strcmp(model, l->car[i].name)) continue;
             char key[64];
-            snprintf(key, sizeof key, "CARSELECT_MANUFACTURER_%s", lot_logo_make(logos, model, make));
+            snprintf(key, sizeof key, "CARSELECT_MANUFACTURER_%s", fel_logo_make(logos->region, logos->english, (unsigned)((off - 8) / stride), make));
             l->make_logo[i] = ug_hash_upper(key);
         }
     }
@@ -159,22 +155,35 @@ static int lot_make_logos(void *context, const UgChunkRef *chunk) {
 }
 
 void fel_make_logos(FeLot *l, const UgAssets *a) {
-    LotLogoContext logos = {l, lot_data_region(a),
+    LotLogoContext logos = {l, fel_logo_region(getenv("OPENUG2_RETAIL_REGION")),
                            ug_hash_upper(a->language) == ug_hash_upper("English")};
     memset(l->make_logo, 0, sizeof l->make_logo);
     for (int i = 0; i < a->nfiles; i++)
         if (!strncmp(a->file_names[i], "GLOBAL/", 7))
             ug_chunks_walk(a->files[i].data, a->files[i].len, lot_make_logos, &logos, NULL, 0);
+    /* 0x511e60–0x511e8e uses the same GLOBALB car records as the
+     * ratings. The asset set may omit that decoded file even when the
+     * installed stock records are available on disk. */
+    int missing = 0;
+    for (int i = 0; i < l->n; i++) missing |= !l->make_logo[i];
+    if (missing) {
+        char path[1024];
+        UgBuf buf = {0};
+        snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", a->dir);
+        if (ug_bundle_read(path, &buf, NULL, 0)) {
+            ug_chunks_walk(buf.data, buf.len, lot_make_logos, &logos, NULL, 0);
+            ug_buf_free(&buf);
+        }
+    }
 }
 
 /* Retail selection refresh 0x496160 uses the stock physics record for
  * the browsed car. Read the same decoded GLOBALB used by the FE. */
 static void lot_stock_ratings(FeLot *l, const UgAssets *a) {
     CratData *data = NULL;
-    int missing = 0;
-    for (int i = 0; i < l->n; i++) missing |= !l->car[i].rated;
-    if (!missing) return;
-
+    /* 0x496160–0x4961db resolves stock physics; a caller's modified-car
+     * values are not a fallback when the stock data cannot be loaded. */
+    for (int i = 0; i < l->n; i++) l->car[i].rated = 0;
     for (int i = 0; i < a->nfiles; i++) {
         if (!strncmp(a->file_names[i], "GLOBAL/", 7) &&
             crat_parse(&data, a->files[i].data, a->files[i].len)) break;
@@ -182,7 +191,9 @@ static void lot_stock_ratings(FeLot *l, const UgAssets *a) {
     if (!data && !crat_load(&data, a->dir)) return;
     for (int i = 0; i < l->n; i++) {
         FeLotCar *car = &l->car[i];
-        if (!car->rated) car->rated = crat_rating(data, car->name, car->rating);
+        /* 0x496160–0x4961db resolves the selected stock physics block;
+         * caller-supplied ratings may belong to a modified car. */
+        car->rated = crat_rating(data, car->name, car->rating);
     }
     crat_free(data);
 }
@@ -227,10 +238,11 @@ void fel_sync(FeLot *l, GvScreen *s) {
     switch (l->msg) {
     case FEL_MSG_SAME_CAR: fill_arg(l->caption, sizeof l->caption, gv_text(a, 0x7ee84e4eu, "You're already driving your %s!"), display); break;  /* CAR_SELECT_SAME_CAR */
     case FEL_MSG_MUST_BUY: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x272ebebau, "Rachel needs her car back. You have to select a new car before you leave.")); break;  /* CAR_LOT_MUST_BUY */
+    case FEL_MSG_FULL: snprintf(l->caption, sizeof l->caption, "Garage is full"); break; /* [inferred] */
     default: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x7edc9715u, "Car Lot")); break;  /* CAREER_CAR_LOT_TITLE */
     }
-    /* [inferred] "Bank:" (HUD_BANK 0x3298ccdb) followed by the amount in the authored "$999999999" form. */
-    snprintf(l->cash, sizeof l->cash, "%s $%lld", gv_text(a, 0x3298ccdbu, "Bank:"), l->bank);
+    /* Shared PLAYER_CASH update: 0x537f28–0x537f38 formats the bank with %$d. */
+    fel_format_cash(l->cash, sizeof l->cash, l->bank);
     l->status[0] = 0;
     for (int i = 0; i < s->scene.n; i++) {
         UgNode *n = &s->scene.nodes[i];
@@ -270,6 +282,8 @@ void fel_sync(FeLot *l, GvScreen *s) {
         if (g == 0xdcac7) {                                   /* CarBadge */
             char lk[80]; snprintf(lk, sizeof lk, "SECONDARY_LOGO_%s", name);
             int tex = l->n ? gv_texture(a, ug_hash_upper(lk)) : 0;
+            /* 0x4afe6c–0x4afe8c uses GENERICPLACEHOLDER on lookup failure. */
+            if (l->n && !tex) tex = gv_texture(a, ug_hash_upper("GENERICPLACEHOLDER"));
             n->tex_override = tex; n->app_hidden = !tex;
             if (!tex && l->n) snprintf(l->status, sizeof l->status, "car model logo unavailable: %.31s", name);
             if (tex) { float white[4] = { 255, 255, 255, 255 }; ug_scene_app_write(&s->scene, i, UG_P_COLOR, 4, white); }

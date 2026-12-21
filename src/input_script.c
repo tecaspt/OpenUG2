@@ -56,7 +56,7 @@ static int tc_button(const char *s) {
  * refuses to start a run whose script waits on a screen it can never report (unknown_screen). */
 const char *const IS_SCREEN_NAMES[IS_SCREEN_COUNT + 1] = {
     "MAIN", "QR_MODE", "QR_TRACK", "QR_OPTIONS", "QR_CAR", "LOADING", "OPTIONS", "PROFILE",
-    "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP", "SMS", "STATUS", "MAGAZINE", "PAUSE", NULL
+    "CAREER", "GARAGE", "CAREER_LOT", "WORLD_MAP", "SMS", "STATUS", "MAGAZINE", "AWARD", "CRIB", "PAUSE", "DYNO", NULL
 };
 
 static int screen_index(const char *name) {
@@ -91,7 +91,7 @@ void unscreen(InputScript *s, const char *screen_name) {
 }
 
 /* 1 once the gate item `gi`'s screen has latched - the frame is checked by the caller, which works
-   in script time. Releasing adds the time already waited to wait_shift, so the tail resumes on the
+   in script time. Releasing sets the total wait_shift, so the tail resumes on the
    gate's own frame and keeps its relative spacing from there. */
 static int gate_latched(const InputScript *s, int gi) {
     return (s->screens_seen & (1u << (unsigned)s->item[gi].a)) != 0;
@@ -106,7 +106,8 @@ static void gate_release(InputScript *s, int gi, long latch_real_frame) {
        repeat and fires exactly once more on release, which is how a script crosses a transition
        the screen table cannot name. The tail keeps the spacing it was written with, shifted by the
        frames actually waited. */
-    s->wait_shift += latch_real_frame - s->item[gi].frame;
+    /* This difference already includes earlier waits; adding it would count them twice. */
+    s->wait_shift = latch_real_frame - s->item[gi].frame;
     if (s->verbose) printf("script: wait %s released at frame %ld (shift %ld)\n",
                            IS_SCREEN_NAMES[s->item[gi].a], s->item[gi].frame, s->wait_shift);
 }
@@ -345,7 +346,6 @@ long is_script_frame(InputScript *s, long frame) {
     long sf;
     int i;
     if (!s) return frame;
-    if (s->n > IS_GATE_MAX) return frame;
     for (;;) {
         long next = shift_frame(s, frame);
         int released = 0;

@@ -59,9 +59,28 @@ static void quick_race_cars(void) {
     assert(fet_opponent_car(&cat,"MIATA",1,&seed)==2);
     assert(fet_opponent_car(&cat,"HUMMER",0,&seed)==4);
     cat.car[1].rated=0;
+    seed=3;
     assert(fet_opponent_car(&cat,"MIATA",0,&seed)==5);
     cat.ncar=1;
     assert(fet_opponent_car(&cat,"MIATA",0,&seed)==-1);
+
+    GameCatalog widened={.ncar=3,.car={
+        {.name="MIATA",.rated=1,.retail_type=4,.rating={0,0.5f}},
+        {.name="SKYLINE",.rated=1,.retail_type=27,.rating={0,0.511f}},
+        {.name="RX7",.rated=1,.retail_type=29,.rating={0,0.509f}}
+    }};
+    seed=3; /* The full retail pool puts SKYLINE before RX7. */
+    assert(fet_opponent_car(&widened,"MIATA",0,&seed)==1);
+    assert(seed==UINT32_C(4201007709));
+    widened.car[0].opponent_scored=widened.car[1].opponent_scored=widened.car[2].opponent_scored=1;
+    widened.car[0].opponent_score=0.5f;
+    widened.car[1].opponent_score=0.9f;
+    widened.car[2].opponent_score=0.5f;
+    seed=3;
+    assert(fet_opponent_car(&widened,"MIATA",0,&seed)==2);
+    widened.car[2].opponent_scored=0;
+    seed=3;
+    assert(fet_opponent_car(&widened,"MIATA",0,&seed)==1);
 }
 
 int main(void) {

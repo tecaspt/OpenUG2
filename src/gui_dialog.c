@@ -207,6 +207,16 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         out->label_key[1] = L_CANCEL.key; out->label[1] = L_CANCEL.en;
         return;
     }
+    if (kind == GD_MAP_GPS) {
+        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+        out->message_key = 0x63477036u; out->message = "Are you sure you want to engage the GPS system?";
+        out->label_key[0] = 0xf770u; out->label[0] = "Yes";
+        out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
+        out->result_msg[0] = 0x51123592u;
+        out->result_msg[1] = out->back_msg = MSG_CANCEL;
+        gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
     if (kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE) {
         const Text *question = kind == GD_LOT_PURCHASE ? &T_LOT_PURCHASE : &T_ENGAGE;
         out->package = PKG_SMALL;
@@ -382,7 +392,7 @@ void gd_button_extent(GdKind kind, int button, float e[4]) {
         e[3] = 153.f;
         return;
     }
-    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE ? 150.0f : 151.0f;        /* button centres, 6 */
+    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS ? 150.0f : 151.0f;        /* button centres, 6 */
     cx = button ? cx : -cx;
     e[0] = cx - 149.0f;                                      /* 128 + 21 */
     e[2] = cx + 149.0f;

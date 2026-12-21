@@ -368,6 +368,41 @@ static int fe_showroom_lamp_frame(const unsigned char *data,long len,const N2Sce
     return n2_car_socket_frame(data,len,car,key,frame,1)>0;
 }
 
+enum { N2_LAMP_FRONT_0, N2_LAMP_FRONT_1, N2_LAMP_REAR_0,
+       N2_LAMP_REAR_1, N2_LAMP_CENTRE, N2_LAMP_COUNT };
+typedef struct {
+    int present;
+    float position[3], axis[3];
+} N2CarLampSocket;
+
+/* The selector at 0x615869-0x615902 uses these five hashes. The flare
+ * facing calculation uses frame +0x20, its third basis vector. Positions
+ * and unit axes are in the loaded car's model space. */
+static void n2_car_lamp_sockets(const unsigned char *data,long len,const N2Scene *car,
+                                N2CarLampSocket out[N2_LAMP_COUNT]) {
+    static const uint32_t keys[N2_LAMP_COUNT]={0x9db90133u,0xd09091c6u,
+        0x31a66786u,0xbf700a79u,0xa2a2fc7cu};
+    memset(out,0,sizeof(*out)*N2_LAMP_COUNT);
+    if(!data || !car)return;
+    for(int i=0;i<N2_LAMP_COUNT;i++) {
+        float frame[16];
+        int found=0;
+        unsigned part=(i<2?N2_PART_HEADLIGHT:N2_PART_TAILLIGHT)+1;
+        for(int j=0;j<car->count && !found;j++)
+            if(car->meshes[j].car_part==part)
+                found=fe_showroom_marker(data,len,car->meshes[j].car_source,keys[i],frame);
+        if(!found)found=n2_car_socket_frame(data,len,car,keys[i],frame,1)>0;
+        if(!found)continue;
+        float norm=hypotf(hypotf(frame[8],frame[9]),frame[10]);
+        if(!isfinite(norm) || norm<1e-6f)continue;
+        out[i].present=1;
+        for(int k=0;k<3;k++) {
+            out[i].position[k]=frame[12+k];
+            out[i].axis[k]=frame[8+k]/norm;
+        }
+    }
+}
+
 static void fe_showroom_bulb_rgb(const CdVisualPart *part, int preview, uint8_t rgb[3])
 {
     /* 0x635d8b is the null-part fallback. The shop's Stock offer

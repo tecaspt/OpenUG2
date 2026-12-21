@@ -21,7 +21,7 @@ static void fixture(unsigned char *b){
         u16(p,1);u32(p+8,race_ai_source_hash(c?"TEST_SECOND":"TEST_FIRST"));u16(p+24,1234);p[126]=1;
         p[124]=3;
         for(int k=0;k<3;k++){
-            unsigned char *r=p+64+12*k;u16(r,k==1?36:20);u16(r+2,400+k);u32(r+4,race_ai_source_hash("RANDOM"));
+            unsigned char *r=p+64+12*k;u16(r,k==1?36:20);u16(r+2,k==0?0xfd00:400+k);u32(r+4,race_ai_source_hash("RANDOM"));
             r[8]=1+c;r[9]=4+c;r[10]=8+c;r[11]=(unsigned char)(k!=1);
         }
         /* Poison unused descriptor bytes. The count is authoritative. */
@@ -38,6 +38,9 @@ int main(void){
     assert(!strcmp(out.event[0].name,"TEST_FIRST") && !strcmp(out.event[1].name,"TEST_SECOND"));
     assert(!strcmp(out.event[0].driver[1].name,"Driver Beta"));
     assert(out.event[0].driver[1].stats_multiplier==401 && !out.event[0].driver[1].catch_up);
+    assert(out.event[0].driver[0].stats_multiplier==0xfd00 &&
+           out.event[0].driver[0].setup_mode==0 && out.event[0].driver[0].setup_parameter==-3);
+    assert(out.event[0].driver[1].setup_mode==0x91 && out.event[0].driver[1].setup_parameter==1);
     assert(out.event[1].driver[0].skill[2]==9 && out.event[0].track[0]==1234);
     assert(fabsf(out.skill_scale[4]-.62f)<1e-6f);
     assert(fabsf(race_ai_source_curve(&out,-250)-.25f)<1e-6f);

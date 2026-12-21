@@ -24,6 +24,11 @@ static inline int rear_mirror_parse(const char *s, int *value)
     if (!strcmp(s,"off")) { *value=0; return 1; }
     return 0;
 }
+/* Retail 0x60047c-0x6004a7 requires the option and camera 0 or 1. */
+static inline int rear_mirror_camera_allowed(int camera)
+{
+    return camera == 0 || camera == 1;
+}
 static inline int rear_mirror_visible(int enabled, int overlay, int presentation,
                                       int detached, int diagnostic)
 {

@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* career_data.c -- retail career database reader (M6-S1). See career_data.h. Clean room: data files only. */
 #include "career_data.h"
 #pragma GCC diagnostic push
@@ -94,7 +95,8 @@ static void parse_shops(CareerData *cd, const uint8_t *buf, size_t co, size_t cs
         const uint8_t *r = buf + o + (size_t)i * CD_SHOP_BYTES;
         CdShop *d = &cd->shop[i];
         memset(d, 0, sizeof *d);
-        fixed_str(r, 0x38, d->name, sizeof d->name);
+        fixed_str(r, 0x20, d->name, sizeof d->name);
+        fixed_str(r + 0x20, 0x18, d->movie, sizeof d->movie);
         d->hash = rd32(r + 0x38); d->zone_hash = rd32(r + 0x3C);
         fixed_str(r + 0x40, 0x10, d->platform, sizeof d->platform);
         d->type = r[0x50]; d->known = r[0x9C]; d->open_stage = r[0x9D];
@@ -146,6 +148,43 @@ static void parse_sms(CareerData *cd, const uint8_t *buf, size_t co, size_t cs, 
 }
 
 
+/* 0x34A1A: tuning range descriptors (see CdTuneDesc). */
+static void parse_tune_desc(CareerData *cd, const uint8_t *buf, size_t co, size_t cs) {
+    size_t o, sz;
+    cd->ntune_desc = 0;
+    if (!find_chunk(buf, co, co + cs, 0x34A1Au, &o, &sz) || sz % CD_TUNE_DESC_BYTES ||
+        sz / CD_TUNE_DESC_BYTES > CD_MAX_TUNE_DESC) return;
+    for (size_t i = 0; i < sz / CD_TUNE_DESC_BYTES; i++) {
+        const uint8_t *r = buf + o + i * CD_TUNE_DESC_BYTES;
+        CdTuneDesc *d = &cd->tune_desc[cd->ntune_desc];
+        uint32_t display_lo = rd32(r + 16), display_hi = rd32(r + 20);
+        int defaults = display_lo == 0xc2c7fae1u && display_hi == 0xc2c7fae1u;
+        float dlo, dhi; memcpy(&dlo, &display_lo, 4); memcpy(&dhi, &display_hi, 4);
+        cd->tune_default_display[cd->ntune_desc] = defaults;
+        cd->tune_display_low[cd->ntune_desc] = dlo;
+        cd->tune_display_high[cd->ntune_desc] = dhi;
+        cd->tune_ascending_display[cd->ntune_desc++] = defaults ||
+            (display_lo != 0xc2c7fae1u && display_hi != 0xc2c7fae1u &&
+             isfinite(dlo) && isfinite(dhi) && dhi > dlo);
+        uint32_t fa, fb;
+        d->part = (uint32_t)r[0] | (uint32_t)r[1] << 8 | (uint32_t)r[2] << 16 | (uint32_t)r[3] << 24;
+        d->grade = (int8_t)r[4]; d->id = r[5]; d->rule = r[6];
+        fa = (uint32_t)r[8] | (uint32_t)r[9] << 8 | (uint32_t)r[10] << 16 | (uint32_t)r[11] << 24;
+        fb = (uint32_t)r[12] | (uint32_t)r[13] << 8 | (uint32_t)r[14] << 16 | (uint32_t)r[15] << 24;
+        memcpy(&d->a, &fa, 4); memcpy(&d->b, &fb, 4);
+    }
+}
+
+const CdTuneDesc *cd_tune_desc(const CareerData *cd, int id, int (*installed)(uint32_t part, void *ctx), void *ctx) {
+    const CdTuneDesc *best = NULL;
+    for (int i = 0; i < cd->ntune_desc; i++) {
+        const CdTuneDesc *d = &cd->tune_desc[i];
+        if (d->id != id || (installed && !installed(d->part, ctx))) continue;
+        if (!best || d->grade > best->grade) best = d;
+    }
+    return best;
+}
+
 /* 0x34A19: 20 x 16-byte sponsor contracts; see SPONSORS.md. */
 static void parse_sponsors(CareerData *cd, const uint8_t *buf, size_t co, size_t cs, size_t bo, size_t bs) {
     size_t o, sz;
@@ -188,6 +227,7 @@ static void parse_perf(CareerData *cd, const uint8_t *buf, size_t co, size_t cs)
                 for (j = 0; j < 8; j++) d->brand[j] = rd32(q + 16 + 4 * j);
                 for (j = 0; j < 4; j++) d->axis[j] = rdf(q + 48 + 4 * j);
                 for (j = 0; j < 5; j++) { int32_t e = (int32_t)rd32(q + 64 + 4 * j); d->excl[j] = (int8_t)(e >= 0 && e < CD_PERF_COMPS ? e : -1); }
+                for (j = 0; j < 2; j++) { int32_t e = (int32_t)rd32(q + 84 + 4 * j); d->require[j] = (uint8_t)(e >= 0 && e < CD_PERF_COMPS ? e + 1 : 0); }
                 pk->comp[pk->n++] = (int8_t)c;
             }
         }
@@ -639,6 +679,7 @@ static void parse_covers(CareerData *cd, const uint8_t *buf, size_t co, size_t c
     size_t awards, na, shows, ns;
     cd->nmagazine = cd->nunique = 0;
     memset(cd->dvd_destination, 0, sizeof cd->dvd_destination);
+    memset(cd->dvd_title_key, 0, sizeof cd->dvd_title_key);
     cd->dvd_required = 0;
     memset(cd->dvd_cash, 0, sizeof cd->dvd_cash);
     memset(cd->dvd_stage, 0, sizeof cd->dvd_stage);
@@ -679,6 +720,7 @@ static void parse_covers(CareerData *cd, const uint8_t *buf, size_t co, size_t c
                 int slot = (int)stars - 1;
                 cd->dvd_stage[slot] = (uint8_t)stage;
                 cd->dvd_destination[slot] = destination;
+                cd->dvd_title_key[slot] = rd32(award + 0x28);
                 cd->dvd_cash[slot] = (int16_t)rd16(award + 0x26);
                 if (award[0x35]) cd->dvd_required |= 1u << slot;
             }
@@ -763,12 +805,15 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         d->req_sponsor = r[0x2D];   /* [inferred] 3 in every stage */
         d->final_race = rd32(r + 0x28);
         d->req_total = r[0x42];
+        d->opponent_threshold = (int16_t)rd16(r + 0x42);
+        d->opponent_low = rdf(r + 0x44); d->opponent_high = rdf(r + 0x48);
     }
     cd->nrace = (int)nr; cd->nstage = (int)ns;
     parse_shops(cd, buf, co, cs);
     parse_unlocks(cd, buf, co, cs);
     parse_sms(cd, buf, co, cs, bo, bs);
     parse_sponsors(cd, buf, co, cs, bo, bs);
+    parse_tune_desc(cd, buf, co, cs);
     parse_covers(cd, buf, co, cs, bo, bs);
     parse_perf(cd, buf, co, cs);
     cd->npaint = cd_parse_paint(cd->paint, buf, len);
@@ -796,6 +841,44 @@ static int is_award_zone(const CareerData *cd, uint32_t hash)
  * at most CD_RACE_ZONE_MAX wide ([data]: 8x8 m for every race locator), or CD_SHOP_ZONE_MAX for a shop zone
  * ([data] 15..21.1 m). 4-byte aligned scan. When races or shops are already loaded only zones whose hash is a race
  * locator, a shop zone, or an award zone are kept. */
+/* [data] retail district names, static table 0x800c38 (string, bin hash) pairs; NEIGHBOURHOOD_<name> in Labels.bin. */
+static const char *const hood_names[] = {
+    "JACKSON_HEIGHTS", "PIGEON_PARK", "BEACON_HILL_EAST", "BEACON_HILL_WEST", "HOTELS", "FINANCE", "FORT_UNION",
+    "EL_NORTE", "SOUTH_MARKET", "STADIUM", "AIRPORT", "COAL_HARBOUR_EAST", "COAL_HARBOUR_WEST" };
+static void parse_hoods(CareerData *cd, const uint8_t *buf, size_t co, size_t cs) {
+    cd->nhood = 0;
+    for (size_t p = co; p + 36 <= co + cs && cd->nhood < 16; p += 4) {
+        const uint8_t *r = buf + p;
+        uint32_t h = rd32(r + 16);
+        unsigned n = rd16(r + 32), sz = rd16(r + 34);
+        if (n < 3 || n > 16 || sz != 0x44 + 8 * n || p + 36 + 8 * n > co + cs) continue;
+        for (unsigned k = 0; k < sizeof hood_names / sizeof hood_names[0]; k++) {
+            if (cd_hash(hood_names[k]) != h) continue;
+            int dup = 0;
+            for (int j = 0; j < cd->nhood; j++) if (cd->hood[j].hash == h) dup = 1;
+            if (dup) break;
+            int i = cd->nhood++;
+            cd->hood[i].hash = h; cd->hood[i].n = (int)n;
+            snprintf(cd->hood[i].name, sizeof cd->hood[i].name, "%s", hood_names[k]);
+            for (unsigned q = 0; q < n; q++) {
+                cd->hood[i].poly[q][0] = rdf(r + 36 + 8 * q); cd->hood[i].poly[q][1] = rdf(r + 40 + 8 * q);
+            }
+            break;
+        }
+    }
+}
+int cd_hood_at(const CareerData *cd, float x, float y) {
+    for (int i = 0; i < cd->nhood; i++) {
+        int in = 0, n = cd->hood[i].n;
+        for (int a = 0, b = n - 1; a < n; b = a++) {
+            float xa = cd->hood[i].poly[a][0], ya = cd->hood[i].poly[a][1];
+            float xb = cd->hood[i].poly[b][0], yb = cd->hood[i].poly[b][1];
+            if ((ya > y) != (yb > y) && x < (xb - xa) * (y - ya) / (yb - ya) + xa) in = !in;
+        }
+        if (in) return i;
+    }
+    return -1;
+}
 int cd_parse_zones(CareerData *cd, const uint8_t *buf, size_t len) {
     size_t co, cs, p;
     int n = 0, j, filter = cd->nrace > 0 || cd->nshop > 0;
@@ -807,6 +890,7 @@ int cd_parse_zones(CareerData *cd, const uint8_t *buf, size_t len) {
         if (!find_chunk(buf, 0, len, 0x80034147u, &xo, &xs) || !find_chunk(buf, xo, xo + xs, CD_ID_ZONES, &co, &cs))
             return cd_fail(cd, "no 0x3414A chunk");
     }
+    parse_hoods(cd, buf, co, cs);
     for (p = co; cs >= 68 && p + 68 <= co + cs; p += 4) {
         const uint8_t *r = buf + p;
         float bb[4], pt[8], x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
@@ -877,7 +961,7 @@ static uint8_t *read_file(const char *root, const char *rel, size_t *len) {
     long sz;
     uint8_t *b;
     if (snprintf(path, sizeof path, "%s/%s", root, rel) >= (int)sizeof path) return NULL;
-    f = fopen(path, "rb");
+    f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     if (fseek(f, 0, SEEK_END) || (sz = ftell(f)) <= 0 || (unsigned long)sz > CD_MAX_FILE || fseek(f, 0, SEEK_SET)) {
         fclose(f); return NULL;

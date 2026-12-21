@@ -7,6 +7,8 @@
 typedef struct CratData CratData;
 struct DrvCar;
 float crat_shift_score(const struct DrvCar *car, float drag);
+/* Stock raw performance score normalized to the comparison's 0–1 scale. */
+int crat_stock_opponent_score(const CratData *d, const char *name, float *out);
 /* Reads root/GLOBAL/GLOBALB.BUN. Returns 1 on success. */
 int crat_load(CratData **out, const char *root);
 /* Parses an in-memory GLOBALB.BUN image (copied; buffer may be freed). Returns 1 on success. */
@@ -33,6 +35,34 @@ typedef struct {
 /* NULL parts gives the stock rating. Returns 0 if the car is unknown or
  * installed component bits require an unavailable performance table. */
 int crat_rating_parts(const CratData *d, const char *car_name, const CratParts *parts, float out[3]);
+/* First and last raw scores in the car's 0x34A31 table. */
+int crat_package_score_bounds(const CratData *d, const char *car_name, float *low, float *high);
+/* Convert the mode-0/3 value to a reference car's raw score and handling
+ * targets. Values are clamped to [0,10]; the caller decides whether the
+ * handling target applies for the current race mode. */
+int crat_package_targets(const CratData *d, const char *reference_car, float value,
+                         float *score, float *handling);
+/* Select the nearest 0x34A31 score row for a finite raw score, preferring the
+ * later row on a tie. This is the first package-selection pass; handling
+ * correction and subsequent category changes are separate operations. Writes
+ * the row's bit mask to out->components and leaves out->unique unchanged; applying it
+ * to an existing vehicle also requires the loaded groups' clearing rules. */
+int crat_package_for_score(const CratData *d, const char *car_name, float score, CratParts *out);
+/* Apply that first pass to an existing selection, clearing components listed
+ * in the loaded groups and retaining other bits and unique parts. */
+int crat_apply_package_for_score(const CratData *d, const char *car_name, float score, CratParts *parts);
+
+/* Apply the optional second score selection. selected_handling must come
+ * from the first package after the caller has rebuilt it for the event. */
+int crat_apply_handling_correction(const CratData *d, const char *car_name,
+                                   float score, float target_handling,
+                                   float selected_handling, CratParts *parts);
+/* Select a category-9 package for a finite 0..1 target. Returns 0 on
+ * unsupported data or nonconvergent candidate cycles, leaving parts unchanged. */
+int crat_aero_package(const CratData *d, float target, CratParts *parts);
+/* Apply the package search to edited bits using category levels rebuilt from
+ * the previous mask. Neither input is changed on failure. */
+int crat_aero_preview(const CratData *d, const CratParts *previous, CratParts *edited);
 /* Number of car records and name of record i (NULL if out of range). */
 int crat_count(const CratData *d);
 const char *crat_name(const CratData *d, int i);

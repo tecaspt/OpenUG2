@@ -340,3 +340,77 @@ In-game package nodes (by name hash):
 - **Rows:** 14 category rows, `Data_01`…`Data_14` (text `0xa14856cb`… / `0xca53305b`…). Their icon column is `0xa148528a`… and their check column `0xa1484e49`…. The list constructor at `0x4e13c0` seeds `0xa148528a` and builds 7 slots per loop.
 
 **Open:** which categories get rows, their order (the video shows Car Lot, then Sprint), the check column texture, and the footer Back / Activate GPS.
+
+## Current pause entry and remaining trace gaps
+
+The career free-roam pause now exposes the existing World Map action as a host
+adaptation. Retail's separate driving action at `0x606895` checks the mode at
+`0x6068a6` and opens the package named at `0x799ea4` via `0x555e80` at
+`0x6068b2`; this does not establish a retail free-roam pause entry. The package
+list identifies `GLOBAL/GlobalB.lzc` offset `0x79a980` as
+`UI_InGame_WorldMap.fng`, and `FRONTEND/FrontB.lzc` offset `0x4b8280` as
+`UI_CareerWorldMap.fng`.
+
+The in-game category builder hides fourteen rows at `0x4ee480`, compares
+category identities at `0x4ee4e0`, constructs a new row at `0x4ee50f`, and
+advances the row number at `0x4ee585`. This establishes row deduplication,
+not the complete mapping from career records to retail markers. The current
+host enumerates available race locator zones followed by open shop zones and
+uses their polygon centres; this is an adaptation, not a fully traced retail
+marker list.
+
+Retail zoom/pan limits and input, the executable's world-to-map calculation,
+and the retail set-destination handler have not been established by these
+addresses. The current screen has directional marker selection but no zoom or
+pan; its projection and GPS handoff use the existing OpenUG2 data and routing
+implementation. These remain parity blockers, not verified retail behavior.
+
+## Executable trace: map windows and GPS selection
+
+The in-game list controller constructed at `0x4ee320` installs message handler
+`0x4e08e0` (vtable `0x797f20`). Left trigger (`0x5073ef13`) calls
+`0x4cbda0` with 3 at `0x4e0920`; right trigger (`0xd9feec59`) calls it with 2
+at `0x4e0abe`. The routine decrements or increments its window index and wraps
+it at `0x4cbdd0`–`0x4cbe06`, then updates the map at `0x4cbe06`. Its upper
+index comes from the pointer table at `0x7f4328`, indexed by `[0x862838]` at
+`0x4cbda3`. The seven pointer entries select maximum indices 1, 1, 2, 3, 4,
+5, 5 respectively. The origin of that global's progression value remains to be
+traced before binding these limits to career state.
+
+The six records at `0x7f42c8` are `(left, top, size)` in the 512-square map
+texture: `(0,0,512)`, `(186,175,307)`, `(147,114,223)`, `(23,0,233)`,
+`(251,299,213)`, `(132,341,171)`. `0x4b09e0` indexes the records by 16
+bytes and uses `1/512` at `0x4b0a1b`; these are discrete region windows,
+including their fixed pans. The trace does not establish a continuous free-pan
+control. The current implementation does not yet apply these windows to both
+texture UVs and marker clipping.
+
+For marker selection, `0x4ecb3d`–`0x4ecb67` enumerates the list owned by
+`0x85ad40` and calls `0x4ec8c0`; the latter derives a category via `0x500de0`
+and `0x4ac1e0` at `0x4ec904`–`0x4ec90a`, averages the record's coordinate
+pairs at offsets `+0x20` through `+0x2c` at `0x4ec90f`–`0x4ec935`, and
+creates an indicator at `0x4ec93a`. Some indicators are rejected by the check
+at `0x4ec8d2`–`0x4ec8e6`. The precise association of this list and its category
+values with the parsed race/shop records is still unresolved.
+
+The select flow calls `0x4b10c0` from `0x4cbecc`. When an indicator is selected,
+`0x4b1124`–`0x4b1157` presents a confirmation whose positive message is
+`0x51123592`. The controller receives that message at `0x4e0905` and calls
+`0x529480` at `0x4e0973` with the selected indicator's payload. That routine
+copies signed integer coordinates at the target record's `+0x34`, `+0x38`,
+`+0x3c` into destination state at `0x5294ba`–`0x5294d1`, calls `0x413120`
+at `0x5294fd`, and sets its active byte at `0x529502`. Its identity branches
+at `0x52950b`–`0x52955e` depend on the target payload's record pointers. The
+current host instead routes to a validated zone centre; equivalence to those
+retail target coordinates is not established.
+
+
+The confirmation call at `0x4b1124`–`0x4b1157` passes an empty package
+name to the automatic generic dialog selector, the language key `0x63477036`
+("Are you sure you want to engage the GPS system?"), Yes `0xf770` and No
+`0x61c`. The positive message is `0x51123592`; No and Back use `0xb4623f67`.
+The host uses the small generic frame, keeps the map open after the positive
+answer, and requests GPS guidance without teleporting the car. The selected
+zone-centre coordinates remain an approximation as described above. The
+confirmation and both answers are exercised by `tools/fe_screens_check.c`;
+package and string keys are checked by `tools/gui_art_test.c`.

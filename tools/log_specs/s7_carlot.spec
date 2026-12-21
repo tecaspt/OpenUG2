@@ -19,6 +19,7 @@ expect /career: prologue done, car [A-Z0-9]+ \(lent\), spawn [A-Za-z0-9_ ]+ \(-?
 expect /career: first message after the hand-over: CC_CAR_LOT_1/
 expect /career-dev: buy first lot car/
 expect /career: bought \S+ for/
+order /career: prologue done/ /career: intro message opened SMS_INSTRUCTION/ /career: bought/ /career-dev: crib/
 order /career: prologue done/ /career: first message after the hand-over/ /career: bought/
 expect /career: stage {STAGE} ->/
 order /career: new stage/ /career: prologue done/ /career-dev: crib/

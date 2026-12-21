@@ -43,6 +43,8 @@ void cl_build_sh(const ClLightSet *set, const float view_to_world[9], const floa
 
 /* A world light already reduced to a world direction (towards the light) and attenuated RGB. */
 typedef struct ClWorldLight { float dir[3], rgb[3]; } ClWorldLight;
+/* Spatial attenuation of an eligible world light (squared distances). */
+float cl_world_light_attenuation(float distance_squared, float inner_squared, float outer_squared);
 /* The fixed driving rig at 0x7f3f00 (camera relative, white, 0.50/0.35/0.10). */
 const ClLightSet *cl_driving_set(void);
 /* cl_build_sh plus gathered world lights and the optional common RGB normalisation (0x82dae4). */
@@ -58,6 +60,9 @@ void cl_local_eye_clamp(const float eye_object[3], float eye_max, float out[4]);
 /* Fills the UG2Params car-model uniforms (SH in part space, eye, view rows, material constants)
  * for one draw. Returns 0 (and clears uCarModel) without a usable light material. */
 struct UG2Params;
+/* Resolve a painted CARSKIN slice; a missing paint leaves its authored material. */
+uint32_t cl_paint_material(uint32_t material, uint32_t paint_material);
+
 int cl_draw_setup(const ClData *data, const ClLightSet *set, const ClWorldLight *extra, int nextra,
                   int rgb_normalise, float eye_max, struct UG2Params *p, const float view[16],
                   const float model[16], const float eye[3], uint32_t material, unsigned draw_flags);

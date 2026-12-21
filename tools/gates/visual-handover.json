@@ -1,0 +1,39 @@
+{
+ "name": "visual-handover",
+ "env_required": [
+  "OPENUG2_DATA"
+ ],
+ "steps": [
+  {
+   "id": "build",
+   "kind": "make",
+   "targets": [
+    "nfsu2"
+   ],
+   "jobs": 2,
+   "touch": "src/*.c",
+   "timeout": 5400,
+   "max_warnings": 0
+  },
+  {
+   "id": "handover-fast",
+   "kind": "game",
+   "binary": "nfsu2",
+   "timeout": 600,
+   "xdg": "ax",
+   "env": {
+    "SDL_AUDIODRIVER": "dummy"
+   },
+   "args": [
+    "--path",
+    "${OPENUG2_DATA}",
+    "--resolution",
+    "1280x720",
+    "--career-prologue-race",
+    "--input-script",
+    "@tools/gate_inputs/ax_handover_fast.txt"
+   ],
+   "shots_min": 2
+  }
+ ]
+}

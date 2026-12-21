@@ -121,8 +121,8 @@ row applied. Equality belongs to the higher tier.
   Drag player quality reads the fitted table, class, and multiplier at
   `0x4c77ac–0x4c77d2`; the other branch reads the base window
   at `0x4c777d–0x4c77a5`. The host uses the default forward entry
-  for the selected Drag gearbox and withholds cues when a forward
-  upshift is unavailable. The audio-only path has no retail shift table
+  for the selected Drag gearbox and supplies limiter plus 500 RPM in
+  top gear to both HUD paths. The audio-only path has no retail shift table
   and supplies no shift cue.
 - Drag selects `PulseBlue`, `PulseGreen` or `PulseRed`
   (`0x4c777d–0x4c7a68`; strings `0x795ac4–0x795ae4`).
@@ -144,7 +144,10 @@ row applied. Equality belongs to the higher tier.
   The shift sample call at `0x5a1722` sets the quantization flag,
   which maps positive below-optimal results to 0.5 or 0.85
   (`0x594fc0–0x594fea`). `0x5a16c3–0x5a16e2` clears the
-  sample at 0.5 seconds (float at `0x7a18cc`).
+  sample at 0.5 seconds (float at `0x7a18cc`). The simplified Drag adapter also
+  grades against the class/gear window, supplied before each shift;
+  an unavailable window yields no grade. Its perfect-shift speed boost
+  remains unresolved.
   Caption lifetime is checked via `0x51d040` from
   `0x4c754f`, `0x4c7595`, `0x4c7709` and `0x4c7748`.
   `HUD_Drag.fng` object `0x497` supplies the 600-unit caption,
@@ -200,7 +203,8 @@ row applied. Equality belongs to the higher tier.
   advancing the popup (`0x4da75d–0x4da7a7`). The age check at
   `0x4da7af–0x4da804` uses 1 second for a single local player
   and 0.5 second for more than one (floats at `0x78e078` and
-  `0x78e074`). The popup selects `fadeoutCrash` for a negative result
+  `0x78e074`). The port applies the shorter age limit to split HUD
+  queues. The popup selects `fadeoutCrash` for a negative result
   and `fadeout` otherwise (`0x4ab99f–0x4ab9c3`).
   The clean-lap row begins at file offset `0x76e5a0` and has a zero
   at `+0x06`, the flag copied by `0x4c7e38–0x4c7e47`.
@@ -229,5 +233,6 @@ row applied. Equality belongs to the higher tier.
   Clean lap is the only live style award and uses host contact signals.
   Signed awards can reach the bottle and glow helpers, but the live host
   never emits a negative award. The HUD queue covers the single-player
-  style fadeout and its label response. It does not model retail combo
-  priorities, popup text or multiplayer dispatch.
+  style fadeout and its label response, including the split-screen age
+  limit. It does not model retail combo priorities, popup text or
+  multiplayer dispatch.

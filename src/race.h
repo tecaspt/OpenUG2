@@ -25,5 +25,21 @@ static inline void race_drift_step(RaceDrift *d,const float velocity[2],float he
     float si[2]={velocity[0]*RR_LEGACY_TICK_HZ,velocity[1]*RR_LEGACY_TICK_HZ};
     rr_drift_step(d,si,heading,metres,grounded,collision,dt);
 }
+static inline void race_drift_step_class(RaceDrift *d,const float velocity[2],float heading,
+                            float metres,int grounded,int collision,float dt,int vehicle_class) {
+    if(!velocity)return;
+    float si[2]={velocity[0]*RR_LEGACY_TICK_HZ,velocity[1]*RR_LEGACY_TICK_HZ};
+    rr_drift_step_class(d,si,heading,metres,grounded,collision,dt,vehicle_class);
+}
+static inline float race_drift_source_opponent_factor(int source_backed,int difficulty) {
+    if(!source_backed || difficulty<0 || difficulty>2)return 1;
+    return rr_drift_object_factor(2,difficulty);
+}
+static inline void race_drift_step_factors(RaceDrift *d,const float velocity[2],float heading,
+                            float metres,int grounded,int collision,float dt,int vehicle_class,float factor) {
+    if(!velocity)return;
+    float si[2]={velocity[0]*RR_LEGACY_TICK_HZ,velocity[1]*RR_LEGACY_TICK_HZ};
+    rr_drift_step_factors(d,si,heading,metres,grounded,collision,dt,vehicle_class,factor);
+}
 static inline void race_drift_bank(RaceDrift *d) {rr_drift_bank(d);}
 #endif

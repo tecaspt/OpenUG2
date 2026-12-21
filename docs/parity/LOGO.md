@@ -51,10 +51,7 @@ offset `0x3e7018`, VA `0x7e8000`).
   multiplier of 60 (`0x787590`). `0x4d8b2a` wraps at 360 degrees.
 - Host adaptation uses A/D for signed unit input and applies the inverse orbit
   angle to the model. The arrow input continues to browse the list.
-- OpenUG2 infers the manufacturer region from data files. Dutch or Danish
-  selects Europe, Japanese without those files selects Japan, and Korean,
-  Chinese or Thai data selects the remaining non-US branch. Roots without
-  these markers default to the US branch. The local European root includes
-  Dutch, Danish and Japanese. The career region selector chooses an unlock
-  column by car availability. Mixed or stripped roots can differ from their
-  original executable's region.
+- OpenUG2 selects the manufacturer branch with `OPENUG2_RETAIL_REGION`:
+  `us` (the default), `eu`, `jp`, or `other`. This explicit setting is
+  independent of installed language files. The original executable's build
+  region cannot be recovered from an arbitrary data root alone.

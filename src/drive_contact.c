@@ -4,6 +4,47 @@
 #include "car_rating.h"
 #include <math.h>
 #include <string.h>
+#include "tune_range.h"
+/* Highest-grade installed descriptor for `id` [RE 0x59ae40]. */
+static const DrvTuneDesc *tune_desc_for(const DrvUpgrade *up,int id){
+ const DrvTuneDesc *best=NULL;
+ for(int i=0;i<up->ntune_desc;i++){const DrvTuneDesc *d=&up->tune_desc[i];if(d->id==id&&(!best||d->grade>best->grade))best=d;}
+ return best;
+}
+/* Career tuning, scalar suspension ids [RE 0x5b4780 value = B + n*(hi-lo), n = clamp((byte-100)/100,-1,1);
+ * 0x5b3fa0 default store for springs 0/4 (E+0x174/+0x194) and sway 2/6 (E+0x180/+0x1a0)]. */
+static void apply_tuning(const unsigned char *row,const DrvUpgrade *up,CtCar *c){
+ static const int ids[4]={0,4,2,6};
+ TuneBaseline base;memset(&base,0,sizeof base);
+ base.scalar[0]=c->axle[0].stiffness;base.scalar[4]=c->axle[1].stiffness;
+ base.scalar[2]=c->axle[0].antiroll;base.scalar[6]=c->axle[1].antiroll;
+ for(int k=0;k<4;k++){
+  int id=ids[k];const DrvTuneDesc *d=tune_desc_for(up,id);if(!d)continue;
+  float n=((float)up->tune[id]-100.0f)/100.0f;n=n<-1?-1:n>1?1:n;
+  CdTuneDesc cd={d->part,d->grade,d->id,d->rule,d->a,d->b};TuneRange r;
+  if(!tune_range_car(row,0x890,&base,&cd,0,0,&r))continue;
+  float v=base.scalar[id]+n*(r.high-r.low);
+  v=fminf(r.high,fmaxf(r.low,v));
+  if(id==0)c->axle[0].stiffness=v;else if(id==4)c->axle[1].stiffness=v;
+  else if(id==2)c->axle[0].antiroll=v;else c->axle[1].antiroll=v;
+ }
+ for(int axle=0;axle<2;axle++){
+  int id=axle?5:1;const DrvTuneDesc *d=tune_desc_for(up,id);if(!d)continue;
+  CdTuneDesc cd={d->part,d->grade,d->id,d->rule,d->a,d->b};
+  float *p=&c->axle[axle].d_positive,*q=&c->axle[axle].d_nonpositive;
+  base.scalar[id]=(*p+*q)*.5f;
+  TuneRange mean,a,b;
+  if(!tune_range_car(row,0x890,&base,&cd,0,1,&mean)||
+     !tune_range_car(row,0x890,&base,&cd,0,0,&a)||
+     !tune_range_car(row,0x890,&base,&cd,1,0,&b)||
+     mean.low>mean.high||mean.car_high<=mean.car_low)continue;
+  float n=((float)up->tune[id]-100.0f)*.01f;if(n>1)n=1;
+  float x=fminf(mean.high,fmaxf(mean.low,base.scalar[id]+n*(mean.high-mean.low)));
+  float fraction=(fminf(mean.car_high,fmaxf(mean.car_low,x))-mean.car_low)/(mean.car_high-mean.car_low);
+  *p=a.car_low+(a.car_high-a.car_low)*fraction;
+  *q=b.car_low+(b.car_high-b.car_low)*fraction;
+ }
+}
 int stage5_car_read(const unsigned char*data,long length,const char*name,CtCar*out){return stage5_car_read_upgraded(data,length,name,NULL,out);}
 /* Weight (mass, centre.x, yaw scale; inertia is rebuilt from the mass) and suspension (axle rates, ride height,
  * wheel-z raise) per docs/parity/PERF-PAINT.md. Zero fractions leave every byte of the stock record read. */
@@ -49,6 +90,8 @@ int stage5_car_read_upgraded(const unsigned char*data,long length,const char*nam
    for(int i=0;i<4;i++)if(isfinite(raise[i/2]))c.mount[i][2]+=raise[i/2]*c0;
   }
  }
+ if(up&&up->tune&&up->tune_desc&&up->ntune_desc>0)apply_tuning(data+row,up,&c);
+ drv_tune_lowering(data+row,up,c.mount);
  /* Independent loader validation is stricter than the finite component domain. */
  const float *values=(const float*)&c;for(unsigned i=0;i<sizeof c/sizeof(float);i++)if(!isfinite(values[i]))return 0;
  if(c.mass<=0||c.yaw_scale<=0||c.mount[0][0]<=c.mount[3][0])return 0;
@@ -153,7 +196,9 @@ static void prepare(Stage1Drive*s,DrvEnv*env){
  drv_couple(d,env,drv_body_accel_planar,&coupling);
  memset(s->contact_force,0,sizeof s->contact_force);memset(s->contact_moment,0,sizeof s->contact_moment);
  for(int i=0;i<4;i++){ResBasis axes;ct_wheel_axes(&p->axes,s->wheel_angle[i],&axes);ct_apply(p,s->contacts.wheel+i,&axes,1,d->force_long[i],d->force_lat[i],s->contact_force[i],s->contact_moment[i]);for(int k=0;k<3;k++){b->force[k]+=s->contact_force[i][k];b->moment[k]+=s->contact_moment[i][k];}for(int k=0;k<2;k++)s->prepared_wheel[i][k]=s->contact_force[i][k];s->prepared_moment[i]=s->contact_moment[i][2];}
- if(s->dynamic_body)body_opposing(b,&s->motion,s->state_code,s->inertia_selector);
+ /* The host still supplies its independent selector policy at this boundary. */
+ if(s->dynamic_body)body_opposing(b,&s->motion,s->state_code,
+     s->inertia_selector<2?(int)s->inertia_selector:2);
  s->prepared=1;
 }
 float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,float*speed,float pedal,float steer,int hb,const PhysRideState*ride){
@@ -200,7 +245,9 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   * an interrupted handoff changes gear during this tick. Keep this as a raw
   * frame input: shaping, selector/clutch progress and all frame consumers
   * retain their usual cadence, with no shaft/wheel/lock/force resets. */
- int braking=(pedal<0&&forward>.3f)||(pedal>0&&forward<-.3f)||rest;
+ /* Owner device report (build 25): once the pedal has earned reverse, rest no longer
+  * brakes; otherwise the still car is held forever and reverse never gets throttle. */
+ int braking=(pedal<0&&forward>.3f)||(pedal>0&&forward<-.3f)||(rest&&s->rest_hold<DRV_REST_REVERSE_S);
  int opposite=s->reverse?(d->gear>DRV_GEAR_N||d->target_gear>DRV_GEAR_N):
      (d->gear==DRV_GEAR_R||d->target_gear==DRV_GEAR_R);
  /* While rest is still withholding reverse, the gearbox stays where it is; once

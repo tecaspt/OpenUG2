@@ -1,3 +1,4 @@
+#include "data_path.h"
 #ifndef OPENUG2_CAR_REGION_H
 #define OPENUG2_CAR_REGION_H
 
@@ -11,7 +12,7 @@ static inline int car_region_has_file(const char *root, const char *name)
     char path[1100];
     int n = snprintf(path, sizeof path, "%s/LANGUAGES/%s", root, name);
     if (n < 0 || (size_t)n >= sizeof path) return 0;
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return 0;
     fclose(f);
     return 1;

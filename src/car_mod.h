@@ -1,3 +1,6 @@
+#include <strings.h>
+#include <ctype.h>
+#include "data_path.h"
 #ifndef OPENUG2_CAR_MOD_H
 #define OPENUG2_CAR_MOD_H
 #include "nfsu2.h"
@@ -109,6 +112,7 @@ static int n2_mod_attach(const char *root,const unsigned char *data,long len,
     for(int i=0;i<part.count;i++) {
         N2Mesh *m=part.meshes+i;char name[64];long off=m->car_source;
         n2_car_mesh_name(d,off,off+n2_u32(d+off-4),name);
+        snprintf(m->car_external_name, sizeof m->car_external_name, "%s", name);
         int v=strstr(name,"_DUAL")?1:strstr(name,"_OFFSET")?2:0;
         if((strstr(name,"_CF")!=NULL)!=carbon || v!=variant) {free(m->verts);free(m->idx);free(m->vcol);continue;}
         part.meshes[kept++]=*m;
@@ -359,11 +363,12 @@ static int n2_mod_rim_catalog(const char *root,GarageRims *out) {
     snprintf(file,sizeof file,"%s/TEXTURES.BIN",folder);long tlen=0;
     unsigned char *textures=n2_read_file(file,&tlen);if(!textures)return 0;
     uint32_t keys[512];int nkeys=n2_car_tex_keys(textures,tlen,keys,512);
-    DIR *dir=opendir(folder);if(!dir){free(textures);return 0;}struct dirent *e;int overflow=0;
+    DIR *dir=n2_data_opendir(folder);if(!dir){free(textures);return 0;}struct dirent *e;int overflow=0;
     while((e=readdir(dir))) {
         size_t n=strlen(e->d_name);
-        if(n<14||strncmp(e->d_name,"GEOMETRY_",9)||strcmp(e->d_name+n-4,".BIN")||n-13>=24)continue;
+        if(n<14||strncasecmp(e->d_name,"GEOMETRY_",9)||strcasecmp(e->d_name+n-4,".BIN")||n-13>=24)continue;
         char brand[24]={0};memcpy(brand,e->d_name+9,n-13);
+        for(size_t i=0;i<n-13;i++)brand[i]=(char)toupper((unsigned char)brand[i]);
         int valid=1;for(const char *p=brand;*p;p++)if(!((*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_'))valid=0;
         if(!valid)continue;
         snprintf(file,sizeof file,"%.1023s/%.36s",folder,e->d_name);long len=0;unsigned char *data=n2_read_file(file,&len);if(!data)continue;

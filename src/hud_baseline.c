@@ -474,11 +474,7 @@ static void hud_baseline_draw_cluster(HudBaseline *h, const HudDC *dc, const Hud
        hangs below it and disappears entirely when no nitrous is fitted, so
        removing it leaves everything else exactly where it was.
 
-       There is deliberately NO boost dial here. The only turbo art in the game
-       is DRAG_TURBO_* inside GLOBAL/InGameDrag.bun, which belongs to the drag
-       HUD and is out of scope for this one; and no turbo system exists to
-       drive it either. Both reasons point the same way, so the gauge is
-       absent rather than dead. */
+       This fallback cluster does not draw the authored boost widget. */
     float cx, cy;
     hud_baseline_dc_place(dc, 1.0f, -1.0f, -0.52f, 0.56f, &cx, &cy);
     const HudArt *arc = &h->art[ART_TACH_ARC];

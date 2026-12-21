@@ -56,5 +56,6 @@ documentation are welcome alongside code.
 OpenUG2 is [MIT-licensed](LICENSE) and independent of Electronic Arts. Need for
 Speed is a trademark of Electronic Arts.
 
-Thanks to the community projects credited in the [format notes](docs/FORMATS.md#credits--references)
-and to [Dear ImGui](third_party/imgui/LICENSE.txt), which powers the developer menu.
+Thanks to the community projects credited in the [format notes](docs/FORMATS.md#credits--references),
+to [Dear ImGui](third_party/imgui/LICENSE.txt), which powers the developer menu, and to
+[minimp3](third_party/minimp3/LICENSE) (CC0), which decodes the in-game music.

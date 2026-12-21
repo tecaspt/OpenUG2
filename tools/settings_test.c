@@ -23,7 +23,7 @@ static int g_checks, g_fail;
 
 /* ---- files ---------------------------------------------------------------------- */
 static const char *g_dir = "docs/cleanroom-settings/test-vectors";
-static const char *g_tmp = "build/settings_test_tmp";
+static const char *g_tmp = "build/scratch/settings_test_tmp";
 
 static unsigned char *slurp(const char *name, size_t *len) {
     char path[1024];

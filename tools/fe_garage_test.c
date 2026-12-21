@@ -56,7 +56,7 @@ static size_t read_fixture(const char *path,unsigned char *bytes,size_t cap) {
  FILE *f=fopen(path,"rb");assert(f);size_t n=fread(bytes,1,cap,f);assert(!ferror(f)&&feof(f));assert(!fclose(f));return n;
 }
 static void test_rename_carry(void) {
- char root[]="/tmp/openug2-garage-profile-XXXXXX";assert(mkdtemp(root));
+ char root[256]; snprintf(root,sizeof root,"%.200s/openug2-garage-profile-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");assert(mkdtemp(root));
  StRegStore reg;assert(st_reg_open_memory(&reg)==ST_OK);FeProfile *p=fep_create(root,&reg);assert(p);
  /* Another menu can create this profile after FE opened: retain its opaque bytes/bindings. */
  StProfile *external=malloc(sizeof *external);assert(external);st_profile_defaults(external,0);

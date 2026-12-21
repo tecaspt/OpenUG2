@@ -109,6 +109,54 @@ int main(int argc,char **argv) {
             key(p,SDLK_RIGHT);key(p,SDLK_RETURN);assert(!pr_is_open(p));checks++;
         }
     }
+    PostRaceInfo field={.kind=N2_RACE_SPRINT,.career=1,.have_standings=1,.standing_count=4,
+                        .finish_place=1,.seconds=65.72};
+    strcpy(field.profile,"Driver 1");
+    for(int i=0;i<4;i++) {
+        snprintf(field.standing[i].name,32,"Driver %d",i+1);
+        snprintf(field.standing[i].car,32,"Car %d",i+1);
+        field.standing[i].place=i+1;field.standing[i].seconds=65.72+i;
+    }
+    pr_open(p,&field);assert(!pr_status(p)[0]);
+    for(int i=0;i<4;i++) {
+        char expected[32];
+        snprintf(expected,sizeof expected,"Driver %d",i+1);assert(!strcmp(pr_bound_text(p,0xa5cc56b5u+i),expected));
+        snprintf(expected,sizeof expected,"Car %d",i+1);assert(!strcmp(pr_bound_text(p,0xfe58e79eu+i),expected));
+        snprintf(expected,sizeof expected,"1:%02d.72",5+i);assert(!strcmp(pr_bound_text(p,0xa3ea9c37u+i),expected));
+        checks+=3;
+    }
+    for(int f=0;f<60;f++) {
+        assert(pr_update(p,1.0f/30)==0);
+        rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);
+        pr_draw(p,960,720);
+        if(f==59){char out[768];snprintf(out,sizeof out,"%s/four-results.png",argv[2]);save(out,960,720);}
+        rhi_frame_end();assert(!pr_status(p)[0]);
+    }
+    key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_MENU && !pr_status(p)[0]);checks++;
+    SDL_Event touch={0};touch.type=SDL_FINGERDOWN;touch.tfinger.x=.16f;touch.tfinger.y=.63f;
+    pr_event(p,&touch,NULL);touch.type=SDL_FINGERUP;pr_event(p,&touch,NULL);
+    assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_RESULTS);checks++;
+    key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_MENU);checks++;
+    touch.type=SDL_FINGERDOWN;touch.tfinger.x=.84f;touch.tfinger.y=.63f;
+    pr_event(p,&touch,NULL);touch.type=SDL_FINGERUP;pr_event(p,&touch,NULL);
+    assert(pr_update(p,0)==PR_ACT_CONTINUE && !pr_is_open(p));checks++;
+    field.reward=(RrReward){.available=1,.cash=200,.reputation=300};field.save_prompt=1;
+    field.have_bank=1;field.bank=1100;
+    strcpy(field.profile,"Somebody");pr_open(p,&field);key(p,SDLK_RETURN);
+    assert(pr_screen(p)==PR_SCREEN_REWARD && !pr_status(p)[0]);
+    assert(!strcmp(pr_bound_text(p,0xeb406fecu),"Somebody"));
+    assert(!strcmp(pr_bound_text(p,0x18d97a23u),"300"));
+    assert(!strcmp(pr_bound_text(p,0x18d97a24u),"200"));checks+=4;
+    for(int f=0;f<60;f++){assert(pr_update(p,1.0f/30)==0);rhi_frame_begin(NULL);
+        static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(p,960,720);
+        if(f==59){char out[768];snprintf(out,sizeof out,"%s/reward.png",argv[2]);save(out,960,720);}rhi_frame_end();}
+    key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_MENU);key(p,SDLK_RETURN);
+    assert(pr_screen(p)==PR_SCREEN_SAVE && !pr_status(p)[0]);checks+=2;
+    for(int f=0;f<60;f++){assert(pr_update(p,1.0f/30)==0);rhi_frame_begin(NULL);
+        static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(p,960,720);
+        if(f==59){char out[768];snprintf(out,sizeof out,"%s/save-prompt.png",argv[2]);save(out,960,720);}rhi_frame_end();}
+    SDL_Event accept={0};accept.type=SDL_KEYDOWN;accept.key.keysym.sym=SDLK_RETURN;pr_event(p,&accept,NULL);
+    assert(pr_update(p,1)==PR_ACT_CONTINUE && !pr_is_open(p));checks++;
     pr_destroy(p);rhi_device_destroy();SDL_DestroyWindow(win);SDL_Quit();
     printf("postrace_check: %d checks PASS\n",checks);return 0;
 }

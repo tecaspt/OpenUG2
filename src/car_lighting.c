@@ -1,3 +1,4 @@
+#include "data_path.h"
 /* Retail car lighting model; see car_lighting.h and CAR-FX.md for the recorded facts. */
 #include "car_lighting.h"
 #include "nfsu2.h"
@@ -101,7 +102,7 @@ int cl_parse_materials(const unsigned char *data, size_t len, ClMaterial **out) 
 }
 
 static unsigned char *read_all(const char *path, size_t *len) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END);
     long n = ftell(f);
@@ -321,8 +322,18 @@ static void car_light_rotate_sh(const float model[16], float sh[10][4]) {
     }
 }
 
+float cl_world_light_attenuation(float d2, float inner2, float outer2) {
+    if (d2 >= outer2) return 0.f;
+    if (d2 <= inner2 || outer2 <= inner2) return 1.f;
+    return (outer2 - d2) / (outer2 - inner2);
+}
+
 /* The live car draw uploads part-space SH and eye, then display WorldView
  * in D3D right/down/forward axes for the reflection lookup. */
+uint32_t cl_paint_material(uint32_t material, uint32_t paint_material) {
+    return material == N2_MAT_CARSKIN && paint_material ? paint_material : material;
+}
+
 int cl_draw_setup(const ClData *data,const ClLightSet *set,const ClWorldLight *extra,int nextra,
                   int rgb_normalise,float eye_max,UG2Params *p,const float view[16],const float model[16],
                   const float eye[3],uint32_t material,unsigned draw_flags) {

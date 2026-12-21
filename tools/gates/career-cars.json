@@ -1,0 +1,73 @@
+{
+  "name": "career-cars",
+  "env_required": [
+    "OPENUG2_DATA"
+  ],
+  "steps": [
+    {
+      "id": "buy",
+      "kind": "game",
+      "binary": "nfsu2",
+      "timeout": 2400,
+      "xdg": "cars",
+      "env": {
+        "SDL_AUDIODRIVER": "dummy"
+      },
+      "args": [
+        "--path",
+        "${OPENUG2_DATA}",
+        "--resolution",
+        "320x240",
+        "--career-place-shop",
+        "CC_CAR_LOT_1",
+        "--career-place-raw",
+        "--career-place-raw-rearm",
+        "--career-prologue-race",
+        "--input-script",
+        "@tools/gate_inputs/career_cars_buy.txt",
+        "--render-scale",
+        "0.5",
+        "--traffic",
+        "0"
+      ]
+    },
+    {
+      "id": "select",
+      "kind": "game",
+      "binary": "nfsu2",
+      "timeout": 1200,
+      "xdg": "cars",
+      "env": {
+        "SDL_AUDIODRIVER": "dummy"
+      },
+      "args": [
+        "--path",
+        "${OPENUG2_DATA}",
+        "--resolution",
+        "320x240",
+        "--career-place-shop",
+        "CRIB_1",
+        "--career-place-raw",
+        "--input-script",
+        "@tools/gate_inputs/career_cars_select.txt",
+        "--render-scale",
+        "0.5",
+        "--traffic",
+        "0"
+      ]
+    },
+    {
+      "id": "assert",
+      "kind": "cmd",
+      "cmd": [
+        "python3",
+        "-I",
+        "tools/log_assert.py",
+        "tools/log_specs/career_cars.spec",
+        "build/scratch/career-cars/buy.log",
+        "build/scratch/career-cars/select.log"
+      ],
+      "timeout": 120
+    }
+  ]
+}
