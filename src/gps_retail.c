@@ -226,12 +226,12 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
                              size_t *closed_count) {
     const RoadSectors *r; int *owner=NULL, *lookup=NULL, *open=NULL, *closed=NULL;
     Branch *nodes=NULL; int on=0, cn=0, count=0, found=-1, result=0;
-    enum { OPEN_MAX=159, CLOSED_MAX=0x4ff, NODE_MAX=2+3*CLOSED_MAX };
+    enum { GPS_OPEN_MAX=159, GPS_CLOSED_MAX=0x4ff, GPS_NODE_MAX=2+3*GPS_CLOSED_MAX };
     if (closed_count) *closed_count=0;
     if (!n || !out || out->steps || out->points || out->count || mode<0 || mode>2) return 0;
     r=&n->roads; if (!r->segment_count) return 0;
     owner=malloc(r->segment_count*sizeof *owner); lookup=malloc(65536*sizeof *lookup);
-    nodes=malloc(NODE_MAX*sizeof *nodes); open=malloc(OPEN_MAX*sizeof *open); closed=malloc(CLOSED_MAX*sizeof *closed);
+    nodes=malloc(GPS_NODE_MAX*sizeof *nodes); open=malloc(GPS_OPEN_MAX*sizeof *open); closed=malloc(GPS_CLOSED_MAX*sizeof *closed);
     if (!owner || !lookup || !nodes || !open || !closed) goto done;
     for (int i=0;i<65536;i++) lookup[i]=-1;
     for (size_t i=0;i<r->segment_count;i++) owner[i]=-1;
@@ -245,7 +245,7 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
     if (seed==r->segment_count || owner[seed]<0) goto done;
     BranchContext ctx={n,owner,lookup,goal,mode};
     for (int d=0;d<2;d++) { if (!seed_ok(n,&r->segments[seed],d)) continue; nodes[count]=walk_branch(&ctx,seed,d,0,-1); if (nodes[count].g<=10000.f) open[on++]=count++; }
-    while (on && cn<CLOSED_MAX) {
+    while (on && cn<GPS_CLOSED_MAX) {
         int oi=0; for (int i=1;i<on;i++) if (nodes[open[i]].f<nodes[open[oi]].f) oi=i;
         int cur=open[oi]; memmove(open+oi,open+oi+1,(size_t)(--on-oi)*sizeof *open);
         Branch b=nodes[cur]; closed[cn++]=cur;
@@ -277,7 +277,7 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
             for (int k=0;!reject && k<on;k++) if (nodes[open[k]].last==v.last && nodes[open[k]].direction==v.direction) {
                 if (nodes[open[k]].g<=v.g) reject=1; else replace=k; break;
             }
-            if (reject || (replace<0 && on==OPEN_MAX) || count==NODE_MAX) continue;
+            if (reject || (replace<0 && on==GPS_OPEN_MAX) || count==GPS_NODE_MAX) continue;
             nodes[count]=v; if (replace>=0) open[replace]=count++; else open[on++]=count++;
         }
     }

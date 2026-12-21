@@ -16,8 +16,11 @@ static const DrvTuneDesc *tune_desc_for(const DrvUpgrade *up,int id){
 static void apply_tuning(const unsigned char *row,const DrvUpgrade *up,CtCar *c){
  static const int ids[4]={0,4,2,6};
  TuneBaseline base;memset(&base,0,sizeof base);
- base.scalar[0]=c->axle[0].stiffness;base.scalar[4]=c->axle[1].stiffness;
- base.scalar[2]=c->axle[0].antiroll;base.scalar[6]=c->axle[1].antiroll;
+ /* The retail snapshot starts at zero and captures only available IDs. */
+ if(tune_desc_for(up,0))base.scalar[0]=c->axle[0].stiffness;
+ if(tune_desc_for(up,4))base.scalar[4]=c->axle[1].stiffness;
+ if(tune_desc_for(up,2))base.scalar[2]=c->axle[0].antiroll;
+ if(tune_desc_for(up,6))base.scalar[6]=c->axle[1].antiroll;
  for(int k=0;k<4;k++){
   int id=ids[k];const DrvTuneDesc *d=tune_desc_for(up,id);if(!d)continue;
   float n=((float)up->tune[id]-100.0f)/100.0f;n=n<-1?-1:n>1?1:n;

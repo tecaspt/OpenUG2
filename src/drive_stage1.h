@@ -110,6 +110,7 @@ typedef struct DrvUpgrade {
 typedef struct DrvTuneDesc { unsigned part; signed char grade; unsigned char id, rule; float a, b; } DrvTuneDesc;
 void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount[4][3]);
 /* Retail level rounding (int)(clamp(u,0,1)*3+0.5), not cr_perf_level_of. */
+int drv_upgrade_has_tuning(const DrvUpgrade *up);
 int drv_upgrade_level(float u);
 /* Retail mass formula m*((r450-1)*u+1), shared by the drive and contact readers. */
 float drv_upgrade_mass(float mass,float r450,float u);

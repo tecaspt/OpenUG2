@@ -2302,15 +2302,14 @@ static int career_drv_upgrade_slot(const char *car, DrvUpgrade *up,int tune_slot
      * Descriptors are filtered to effective installed parts. */
     unsigned slot = tune_slot>=0 ? (unsigned)tune_slot : ch_tuning_slot(&g_career); /* explicit slot (drift class) or event type */
     static DrvTuneDesc tdesc[CD_MAX_TUNE_DESC];
-    int nt=0, tuned=0;
+    int nt=0;
     for(int i=0;i<g_career.cd.ntune_desc;i++){
         const CdTuneDesc *d=&g_career.cd.tune_desc[i];
         if(state==&loan || d->part >= CD_PERF_COMPS || !(effective[d->part >> 5] & (1u << (d->part & 31))))continue;
         tdesc[nt++]=(DrvTuneDesc){d->part,d->grade,d->id,d->rule,d->a,d->b};
     }
     up->tune=state==&loan ? NULL : state->tuning[state->active][slot];up->tune_desc=tdesc;up->ntune_desc=nt;
-    if(up->tune)for(int i=0;i<41;i++)if(up->tune[i]!=100){tuned=nt>0;break;}
-    return tuned||up->engine>0||up->gear_level>0||up->tires>0||up->suspension>0||up->sway>0||up->steer>0||up->weight>0||
+    return drv_upgrade_has_tuning(up)||up->engine>0||up->gear_level>0||up->tires>0||up->suspension>0||up->sway>0||up->steer>0||up->weight>0||
            up->turbo>0||up->brakes>0||up->ecu>0||up->nitrous>0||up->aero_front>0||up->aero_rear>0||up->governor_off||up->unique;
 }
 static int career_drv_upgrade(const char *car, DrvUpgrade *up) {

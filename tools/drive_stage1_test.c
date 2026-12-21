@@ -84,12 +84,50 @@ static void parser_test(void){
         assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
         assert(fabsf(out.mu_peak[0]-c.mu_peak[0]-.2f)<1e-5f);
         assert(fabsf(out.mu_slide[0]-c.mu_slide[0]-.2f)<1e-5f);
+        tune[19]=200;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        /* Rule 2 with b=0 clips the upper endpoint to the composed baseline. */
+        assert(fabsf(out.mu_peak[0]-c.mu_peak[0]-.2f)<1e-5f);
+        assert(fabsf(out.mu_slide[0]-c.mu_slide[0]-.2f)<1e-5f);
         pk=c.mu_peak[1]+.4f;sl=c.mu_slide[1]+.4f;PUT(pk,0x67c);PUT(sl,0x680);
         desc.id=20;tune[20]=0;
         assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
         assert(fabsf(out.mu_peak[1]-c.mu_peak[1])<1e-5f && fabsf(out.mu_slide[1]-c.mu_slide[1])<1e-5f);
+        tune[20]=200;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&out));
+        assert(fabsf(out.mu_peak[1]-c.mu_peak[1]-.2f)<1e-5f);
+        assert(fabsf(out.mu_slide[1]-c.mu_slide[1]-.2f)<1e-5f);
         memset(row+0x67c,0,8);
         memset(row+0x65c,0,8);out=c;
+    }
+    {   /* Unique tire grip is added after tuning both axles. */
+        unsigned char tune[41];memset(tune,100,sizeof tune);tune[19]=0;tune[20]=200;
+        DrvTuneDesc desc[]={{1,1,19,2,0,0},{1,1,20,2,0,0}};
+        DrvUpgrade up={0};up.tires=.5f;up.tune=tune;up.tune_desc=desc;up.ntune_desc=2;
+        const float grip[4]={.07f,.13f,.19f,.23f},more_grip[4]={.11f,.17f,.29f,.31f};
+        DrvCar tuned,unique;
+        for(int a=0;a<2;a++){
+            float pk=c.mu_peak[a]+.4f,sl=c.mu_slide[a]+.4f;
+            PUT(pk,0x65c+0x20*a);PUT(sl,0x660+0x20*a);
+        }
+        PUT(grip,0x3d0);
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
+        up.unique=CRAT_UNIQUE_TIRES;
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&unique));
+        for(int a=0;a<2;a++){
+            float delta=a ? .2f : 0;
+            assert(fabsf(tuned.mu_peak[a]-(c.mu_peak[a]+delta))<1e-5f);
+            assert(fabsf(tuned.mu_slide[a]-(c.mu_slide[a]+delta))<1e-5f);
+            assert(fabsf(unique.mu_peak[a]-grip[a]-tuned.mu_peak[a])<1e-5f);
+            assert(fabsf(unique.mu_slide[a]-grip[a+2]-tuned.mu_slide[a])<1e-5f);
+        }
+        PUT(more_grip,0x3d0);
+        assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&unique));
+        for(int a=0;a<2;a++){
+            assert(fabsf(unique.mu_peak[a]-more_grip[a]-tuned.mu_peak[a])<1e-5f);
+            assert(fabsf(unique.mu_slide[a]-more_grip[a+2]-tuned.mu_slide[a])<1e-5f);
+        }
+        memset(row+0x3d0,0,sizeof grip);memset(row+0x650,0,0x40);
     }
     {
         unsigned char tune[41]; memset(tune,100,sizeof tune);
@@ -266,14 +304,28 @@ static void parser_test(void){
         assert(stage4_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&lateral));
         assert(fabsf(contact.mount[2][2]+.04f)<1e-5f && contact.mount[2][2]==lateral.mount[2][2]);
         {
+            /* Missing rear lowering descriptor leaves its captured baseline
+             * at zero, even when the effective rear mount has moved. */
+            float mount[4][3]={{0,0,.1f},{0,0,.1f},{0,0,.4f},{0,0,.4f}};
+            desc=(DrvTuneDesc){1,2,3,2,-.1f,.1f};tune[3]=0;
+            drv_tune_lowering(row,&up,mount);
+            assert(fabsf(mount[0][2]-.148f)<1e-5f);
+            assert(fabsf(mount[2][2]-.4f)<1e-5f);
+        }
+        {
             const int ids[4]={0,4,2,6}, offsets[4]={0x284,0x2a4,0x290,0x2b0};
             for(int i=0;i<4;i++){float v=i%2?20:10,top=i%2?40:30;PUT(v,offsets[i]);PUT(top,offsets[i]+0x450);}
             for(int i=0;i<4;i++){
                 desc=(DrvTuneDesc){1,1,ids[i],2,0,.5f};tune[ids[i]]=200;
                 assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
                 float actual=i<2?contact.axle[i].stiffness:contact.axle[i-2].antiroll;
-                assert(fabsf(actual-42.5f)<1e-4f);
+                /* An unavailable opposite axle has a zero snapshot. */
+                assert(fabsf(actual-(i%2?42.5f:32.5f))<1e-4f);
             }
+            DrvTuneDesc paired[2]={{1,1,0,2,0,.5f},{1,1,4,2,0,.5f}};
+            up.tune_desc=paired;up.ntune_desc=2;
+            assert(stage5_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&contact));
+            assert(fabsf(contact.axle[0].stiffness-42.5f)<1e-4f);
         }
     }
     {
@@ -281,6 +333,12 @@ static void parser_test(void){
         DrvTuneDesc desc[]={{1,1,18,4,.4f,.6f},{2,3,18,4,.25f,.75f},{3,2,18,4,.325f,.675f}};
         DrvUpgrade up={0}; up.tune=tune; up.tune_desc=desc; up.ntune_desc=3;
         BrkCar tuned; BrkFrame frame; BrkPedals pedal={0}; pedal.service=1;
+        /* A centered saved byte still runs the setter and can clamp baseline. */
+        assert(drv_upgrade_has_tuning(&up));
+        DrvUpgrade unavailable=up; unavailable.tune=NULL;
+        assert(!drv_upgrade_has_tuning(&unavailable));
+        unavailable=up; unavailable.ntune_desc=0;
+        assert(!drv_upgrade_has_tuning(&unavailable));
         assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
         assert(fabsf(tuned.rear_share-.3f)<1e-6f);
         tune[18]=200;
@@ -292,6 +350,7 @@ static void parser_test(void){
         assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
         assert(fabsf(tuned.rear_share-.25f)<1e-6f);
         up.ntune_desc=1; tune[18]=100;
+        assert(drv_upgrade_has_tuning(&up));
         assert(stage3_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&tuned));
         assert(fabsf(tuned.rear_share-.4f)<1e-6f);
         up.ntune_desc=0;

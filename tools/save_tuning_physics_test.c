@@ -1,6 +1,7 @@
 #include "career.h"
 #include "drive_stage1.h"
 #include "settings.h"
+#include "car_rating.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -35,6 +36,18 @@ int main(void) {
     Stage1Drive drive; ResCar air={.drag=.0005f,.front=.12f,.rear=.18f};
     assert(stage1_drive_init(&drive,&car,&air,0)==0);
     assert(fabsf(drive.drivetrain.car.final_front-4.2f)<1e-5f);
+    /* The grade-3 final-drive envelope depends on this car's top value.
+     * The same saved byte therefore reaches different drivetrain ratios. */
+    DrvTuneDesc final3={11,3,9,0,-.2f,.4f};
+    up.tune_desc=&final3;
+    assert(stage1_car_read_upgraded(data,sizeof data,"SYNTH",&up,&car));
+    assert(fabsf(car.final_front-4.9f)<1e-5f);
+    PUT(0x4e8,5.5f);
+    assert(stage1_car_read_upgraded(data,sizeof data,"SYNTH",&up,&car));
+    assert(fabsf(car.final_front-5.9f)<1e-5f);
+    assert(stage1_drive_init(&drive,&car,&air,0)==0);
+    assert(fabsf(drive.drivetrain.car.final_front-5.9f)<1e-5f);
+    PUT(0x4e8,4.5f); up.tune_desc=&desc;
     up.tune=tune[cr_event_tuning_slot(2)]; /* Street X uses the fourth saved slot. */
     assert(stage1_car_read_upgraded(data,sizeof data,"SYNTH",&up,&car));
     assert(fabsf(car.final_front-3.9f)<1e-5f);
@@ -49,6 +62,19 @@ int main(void) {
     float sum=0; for (unsigned i=0;i<9;i++) sum+=car.torque[i];
     assert(fabsf(sum-3.6f)<1e-4f);
     assert(car.torque[0]>car.torque[1]);
+    /* A tuned tire pair retains the separately installed unique grip. */
+    PUT(0x65c,1.8f); PUT(0x660,1.6f);
+    PUT(0x3d0,.2f); PUT(0x3d8,.1f);
+    DrvTuneDesc tire={42,1,19,1,-.1f,.1f};
+    up.tune_desc=&tire;
+    loaded.tuning[0][0][19]=200;
+    up.unique=0;
+    DrvCar plain; assert(stage1_car_read_upgraded(data,sizeof data,"SYNTH",&up,&plain));
+    assert(plain.mu_peak[0]>1.3f && plain.mu_slide[0]>1.1f);
+    up.unique=CRAT_UNIQUE_TIRES;
+    assert(stage1_car_read_upgraded(data,sizeof data,"SYNTH",&up,&car));
+    assert(fabsf(car.mu_peak[0]-plain.mu_peak[0]-.2f)<1e-5f);
+    assert(fabsf(car.mu_slide[0]-plain.mu_slide[0]-.1f)<1e-5f);
     memset(loaded.tuning[0][0]+23,100,18);
     loaded.tuning[0][0][23]=200;
     for (unsigned i=0;i<9;i++) PUT(0x5f0+4*i,.2f);
@@ -58,6 +84,20 @@ int main(void) {
     assert(car.torque[0]>car.torque[1]);
     sum=0; for (unsigned i=0;i<9;i++) sum+=car.torque[i];
     assert(fabsf(sum-3.6f)<1e-4f);
+    /* The scalar dispatch accepts non-rule-4 descriptors too. Verify that
+     * the selected interval reaches the brake force distribution. */
+    PUT(0x384,10); PUT(0x388,1); PUT(0x38c,.5f);
+    DrvTuneDesc brake={40,1,18,1,-.1f,.2f};
+    loaded.tuning[0][0][18]=200;
+    up=(DrvUpgrade){.tune=loaded.tuning[0][0],.tune_desc=&brake,.ntune_desc=1};
+    BrkCar brakes; BrkFrame frame;
+    assert(stage3_car_read_upgraded(data,sizeof data,"SYNTH",&up,&brakes));
+    assert(fabsf(brakes.rear_share-.7f)<1e-5f);
+    brk_distribute(&brakes,&(BrkPedals){.service=1},0,&frame);
+    assert(fabsf(frame.coefficient[2]-1.4f)<1e-5f);
+    loaded.tuning[0][0][18]=0;
+    assert(stage3_car_read_upgraded(data,sizeof data,"SYNTH",&up,&brakes));
+    assert(fabsf(brakes.rear_share-.4f)<1e-5f);
     puts("save tuning physics: PASS");
     return 0;
 }

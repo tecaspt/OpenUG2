@@ -90,12 +90,85 @@ for the separate bounded, no-manual-tuning composition contract.
 
 ## Outstanding evidence
 
+The tables immediately above and below are the slider-to-field and range
+index: IDs 0–24 cover the sliders, while IDs 23 and 24 each have nine saved
+point bytes. The event slots do not denote vehicle classes. For an installed
+grade, the numerical nitrous intervals are `[1,3]`, `[1,7]`, `[1,11]` for
+ID 16 and `[.4,.6]`, `[.25,.75]`, `[.1,.9]` for ID 17; brake bias ID 18 is
+`[.4,.6]`, `[.325,.675]`, `[.25,.75]` (grades 1–3 respectively). These
+are descriptor intervals selected by rule 4 (`0x5b2b29–0x5b2b35`), not
+vehicle classes; the paired nitrous setter can subsequently move the other
+field. Other numerical limits depend on the actual source row and baseline,
+and the grade-dependent values in the descriptor table are not themselves
+the final slider endpoints.
+
+For example, ID 9 at grade 3 uses rule 0, `a=-.2`, `b=.4`. If a car's
+stock and upper final-drive source values are 4 and 4.5, and its captured
+baseline is 4, its transformed envelope and final interval are `[3.8,4.9]`.
+With an upper source of 5.5 instead, they are `[3.8,5.9]`. These are
+synthetic examples of `0x5acd58–0x5acd7a`, `0x59b1c6–0x59b1d3`, and
+`0x5b2a95–0x5b2aee`, not measurements of retail cars. The host regression
+checks both values reach the drivetrain.
+
 The descriptor rows, rule 0/2/3 equations and car-dependent envelope sources
 are traced below (selection `0x59ae64–0x59ae87`, envelope `0x59b160`, interval
 `0x5b2980`). Individual per-car bounds and all runtime consumers are not
 established by that table. The candidate OpenUG2 fields above are not proof
 that its current physics consumes career tune bytes. This document is not a
 complete parity specification.
+
+## Runtime integration and class-dependent limits
+
+The five saved configurations are event slots, not car classes. The interval
+selector reads the selected car row and installed descriptor; the traced
+selection at `0x59ae40–0x59ae87` and envelope construction at
+`0x5aca50–0x5acdbf` do not establish a separate class-indexed bounds table.
+The grade-specific descriptor limits and per-car source offsets below are the
+recoverable range specification; the installed baseline and rules determine
+the final interval. **TODO (`0x5aca50–0x5ace80`, `0x5b2980–0x5b2b89`):**
+resolve numeric intervals for each car and any additional class-specific
+selection before claiming ranges for car classes. Curve point constraints and
+gear conversions also depend on the composed configuration.
+
+The port routes the saved record and installed descriptors through the career
+setup into the Stage 1–5 readers. Suspension and tire pairs feed the contact
+forces, lowering feeds wheel geometry, steering feeds lateral steering, final
+drive and gear ratios feed the drivetrain, nitrous feeds bottle and engine,
+brake bias feeds brake distribution, aero feeds resistance, and ECU/turbo
+curves feed engine torque. The detailed retail addresses and limits are in
+the tables and integration traces in this document; these mappings do not
+resolve the remaining backend and composition uncertainties.
+
+For tire IDs 19 and 20, the getter removes unique contributions while capturing
+the baseline (`0x5a7da4–0x5a7dd3`) and the setter restores them around its
+write (`0x5b414f–0x5b416c`). The port applies the paired grip tuning before
+adding the unique tire fields, so the two grip contributions survive tuning.
+This ordering does not establish exact rounding parity for the remove/reapply
+sequence. **TODO (`0x5aca50–0x5ace80`, `0x5b2980–0x5b2b89`):** numeric
+per-car and car-class intervals remain unverified; the symbolic envelopes
+and grade-dependent descriptor ranges below must not be presented as such.
+
+A centered byte is still applied when its descriptor is available:
+`0x5b4870–0x5b4911` tests descriptor availability and reads the saved value,
+without a centered-byte shortcut. The subsequent setter may clamp the baseline
+(`0x5b3f1c–0x5b3f67`). Career setup must therefore retain tuning even if all
+41 bytes are 100; otherwise, for example, an out-of-range brake baseline
+escapes the selected rule-4 interval.
+
+The two forward-gear passes test availability independently for each ID and
+skip IDs beyond the installed gear count (`0x5b4870–0x5b48be`,
+`0x5b4963–0x5b49aa`). The current port instead requires all six gear
+descriptors before applying any of them (`src/drive_stage1.c`, `tune_gears`).
+The shipped descriptor rows listed below install all six together, but that
+guard is not established for arbitrary descriptor data. **TODO
+(`0x5b2ed0–0x5b3055`, `0x5b2980–0x5b2b89`):** trace bounds used by the
+recursive setter when a neighboring gear has no applicable descriptor before
+changing the guard. The interval helper itself returns without writing its
+output pointers if descriptor lookup fails (`0x5b2995–0x5b29a1`, `0x5b2b8c`),
+so the caller's initialization matters in that case. The nitrous port
+likewise requires both descriptors; the shipped rows share a component, while
+the behavior with only one available
+remains **TODO (`0x5b3100–0x5b31d7`)**.
 
 ## Further trace: descriptor data and interval arithmetic
 
@@ -187,7 +260,7 @@ with table `0x5b4178` and index map `0x5b4194`:
 | IDs | Setter behavior |
 |---|---|
 | 0,2,4,6,8,18,21,22 | Write the scalar returned by `0x5b3ee0` to the selected E field (`0x5b4127–0x5b413c`); that helper first clamps the request to the interval (`0x5b3f1c–0x5b3f67`, called at `0x5b46a0–0x5b46bb`). |
-| 1,5,19,20 | For each pair, clamp the requested value to its mean interval, convert it to a fraction of that mean interval, and map that fraction independently onto the corresponding element's interval (`0x5b3ffe–0x5b408c`, `0x5aca50`, `0x5a7b80`, `0x5a7cb0`). [inferred] With mean interval `[m0,m1]`, per-element interval `[li,hi]`, and requested x, the write is `li + (hi-li)*(clamp(x,m0,m1)-m0)/(m1-m0)`. Degenerate pair behavior has not been resolved. |
+| 1,5,19,20 | The caller first clamps the request to the selected descriptor interval. The paired setter then clamps that value to the mean car envelope and maps its fraction independently onto each element's car envelope (`0x5b3f1c–0x5b3f67`, `0x5b3ffe–0x5b408c`, `0x5aca50`, `0x5a7b80`, `0x5a7cb0`). With mean envelope `[m0,m1]`, element envelope `[li,hi]`, and the caller-clamped value x, the write is `li + (hi-li)*(clamp(x,m0,m1)-m0)/(m1-m0)`. Degenerate pair behavior has not been resolved. |
 | 3,7 | Each of the two axle wheel-mount z fields becomes its original source S value minus the requested lowering (`0x5b40d3–0x5b4113`); the getter returns original front wheel mount minus effective mount (`0x5a7e73–0x5a7ea7`). |
 | 9 | Write the requested final-drive value to both `E+1b8` and `E+1bc` (`0x5b40ac–0x5b40c2`, `0x5b412c–0x5b413c`). |
 | 10–15 | `0x5b3060` snapshots the six ratios, invokes recursive constraint routine `0x5b2ed0`, zeroes unused forward slots according to `E+1c8`, then writes all six back (`0x5b3060–0x5b30e9`). The recursion and its 0.05 spacing are detailed below. |
@@ -3806,3 +3879,54 @@ virtual tail, so its load-time value is zero. A linear scan finds direct
 reads but no literal store to that address; a byte scan finds no exact
 file-backed pointer to it outside code. This does not exclude adjusted
 addresses, indirect writes or subsequent changes before the event setup.
+
+### Shared bounds and unavailable descriptors
+
+The configuration snapshot is zero-initialized (`0x5b47c2–0x5b47e5`) and
+captures an ID only when its descriptor is applicable (`0x5b47f0–0x5b4867`).
+The shared baseline selector uses the maximum of IDs 0/4, 2/6 or 21/22,
+and the minimum of IDs 3/7 (`0x5a7a17–0x5a7a59`,
+`0x5a7a90–0x5a7b36`). Consequently an unavailable opposite axle contributes
+zero to that selection, even if its effective physical field is nonzero.
+The port now follows this rule for suspension and lowering as well as aero;
+the actual edited field still uses its own captured baseline. This matters
+when only one side has a descriptor; the shipped suspension descriptor rows
+normally pair the front and rear IDs. Numeric bounds by car class remain
+**TODO (`0x5aca50–0x5ace80`, `0x5b2980–0x5b2b89`)**: the cited selection
+uses the individual car row and installed components, and does not establish
+class-wide constants.
+
+### Suspension load consumer
+
+For wheel index `i`, `0x5b5eb9–0x5b5ee0` passes the axle block
+`E+0x170+0x20*(i/2)` to `0x5a86c0`, which retains it at object
+`+0x14` (`0x5a8714–0x5a871e`). In `0x5a8790`, the wheel travel is
+clamped to the axle travel limits and its rate is updated when the time
+step exceeds the threshold (`0x5a881e–0x5a8887`). When contact is active,
+`0x5a8ab3–0x5a8aff` reads axle `+4` (stiffness), `+8/+0xc`
+(damping selected by rate sign), and `+0x10` (anti-roll). It combines
+these with travel, travel rate, and the difference from the paired wheel's
+travel, then clamps the load nonnegative (`0x5a8b02–0x5a8b0f`). These are
+the fields selected by tuning IDs 0/1/2 or 4/5/6. The corresponding port
+consumer is `ct_spring` in `src/contact.c`; this trace does not establish
+identical scheduling or all other forces.
+
+Brake bias ID 18 follows the generic scalar dispatch at
+`0x5b4127–0x5b413c` and descriptor interval selection at
+`0x5b2980–0x5b2b89`. The shipped descriptors use rule 4, but the port
+now also applies other valid rule types to this field; synthetic host tests
+cover rule 1 and the resulting brake distribution.
+
+### Tire sliding-grip read
+
+The wheel constructor retains its axle tire-block pointer at wheel object
+`+0x18` (`0x5a819d–0x5a81c9`); its caller supplies
+`E+0xd0+0x20*(i/2)` (`0x5b5e30–0x5b5e76`). The wheel update reads
+that block's `+0x10` at `0x5a849b–0x5a84c5` and multiplies it by
+other per-wheel factors. Thus this read observes the sliding-grip field
+written by ID 19 at `E+0xe0` or ID 20 at `E+0x100`. The corresponding
+port fields also feed longitudinal sliding grip in `src/drivetrain.c`.
+This read alone does not establish the entire retail tire-force formula or
+equivalence of the two vehicle backends. **TODO (`0x5a8280–0x5a86b3`):**
+resolve the remaining runtime factors and force path before claiming that
+equivalence.

@@ -161,7 +161,12 @@ static void tune_tires(const unsigned char *row,const DrvUpgrade *up,DrvCar *car
 void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount[4][3]) {
     TuneBaseline base={0};float source[4];
     for(int i=0;i<4;i++)memcpy(&source[i],row+0x128+0x30*i,4);
-    base.scalar[3]=source[0]-mount[0][2];base.scalar[7]=source[2]-mount[2][2];
+    /* Snapshot only IDs with an installed descriptor (0x5b47c2–0x5b4867). */
+    if(up && up->tune && up->tune_desc)for(int j=0;j<up->ntune_desc;j++) {
+        int id=up->tune_desc[j].id;
+        if(id==3)base.scalar[3]=source[0]-mount[0][2];
+        if(id==7)base.scalar[7]=source[2]-mount[2][2];
+    }
     for(int axle=0;axle<2;axle++) {
         int id=axle?7:3;float value;
         if(tune_scalar(row,up,id,&base,base.scalar[id],&value))
@@ -179,6 +184,9 @@ void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount
 int drive_stage1_rest(float forward,const DrvCar *car) {
     if(!car)return 0;
     return fabsf(forward)<=DRV_REST_SPEED;
+}
+int drv_upgrade_has_tuning(const DrvUpgrade *up) {
+    return up && up->tune && up->tune_desc && up->ntune_desc>0;
 }
 int drv_upgrade_level(float u){return (int)(unit(u)*3.0f+0.5f);}
 float drv_upgrade_mass(float mass,float r450,float u){
@@ -273,6 +281,10 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
     }
     /* Tuning getters temporarily remove unique parts before capturing the baseline. */
     tune_nitrous(data+row,up,&c);
+    /* Tire grip is tuned on the base tires too: retail strips the unique-tire additions
+     * (0x599d90, front/rear peak and slide at row+0x3d0..0x3dc, 0x599df2-0x599e34) before every
+     * tuning get/set (0x5a7dd3, 0x5b3fcc) and restores them afterwards (0x5997e0 via 0x5b416c). */
+    tune_tires(data+row,up,&c);
     /* Saved curve tuning operates on composed primary and secondary before
      * unique additions; the port stores primary without secondary. */
     if (up && up->tune && up->tune_desc && up->ntune_desc>0) {
@@ -311,6 +323,9 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             }
         }
     }
+    /* The paired setter runs without unique additions (0x5b414f–0x5b416c).
+     * Apply tire tuning before restoring the unique tire contribution. */
+    tune_tires(data+row,up,&c);
     /* Unique flags in the retail upgrade builder at 0x5997e0. */
     unsigned unique = up ? up->unique : 0;
     if (unique & CRAT_UNIQUE_WEIGHT) {
@@ -349,7 +364,6 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             c.final_front=c.final_rear=value;
     }
     tune_gears(up,&c);
-    tune_tires(data+row,up,&c);
     /* Suspension, brakes and weight-inertia act on the Stage 3/4/5 readers. */
 #undef READ
     if(!valid_car(&c) || drv_car_finalize(&c))return 0;
@@ -413,21 +427,13 @@ int stage3_car_read_upgraded(const unsigned char *data,long length,const char *n
         memcpy(&add, data + row + 0x3cc, sizeof add);
         car.service += add;
     }
-    /* ID 18: the scalar setter clamps to the selected part's rule-4
-     * interval before storing the effective rear brake share. */
-    if (up && up->tune && up->tune_desc && up->ntune_desc > 0) {
-        const DrvTuneDesc *best = NULL;
-        for (int i = 0; i < up->ntune_desc; i++) {
-            const DrvTuneDesc *d = &up->tune_desc[i];
-            if (d->id == 18 && (!best || d->grade > best->grade)) best = d;
-        }
-        if (best && best->rule == 4 && isfinite(best->a) && isfinite(best->b) &&
-            best->a >= 0 && best->b <= 1 && best->a < best->b) {
-            float n = ((float)up->tune[18] - 100.0f) * .01f;
-            if (n > 1) n = 1;
-            float value = car.rear_share + n * (best->b - best->a);
-            car.rear_share = value < best->a ? best->a : value > best->b ? best->b : value;
-        }
+    /* ID 18 uses the same descriptor interval and scalar setter as the
+     * other simple fields (0x5b2980, 0x5b4127). */
+    {
+        TuneBaseline base={0}; float value;
+        base.scalar[18]=car.rear_share;
+        if(tune_scalar(data+row,up,18,&base,car.rear_share,&value))
+            car.rear_share=value;
     }
     if(!isfinite(car.service)||car.service<0||!isfinite(car.handbrake)||car.handbrake<0||
        !isfinite(car.rear_share)||car.rear_share<0||car.rear_share>1)return 0;
