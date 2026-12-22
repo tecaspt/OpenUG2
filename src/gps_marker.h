@@ -39,12 +39,11 @@
 #define GPS_MARKER_SCALE         1.0f /* captured transform basis length */
 /* [observed] Side-view framing fit; metric offsets/interpolation are inferred. */
 
-/* Route guidance tuning [inferred]: metres, seconds and radians/second. */
+/* Route guidance tuning [inferred]: metres and seconds. */
 #define GPS_LOOKAHEAD_M 50.0f
 #define GPS_OFF_ROUTE_M 30.0f
 #define GPS_OFF_ROUTE_SECONDS 1.5f
 #define GPS_RETRY_MOVE_M 30.0f
-#define GPS_TURN_RATE 3.14159265359f
 
 typedef struct {
     int segment, bearing_valid;
@@ -87,12 +86,12 @@ static int gps_route_sample(GpsRouteState *s,const float *xy,int nn,const int *p
     *out=(GpsRouteSample){tx,ty,sqrtf(nearest),remaining,bi}; return 1;
 }
 
+/* Owner retail observation, 2026-12-21, build 27 feedback item 6:
+   the arrow snaps to the new direction after a reroute. */
 static float gps_route_bearing(GpsRouteState *s,float target,float dt) {
-    if(!s->bearing_valid) {s->bearing=target;s->bearing_valid=1;}
-    else {float d=atan2f(sinf(target-s->bearing),cosf(target-s->bearing));
-        float limit=GPS_TURN_RATE*fmaxf(0,dt);
-        s->bearing+=fmaxf(-limit,fminf(limit,d));}
-    return s->bearing;
+    (void)dt;
+    s->bearing=target; s->bearing_valid=1;
+    return target;
 }
 
 /* CPU geometry: only the MARKER_GPS_AID ranges, recentred on their joint

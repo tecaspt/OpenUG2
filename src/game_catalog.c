@@ -36,7 +36,7 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
         GcEvent *g=c->ev+c->nev++;
         char key[32];
         g->id=e->id;snprintf(g->region,sizeof g->region,"%s",e->reg);
-        g->kind=e->info.kind;g->circuit=e->circuit;g->downhill=e->info.downhill;
+        g->area=e->info.area;g->kind=e->info.kind;g->circuit=e->circuit;g->downhill=e->info.downhill;
         g->allows_reverse=e->info.allows_reverse;
         g->length_m=e->info.length>0?e->info.length:e->len100m*100;
         snprintf(key,sizeof key,"TRACK_NAME_%d",e->id);

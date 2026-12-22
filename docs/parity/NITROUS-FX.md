@@ -27,7 +27,9 @@ proven to be a nitrous activation. They cannot establish a nitrous FOV change.
   an eased blue corner overlay in `src/main.c`; its shape and timing are not
   established by this capture analysis. The existing [camera specification](../cleanroom-camera/SPEC.md#611-fov) reports a fixed per-view FOV in the driving camera; it does not rule out a separate screen effect.
 * Exhaust flames: **UNVERIFIED**. Texture identity, draw geometry and socket
-  offsets have not been recovered from an activation interval.
+  offsets have not been recovered from an activation interval. A separate
+  [static flame trace](NITROUS-FLAME.md) identifies an emitter, texture,
+  attachment list and particle curves for the gear-change effect.
 * Camera shake: **UNVERIFIED** against this capture. The existing host
   `cam_shake_params` adds 0.2 to amplitude and multiplies frequency by 1.4
   when nitrous is active and the car is moving.
@@ -72,6 +74,6 @@ The reader at `0x441af0–0x441b34` returns zero when inactive and otherwise
 `(bottle_level * 0.25 + 0.5) * 1.0`, using constants at `0x784d28`,
 `0x784260`, and `0x786f98`. Its output consumer is not yet identified, so
 it cannot safely be assigned to blur, flame, camera FOV, or audio. The
-texture hash, flame size and colour, screen-effect constants, and audio
-routing remain unresolved. No new effect implementation is supported by this
-partial trace.
+screen-effect constants remain unresolved.
+The separate [flame trace](NITROUS-FLAME.md) documents the resource's texture,
+size and colour curves without identifying them as this reader's output.

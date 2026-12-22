@@ -148,8 +148,11 @@ static void test_pause(void) {
 
     h.race_error = NULL;
     CHECK(gf_pause_action(&g, FE_ACTION_QUIT) == 1);
-    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_OPEN_MAIN);
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SHOW_LOADING);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_STOP_RACE);
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_NONE);
+    h.race_active = 0;
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_OPEN_MAIN);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_NONE);
 
     /* disabled */

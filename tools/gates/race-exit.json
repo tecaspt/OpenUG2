@@ -1,0 +1,38 @@
+{
+  "name": "race-exit",
+  "env_required": [
+    "OPENUG2_DATA"
+  ],
+  "steps": [
+    {
+      "id": "host",
+      "kind": "make",
+      "targets": [
+        "race-exit-test"
+      ],
+      "jobs": 2,
+      "timeout": 900,
+      "max_warnings": 0
+    },
+    {
+      "id": "pause-quit",
+      "kind": "game",
+      "binary": "nfsu2",
+      "timeout": 900,
+      "args": [
+        "--path",
+        "${OPENUG2_DATA}",
+        "--resolution",
+        "1280x720",
+        "--input-script",
+        "@tools/gate_inputs/race_exit.txt"
+      ],
+      "shots_min": 4,
+      "env": {
+        "SDL_AUDIODRIVER": "dummy",
+        "OPENUG2_FE_TRACE": "1"
+      },
+      "spec": "tools/log_specs/race_exit.spec"
+    }
+  ]
+}

@@ -3,6 +3,7 @@
  * stance rule mirrors the world car pass without needing a renderer. */
 #ifndef OPENUG2_FE_SHOWROOM_CAR_H
 #define OPENUG2_FE_SHOWROOM_CAR_H
+#include "retail_sin16.h"
 #include "nfsu2.h"
 #include "career.h"
 #include "nis_anim.h"
@@ -419,15 +420,8 @@ typedef struct {
 
 static float showroom_hydraulic_wave(double phase)
 {
-    /* 0x43c350 converts radians to a 16-bit phase. 0x43c2b0 folds
-       the phase into ±pi/2 before the four polynomial terms. */
-    unsigned angle=(unsigned)(int)trunc(fmod(phase*10430.3779296875,65536.0)) & 65535u;
-    float x=angle*9.58738019107841e-5f,sign=1.f;
-    if(x>=4.71238899230957f)x-=6.2831854820251465f;
-    else if(x>=1.5707963705062866f){x-=3.1415927410125732f;sign=-1.f;}
-    float x2=x*x;
-    return sign*x*(1.f+x2*(-.1666666716f+x2*(.0083333338f+
-                                          x2*(-.0001984127f+x2*.000002755732f))));
+    /* 0x43c350 / 0x43c2b0, shared in retail_sin16.h. */
+    return retail_sin16(phase);
 }
 
 static float showroom_hydraulics_step(FeShowroomHydraulics *state,int level,

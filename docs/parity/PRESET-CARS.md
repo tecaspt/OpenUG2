@@ -148,3 +148,77 @@ adding the parts to the player's owned cars.
 The D-Day references investigated do not supply this package: `0x51343a–0x51345f` excludes the two event hashes
 from an accumulated statistic; `0x534263–0x534276` selects event A; and `0x54cb90–0x54cbe8` transitions from
 event A to B and clears B when finished.
+
+## Loan aero selection (2026-12-21)
+
+The physics builder consumes **performance component flags**, not visual part
+pointers. `0x5a6320` is the component installer, rather than a fraction reader:
+`0x5a632d–0x5a6371` checks or clears an existing flag, `0x5a6380–0x5a63ac`
+checks prerequisites (optionally installing them through `0x599680`),
+`0x5a63c0–0x5a63e4` removes conflicts, and `0x5a63ed` sets the selected
+component byte. The index wrapper `0x599680–0x5996a7` resolves the descriptor
+through `0x500150` and calls this installer at `0x5996a1`. Package installation
+calls it at `0x5a651f`; package clearing reaches it through
+`0x5a6450–0x5a6482` and `0x5a6400–0x5a642c`.
+
+For aero, `0x5a74a4–0x5a74b3` requests category 9 with two output axes from
+`0x5a6580`. That reader visits tiers 1–3 (`0x5a65d5–0x5a6602`) and calls
+`0x5a61a0` for each package. `0x5a61d0–0x5a61ea` checks each component's
+installed byte at selection-state +0x50+index and adds its axis share from
+descriptor +0x30/+0x34, skipping the unused-axis sentinel. The reader bounds
+the fractions and derives the category level (`0x5a6604–0x5a6827`). Front
+downforce then gains `(car[0x6a0] + car[0x6b0]) * axis0`
+(`0x5a74c7–0x5a74e1`), and rear gains
+`(car[0x6a4] + car[0x6b4]) * axis1` (`0x5a74e7–0x5a74fd`). Car offsets here
+include the 0x110-byte header; the builder receives a pointer after it.
+
+Visual parts can **replace the component selection during a separate rebuild**.
+`0x639ce8–0x639cf4` forwards its first argument as a boolean to `0x6399d0`,
+with a zero second argument. A nonzero first argument chooses aero from cached
+weight, suspension and tire levels (`0x6399e4–0x639a71`); zero reaches the
+visual path at `0x639a92`. With flag `0x7fc290` enabled, a positive-level
+widebody pointer at vehicle +0x5a8 installs the complete level-3 aero package
+(`0x639a9f`, `0x639b27–0x639b3d`). Otherwise it clears category 9 at
+`0x639b44–0x639b4c`, then selects components from front bumper, rear bumper,
+skirt and spoiler levels (visual slots 1, 2, 11, 12;
+`0x639aab–0x639b1f`, `0x639b60–0x639ba7`, `0x639c30–0x639c3e`). Direct
+callers at `0x5263e5` and `0x5322af` instead pass a nonzero first argument.
+The inspected executable initializes `0x7fc290` to 1; its only literal code
+references found are the reads at `0x639a92` and `0x5ac5df`.
+
+The opening loan follows the preset path: `0x4df1fd–0x4df20f` selects and
+loads `DDAY_PLAYER_CAR`. Visual resolution happens first
+(`0x6372e0–0x63736c`); then preset +0x48 installs performance level 2 across
+all categories (`0x637372`, `0x6373be–0x6373c7`,
+`0x5a64db–0x5a655f`). Explicit-flag presets instead use
+`0x637380–0x63739f`. Both paths build physics **directly** through
+`0x5b4fc0(1,1,1)` (`0x6373ab–0x6373b4`, `0x6373cd–0x6373d6`), without
+calling `0x6399d0`. `0x5b5038–0x5b5043` forwards to `0x5b4dc0`, and
+`0x5b4de2–0x5b4dfc` supplies the existing selection to `0x5ac4f0`. Its
+nonzero argument skips package reselection at `0x5ac512`; flag `0x7fc290`
+also skips the alternative automatic aero selector at `0x5ac5df–0x5ac652`.
+It reaches the aero builder at `0x5ac65d`. The opening then copies the
+preset vehicle at `0x4df25f–0x4df269`. This establishes the preset-build
+selection; it is not a claim that arbitrary later visual edits preserve it.
+
+Consequently the loan uses components 57, 60, 63 and 66 from its level-2
+package: both aero axes are 0.66. With the installed 350Z record, front
+downforce is 0.145 + 0.66 * 0.0395 = 0.17107, and rear is
+0.150 + 0.66 * 0.0675 = 0.19455. Rebuilding from the port's empty temporary
+visual configuration erroneously removes those flags; copying the decoded
+widebody into that configuration would instead select level 3, also differing
+from the preset-build path.
+
+The port now passes the temporary loan's installed mask straight to the
+fraction reader through `ch_physics_performance`, shared by
+`career_drv_upgrade_slot` and the host regression. Owned cars retain
+`cr_perf_effective_mask` and its visual rebuild. `career-host-check` checks
+the loan fractions and the actual Stage-2 reader's downforce values using
+installed data, and verifies that an owned stock 350Z retains zero aero
+fractions and its original downforce.
+
+Rechecking the selection boundary also verifies that the loan passes its exact
+installed mask, while an owned stock 350Z carrying that same package mask still
+rebuilds category 9 from its stock visuals (`0x639b44–0x639ba7`). This guards
+the distinction between the preset's direct physics build (`0x6373c7–0x6373d6`)
+and the owned-car visual rebuild; the loan exception does not bypass the latter.

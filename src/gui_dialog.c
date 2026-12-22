@@ -217,6 +217,17 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
+    if (kind == GD_NEW_PROFILE) {                 /* retail boot dialog over the first Main; the sheet's authored title is "Save/Load" */
+        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+        out->message_key = 0;                     /* [inferred] language key untraced: literal English */
+        out->message = "Would you like to create a new profile?";
+        out->label_key[0] = 0xf770u; out->label[0] = "Yes";
+        out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
+        out->back_msg = MSG_DEFAULTS_NO;
+        out->initial_focus = 1;                   /* No is the default */
+        gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
     if (kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE) {
         const Text *question = kind == GD_LOT_PURCHASE ? &T_LOT_PURCHASE : &T_ENGAGE;
         out->package = PKG_SMALL;
@@ -392,7 +403,7 @@ void gd_button_extent(GdKind kind, int button, float e[4]) {
         e[3] = 153.f;
         return;
     }
-    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS ? 150.0f : 151.0f;        /* button centres, 6 */
+    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS || kind == GD_NEW_PROFILE ? 150.0f : 151.0f;        /* button centres, 6 */
     cx = button ? cx : -cx;
     e[0] = cx - 149.0f;                                      /* 128 + 21 */
     e[2] = cx + 149.0f;

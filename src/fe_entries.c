@@ -17,14 +17,15 @@ static const Proto k_main[] = {
     { FE_MAIN_PROFILE,    "MAIN_ICON_PROFILE_MANAG", "UI_MAIN_PROFILE",    "Profile Management" },
     { FE_MAIN_OPTIONS,    "MAIN_ICON_OPTIONS",       "UI_MAIN_OPTIONS",    "Options" },
 };
+/* GlobalB MODE_ICON art has no progress badges (retail r03-quickrace.png). */
 static const Proto k_mode[] = {
-    { FE_MODE_CIRCUIT,  "TRACK_ICON_CIRCUIT",      "QR_CIRCUIT",      "Circuit" },
-    { FE_MODE_SPRINT,   "TRACK_ICON_SPRINT",       "QR_SPRINT",       "Sprint" },
-    { FE_MODE_DRAG,     "TRACK_ICON_DRAG",         "QR_DRAG",         "Drag" },
-    { FE_MODE_DRIFT,    "TRACK_ICON_DRIFT",        "QR_DRIFT",        "Drift" },
-    { FE_MODE_STREET_X, "TRACK_ICON_SHORT_TRACK",  "QR_STREET_CROSS", "Street X" },
-    { FE_MODE_URL,      "TRACK_ICON_U_RACING_LEA", "QR_URL",          "URL Race" },
-    { FE_MODE_FREE_RUN, "TRACK_ICON_FREE_RUN",     "QR_FREE_RUN",     "Free Run" },
+    { FE_MODE_CIRCUIT,  "MODE_ICON_CIRCUIT",      "QR_CIRCUIT",      "Circuit" },
+    { FE_MODE_SPRINT,   "MODE_ICON_SPRINT",       "QR_SPRINT",       "Sprint" },
+    { FE_MODE_DRAG,     "MODE_ICON_DRAG",         "QR_DRAG",         "Drag" },
+    { FE_MODE_DRIFT,    "MODE_ICON_DRIFT",        "QR_DRIFT",        "Drift" },
+    { FE_MODE_STREET_X, "MODE_ICON_SHORT_TRACK",  "QR_STREET_CROSS", "Street X" },
+    { FE_MODE_URL,      "MODE_ICON_U_RACING_LEAGUE", "QR_URL",          "URL Race" },
+    { FE_MODE_FREE_RUN, "MODE_ICON_FREE_RUN",     "QR_FREE_RUN",     "Free Run" },
 };
 
 static const Proto k_career[] = {

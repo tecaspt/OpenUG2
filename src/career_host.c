@@ -841,6 +841,23 @@ int ch_loan_performance(const CareerHost *ch, const char *car, CareerState *out)
     }
     return 1;
 }
+const CareerState *ch_physics_performance(const CareerHost *ch, const char *car,
+                                        CareerState *loan, uint32_t mask[3])
+{
+    if (!ch || !ch->active || !car || !loan || !mask) return NULL;
+    if (ch_loan_performance(ch, car, loan)) {
+        /* Preset loading builds physics directly (0x6373c7-0x6373d6),
+         * without the visual aero rebuild at 0x6399d0. */
+        memcpy(mask, loan->perf[0], sizeof loan->perf[0]);
+        return loan;
+    }
+    const CareerState *s = &ch->st;
+    if (!s->nowned || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
+        strcmp(s->owned[s->active], car)) return NULL;
+    cr_perf_effective_mask(s, &ch->cd, mask);
+    return s;
+}
+
 const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap)
 {
     snprintf(buf, cap, "career: loan car %s kit=KIT%02d widebody=KITW%02d paint=%s vinyl=%s spoiler=STYLE%02d",

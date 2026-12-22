@@ -15,6 +15,12 @@ void music_player_destroy(MusicPlayer *p);
 void music_player_configure(MusicPlayer *p, const StProfile *profile);
 /* Select front end (0) or in game (1). */
 void music_player_context(MusicPlayer *p, int in_game);
+/* Freeze playback and retain the current stream and buffered samples. */
+void music_player_pause(MusicPlayer *p, int paused);
+/* Silence and stop decoding while the return loading frame owns presentation. */
+void music_player_hold(MusicPlayer *p, int hold);
+/* After Main is presented: leave results ambience and start one FE song atomically. */
+void music_player_menu_ready(MusicPlayer *p);
 /* Main thread, every frame: keeps about one second decoded ahead. */
 void music_player_pump(MusicPlayer *p);
 /* Audio thread: adds gain * music into out (mono s16). Never blocks or decodes. */

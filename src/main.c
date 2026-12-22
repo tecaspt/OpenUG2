@@ -1,3 +1,4 @@
+#include "fe_trace.h"
 #include "data_path.h"
 /* main.c — OpenUG2: an open reimplementation of Need for Speed: Underground 2.
  * Loads the original game data directly (no Wine/box64), assembles a track
@@ -2284,12 +2285,10 @@ static int career_drv_upgrade_slot(const char *car, DrvUpgrade *up,int tune_slot
     memset(up,0,sizeof *up);
     if(!g_career.active||!car)return 0;
     CareerState loan;
-    const CareerState *state = &g_career.st;
-    if(ch_loan_performance(&g_career,car,&loan)) state=&loan;
-    else if(!state->nowned||state->active>=state->nowned||strcmp(state->owned[state->active],car))return 0;
     float u[CD_PERF_CATS][4];
     uint32_t effective[3];
-    cr_perf_effective_mask(state,&g_career.cd,effective);
+    const CareerState *state = ch_physics_performance(&g_career,car,&loan,effective);
+    if(!state)return 0;
     cr_perf_mask_fraction(&g_career.cd,effective,u);
     up->engine=u[3][0];up->ecu=u[7][0];up->ecu_level=drv_upgrade_level(u[7][0]);
     up->gear_level=drv_upgrade_level(u[1][2]);up->tires=u[8][0];
@@ -8823,6 +8822,7 @@ int main(int argc, char **argv) {
     }
     /* Scripted and explicit movie runs keep their existing entry and frame timing. */
     int traced_boot = fe_enabled && !script_spec && !boot_movie;
+    int boot_polls = 0;
     if (traced_boot) {
         size_t count = 0;
         const BootEntry *entries = boot_entries(&count);
@@ -8840,27 +8840,6 @@ int main(int argc, char **argv) {
         allow_quit = 0;
 #endif
         fem = fem_create(dataroot, &g_catalog, allow_quit);
-        if (traced_boot && fem && fem_boot_splash_open(fem)) {
-            Uint64 start = SDL_GetPerformanceCounter(), last = start;
-            double freq = (double)SDL_GetPerformanceFrequency();
-            while (!boot_quit && !boot_splash_timeout((SDL_GetPerformanceCounter() - start) / freq)) {
-                SDL_Event e;
-                while (SDL_PollEvent(&e)) if (e.type == SDL_QUIT) boot_quit = 1;
-                Uint64 now = SDL_GetPerformanceCounter();
-                RhiFrameInfo frame;
-                if (rhi_frame_begin(&frame) == RHI_OK) {
-                    fem_boot_splash_draw(fem, frame.width, frame.height, (float)((now - last) * 1000.0 / freq));
-                    rhi_frame_end();
-                    N2_IOS_FRAME_GATE();
-                }
-                last = now;
-                SDL_Delay(10);
-            }
-            fem_boot_splash_close(fem);
-            if (!boot_quit && play_movie_blocking(win, adev, dataroot, "FMVOpening", 0, 0, &boot_quit, NULL) < 0)
-                fprintf(stderr, "boot movie: FMVOpening not playable from %s\n", dataroot);
-            if (boot_quit) { fem_destroy(fem); if (adev) SDL_CloseAudioDevice(adev); SDL_DestroyWindow(win); SDL_Quit(); return 0; }
-        }
         if (fem) fem_set_profile_delete(fem, fem_profile_delete_hook);   /* Task AT: the retail three-button delete */
         if (fem && adev) {   /* task AQ: menu sounds; NULL-safe, the FE stays silent without them */
             SfxFe *sfe = sfx_fe_create(dataroot, 44100);
@@ -8887,7 +8866,64 @@ int main(int argc, char **argv) {
             printf("%s\n", g_career.last);
             career_save_shown = career_has_save(fem);
             fem_set_career(fem, career_ok, career_save_shown);
+        /* Retail finishes its boot loading before the title screen, so everything above runs first. */
+        if (traced_boot && fem && fem_boot_splash_open(fem)) {
+            Uint64 start = SDL_GetPerformanceCounter(), last = start;
+            double freq = (double)SDL_GetPerformanceFrequency();
+            int splash_pressed = 0;
+            while (!boot_quit && !splash_pressed && !boot_splash_timeout((SDL_GetPerformanceCounter() - start) / freq)) {
+                SDL_Event e;
+                while (SDL_PollEvent(&e)) {
+                    if (e.type == SDL_QUIT) boot_quit = 1;
+                    /* Title screen: any press continues to Main; only the idle timeout plays FMVOpening. */
+                    else if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_FINGERDOWN ||
+                             e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN) splash_pressed = 1;
+                }
+                Uint64 now = SDL_GetPerformanceCounter();
+                {   /* Retail starts the menu song, with its track panel, on the title screen; the main loop's
+                     * configure call is then a no-op (same profile), so Main does not restart it. */
+                    const StProfile *tp = fem_current_profile(fem);
+                    music_player_configure(music, tp ? tp : &mirror_session_profile);
+                    music_player_pump(music);
+                }
+                RhiFrameInfo frame;
+                if (rhi_frame_begin(&frame) == RHI_OK) {
+                    fem_boot_splash_draw(fem, frame.width, frame.height, (float)((now - last) * 1000.0 / freq));
+                    if (chyron_gl) {
+                        unsigned serial = 0;
+                        int song = music_player_song(music, &serial);
+                        chyron_update(chyron, song, serial, 1, (float)((now - last) / freq));
+                        ug_cv_clear(&chyron_canvas);
+                        const UgFace *saved_face = ug_text_face();
+                        ug_text_set_face(ug_assets_main_face(chyron_assets));
+                        chyron_draw(chyron, &chyron_ctx, &chyron_canvas);
+                        if (ug_cv_visual_status(&chyron_canvas) == UG_VIS_OK)
+                            ug_gl_render_overlay(chyron_gl, &chyron_canvas, frame.width, frame.height);
+                        ug_text_set_face(saved_face);
+                    }
+                    rhi_frame_end();
+                    N2_IOS_FRAME_GATE();
+                }
+                last = now;
+                SDL_Delay(10);
+            }
+            fem_boot_splash_close(fem);
+            if (!boot_quit && !splash_pressed && play_movie_blocking(win, adev, dataroot, "FMVOpening", 0, 0, &boot_quit, NULL) < 0)
+                fprintf(stderr, "boot movie: FMVOpening not playable from %s\n", dataroot);
+            if (boot_quit) { fem_destroy(fem); if (adev) SDL_CloseAudioDevice(adev); SDL_DestroyWindow(win); SDL_Quit(); return 0; }
+        }
+        if (traced_boot && !boot_quit) {
+            /* The showroom still loads before Main's first frame: present the loading screen meanwhile. */
+            fem_open(fem, FEM_SCR_LOADING);
+            for (int n = 0; n < 12; ++n) {
+                RhiFrameInfo frame;
+                SDL_PumpEvents();
+                if (rhi_frame_begin(&frame) == RHI_OK) { fem_draw(fem, frame.width, frame.height); rhi_frame_end(); N2_IOS_FRAME_GATE(); }
+                SDL_Delay(10);
+            }
+        }
             fem_open(fem, FEM_SCR_MAIN);
+            if (traced_boot) fem_boot_profile_prompt(fem);   /* retail boot Save/Load dialog; scripted/gate launches skip it */
             /* Task AS (--career-status-open, auto mode): keep the Main screen open (the retail
              * boot screen). The per-frame career-status step drives Main -> Career -> Continue
              * with pushed keys exactly like a player, so the host's ordinary FEM_REQ_CAREER
@@ -8938,6 +8974,7 @@ int main(int argc, char **argv) {
     int running = 1, shotframe = 0, final_status = 0;
     int pending_car = -1, pending_track = -1;
     int garage_reload_pending = fem != NULL, garage_load_failed = 0;
+    int main_return_pending = 0; /* 1: restoring assets, 2: complete Main awaiting presentation */
     unsigned applied_tuning_slot = 0; /* initial car was built before career initialization */
     float nitro_fx = 0.0f;                 /* eased visual/boost state, 0..1 */
     uint32_t t0 = SDL_GetTicks();   /* --shot prints avg ms/frame at exit */
@@ -9131,6 +9168,7 @@ int main(int argc, char **argv) {
             ch_sms_tick(&g_career,carpos[0],carpos[1],deterministic_sim?1.0/PHYS_TICKRATE:fmin(frame_seconds,.1));
         int pause_frame = pause_menu_is_open(pause_menu) || (fem && fem_is_open(fem)) || pr_is_open(post);
         static long script_frame = 0; const long sf = script_frame++;
+        fe_trace_frame(sf);
         static long sf_script = 0; sf_script = sf;   /* the frame the script answers in (gates shift it) */
         static long script_frame_sampled = -1;       /* which frame fed the gates its screen token last */
         /* --frames is a hard run bound, not only the length of a --shot drive. A diagnostic
@@ -9266,6 +9304,9 @@ int main(int argc, char **argv) {
         music_player_pump(music);
         FeShowroomLotInput lot_input = {0};
         SDL_Event e;
+        if (traced_boot && boot_polls < 3) {   /* presses made while the showroom loads (first frames) must not answer the first screen */
+            boot_polls++; SDL_PumpEvents(); SDL_FlushEvents(SDL_KEYDOWN, SDL_MULTIGESTURE);
+        }
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { running = 0; continue; }
             if (flyover_active) continue;
@@ -9362,7 +9403,8 @@ int main(int argc, char **argv) {
                     pause_cursor = SDL_ShowCursor(SDL_QUERY);
                     SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) { audio_menu_only(adev, 1); music_player_pause(music, 1); }
+                    /* Owner observation, 2026-12-21 item 15: resume keeps the song. */
                     printf("pause: opened at (%.3f %.3f %.3f), speed %.3f\n",
                            carpos[0], carpos[1], carpos[2], speed);
                 } else fprintf(stderr, "pause: unable to create menu\n");
@@ -9811,7 +9853,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "pause: action %d is not supported by this host; resuming\n", (int)pause_action);
             SDL_ShowCursor(pause_cursor);
             SDL_SetRelativeMouseMode(g_dbg.freecam && race_state != 3 ? SDL_TRUE : SDL_FALSE);
-            if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+            if (pause_action == FE_ACTION_QUIT && gf_handled) music_player_hold(music, 1);
+            else if (adev) { audio_menu_only(adev, 0); music_player_pause(music, 0); }
             sim_reset = 1;
             printf("pause: resumed at (%.3f %.3f %.3f), speed %.3f\n",
                    carpos[0], carpos[1], carpos[2], speed);
@@ -10851,7 +10894,7 @@ int main(int argc, char **argv) {
                     url_live = knockout_live = 0;
                     if (next < 0 && fem) { fem_show_error(fem, "The next URL course is unavailable."); break; }
                 }
-                if (fem) fem_open(fem, FEM_SCR_MAIN);
+                gf_pause_action(&gflow, FE_ACTION_QUIT);
                 break;
             default: break;
             }
@@ -10881,7 +10924,12 @@ int main(int argc, char **argv) {
             GfCommand gcmd = gf_step(&gflow, &gh, ui_frame_seconds);
             switch (gcmd.kind) {
             case GF_CMD_SHOW_LOADING:
-                if (fem) fem_set_loading(fem, gflow.launch.free_run ? -1 : gflow.launch.event_id);
+                if (gflow.state == GF_QUIT_STOP) {
+                    fe_trace("return begin");
+                    music_player_hold(music, 1);
+                    if (fem) fem_set_loading(fem, -1);
+                    loading_present(fem, 1.0f / 30.0f);
+                } else if (fem) fem_set_loading(fem, gflow.launch.free_run ? -1 : gflow.launch.event_id);
                 break;
             case GF_CMD_SWITCH_TRACK: {
                 wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
@@ -10962,8 +11010,11 @@ int main(int argc, char **argv) {
                 }
                 /* Leaving a race or free run: the car must not keep rolling into the next session. */
                 vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading); sim_reset = 1;
-                if (fem) fem_open(fem, FEM_SCR_MAIN);
-                if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                /* Restore profile/car while the loading frame remains presented. Main is
+                 * prepared only after the transactional asset work below has completed. */
+                career_save_shown = career_has_save(fem);
+                if (fem) fem_set_career(fem, g_career.loaded, career_save_shown);
+                main_return_pending = 1;
                 break;
             case GF_CMD_OPEN_RESULTS: {
                 if(g_career.active && g_career.race>=0 && field_live && !url_live &&
@@ -11112,7 +11163,10 @@ int main(int argc, char **argv) {
                         (unsigned long long)race_stats.laps,info.best_lap,info.have_top_speed,info.have_average_speed,info.have_best_lap);
                     printf("results: event %d place %d failed %d %.2fs\n", info.event_id, info.finish_place, info.failed, info.seconds);
                     if (pr_status(post)[0]) fprintf(stderr, "results: %s\n", pr_status(post));
-                } else if (fem) fem_open(fem, FEM_SCR_MAIN);
+                } else {
+                    gf_pause_action(&gflow, FE_ACTION_QUIT);
+                    break;
+                }
                 if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
                 break; }
             case GF_CMD_ERROR:
@@ -13339,25 +13393,42 @@ int main(int argc, char **argv) {
           memcpy(carpos,player.pos,sizeof player.pos);memcpy(vel,player.vel,sizeof player.vel);
           speed=player.spd;g_ride=player.ride;g_sup=player.support;
         }
-        for(int k=0;k<N_OPENWORLD_AI;k++) {
-            int present=!ai_race && !world.city.race.active && race_state==1 &&
-                !sstatic && !capture_policy.freeze_motion && k<nai &&
-                traffic_routes[k].present && !traffic_routes[k].racer && !follow_roam_ai;
-            float dx=ais[k].pos[0]-carpos[0],dy=ais[k].pos[1]-carpos[1];
-            if(hud_nearmiss_step(&near_miss[k],present,traffic_routes[k].respawns,
-                 hypotf(dx,dy),ais[k].pos[2]-carpos[2],hypotf(vel[0],vel[1]),race_contact>0)) {
-                hud_style_popup(hud,HUD_POPUP_NEAR_MISS,(double)SDL_GetTicks());
-            }
-        }
         {
+            static double style_now=0,style_contact=-1e9;
+            style_now+=1.0/PHYS_TICKRATE;
+            if(race_contact>0){style_contact=style_now;hud_style_collision(hud);}
+            for(int k=0;k<N_OPENWORLD_AI;k++) {
+                int present=!ai_race && !world.city.race.active && race_state==1 &&
+                    !sstatic && !capture_policy.freeze_motion && k<nai &&
+                    traffic_routes[k].present && !traffic_routes[k].racer && !follow_roam_ai;
+                float dx=ais[k].pos[0]-carpos[0],dy=ais[k].pos[1]-carpos[1];
+                float dist=hypotf(dx,dy),gap=dist;
+                if(dist>1e-3f) {
+                    /* OBB gap proxy: centre distance minus each box's support radius along the separation. */
+                    float pc=cosf(heading),ps=sinf(heading),ac=cosf(ais[k].head),as_=sinf(ais[k].head);
+                    float rp=fabsf((dx*pc+dy*ps)/dist)*(carbb[3]-carbb[0])*.5f+fabsf((-dx*ps+dy*pc)/dist)*(carbb[4]-carbb[1])*.5f;
+                    float ra=fabsf((dx*ac+dy*as_)/dist)*ais[k].half_length+fabsf((-dx*as_+dy*ac)/dist)*ais[k].half_width;
+                    gap=dist-rp-ra; if(gap<0)gap=0;
+                }
+                float rvx=(vel[0]-ais[k].vel[0])*PHYS_TICKRATE,rvy=(vel[1]-ais[k].vel[1])*PHYS_TICKRATE;
+                if(hud_nearmiss_step(&near_miss[k],present,gap,hypotf(rvx,rvy),
+                     hypotf(vel[0],vel[1])*PHYS_TICKRATE,style_now,style_contact,race_contact>0)) {
+                    hud_style_popup(hud,HUD_POPUP_NEAR_MISS,(double)SDL_GetTicks());
+                }
+            }
             float forward=(vel[0]*cosf(heading)+vel[1]*sinf(heading))*PHYS_TICKRATE;
             float lateral=(-vel[0]*sinf(heading)+vel[1]*cosf(heading))*PHYS_TICKRATE;
+            float speed3d=sqrtf(forward*forward+lateral*lateral+g_ride.vz*g_ride.vz);
+            int wheels=__builtin_popcount((unsigned)g_ride.contact_mask);
             int enabled=!ai_race && !world.city.race.active && race_state==1 &&
-                !sstatic && !capture_policy.freeze_motion && !follow_roam_ai &&
-                g_ride_ready && g_ride.contact_mask && race_contact<=0;
-            if(hud_powerslide_step(&power_slide,enabled,forward,lateral,1.0f/PHYS_TICKRATE))
-                hud_style_popup(hud,HUD_POPUP_POWER_SLIDE,(double)SDL_GetTicks());
-            hud_style_slide_score(hud,hud_powerslide_score(power_slide.seconds));
+                !sstatic && !capture_policy.freeze_motion && !follow_roam_ai && g_ride_ready;
+            int ev=hud_powerslide_step(&power_slide,style_now,1.0f/PHYS_TICKRATE,enabled,speed3d,
+                hud_powerslide_slip(forward,lateral),wheels,race_contact);
+            double ms=(double)SDL_GetTicks();
+            if(ev==HUD_PS_EV_SHOW)hud_style_popup(hud,HUD_POPUP_POWER_SLIDE,ms);
+            if(power_slide.state==HUD_PS_SHOW)hud_style_slide_score(hud,(int)power_slide.score,ms);
+            if(ev==HUD_PS_EV_BANK)hud_style_slide_bank(hud,power_slide.banked,ms);
+            if(ev==HUD_PS_EV_CRASH)hud_style_slide_crash(hud,ms);
         }
         if(drive_trace_file) {
             DriveTraceSample sample={.tick=drive_trace_tick++,.active=stage1_active,
@@ -16099,7 +16170,7 @@ int main(int argc, char **argv) {
                 for(int i=0;i<gn;i++){int node=gps_path[i];gps_debug_path[i]=world_nav_nearest(&world,gps_xy[2*node],gps_xy[2*node+1]);}
                 g_dbg.gps_ms = (int)(SDL_GetTicks() - ta);
                 g_dbg.gps_path = gps_debug_path; g_dbg.gps_n = gn; g_dbg.gps_dist = gd;
-                /* Preserve displayed bearing when a route is re-solved. */
+                /* Restart route progress when a route is re-solved. */
                 gps_route_state.segment=0; gps_route_state.fraction=0;
                 gps_route_state.off_seconds=0;
                 gps_route_state.solve_x=carpos[0]; gps_route_state.solve_y=carpos[1];
@@ -16198,7 +16269,8 @@ int main(int argc, char **argv) {
                 hs.have_turbo = (unsigned char)hud_fitted_turbo;
             }
             if (!stage1_active) hs.have_nitro_tank = 0;   /* no capacity/depletion system on the legacy path */
-            hs.have_boost = 0;        /* no turbo pressure anywhere in src/ */
+            hs.have_boost = (unsigned char)(stage1_active && hs.have_turbo);
+            hs.boost = stage1_active ? g_stage1.drivetrain.turbo.boost : 0.0f;   /* 0x5a0f30 */
             hs.have_money = 0;        /* no career economy exists */
 
             /* Two independent things can mean "in a race": the authored event
@@ -16408,8 +16480,9 @@ int main(int argc, char **argv) {
                         wm_owned_request=wm_destination_valid;
                     }
                     if(world_map_dev && (sf%30==0 || getenv("OPENUG2_GPS_TRACE")))
-                        printf("GPSNAV f=%ld car=%.1f,%.1f n=%d segment=%d d=%.1f target=%.1f,%.1f bearing=%.5f\n",
-                            sf,carpos[0],carpos[1],g_dbg.gps_n,sample.segment,sample.distance,sample.x,sample.y,hs.nav_bearing);
+                        printf("GPSNAV f=%ld car=%.1f,%.1f n=%d segment=%d d=%.1f target=%.1f,%.1f next=%.1f,%.1f bearing=%.5f\n",
+                            sf,carpos[0],carpos[1],g_dbg.gps_n,sample.segment,sample.distance,sample.x,sample.y,
+                            gps_xy[2*gps_path[sample.segment+1]],gps_xy[2*gps_path[sample.segment+1]+1],hs.nav_bearing);
                     float ddx=hs.nav_target_x-carpos[0],ddy=hs.nav_target_y-carpos[1];
                     if(!wm_destination_valid && ddx*ddx+ddy*ddy<25.0f*25.0f) {
                         g_dbg.gps_n=0;hs.nav_active=0;
@@ -17362,6 +17435,12 @@ int main(int argc, char **argv) {
              * the viewport and would otherwise re-letterbox a screen that has to fill the window. */
             int32_t ow, oh;
             rhi_drawable_size(&ow, &oh);
+            if (main_return_pending == 1 && !garage_reload_pending && !garage_load_failed &&
+                pending_car < 0 && pending_track < 0) {
+                fe_trace("return assets-ready");
+                if (fem_prepare_main(fem)) main_return_pending = 2;
+                else { main_return_pending = 0; final_status = 1; running = 0; }
+            }
             int loading_up = fem && fem_screen(fem) == FEM_SCR_LOADING;
             if (uflat && !pause_menu_is_open(pause_menu) && !(fem && fem_is_open(fem)) && !pr_is_open(post)) tc_draw(&g_touch, uflat, ow, oh);
             if (fem && fem_is_open(fem)) {
@@ -17568,6 +17647,13 @@ int main(int argc, char **argv) {
                     show_spinner?showroom_spinner.scene.count:nwheelgm,
                     show_spinner?showroom_spinner.texture[0]:rimtex,
                     show_spinner?showroom_spinner.mode[0]:rimmode,&look);
+                if (main_return_pending == 2 && !drawn) {
+                    fe_trace("return preparation failed: background scene");
+                    fem_set_loading(fem, -1);
+                    main_return_pending = 0;
+                    final_status = 1;
+                    running = 0;
+                }
                 fem_set_showroom(fem,drawn);
                 fem_set_gauge_car(fem,g_vehicle_source_valid?g_vehicle_source.limiter_rpm:0,
                                   g_vehicle_source_valid?g_vehicle_source.redline_rpm:0,hud_imperial);
@@ -17645,6 +17731,12 @@ int main(int argc, char **argv) {
         }
         pf_mark(PF_POST_DRAW); pf_gpu(pf_frame,-1);
         rhi_frame_end();
+        if (main_return_pending == 2) {
+            fe_trace("return presented");
+            if (adev) audio_menu_only(adev, 1);
+            music_player_menu_ready(music);
+            main_return_pending = 0;
+        }
         if (shop_nis_active) shop_nis_tick += sim_steps;   /* NIS clock: simulation ticks, as the airport flyover */
         if (flyover_active) {
             if (flyover_tick >= nis_flyover_ticks(&flyover_track)) {

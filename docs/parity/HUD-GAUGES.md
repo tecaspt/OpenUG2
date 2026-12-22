@@ -236,3 +236,24 @@ row applied. Equality belongs to the higher tier.
   style fadeout and its label response, including the split-screen age
   limit. It does not model retail combo priorities, popup text or
   multiplayer dispatch.
+
+## Texture blend byte
+
+Retail picks the HUD blend state per texture from the texture record's blend byte
+(record +0x56) in the switch at 0x5bccbc: 1 = SRCALPHA/INVSRCALPHA, 2 = SRCALPHA/ONE
+(0x5bccf3), 5 = DESTALPHA/INVDESTALPHA (0x5bccfa), 6 = DESTALPHA/ONE (0x5bcd06).
+Ignoring it (ordinary alpha everywhere) drew TACH_NOS, which is opaque black (type 6),
+as a dark wedge under the nitrous arc.
+
+The port reads the byte as `Texture.blend` (src/hud.c) and chooses the pipeline with
+`ha_blend_pipe()` (src/hud_asset.c): type 2, and the NOS-mask fill (type 6 drawn with
+the mask supplying destination alpha), use `add_pipe`; everything else uses ordinary
+alpha. Applied in `quad()` and `icon_quad()`. Type 5 is used by no HUD texture in
+InGameFreeRoam/Common/Race/Drag/Drift, so it is not implemented.
+
+Types found in those bundles: 6 = TACH_NOS; 2 = TACH_NOS_ALPHA, 3RDPERSON_TURBORED_1/2,
+GETAWAY_DISTANCE_BAR, 3RDPERSON_REDLINE_*, SHIFTUP, SHIFTDOWN, SS_NOS_OVERLAY, the
+masks (NOS_MASK, MINIMAP_MASK, RVM_MASK), and in InGameDrag DRAG_HEAT_FILL,
+DRAG_NOS_FILL, DRAG_RPM_REDLINES_*, DRAG_TURBO_RED_LINE_*, SS_DRAG_NOS, SS_RPM_01..12.
+
+Test: `make hud-blend-test` (part of `make tests`).

@@ -1,3 +1,4 @@
+#include "hud_asset.h"
 #include "hud_race.h"
 #include "race.h"
 #include <assert.h>
@@ -176,47 +177,81 @@ static void m9(void){
   assert(a>-M_PI-1e-12&&a<=M_PI+1e-12);
  }
 }
-static void powerslide(void) {
- HudPowerSlide s={0};
- for(int i=0;i<29;i++) assert(!hud_powerslide_step(&s,1,15,5,1.0f/60));
- assert(hud_powerslide_step(&s,1,15,5,1.0f/60));
- assert(!hud_powerslide_step(&s,1,15,5,1.0f/60));
- assert(!hud_powerslide_step(&s,0,15,5,1.0f/60));
- for(int i=0;i<40;i++) assert(!hud_powerslide_step(&s,1,15,1,1.0f/60));
- for(int i=0;i<29;i++) assert(!hud_powerslide_step(&s,1,15,-5,1.0f/60));
- assert(!hud_powerslide_step(&s,1,5,-5,1.0f/60));
- assert(!hud_powerslide_step(&s,1,NAN,5,1.0f/60));
+/* Run a constant-slip scenario at 60 Hz. Returns banked score; shown_at is the SHOW time. */
+typedef struct { double shown_at; int shown_score, banked, crash; } PsRun;
+static PsRun ps_run(float speed,float slip,double on,double gap0,double gap1,double total) {
+ HudPowerSlide s={0}; PsRun r={-1,0,-1,0}; const float dt=1.0f/60;
+ for(int i=0;i<(int)(total*60+0.5);i++) {
+  double now=i*(double)dt; int g=now<on&&!(now>=gap0&&now<gap1);
+  int ev=hud_powerslide_step(&s,now,dt,1,speed,g?slip:0,4,0);
+  if(ev==HUD_PS_EV_SHOW&&r.shown_at<0) r.shown_at=now;
+  if(s.state==HUD_PS_SHOW) r.shown_score=(int)s.score;
+  if(ev==HUD_PS_EV_BANK) r.banked=s.banked;
+ }
+ return r;
 }
-static void captured_scores(void) {
- static const int captured[]={55,61,67,73,79,84,90,95,100,104,108,111,113,115,116};
- HudAccidentChain chain={0};
- assert(hud_accident_chain_event(&chain,0)==1);
- assert(hud_accident_chain_event(&chain,904000.0/25.3)==2);
- assert(hud_accident_chain_event(&chain,2*904000.0/25.3+1)==1);
- assert(hud_accident_chain_event(&chain,NAN)==0);
- for(int i=0;i<15;i++) assert(hud_powerslide_score((float)(0.5+i/25.3))==captured[i]);
- assert(hud_powerslide_score(0.49f)==0);
- assert(hud_powerslide_score(NAN)==0);
- HudPowerSlide slide={0};
- for(int i=0;i<30;i++) hud_powerslide_step(&slide,1,15,5,1.0f/60);
- assert(hud_powerslide_score(slide.seconds)==55);
- for(int i=0;i<30;i++) hud_powerslide_step(&slide,1,15,5,1.0f/60);
- assert(hud_powerslide_score(slide.seconds)>55);
- hud_powerslide_step(&slide,0,15,5,1.0f/60);
- assert(hud_powerslide_score(slide.seconds)==0);
+static void powerslide(void) {
+ PsRun r=ps_run(25,0.30f,3.0,9,9,6.0);
+ assert(fabs(r.shown_at-1.10)<0.03 && r.banked==135);
+ r=ps_run(40,0.60f,1.0,9,9,4.0); assert(fabs(r.shown_at-0.40)<0.03 && r.banked==122);
+ r=ps_run(30,15*(float)M_PI/180,2.0,9,9,4.0); assert(fabs(r.shown_at-1.05)<0.03 && r.banked==95);
+ r=ps_run(20,10*(float)M_PI/180,1.5,9,9,4.0); assert(r.shown_at<0 && r.banked<0);
+ r=ps_run(15,0.5f,3.0,9,9,5.0); assert(r.shown_at<0);
+ r=ps_run(25,0.3f,3.0,1.5,1.75,6.0); assert(r.shown_at>0 && r.banked==125);
+ /* UPDATE text is "+%d" of the live score: first show frame reads 50. */
+ HudPowerSlide s={0};
+ for(int i=0;i<200;i++) if(hud_powerslide_step(&s,i/60.0,1/60.0f,1,25,0.3f,4,0)==HUD_PS_EV_SHOW){assert((int)s.score==50);break;}
+ /* crash: shown -> CRASH, no banking; building -> idle */
+ assert(hud_powerslide_step(&s,2.0,1/60.0f,1,25,0.3f,4,9)==HUD_PS_EV_CRASH && s.state==HUD_PS_CRASH);
+ assert(hud_powerslide_step(&s,2.02,1/60.0f,0,25,0.3f,4,0)==HUD_PS_EV_NONE && s.state==HUD_PS_IDLE);
+ HudPowerSlide b={0};
+ for(int i=0;i<20;i++) hud_powerslide_step(&b,i/60.0,1/60.0f,1,40,0.6f,4,0);
+ assert(b.state==HUD_PS_BUILD);
+ hud_powerslide_step(&b,0.34,1/60.0f,1,40,0.6f,4,6); assert(b.state==HUD_PS_IDLE);
+ /* vetoes: wheels<4, not enabled, slip below 5 degrees, speed below 17.88 */
+ HudPowerSlide v={0};
+ hud_powerslide_step(&v,0,1/60.0f,1,25,0.3f,3,0); assert(v.state==HUD_PS_IDLE);
+ hud_powerslide_step(&v,0,1/60.0f,0,25,0.3f,4,0); assert(v.state==HUD_PS_IDLE);
+ hud_powerslide_step(&v,0,1/60.0f,1,25,0.08f,4,0); assert(v.state==HUD_PS_IDLE);
+ hud_powerslide_step(&v,0,1/60.0f,1,17.5f,0.5f,4,0); assert(v.state==HUD_PS_IDLE);
+ assert(hud_powerslide_slip(0.5f,3)==0 && fabsf(hud_powerslide_slip(10,10)-(float)M_PI/4)<1e-5);
 }
 static void nearmiss(void) {
- HudNearMiss n={0}; double t;
- assert(!hud_nearmiss_step(&n,1,1,9,0,20,0));
- assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
- assert(hud_nearmiss_step(&n,1,1,8,0,20,0));
- assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
- assert(!hud_nearmiss_step(&n,1,1,8,0,20,1));
- assert(!hud_nearmiss_step(&n,1,1,5,0,20,0));
- assert(!hud_nearmiss_step(&n,1,2,8,0,20,0));
- assert(!hud_nearmiss_step(&n,1,2,5,0,10,0));
- assert(!hud_nearmiss_step(&n,1,2,8,0,10,0));
- assert(!hud_nearmiss_step(&n,0,2,5,0,20,0));
+ HudNearMiss n={0}; HudAccidentChain ch={1}; double t;
+ /* 25 m/s player vs oncoming 12 m/s: relative 37 > 35.76 */
+ assert(!hud_nearmiss_step(&n,1,1.0f,37,25,10,-9,0));
+ assert(!hud_nearmiss_step(&n,1,1.5f,37,25,10.02,-9,0));
+ assert(hud_nearmiss_step(&n,1,2.0f,37,25,10.04,-9,0));
+ assert(hud_accident_chain_award(&ch)==1);
+ assert(!hud_nearmiss_step(&n,1,1.0f,37,25,11,-9,0));
+ assert(hud_nearmiss_step(&n,1,2.0f,37,25,11.1,-9,0));
+ assert(hud_accident_chain_award(&ch)==2);
+ for(int i=0;i<6;i++) hud_accident_chain_award(&ch);
+ assert(hud_accident_chain_award(&ch)==5);
+ hud_accident_chain_reset(&ch); assert(hud_accident_chain_award(&ch)==1);
+ /* overtaking 30 vs 12: relative 18, no entry */
+ HudNearMiss o={0};
+ assert(!hud_nearmiss_step(&o,1,0.5f,18,30,20,-9,0));
+ assert(!hud_nearmiss_step(&o,1,3.0f,18,30,20.1,-9,0));
+ /* contact cancels and blocks for 0.2 s */
+ HudNearMiss c={0};
+ assert(!hud_nearmiss_step(&c,1,1.0f,37,25,30,-9,0));
+ assert(!hud_nearmiss_step(&c,1,2.0f,37,25,30.01,30.01,1));
+ assert(!hud_nearmiss_step(&c,1,1.0f,37,25,30.1,30.01,0));
+ assert(!hud_nearmiss_step(&c,1,2.0f,37,25,30.12,30.01,0));
+ /* slow player: precondition fails */
+ HudNearMiss sl={0};
+ assert(!hud_nearmiss_step(&sl,1,1.0f,37,13,40,-9,0) && !sl.active);
+ /* text anchor (HUD_SingleRace caption justification 6): -0.5*line*size_y */
+ assert(ha_text_anchor_y(6,40,0.9f)==-.5f*40*0.9f && ha_text_anchor_y(2,40,0.9f)==0);
+ {
+  /* Synthetic metrics (line 36, size_y 1, cell tops 3.6 and 24.1) that reproduce the
+     expected FE-space tops: 'P' -14.4, '1' +6.1. Exercises the quad path end to end. */
+  HaGlyph P={.code='P',.width=8,.height=10,.top=4},one={.code='1',.width=8,.height=10,.top=24};
+  HaGlyphQuad q; double ay=ha_text_anchor_y(6,36,1);
+  assert(ha_glyph_quad(&P,1,1,0,ay,1,1,0,&q)&&fabs(q.y0+14.0)<0.6);
+  assert(ha_glyph_quad(&one,1,1,0,ay,1,1,0,&q)&&fabs(q.y0-6.0)<0.2);
+ }
  assert(hud_popup_phase(0,600,900,&t)==1 && t==0);
  assert(hud_popup_phase(599,600,900,&t)==1 && t==599);
  assert(hud_popup_phase(600,600,900,&t)==2 && t==0);
@@ -224,4 +259,4 @@ static void nearmiss(void) {
  assert(!hud_popup_phase(1500,600,900,&t));
  assert(!hud_popup_phase(-1,600,900,&t));
 }
-int main(void) { captured_scores();powerslide();nearmiss();timing();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }
+int main(void) { powerslide();nearmiss();timing();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }

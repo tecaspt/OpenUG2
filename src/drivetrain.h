@@ -26,6 +26,7 @@
  * double. Spec-unknown values are explicit fields of DrvTune. */
 #ifndef OPENUG2_DRIVETRAIN_H
 #define OPENUG2_DRIVETRAIN_H
+#include "turbo_boost.h"
 #include "braking.h"
 
 #ifdef __cplusplus
@@ -216,6 +217,7 @@ typedef struct Drivetrain {
     float feedback;             /* Phi */
     float throttle;             /* shaped t */
     float brake, handbrake;     /* shaped (S1-5), for later stages */
+    TurboBoost turbo;           /* live boost, retail 0x5a0f30 */
 
     /* clutch / gearbox (S1-4) */
     int   gear, target_gear;

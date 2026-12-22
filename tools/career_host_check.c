@@ -5,14 +5,73 @@
  * names and counts. */
 #include "career_host.h"
 #include "settings.h"
+#include "drive_stage1.h"
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static void loan_aero_check(CareerHost *ch)
+{
+    char path[512];
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", ch->dataroot);
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL, "loan aero car data available");
+    if (!f) return;
+    fseek(f, 0, SEEK_END);
+    long length = ftell(f);
+    rewind(f);
+    unsigned char *data = length > 0 ? malloc((size_t)length) : NULL;
+    int ok = data && fread(data, 1, (size_t)length, f) == (size_t)length;
+    fclose(f);
+    CHECK(ok, "loan aero car data read");
+    if (!ok) { free(data); return; }
+
+    /* Preset physics consumes installed flags directly (0x6373d6), unlike
+     * the visual rebuild used for an owned car (0x639a92-0x639ba7). */
+    float u[CD_PERF_CATS][4];
+    static CareerState loan;
+    uint32_t mask[3] = {0};
+    CHECK(ch_physics_performance(ch, "350Z", &loan, mask) == &loan, "physics selects the loan state");
+    CHECK(!memcmp(mask, loan.perf[0], sizeof mask), "loan physics preserves the installed component mask");
+    cr_perf_mask_fraction(&ch->cd, mask, u);
+    CHECK(fabsf(u[9][0] - .66f) < 1e-6f && fabsf(u[9][1] - .66f) < 1e-6f,
+          "loan aero fractions %.6f %.6f", u[9][0], u[9][1]);
+    DrvUpgrade up = {.aero_front = u[9][0], .aero_rear = u[9][1]};
+    ResCar stock = {0}, upgraded = {0};
+    CHECK(stage2_car_read(data, length, "350Z", &stock) &&
+          stage2_car_read_upgraded(data, length, "350Z", &up, &upgraded), "loan aero physics read");
+    CHECK(fabsf(stock.front - .145f) < 1e-6f && fabsf(stock.rear - .150f) < 1e-6f &&
+          fabsf(upgraded.front - .17107f) < 1e-6f && fabsf(upgraded.rear - .19455f) < 1e-6f,
+          "loan downforce %.6f/%.6f -> %.6f/%.6f", stock.front, stock.rear, upgraded.front, upgraded.rear);
+
+    static CareerState before;
+    before = ch->st;
+    int intro = ch->intro;
+    ch->intro = 0;
+    cr_new(&ch->st, &ch->cd, "350Z");
+    CHECK(ch_physics_performance(ch, "350Z", &loan, mask) == &ch->st, "physics selects the owned state");
+    cr_perf_mask_fraction(&ch->cd, mask, u);
+    CHECK(u[9][0] == 0 && u[9][1] == 0, "owned stock aero stays zero");
+    up = (DrvUpgrade){.aero_front = u[9][0], .aero_rear = u[9][1]};
+    CHECK(stage2_car_read_upgraded(data, length, "350Z", &up, &upgraded) &&
+          upgraded.front == stock.front && upgraded.rear == stock.rear, "owned stock downforce unchanged");
+    /* A package mask must still yield to the stock visual parts on an owned
+     * car: retail clears and rebuilds category 9 at 0x639b44-0x639ba7. */
+    memcpy(ch->st.perf[0], loan.perf[0], sizeof mask);
+    CHECK(ch_physics_performance(ch, "350Z", &loan, mask) == &ch->st,
+          "owned package mask still selects owned physics");
+    cr_perf_mask_fraction(&ch->cd, mask, u);
+    CHECK(u[9][0] == 0 && u[9][1] == 0, "owned stock visuals still replace package aero");
+    ch->st = before;
+    ch->intro = intro;
+    free(data);
+}
 
 static void add_ev(GameCatalog *c, int id, const char *reg)
 {
@@ -141,6 +200,7 @@ int main(int argc, char **argv)
             CHECK(loan.perf[0][0] == 0xc83f26cfu && loan.perf[0][1] == 0x9247e691u && loan.perf[0][2] == 4,
                   "loan component mask %08x %08x %08x", loan.perf[0][0], loan.perf[0][1], loan.perf[0][2]);
             cr_perf_fraction(&loan, &ch.cd, u);
+            loan_aero_check(&ch);
             CHECK(u[2][0] > 0.6f && u[4][0] > 0.6f && u[7][0] > 0.6f,
                   "loan nitrous %.3f turbo %.3f ECU %.3f", u[2][0], u[4][0], u[7][0]);
             CHECK(!ch_loan_performance(&ch, "GOLF", &loan), "other cars do not get loan performance");
@@ -159,6 +219,7 @@ int main(int argc, char **argv)
         ch.intro_lot_open = 1;   /* this is what main.c's --career-dev path does at its DNF hook */
         CHECK(ch_intro_finish_deferred(&ch, &gl) && gl.free_run && !strcmp(gl.car, "350Z"), "prologue closes: %s", ch.last);
         { CareerState loan; CHECK(ch_loan_performance(&ch, "350Z", &loan), "loan performance persists after prologue"); }
+        loan_aero_check(&ch);
         { static CareerState before_handover;
           int rc=cr_load_file(argv[2],"CAREERP",&before_handover);
           CHECK(rc!=ST_OK || !before_handover.intro_done,"declined save does not write handover");

@@ -41,7 +41,7 @@ typedef struct {
     unsigned char have_boost;
     unsigned char have_money;
     float nitro_tank;         /* 0..1 bottle, 1..2 with reserve; requires have_nitro_tank */
-    float boost;              /* 0..1, meaningful only if have_boost */
+    float boost;              /* signed retail boost (about -0.5..1), meaningful only if have_boost */
     long  money;              /* meaningful only if have_money */
 
     /* --- world placement --- */
@@ -251,7 +251,10 @@ void hud_style_award(Hud *h, int points, double now_ms);
 void hud_reset_style(Hud *h);
 typedef enum { HUD_POPUP_NEAR_MISS, HUD_POPUP_POWER_SLIDE } HudPopupKind;
 void hud_style_popup(Hud *h, HudPopupKind kind, double now_ms);
-void hud_style_slide_score(Hud *h, int score);
+void hud_style_slide_score(Hud *h, int score, double now_ms);
+void hud_style_slide_bank(Hud *h, int score, double now_ms);
+void hud_style_slide_crash(Hud *h, double now_ms);
+void hud_style_collision(Hud *h);
 
 /* Retained preview request flag; telemetry is never fabricated by this HUD. */
 void hud_set_preview(Hud *h, int on);

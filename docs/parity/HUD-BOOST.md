@@ -15,5 +15,8 @@ The host tests the secondary curve on the actual active drivetrain after its
 career upgrades, including the loan car, have been applied. This also accounts
 for stock forced induction and unique parts; no separate career flag can become
 stale during a failed car switch. `--hud-fitted` remains a display-only override.
-The authored needle is drawn at its resting position: live boost pressure and
-its mapping to needle angle are not yet available.
+The turbo dial needle is live: the host passes the drivetrain's signed boost
+(see TURBO-BOOST.md) and `ha_retail_boost_angle` maps it to the dial angle,
+normal HUD `104+118*v` (0x78e058/0x78e05c), drag HUD `127-31*v`
+(0x78e060/0x78e064), minus 360 when above 360. The needle is rotated like the
+tach needle, with no smoothing.

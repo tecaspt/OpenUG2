@@ -281,10 +281,6 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
     }
     /* Tuning getters temporarily remove unique parts before capturing the baseline. */
     tune_nitrous(data+row,up,&c);
-    /* Tire grip is tuned on the base tires too: retail strips the unique-tire additions
-     * (0x599d90, front/rear peak and slide at row+0x3d0..0x3dc, 0x599df2-0x599e34) before every
-     * tuning get/set (0x5a7dd3, 0x5b3fcc) and restores them afterwards (0x5997e0 via 0x5b416c). */
-    tune_tires(data+row,up,&c);
     /* Saved curve tuning operates on composed primary and secondary before
      * unique additions; the port stores primary without secondary. */
     if (up && up->tune && up->tune_desc && up->ntune_desc>0) {
@@ -323,8 +319,9 @@ int stage1_car_read_upgraded(const unsigned char *data,long length,const char *n
             }
         }
     }
-    /* The paired setter runs without unique additions (0x5b414f–0x5b416c).
-     * Apply tire tuning before restoring the unique tire contribution. */
+    /* The paired setter runs without unique additions (0x5b414f–0x5b416c): retail strips the
+     * unique-tire additions (0x599d90, row+0x3d0..0x3dc) before every tuning get/set (0x5a7dd3,
+     * 0x5b3fcc) and restores them afterwards (0x5997e0). Apply tire tuning exactly once, here. */
     tune_tires(data+row,up,&c);
     /* Unique flags in the retail upgrade builder at 0x5997e0. */
     unsigned unique = up ? up->unique : 0;

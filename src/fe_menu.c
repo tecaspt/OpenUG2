@@ -1,3 +1,4 @@
+#include "fe_trace.h"
 /* fe_menu.c -- see fe_menu.h. Structure follows pause_menu.c (assets, UgGL, canvas, GvScreen +
  * GvCarousel, pointer events) and pause_screen.c (exit timing: the choice fires after the exit). */
 #include "fe_menu.h"
@@ -75,6 +76,7 @@ struct FeMenu {
     char cover_root[1024], cover_profile[64];
     char award_title[96], award_cash[32];
     int showroom_drawn;
+    int splash_faded;   /* title: the prompt fade-in script has been started */
     GvScreen scr;
     GvScreen cover_back;
     GvScreen gauges;
@@ -82,6 +84,9 @@ struct FeMenu {
     float gauge_limiter, gauge_redline;
     GvScreen help;               /* Shared UI_PC_Help_Bar.fng */
     int help_tried, accept_pressed, boot_fade;
+    int boot_prompt;             /* boot Save/Load dialog: 1 = pending/open (holds boot_fade), set once per run */
+    int boot_prompt_done;
+    int boot_create_return;      /* the Create flow came from the boot dialog: commit returns to Main */
     GvCarousel car_v;
     FeCarouselScreen fes;
     int has_carousel;            /* the current screen is a carousel */
@@ -237,6 +242,7 @@ static void drop_view(FeMenu *m) {
     m->back_pressed = m->quit_pressed = m->accept_pressed = 0;
     m->map_pressed = -1;
     m->has_carousel = 0;
+    m->boot_fade = 0;
     m->exit_sent = 0;
     m->exit_wait_ms = 0;
 }
@@ -294,6 +300,7 @@ static void award_text(GvScreen *scr, uint32_t key, const char *text)
 }
 
 static void build_screen(FeMenu *m) {
+    fe_trace("build screen=%s", screen_name(m->screen));
     drop_view(m);
     m->status[0] = 0;
     m->icon_warned = 0;
@@ -616,6 +623,8 @@ static void views_update(FeMenu *m, float ms) {
             gv_dialog_sync(&m->opt_dialog,&m->options.dialog,ms);
         } else gv_dialog_close(&m->opt_dialog);
     }
+    if(m->map_confirm.open && !m->map_confirm_v.open && gv_dialog_open(&m->map_confirm_v,&m->assets,&m->map_confirm))
+        m->map_confirm_v.open = 1;                           /* the boot dialog opens before the Main package is bound */
     if(m->prof_del.open) {                                   /* the retail three-button question over the manager */
         if(!m->prof_del_v.open && gv_dialog_open(&m->prof_del_v,&m->assets,&m->prof_del))
             m->prof_del_v.open = 1;
@@ -653,8 +662,9 @@ static void views_update(FeMenu *m, float ms) {
         }
         /* Retail boot closes its load/save dialog over the first main menu, which enables the edge
          * fade (SPEC_GUI_ART 3.3): slot alphas are then written by the application and rest at 255.
-         * Our boot has no such dialog; enable the fade at the same point (FadeIn finished). */
-        if (m->screen == FEM_SCR_MAIN && !m->boot_fade && m->scr.enter_done && gv_carousel_idle(&m->car_v)) {
+         * With the boot Save/Load dialog (fem_boot_profile_prompt) the fade waits for it to close;
+         * otherwise enable it at the same point (FadeIn finished). */
+        if (m->screen == FEM_SCR_MAIN && !m->boot_fade && !m->boot_prompt && m->scr.enter_done && gv_carousel_idle(&m->car_v)) {
             m->boot_fade = 1;
             gc_enable_fade(&m->fes.car, 1);
             gv_carousel_rewrite(&m->car_v);
@@ -769,6 +779,7 @@ void fem_open(FeMenu *m, FemScreen screen) {
         cfg.profile=m->profile && m->profile->valid?&m->profile->value:NULL;
         om_open_hub(&m->options,&cfg,&m->graphics,&m->caps,m->store_open?&m->store:NULL);
     }
+    fe_trace("open screen=%s", screen_name(screen));
     m->screen = screen;
     m->open = 1;
     fprintf(stderr, "fem: screen %s\n", screen_name(screen));
@@ -776,6 +787,41 @@ void fem_open(FeMenu *m, FemScreen screen) {
     ensure_logic(m);
     if (!m->visual && m->status[0]) fprintf(stderr, "fem: %s; screen not drawn (no native fallback)\n", m->status);
     views_update(m, 0);
+}
+
+/* Owner device feedback item 17: loading -> complete Main once -> FE music.
+ * Packages bind synchronously. Finish their entry scripts before the render host
+ * replaces the last presented loading frame; showroom preparation is synchronous
+ * in that same frame. Never dispatch input while settling the new view. */
+int fem_prepare_main(FeMenu *m) {
+    if (!m || fem_screen(m) != FEM_SCR_LOADING) return 0;
+    GvScreen loading = m->scr;
+    int loading_visual = m->visual;
+    memset(&m->scr, 0, sizeof m->scr); /* retain the loader until preparation succeeds */
+    fem_open(m, FEM_SCR_MAIN);
+    if (m->visual && !m->help_tried) {
+        m->help_tried = 1;
+        gv_screen_load(&m->help, &m->assets, "UI_PC_Help_Bar.fng");
+        if (m->help.loaded) m->help.scene.hide_hint_text = 0;
+    }
+    for (int i = 0; i < 60 && m->visual; ++i) {
+        views_update(m, 1000.0f / 30.0f);
+        if (m->scr.enter_done && m->has_carousel && m->boot_fade &&
+            m->fes.car.fade && gv_carousel_idle(&m->car_v) && m->help.loaded) {
+            /* Enter-complete invalidates the slot-alpha cache. Commit that rewrite
+             * before the very first visible frame, not on the following update. */
+            views_update(m, 0);
+            gv_screen_free(&loading);
+            fe_trace("return prepared carousel=1 help=1");
+            return 1;
+        }
+    }
+    drop_view(m);
+    m->scr = loading;
+    m->screen = FEM_SCR_LOADING;
+    m->visual = loading_visual;
+    fe_trace("return preparation failed");
+    return 0;
 }
 
 void fem_close(FeMenu *m) {
@@ -806,7 +852,20 @@ int fem_uses_showroom(const FeMenu *m) {
     const CrUniqueChoice *choice = award_choice(m);
     return screen == FEM_SCR_MAIN || screen == FEM_SCR_QR_CAR || screen == FEM_SCR_CAREER ||
            screen == FEM_SCR_CAREER_PAINT || screen == FEM_SCR_CAREER_VINYL ||
+           /* Retail keeps the main-menu scene up behind every front-end sub-menu (gate 0x630e40 -> 0x620ae0). */
+           screen == FEM_SCR_QR_MODE || screen == FEM_SCR_QR_TRACK || screen == FEM_SCR_QR_OPTIONS ||
+           screen == FEM_SCR_OPTIONS || screen == FEM_SCR_PROFILE ||
            (choice && choice->key);
+}
+/* The title/loading picture is a backdrop only where no scene is shown. */
+int fem_wants_picture(const FeMenu *m) {
+    FemScreen s = fem_screen(m);
+    if (s == FEM_SCR_NONE) return 0;
+    if (s == FEM_SCR_LOADING) return 1;
+    if (fem_uses_showroom(m) || s == FEM_SCR_QR_CAR || s == FEM_SCR_CAREER || s == FEM_SCR_GARAGE ||
+        s == FEM_SCR_CAREER_LOT || s == FEM_SCR_CAREER_PAINT || s == FEM_SCR_CAREER_PERF ||
+        s == FEM_SCR_CAREER_VINYL || s == FEM_SCR_AWARD) return 0;
+    return 1;
 }
 int fem_showroom_car_ready(const FeMenu *m, const char *car) {
     return fem_screen(m) != FEM_SCR_QR_CAR ||
@@ -865,12 +924,15 @@ const char *fem_status(const FeMenu *m) {
 /* [inferred] Platform adaptation: a release-inside Back target in 640x480 space.
  * Use the same retail pill kit as pause, kept below the screen content. */
 static int back_hit(float x, float y) { return x >= 24 && x <= 170 && y >= 440 && y <= 472; }
+static int qr_has_bar(const FeMenu *m) {
+    return (m->screen==FEM_SCR_QR_CAR || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS) && m->help.loaded;
+}
 static int choice_hit(FeMenu *m,float x,float y,int select_row) {
     if (m->screen == FEM_SCR_CAREER_LOT && m->help.loaded &&
         x >= 471 && x <= 615 && y > 455 && y <= 478) return 0;
-    if (m->screen == FEM_SCR_QR_CAR && m->help.loaded && y >= 431) {
+    if (qr_has_bar(m) && y >= 431) {
         if (y <= 455) {
-            if (x >= 176 && x <= 320) return FEM_IN_CUSTOMIZE;
+            if (m->screen == FEM_SCR_QR_CAR && x >= 176 && x <= 320) return FEM_IN_CUSTOMIZE;
             if (x >= 324 && x <= 468) return FES_IN_BACK;
             if (x >= 471 && x <= 615) return FES_IN_ACCEPT;
         } else if (y <= 478 && x >= 471 && x <= 615 && m->allow_quit) {
@@ -926,17 +988,17 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
 static int main_continue_hit(float x,float y){ return x>=471 && x<=615 && y>=431 && y<=455; }
 static int main_quit_hit(float x,float y){ return x>=471 && x<=615 && y>=454 && y<=478; }
 static int pc_back_hit(float x,float y){ return x>=324 && x<=468 && y>=431 && y<=455; }
-static int uses_helpbar(const FeMenu *m){ return (m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT) && m->help.loaded; }
+static int uses_helpbar(const FeMenu *m){ return (m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT) && m->help.loaded; }
 static int screen_back_hit(const FeMenu *m,float x,float y) {
     if(m->screen==FEM_SCR_MAIN && m->help.loaded)return m->allow_quit && main_quit_hit(x,y);
-    if((m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT) && m->help.loaded)return pc_back_hit(x,y);
-    if(m->screen==FEM_SCR_QR_CAR && m->help.loaded)return 0;
+    if((m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_MODE) && m->help.loaded)return pc_back_hit(x,y);
+    if(qr_has_bar(m))return 0;
     return back_hit(x,y);
 }
 static int map_accept_hit(float x,float y) { return x>=180 && x<=430 && y>=430 && y<=472; }
 static void pointer_press(FeMenu *m, float x, float y) {
     m->quit_pressed = !m->locked && m->allow_quit &&
-                      (m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_CAREER_LOT) &&
+                      (m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_CAREER_LOT || m->screen == FEM_SCR_QR_MODE) &&
                       m->help.loaded && main_quit_hit(x,y) && !main_continue_hit(x,y);
     if (m->quit_pressed) return;
     m->back_pressed = !m->locked && screen_back_hit(m, x, y);
@@ -1082,7 +1144,8 @@ static void edit_commit(FeMenu *m) {
             m->apply_flags |= FEM_APPLY_PREVIEW;
         m->editing = 0;
         SDL_StopTextInput();
-        fem_open(m, FEM_SCR_PROFILE);
+        if (m->boot_create_return && m->profile_action == 0) { m->boot_create_return = 0; fem_open(m, FEM_SCR_MAIN); }
+        else fem_open(m, FEM_SCR_PROFILE);
     }
 }
 static void keyboard_activate(FeMenu *m,int key) {
@@ -1774,9 +1837,24 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     if (m->map_confirm.open || m->map_confirm.closing) {
         gd_update(&m->map_confirm,seconds);
         if (!m->map_confirm.open && !m->map_confirm.closing) {
+            int boot=m->map_confirm.spec.kind==GD_NEW_PROFILE;
             GdResult answer=gd_poll(&m->map_confirm);
             gv_dialog_close(&m->map_confirm_v);
-            if(answer==GD_RES_FIRST) { req.kind=FEM_REQ_SET_DESTINATION; req.destination=m->map_pending; }
+            if(boot) {
+                m->boot_prompt=0;
+                if(answer==GD_RES_FIRST) {   /* Yes: the profile Create flow, then back to Main */
+                    fem_open(m,FEM_SCR_PROFILE);
+                    m->profile_action=0;m->editing=1;m->delete_confirm=0;m->edit_name[0]=0;
+                    m->boot_create_return=1;
+                    build_screen(m);
+                    if(!m->visual){m->editing=0;m->profile_action=-1;m->boot_create_return=0;fem_open(m,FEM_SCR_MAIN);}
+                    else {
+#ifndef N2_IOS
+                        SDL_StartTextInput();
+#endif
+                    }
+                }
+            } else if(answer==GD_RES_FIRST) { req.kind=FEM_REQ_SET_DESTINATION; req.destination=m->map_pending; }
         } else if(m->map_confirm_v.open) gv_dialog_sync(&m->map_confirm_v,&m->map_confirm,ms);
         views_update(m,ms);
         return req;
@@ -1877,7 +1955,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         else if(fmag_page(&m->magazine)!=before || in==FES_IN_LEFT || in==FES_IN_RIGHT)build_screen(m);
     }
 
-    if ((m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_QR_CAR || m->screen == FEM_SCR_CAREER_LOT) &&
+    if ((m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_QR_CAR || m->screen == FEM_SCR_QR_MODE || m->screen == FEM_SCR_QR_TRACK || m->screen == FEM_SCR_QR_OPTIONS || m->screen == FEM_SCR_CAREER_LOT) &&
         in == FEM_IN_QUIT && m->allow_quit && !m->locked && !fem_lot_confirming(m)) {
         req.kind = FEM_REQ_QUIT;
         m->locked = 1;
@@ -2171,13 +2249,38 @@ static void dyno_apply_carousel(FeMenu *m) {
 }
 
 int fem_boot_splash_open(FeMenu *m) {
-    return m && m->gl && m->compatible && gv_screen_load(&m->scr, &m->assets, "UG_LS_Splash.fng");
+    if (!(m && m->gl && m->compatible && gv_screen_load(&m->scr, &m->assets, "UG_LS_Splash.fng"))) return 0;
+    /* The title's prompt (world y 189) and copyright (y 194) sit inside the 188..226 bottom-strip band
+     * whose text the generic loader hides for the mouse hint bar (ugui_scene.c layout); here they ARE
+     * the screen's content. */
+    m->scr.scene.hide_hint_text = 0;
+    m->splash_faded = 0;
+    {   /* The authored label 0xf9117c29 is not in the language table, so the node would show the console
+         * literal "Please press START to begin"; retail's PC title shows table entry 0x1f182080. */
+        int prompt = ug_scene_find_name(&m->scr.scene, 0xc4df3ff2u);
+        if (prompt >= 0) m->scr.scene.nodes[prompt].text_override = gv_text(&m->assets, 0x1f182080u, "Press Enter Key");
+    }
+    ug_scene_update(&m->scr.scene, 0);
+    return 1;
 }
 void fem_boot_splash_draw(FeMenu *m, int w, int h, float dt_ms) {
     static const float black[4] = {0, 0, 0, 1};
     if (!m || !m->scr.loaded) return;
     rhi_cmd_clear_main(black, 1.0f);
     gv_screen_update(&m->scr, dt_ms);
+    /* The package's INITIAL scripts leave the prompt group (0x02ddf58c) and the upper gradient pair
+     * (0x4c46f86a) at alpha 0 and post ENTER_DONE (0x35f8620b, t=0) to the application; script
+     * 0x5b0d9106 on exactly those two groups is the 100 ms fade-in (alpha 0 -> 255 / 200) [data,
+     * tools/fng_response_dump.c], so it starts when the screen reports entered, as the other
+     * packages' app-started scripts do. The prompt's own looping INITIAL script is the pulse. */
+    if (m->scr.enter_done && !m->splash_faded) {
+        static const uint32_t fade_in[] = { 0x02ddf58cu, 0x4c46f86au };
+        for (int i = 0; i < 2; i++) {
+            int node = ug_scene_find_name(&m->scr.scene, fade_in[i]);
+            if (node >= 0) ug_scene_start_script(&m->scr.scene, node, 0x5b0d9106u);
+        }
+        m->splash_faded = 1;
+    }
     ug_cv_clear(&m->canvas);
     const UgFace *face = ug_text_face();
     ug_text_set_face(ug_assets_main_face(&m->assets));
@@ -2243,10 +2346,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         }
         febd_draw_cover_zoom(cv, ug_assets_texture_for(&m->assets, "PC_load.tga") + 1, w, h, 255, 0.0f,
                              febd_cover_zoom(w, h));
-    } else if (!m->showroom_drawn && m->screen != FEM_SCR_QR_CAR && m->screen != FEM_SCR_CAREER &&
-               m->screen != FEM_SCR_GARAGE && m->screen != FEM_SCR_CAREER_LOT &&
-               m->screen != FEM_SCR_CAREER_PAINT && m->screen != FEM_SCR_CAREER_PERF &&
-               m->screen != FEM_SCR_CAREER_VINYL && m->screen != FEM_SCR_AWARD && draw_assets == &m->assets) {
+    } else if (!m->showroom_drawn && fem_wants_picture(m) && draw_assets == &m->assets) {
         /* Task AY: retail plays a district movie here (the .vp6 files under MOVIES, no decoder yet); the closest
          * authored still is the shipped loading art, dimmed. */
         febd_draw_cover(cv, ug_assets_texture_for(&m->assets, "PC_load.tga") + 1, w, h, 150, 0.36f);
@@ -2337,7 +2437,7 @@ void fem_draw(FeMenu *m, int w, int h) {
     if(m->prof_del_v.open)gv_screen_draw(&m->prof_del_v.scr,&m->ui,cv);
     if(m->crib_save_open && m->crib_save_v.show)
         gv_screen_draw(&m->crib_save_v.scr,&m->ui,cv);
-    if((m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_CAR || m->screen==FEM_SCR_DYNO) && !m->help_tried){
+    if((m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_CAR || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS || m->screen==FEM_SCR_DYNO) && !m->help_tried){
         m->help_tried=1;
         if(!gv_screen_load(&m->help,&m->assets,"UI_PC_Help_Bar.fng"))fprintf(stderr,"fem: help bar: %s\n",m->help.status);
         else m->help.scene.hide_hint_text=0;   /* this package IS the bottom strip: its labels are the content */
@@ -2361,6 +2461,13 @@ void fem_draw(FeMenu *m, int w, int h) {
                    gv_text(&m->assets,0x1c0787e6u,"Back"),gv_text(&m->assets,0x9f1b2c7au,"Continue"),
                    m->allow_quit?gv_text(&m->assets,0x1c101778u,"Quit Game"):NULL,
                    (m->profile && m->profile->valid)?m->profile->value.name:NULL,NULL);
+        gv_screen_update(&m->help,0);
+        gv_screen_draw(&m->help,&m->ui,cv);
+    } else if((m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS) && m->help.loaded) {
+        gv_helpbar(&m->help,NULL,gv_text(&m->assets,0x1c0787e6u,"Back"),gv_text(&m->assets,0x9f1b2c7au,"Continue"),
+                   m->allow_quit?gv_text(&m->assets,0x1c101778u,"Quit Game"):NULL,
+                   (m->profile && m->profile->valid && m->profile->current>=0 && m->profile->current<m->profile->count)?
+                       m->profile->names[m->profile->current]:gv_text(&m->assets,0xcf4f80c2u,"No Profile"),NULL);
         gv_screen_update(&m->help,0);
         gv_screen_draw(&m->help,&m->ui,cv);
     } else if((m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_CAREER) && m->help.loaded) {
@@ -2430,9 +2537,26 @@ void fem_set_graphics(FeMenu *m,const StGraphics *graphics){if(m && graphics && 
 void fem_set_career(FeMenu *m, int available, int has_save)
 {
     if (!m) return;
+    unsigned before = m->main_enabled;
     if (available) m->main_enabled |= 1u << FE_MAIN_CAREER; else m->main_enabled &= ~(1u << FE_MAIN_CAREER);
     m->career_save = has_save != 0;
-    if (m->screen == FEM_SCR_MAIN) build_screen(m);
+    /* Save existence changes the Career page, not Main's entries. */
+    if (m->screen == FEM_SCR_MAIN && before != m->main_enabled) {
+        build_screen(m);
+        views_update(m, 0);
+    }
+}
+int fem_boot_prompt_open(const FeMenu *m) { return m && (m->boot_prompt || m->map_confirm.open || m->map_confirm.closing); }
+int fem_boot_profile_prompt(FeMenu *m) {
+    if (!m || m->boot_prompt_done || !m->profile) return 0;
+    m->boot_prompt_done = 1;
+    if (m->profile->count > 0) return 0;   /* TODO: retail load prompt with existing profiles: untraced */
+    /* No profile on disk: the in-memory default (CS_PROFILE_NAME) must not stand in for one. */
+    m->profile->valid = 0;
+    GdSpec spec; gd_spec(&spec, GD_NEW_PROFILE, NULL);
+    gd_open(&m->map_confirm, &spec);
+    m->boot_prompt = 1;
+    return 1;
 }
 const char *fem_profile_root(const FeMenu *m){return m && m->profile?m->profile->root:NULL;}
 int fem_persist_profile(FeMenu *m){if(!m || !m->profile || !m->profile->valid)return ST_E_ARG;return fep_persist(m->profile);}

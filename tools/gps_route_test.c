@@ -1,4 +1,4 @@
-/* Focused route projection, forward progress, and bearing wrap checks. */
+/* Focused route projection, forward progress, and bearing snap checks. */
 #define GPS_MARKER_NO_GPU
 #include "../src/gps_marker.h"
 #include <assert.h>
@@ -16,9 +16,10 @@ int main(void) {
     assert(fabsf(p.x-55)<.01f && fabsf(p.y-100)<.01f);
     GpsRouteState b={0};
     assert(fabsf(gps_route_bearing(&b,3.1f,.1f)-3.1f)<.001f);
-    assert(fabsf(gps_route_bearing(&b,-3.1f,.1f)-3.1831853f)<.001f);
-    float before=b.bearing;
-    assert(fabsf(gps_route_bearing(&b,0,.1f)-before)<=GPS_TURN_RATE*.1f+.0001f);
+    /* A reroute resets route progress, but retains the previous bearing. */
+    b.segment=0; b.fraction=0;
+    assert(fabsf(gps_route_bearing(&b,-3.1f,.1f)-(-3.1f))<.001f);
+    assert(fabsf(gps_route_bearing(&b,0,.001f))<.001f);
     const int bad[]={0,5}; assert(!gps_route_sample(&s,xy,5,bad,2,0,0,&p));
     puts("gps route tests: PASS"); return 0;
 }

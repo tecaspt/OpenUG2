@@ -1,3 +1,4 @@
+#include "fe_trace.h"
 /* See music_player.h. */
 #include "music_player.h"
 #include "music.h"
@@ -22,6 +23,8 @@ struct MusicPlayer {
     float in_prev, in_cur;
     int16_t ring[RING];
     atomic_uint wr, rd;                 /* single producer (pump), single consumer (render) */
+    atomic_int paused;                  /* preserve both buffered audio and decoder position */
+    atomic_int held;                    /* loading owns presentation and audio */
     atomic_int flush;                   /* consumer drops buffered audio when set */
 };
 
@@ -46,6 +49,7 @@ void music_player_destroy(MusicPlayer *p)
 
 static void start_next(MusicPlayer *p)
 {
+    fe_trace("music stop song=%d ambient=%d", p->song, p->ambient);
     music_stream_close(p->stream);
     p->stream = NULL;
     p->song = -1;
@@ -59,6 +63,7 @@ static void start_next(MusicPlayer *p)
         if (!p->stream) continue;
         p->song = song;
         p->serial++;
+        fe_trace("music start song=%d serial=%u context=%d ambient=%d", song, p->serial, p->context, p->ambient);
         p->phase = 0; p->in_prev = p->in_cur = 0;
         return;
     }
@@ -68,7 +73,7 @@ void music_player_configure(MusicPlayer *p, const StProfile *profile)
 {
     if (!p || !profile || !music_trax_configure(&p->trax, profile)) return;
     atomic_store(&p->flush, 1);
-    start_next(p);
+    if (!atomic_load(&p->held)) start_next(p);
 }
 
 void music_player_context(MusicPlayer *p, int in_game)
@@ -78,12 +83,29 @@ void music_player_context(MusicPlayer *p, int in_game)
     /* Owner observation from retail play (2026-12-17): each switch starts the next
      * song in the new context; both lists retain their own selection position. */
     atomic_store(&p->flush, 1);
+    if (!atomic_load(&p->held)) start_next(p);
+}
+
+void music_player_hold(MusicPlayer *p, int hold)
+{
+    if (p) atomic_store(&p->held, !!hold);
+}
+
+void music_player_menu_ready(MusicPlayer *p)
+{
+    if (!p || !atomic_load(&p->held)) return;
+    p->context = 0;
+    p->ambient = 0;
+    atomic_store(&p->paused, 0);        /* quitting from the pause menu left the race song frozen */
+    atomic_store(&p->flush, 1);
     start_next(p);
+    atomic_store(&p->held, 0);
+    fe_trace("music return-ready");
 }
 
 void music_player_pump(MusicPlayer *p)
 {
-    if (!p || atomic_load(&p->flush)) return;      /* wait until the callback has dropped old audio */
+    if (!p || atomic_load(&p->held) || atomic_load(&p->paused) || atomic_load(&p->flush)) return;      /* wait until the callback has dropped old audio */
     int16_t buf[2 * 1152];
     while (p->stream) {
         unsigned wr = atomic_load(&p->wr), rd = atomic_load(&p->rd);
@@ -116,7 +138,7 @@ void music_player_pump(MusicPlayer *p)
 
 void music_player_render(MusicPlayer *p, int16_t *out, int frames, float gain)
 {
-    if (!p) return;
+    if (!p || atomic_load(&p->held) || atomic_load(&p->paused)) return;
     unsigned rd = atomic_load(&p->rd), wr = atomic_load(&p->wr);
     if (atomic_load(&p->flush)) { atomic_store(&p->rd, wr); atomic_store(&p->flush, 0); return; }
     for (int i = 0; i < frames && rd != wr; i++, rd++) {
@@ -130,12 +152,13 @@ int music_player_song(const MusicPlayer *p, unsigned *serial)
 {
     if (!p) return -1;
     if (serial) *serial = p->serial;
-    return p->song;
+    return atomic_load(&p->held) ? -1 : p->song;
 }
 
 void music_player_ambient(MusicPlayer *p, int on)
 {
-    if (!p || !!on == p->ambient) return;
+    if (!p || atomic_load(&p->held) || !!on == p->ambient) return;
+    fe_trace("music ambient=%d", !!on);
     p->ambient = !!on;
     atomic_store(&p->flush, 1);
     if (p->ambient) {
@@ -146,4 +169,9 @@ void music_player_ambient(MusicPlayer *p, int on)
     } else {
         start_next(p);                          /* back to the playlist with the next song */
     }
+}
+
+void music_player_pause(MusicPlayer *p, int paused)
+{
+    if (p) atomic_store(&p->paused, !!paused);
 }

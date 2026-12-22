@@ -413,6 +413,21 @@ static int n2_event_info(const unsigned char *data,long len,int id,N2EventInfo *
     return 0;
 }
 
+/* Retail selector 0x4984b0 uses the signed ID at +0x8a. */
+static int n2_event_area(const unsigned char *data,long len,int id) {
+    if(!data || len<8)return -1;
+    N2Leaf leaves[8];int count=0;
+    n2_find_leaves(data,0,len,0x34201u,leaves,&count,8);
+    for(int l=0;l<count;l++) {
+        if(leaves[l].size%296)continue;
+        for(long at=leaves[l].off;at<leaves[l].off+leaves[l].size;at+=296) {
+            const unsigned char *b=data+at;
+            if((int16_t)(b[138] | b[139]<<8)==id)return (int)n2_u32(b+124);
+        }
+    }
+    return -1;
+}
+
 /* substring search within an unterminated byte run */
 static int n2_contains(const unsigned char *hay, long n, const char *needle) {
     long m = (long)strlen(needle);

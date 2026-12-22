@@ -66,12 +66,15 @@ FeMenu *fem_create(const char *dataroot, const struct GameCatalog *cat, int allo
 void fem_destroy(FeMenu *m);
 /* Opens (or switches to) a screen; FEM_SCR_NONE closes. */
 void fem_open(FeMenu *m, FemScreen screen);
+/* Prepare a complete Main while the previously presented loading frame stays up. */
+int fem_prepare_main(FeMenu *m);
 void fem_close(FeMenu *m);
 /* Reopens QR_TRACK and exposes the launch failure through fem_status(). */
 void fem_show_error(FeMenu *m, const char *message);
 int fem_is_open(const FeMenu *m);
 FemScreen fem_screen(const FeMenu *m);
 int fem_uses_showroom(const FeMenu *m);
+int fem_wants_picture(const FeMenu *m);
 int fem_showroom_car_ready(const FeMenu *m, const char *car);
 void fem_set_showroom(FeMenu *m, int drawn);
 /* The car and track the world currently shows (NUL-terminated names; NULL leaves one unchanged). */
@@ -85,6 +88,11 @@ FemRequest fem_update(FeMenu *m, float seconds);
 void fem_draw(FeMenu *m, int w, int h);
 /* Display the authored boot splash when its resources are available. */
 int fem_boot_splash_open(FeMenu *m);
+/* Retail boot Save/Load dialog over the first Main: opens "Would you like to create a new profile?"
+ * (Yes -> Create flow then Main, No -> Main without a profile) when no profile exists on disk.
+ * Returns 1 when shown. Call once after the first fem_open(FEM_SCR_MAIN) of a normal boot only. */
+int fem_boot_profile_prompt(FeMenu *m);
+int fem_boot_prompt_open(const FeMenu *m);   /* the boot dialog is up (or exiting) */
 void fem_boot_splash_draw(FeMenu *m, int w, int h, float dt_ms);
 void fem_boot_splash_close(FeMenu *m);
 int fem_lot_confirming(const FeMenu *m);

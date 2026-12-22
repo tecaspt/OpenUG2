@@ -59,6 +59,7 @@ int ha_retail_redline(double maximum,double redline);
 int ha_retail_tach_scale(double maximum,int redline_art);
 int ha_retail_drag_scale(int redline_art);
 double ha_retail_tach_angle(double rpm,double maximum,int scale);
+double ha_retail_boost_angle(double v,int drag);
 double ha_retail_nos_mask_angle(double level);
 double ha_retail_drag_nos_crop(double level,int reserve,int texture_height,int split);
 int ha_retail_shift_visible(double rpm,double threshold);
@@ -71,6 +72,7 @@ int ha_map(double ox,double oy,double extent,double x,double y,double heading,do
 typedef struct { double center[2],basis[4],size[2],world[2],heading,window; int width,height,enabled; } HaMapFrame;
 int ha_map_pick(const HaMapFrame *frame,double screen_x,double screen_y,double coverage,double out[2]);
 float ha_text_start(float anchor,float scale,unsigned bits,float advances);
+float ha_text_anchor_y(unsigned bits,float line,float size_y);
 /* Capture set 1-3 amendments (approved SPEC sections "Runtime capture
  * amendments"). Pure, GL-free contracts; hud.c applies them when drawing. */
 enum { HA_KIND_IMAGE=1, HA_KIND_TEXT=2, HA_KIND_GROUP=5 };
@@ -188,4 +190,9 @@ typedef struct { int shown; double start_ms; } HaShiftPhase;
 double ha_shift_elapsed(HaShiftPhase *phase,int visible,double now_ms);
 /* H1/H3 item 6 default shift-colour setting: the authored lit RGB. */
 void ha_shift_default_colour(unsigned char out[3]);
+/* Retail blend switch 0x5bccbc (texture record byte +0x56): 2 = SRCALPHA/ONE (0x5bccf3),
+ * 6 = DESTALPHA/ONE (0x5bcd06, drawn here only through the NOS mask fill, `masked`).
+ * 1 = SRCALPHA/INVSRCALPHA; 5 (0x5bccfa) is used by no HUD texture. */
+enum { HA_PIPE_ALPHA = 0, HA_PIPE_ADD = 1 };
+int ha_blend_pipe(unsigned char blend,int masked);
 #endif

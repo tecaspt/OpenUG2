@@ -317,15 +317,33 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     for(int i=0;i<s->scene.n;i++) {
         UgNode *n=&s->scene.nodes[i];
         if(n->obj->guid==0xe2501)n->app_hidden=1;
+        /* FrontB UI_QRTrackSelect: untextured cell placeholder, behind the backing.
+         * Retail r04-trackselect.png shows the backing without this white quad. */
+        if(n->obj->guid==0xddfc3 && n->obj->name_hash==0x1cf6f873u)n->app_hidden=1;
         if(n->obj->guid==0xe231b)n->text_override=gv_text(s->assets,ug_hash_upper(modes[c->kind]),"");
         if(n->obj->guid==0xe231c){n->text_override=c->distance;n->app_hidden=e->length_m<=0;}
-        if(n->obj->guid==0xe231d || n->obj->guid==0xe2103)n->app_hidden=1; /* no saved record */
+        /* [data] Previous Time label (0xe2103, "Best Lap:") and value (0xe231d). Retail 1.2 shows
+         * "0.00" with no stored lap (reports/parity/retail-vm/r04-trackselect.png); no lap storage exists here. */
+        if(n->obj->guid==0xe231d)n->text_override="0.00";
+        /* [inferred] 0xe4ee6 is a parentless 256x256 U2_Menu_Box authored at (175,256), half below the
+         * frame; retail 1.2 draws nothing over the info panel there (same capture). */
+        if(n->obj->guid==0xe4ee6)n->app_hidden=1;
         if(n->obj->guid==0xdf142)n->text_override=caption;
-        /* [inferred] Reuse one authored pool image for the selected map; park the rest. */
+        /* Retail 0x4cdf4e selects an icon per list entry; 0x4cdf6d applies it. */
         if(n->obj->name_hash==0xf5ff3dbc) {
-            int tex=c->map_textures[c->selected];
-            n->app_hidden=pool_slot++!=0 || !tex || backing<0;
-            if(!n->app_hidden){n->tex_override=tex;ug_scene_app_set_world_pos(&s->scene,i,s->scene.nodes[backing].we,s->scene.nodes[backing].wf);}
+            int offset=pool_slot++-1, entry=c->selected+offset, tex=0;
+            if(entry>=0 && entry<c->nevents) {
+                const GcEvent *item=&c->cat->ev[c->event_indices[entry]];
+                tex=gv_texture(s->assets,gcat_track_icon(item->area,item->kind));
+                if(!tex)tex=gv_texture(s->assets,0x74ce8c0bu); /* retail 0x4cdf62 */
+            }
+            n->app_hidden=offset < -1 || offset > 1 || !tex || backing<0;
+            if(!n->app_hidden) {
+                n->tex_override=tex;
+                ug_scene_app_set_size(&s->scene,i,offset?GC_ITEM_W*GC_SMALL:GC_ITEM_W,
+                                      offset?GC_ITEM_H*GC_SMALL:GC_ITEM_H);
+                ug_scene_app_set_world_pos(&s->scene,i,s->scene.nodes[backing].we+offset*GC_PITCH,s->scene.nodes[backing].wf);
+            }
         }
         if(n->obj->guid==0xe2305) {
             int tex=c->map_textures[c->selected];

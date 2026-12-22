@@ -34,7 +34,7 @@ typedef struct {
 #define FONT_COUNT 64
 typedef struct { const unsigned char *slots; uint32_t size; } Slots;
 typedef struct { unsigned char *data; size_t len; N2Tpk tpk; Slots *slots; size_t slot_count; } Pack;
-typedef struct { RhiTexture id; int w,h; } Texture;
+typedef struct { RhiTexture id; int w,h; unsigned char blend; } Texture;   /* blend: TPK record +0x56 */
 /* atlas is the set 8 repacked glyph atlas (transparent one-texel gutter per
  * cell); cells[i] is glyph i's cell in it, inv_w/inv_h its texel size. With
  * cells NULL (repack failed) the original atlas and header sizes are used. */
@@ -88,6 +88,8 @@ struct Hud {
  double popup_started;
  HudAccidentChain accident_chain;
  int popup_score, popup_multiplier;
+ int popup_phase, popup_crash, popup_instant, popup_drawn; /* HudPopupPhase */
+ double popup_phase_start, popup_last_update;
  HudAnimation popup_animation[2];
  /* hud_init fills own_packs and points `packs` at it; a split view points `packs` at
     the owner's array instead, because reading a bundle is const. Everything in a
@@ -96,7 +98,7 @@ struct Hud {
  Font fonts[FONT_COUNT]; size_t font_count;
  Texture *textures;
  RhiShader hud_shader; HudParams *hud_params;   /* the shader + its parameter block */
- RhiPipeline tri_pipe, line_pipe;               /* quads/markers; map route lines (width 2) */
+ RhiPipeline tri_pipe, line_pipe, add_pipe;               /* quads/markers; map route lines (width 2) */
  RhiBuffer vbo, ibo, line_ibo;                  /* streamed verts; quad + line-strip index sets */
  int speed,gear,needle,unit,mapnode,masknode,north,player,border,gauge_root;
  struct { int node,skin,scale; Texture texture; } skin_cache[256]; size_t skin_cache_count;
@@ -171,7 +173,7 @@ static int decode_key(Hud*h,uint32_t key,int first,int last,N2Tex*t){
 }
 static Texture lookup(Hud*h,uint32_t key,int first,int last){
  Texture out={0};N2Tex t;if(!decode_key(h,key,first,last,&t))return out;
- out.id=upload(&t);out.w=t.w;out.h=t.h;if(out.id.id)retain_mask(h,key,&t);else out.w=out.h=0;free(t.rgb);free(t.alpha);return out;
+ out.id=upload(&t);out.w=t.w;out.h=t.h;out.blend=t.blend;if(out.id.id)retain_mask(h,key,&t);else out.w=out.h=0;free(t.rgb);free(t.alpha);return out;
 }
 /* Set 8 G6 item 2: the font atlas is repacked so every glyph cell has a
  * transparent one-texel gutter; sampled GL_LINEAR with GL_CLAMP_TO_EDGE, the
@@ -256,7 +258,7 @@ static Texture upload_baked(unsigned char *rgb,int size){
  free(rgb);
  if(!id.id)return (Texture){0};
  render_texture_clamp_edges(id);
- return (Texture){id,size,size};
+ return (Texture){id,size,size,0};
 }
 
 /* An imported map from the override folder wins over any bake. It follows the
@@ -269,7 +271,7 @@ static Texture imported_map(const Hud*h,const char*name,const HaPixels*pixels){
  if(!id.id)return (Texture){0};
  render_texture_clamp_edges(id);
  printf("map texture: %s imported\n",name);
- return (Texture){id,original.w,original.h};
+ return (Texture){id,original.w,original.h,original.blend};
 }
 
 static int map_job_run(void*data){
@@ -395,7 +397,7 @@ static void load_race_map(Hud *h, int event, const HudState *s) {
      RHI_FORMAT_RGBA8,(int)pixels.width,(int)pixels.height,RHI_TEXTURE_SAMPLED});
   if(id.id && rhi_texture_upload(id,0,0,pixels.rgba,0)==RHI_OK){
    render_texture_clamp_linear(id);
-   h->race_map=(Texture){id,(int)pixels.width,(int)pixels.height};
+   h->race_map=(Texture){id,(int)pixels.width,(int)pixels.height,0};
   }else rhi_texture_destroy(id);
   if(!queue_race_bake(h,event,name,&pixels,s))free(pixels.rgba);
  }
@@ -491,6 +493,10 @@ static void init_shader(Hud*h){
  pd.depth_test=0;pd.depth_write=0;pd.cull=RHI_CULL_NONE;
  pd.blend=1;pd.src_rgb=pd.src_alpha=RHI_BLEND_SRC_ALPHA;pd.dst_rgb=pd.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
  pd.primitive=RHI_PRIMITIVE_TRIANGLES;pd.line_width=1.0f;h->tri_pipe=rhi_pipeline_create(&pd);
+ /* Retail blend switch 0x5bccbc (TPK byte +0x56, table 0x5bcf80): 2 = SRCALPHA/ONE (0x5bccf3),
+    6 = DESTALPHA/ONE (0x5bcd06). Framebuffer alpha is left alone. */
+ pd.dst_rgb=RHI_BLEND_ONE;pd.src_alpha=RHI_BLEND_ZERO;pd.dst_alpha=RHI_BLEND_ONE;h->add_pipe=rhi_pipeline_create(&pd);
+ pd.src_alpha=RHI_BLEND_SRC_ALPHA;pd.dst_rgb=pd.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
  pd.primitive=RHI_PRIMITIVE_LINES;pd.line_width=2.0f;h->line_pipe=rhi_pipeline_create(&pd);
  /* Vertices are streamed per draw; index sets are constant. A quad is two
     triangles [0,1,2,0,2,3] (TRIANGLE_FAN of 4). A line strip of n points is
@@ -502,7 +508,7 @@ static void init_shader(Hud*h){
  uint16_t*strip=malloc((size_t)HA_LIMIT*2*sizeof *strip);
  if(strip){for(int i=0;i<HA_LIMIT;i++){strip[2*i]=(uint16_t)i;strip[2*i+1]=(uint16_t)(i+1);}
   h->line_ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,(size_t)HA_LIMIT*2*sizeof *strip,strip});free(strip);}
- if(!h->tri_pipe.id||!h->line_pipe.id||!h->vbo.id||!h->ibo.id||!h->line_ibo.id)diagnostic(h,"HUD pipeline setup failed");}
+ if(!h->tri_pipe.id||!h->add_pipe.id||!h->line_pipe.id||!h->vbo.id||!h->ibo.id||!h->line_ibo.id)diagnostic(h,"HUD pipeline setup failed");}
  /* M11: a split view borrows every resource hud_init loaded (packs, fonts, atlases,
    shader, pipelines, buffers, the baseline renderer, the engage and centre art) and
    owns only its layout, so the bottom half re-reads no bundle and re-uploads no
@@ -559,16 +565,31 @@ void hud_configure(Hud*h,const HudSettings*s){if(h&&s){h->settings=*s;if(h->sett
 void hud_style_award(Hud *h,int points,double now_ms){
  if(h)hud_race_style_enqueue(&h->style_queue,points,now_ms);
 }
+/* Popup lifecycle (docs/parity/STYLE-POPUPS.md): explicit phase per popup. */
+enum { PP_NONE, PP_ANIMATE, PP_HOLD, PP_FADEOUT };
 void hud_style_popup(Hud *h,HudPopupKind kind,double now_ms){
  if(h && isfinite(now_ms)){h->popup_started=now_ms;h->popup_kind=kind;h->popup_active=1;
-  h->popup_score=kind==HUD_POPUP_NEAR_MISS?100:55;
-  h->popup_multiplier=kind==HUD_POPUP_NEAR_MISS?hud_accident_chain_event(&h->accident_chain,now_ms):1;}
+  h->popup_phase=PP_ANIMATE;h->popup_phase_start=now_ms;h->popup_last_update=now_ms;h->popup_crash=0;h->popup_drawn=0;
+  h->popup_instant=kind==HUD_POPUP_NEAR_MISS;
+  h->popup_score=kind==HUD_POPUP_NEAR_MISS?100:0;
+  h->popup_multiplier=kind==HUD_POPUP_NEAR_MISS?hud_accident_chain_award(&h->accident_chain):1;}
 }
-void hud_style_slide_score(Hud *h,int score){
- if(h && h->popup_active && h->popup_kind==HUD_POPUP_POWER_SLIDE && score>0) h->popup_score=score;
+void hud_style_slide_score(Hud *h,int score,double now_ms){
+ if(h && h->popup_active && h->popup_kind==HUD_POPUP_POWER_SLIDE && !h->popup_crash && score>0 &&
+    h->popup_phase!=PP_FADEOUT){h->popup_score=score;h->popup_last_update=now_ms;}
 }
+void hud_style_slide_bank(Hud *h,int score,double now_ms){
+ if(h && isfinite(now_ms)){
+  if(!h->popup_active || h->popup_kind!=HUD_POPUP_POWER_SLIDE)return;
+  h->popup_score=score;h->popup_phase=PP_FADEOUT;h->popup_phase_start=now_ms;}
+}
+void hud_style_slide_crash(Hud *h,double now_ms){
+ if(h && h->popup_active && h->popup_kind==HUD_POPUP_POWER_SLIDE){
+  h->popup_crash=1;h->popup_phase=PP_HOLD;h->popup_last_update=now_ms;}
+}
+void hud_style_collision(Hud *h){ if(h)hud_accident_chain_reset(&h->accident_chain); }
 void hud_reset_style(Hud *h){
- if(h){h->style_queue=(HudStyleQueue){0};h->popup_active=0;h->accident_chain=(HudAccidentChain){0};}
+ if(h){h->style_queue=(HudStyleQueue){0};h->popup_active=0;h->accident_chain=(HudAccidentChain){1};h->popup_phase=0;}
 }
 static void read_script_package(const unsigned char *data,size_t len,void *context){
  UgFngPackage *package=context;
@@ -806,6 +827,9 @@ static int load_layout(Hud*h,int mode){
   h->drift_turbo_fill=node_resource(h,"3rdperson_Turbofill.tga");
   h->drift_turbo_lines=node_resource(h,"3rdperson_Turbolines.tga");
   h->drift_turbo_dial=node_resource(h,"3rdperson_TurboDial.tga");
+  /* 0x51ced0 writes the needle's rotation, replacing the authored one, so only the gauge
+     angle may turn it (0x4c6ca1). */
+  if(h->drift_turbo_dial>=0){static const float identity[4]={0,0,0,1};memcpy(h->package.nodes[h->drift_turbo_dial].quaternion,identity,sizeof identity);}
   h->drift_turbo_red[0]=node_key(h,0x1a33cbb5,HA_KIND_IMAGE);
   h->drift_turbo_red[1]=node_key(h,0x1a33cbb6,HA_KIND_IMAGE);
  }
@@ -1034,13 +1058,16 @@ static void quad(Hud*h,int i,const float rect[4],const float uv[4],Texture t,flo
  /* STREAM contract: fresh storage per draw. Updating storage that earlier HUD
     draws still read made the GL driver wait for the GPU before every glyph. */
  rhi_buffer_replace(h->vbo,sizeof v,v);
- rhi_cmd_bind_pipeline(h->tri_pipe);rhi_cmd_bind_vertex_buffer(0,h->vbo,0);rhi_cmd_bind_index_buffer(h->ibo);
+ int masked=h->clip[3]==3;
+ /* The mask supplies retail's destination alpha, so the fill's own alpha does not scale it. */
+ if(masked)h->hud_params->tint[3]=1;
+ rhi_cmd_bind_pipeline(ha_blend_pipe(t.blend,masked)==HA_PIPE_ADD?h->add_pipe:h->tri_pipe);rhi_cmd_bind_vertex_buffer(0,h->vbo,0);rhi_cmd_bind_index_buffer(h->ibo);
  rhi_cmd_bind_texture(0,t.id);
  rhi_cmd_draw_indexed(6,0);
  h->drawn|=feature(h,i);if(roads){h->resolved|=1u<<6;h->drawn|=1u<<6;}}
 static Font *font_for(Hud*h,HaNode*n){const char*name=resource_name(h,n);if(name)for(size_t i=0;i<h->font_count;i++)if(equalfont(name,h->fonts[i].metrics.name)&&h->fonts[i].atlas.id.id)return h->fonts+i;diagnostic(h,"requested original font missing; trying original 21i");for(size_t i=0;i<h->font_count;i++)if(equalfont("conduitmditc_tt21i",h->fonts[i].metrics.name)&&h->fonts[i].atlas.id.id)return h->fonts+i;diagnostic(h,"no original font available; text omitted");return NULL;}
 static HaGlyph *glyph(Font*f,unsigned char c){HaGlyph*question=NULL;for(size_t i=0;i<f->metrics.count;i++){HaGlyph*g=f->metrics.glyphs+i;if(g->code==c)return g;if(g->code=='?')question=g;}return question;}
-static void text(Hud*h,int i,const char*s,int w,int height){if(i<0||!*s)return;HaNode*n=h->package.nodes+i;if(!n->valid||!n->appearance)return;if(n->resource>=h->package.resource_count||h->package.resources[n->resource].kind!=2||!resource_name(h,n)){diagnostic(h,"unresolved text resource; text omitted");return;}Font*f=font_for(h,n);if(!f)return;float advance=0;for(const char*q=s;*q;q++){HaGlyph*g=glyph(f,(unsigned char)*q);advance+=g?g->advance:f->metrics.line;}float x=ha_text_start(0,n->size[0],n->justification,advance);for(const char*q=s;*q;q++){HaGlyph*g=glyph(f,(unsigned char)*q);if(g){HaGlyph cell=*g;int inside;if(f->cells){const HaGlyphCell*c=f->cells+(g-f->metrics.glyphs);inside=c->ok;cell.x=c->x;cell.y=c->y;}else inside=(unsigned)g->x+g->width<=(unsigned)f->atlas.w&&(unsigned)g->y+g->height<=(unsigned)f->atlas.h;if(!inside){diagnostic(h,"glyph outside resolved atlas");}else{/* G3: whole cell, unclipped, independent of the advance; drawn in string order (provisional overlap order). G6: edge to edge, no inset unless the compatibility setting is on. */HaGlyphQuad gq;if(ha_glyph_quad(&cell,f->inv_w,f->inv_h,x,0,n->size[0],n->size[1],h->settings.glyph_half_texel_inset,&gq)){float rect[]={(float)gq.x0,(float)gq.y0,(float)gq.x1,(float)gq.y1},uv[]={(float)gq.u0,(float)gq.v0,(float)gq.u1,(float)gq.v1};quad(h,i,rect,uv,f->atlas,0,w,height,0,0,NULL,0);}}x+=g->advance*n->size[0];}else{x+=f->metrics.line*n->size[0];diagnostic(h,"missing font character; advance only");}}}
+static void text(Hud*h,int i,const char*s,int w,int height){if(i<0||!*s)return;HaNode*n=h->package.nodes+i;if(!n->valid||!n->appearance)return;if(n->resource>=h->package.resource_count||h->package.resources[n->resource].kind!=2||!resource_name(h,n)){diagnostic(h,"unresolved text resource; text omitted");return;}Font*f=font_for(h,n);if(!f)return;float advance=0;for(const char*q=s;*q;q++){HaGlyph*g=glyph(f,(unsigned char)*q);advance+=g?g->advance:f->metrics.line;}float x=ha_text_start(0,n->size[0],n->justification,advance);for(const char*q=s;*q;q++){HaGlyph*g=glyph(f,(unsigned char)*q);if(g){HaGlyph cell=*g;int inside;if(f->cells){const HaGlyphCell*c=f->cells+(g-f->metrics.glyphs);inside=c->ok;cell.x=c->x;cell.y=c->y;}else inside=(unsigned)g->x+g->width<=(unsigned)f->atlas.w&&(unsigned)g->y+g->height<=(unsigned)f->atlas.h;if(!inside){diagnostic(h,"glyph outside resolved atlas");}else{/* G3: whole cell, unclipped, independent of the advance; drawn in string order (provisional overlap order). G6: edge to edge, no inset unless the compatibility setting is on. */HaGlyphQuad gq;if(ha_glyph_quad(&cell,f->inv_w,f->inv_h,x,ha_text_anchor_y(n->justification,f->metrics.line,n->size[1]),n->size[0],n->size[1],h->settings.glyph_half_texel_inset,&gq)){float rect[]={(float)gq.x0,(float)gq.y0,(float)gq.x1,(float)gq.y1},uv[]={(float)gq.u0,(float)gq.v0,(float)gq.u1,(float)gq.v1};quad(h,i,rect,uv,f->atlas,0,w,height,0,0,NULL,0);}}x+=g->advance*n->size[0];}else{x+=f->metrics.line*n->size[0];diagnostic(h,"missing font character; advance only");}}}
 /* Runtime event placement is project policy: the static rank/lap poses overlap.
  * Keep data anchors, combine the rank, and fit it into the supplied corner art. */
 static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle){
@@ -1159,7 +1186,7 @@ static int icon_quad(Hud*h,int i,double px,double py,double angle_cw,const unsig
  h->hud_params->tint[0]=rgb[0]/255.0f;h->hud_params->tint[1]=rgb[1]/255.0f;h->hud_params->tint[2]=rgb[2]/255.0f;h->hud_params->tint[3]=n->color[3]/255.0f;
  h->hud_params->dialClip[0]=h->hud_params->dialClip[1]=h->hud_params->dialClip[2]=h->hud_params->dialClip[3]=0;
  rhi_buffer_replace(h->vbo,sizeof v,v);
- rhi_cmd_bind_pipeline(h->tri_pipe);rhi_cmd_bind_vertex_buffer(0,h->vbo,0);rhi_cmd_bind_index_buffer(h->ibo);
+ rhi_cmd_bind_pipeline(ha_blend_pipe(t.blend,0)==HA_PIPE_ADD?h->add_pipe:h->tri_pipe);rhi_cmd_bind_vertex_buffer(0,h->vbo,0);rhi_cmd_bind_index_buffer(h->ibo);
  rhi_cmd_bind_texture(0,t.id);rhi_cmd_draw_indexed(6,0);
  h->resolved|=1u<<19;h->drawn|=1u<<19;return 1;
 }
@@ -1433,6 +1460,8 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   angle=h->layout_mode==2?hud_race_drag_angle(rpm,s->rpm_maximum):
    (float)(ha_retail_tach_angle(rpm,s->rpm_maximum,scale)*M_PI/180);
  }
+ if(i==h->drift_turbo_dial)
+  angle=(float)(ha_retail_boost_angle(s->have_boost?s->boost:0,h->layout_mode==2)*M_PI/180);
  if(i==h->north)angle=(float)-heading;
  if(i==h->player)angle=(float)hud_race_icon_angle(heading,s->car_heading);
  if(roads){
@@ -1479,23 +1508,37 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   text(h,h->unit,s->imperial_units?"MPH":"KM/H",w,height);
  }
  if(!s->racing && h->popup_active){
-  for(int k=0;k<2;k++){
+  const UgScript *in=NULL,*out=NULL;
+  for(int k=0;k<2&&!(in&&out);k++){
+   if(h->popup_nodes[k]<0)continue;
+   in=ug_player_find(&h->popup_animation[k].player,ug_hash_upper("animate"));
+   out=ug_player_find(&h->popup_animation[k].player,ug_hash_upper("fadeout"));
+  }
+  if(in&&out){
+   double age=s->clock_ms-h->popup_phase_start;
+   if(h->popup_instant && h->popup_drawn){h->popup_instant=0;h->popup_phase=PP_FADEOUT;h->popup_phase_start=s->clock_ms;age=0;}
+   else if(h->popup_phase==PP_ANIMATE && age>=in->length)h->popup_phase=PP_HOLD;
+   if(h->popup_phase==PP_FADEOUT && age>=out->length)h->popup_active=0;
+   if(h->popup_crash && s->clock_ms>=h->popup_last_update+1000.0)h->popup_active=0;
+   h->popup_drawn=h->popup_active;
+  }
+  for(int k=0;k<2&&h->popup_active&&in&&out;k++){
    int i=h->popup_nodes[k]; HudAnimation *a=&h->popup_animation[k];
    if(i<0)continue;
-   const UgScript *in=ug_player_find(&a->player,ug_hash_upper("animate"));
-   const UgScript *out=ug_player_find(&a->player,ug_hash_upper("fadeout"));
-   if(!in||!out)continue;
-   double t; int phase=hud_popup_phase(s->clock_ms-h->popup_started,in->length,out->length,&t);
-   if(!phase){if(s->clock_ms>=h->popup_started+in->length+out->length)h->popup_active=0;continue;}
-   ug_script_apply(phase==1?in:out,(float)t,&a->props);
+   double t=s->clock_ms-h->popup_phase_start; if(t<0)t=0;
    HaNode *n=&h->package.nodes[i], saved=*n;
-   memcpy(n->size,a->props.w+UG_P_SIZE,sizeof n->size);
-   memcpy(n->position,a->props.w+UG_P_POS,sizeof n->position);
-   memcpy(n->quaternion,a->props.w+UG_P_ROT,sizeof n->quaternion);
-   animation_tint(&a->props,h->tint_rgba);h->tint_on=1;
+   if(h->popup_phase!=PP_HOLD){
+    const UgScript *sc=h->popup_phase==PP_ANIMATE?in:out;
+    ug_script_apply(sc,(float)(t<sc->length?t:sc->length),&a->props);
+    memcpy(n->size,a->props.w+UG_P_SIZE,sizeof n->size);
+    memcpy(n->position,a->props.w+UG_P_POS,sizeof n->position);
+    memcpy(n->quaternion,a->props.w+UG_P_ROT,sizeof n->quaternion);
+    animation_tint(&a->props,h->tint_rgba);h->tint_on=1;
+   }
+   if(h->popup_crash){h->tint_rgba[0]=230;h->tint_rgba[1]=40;h->tint_rgba[2]=40;h->tint_rgba[3]=255;h->tint_on=1;}
    char score[48];
-   if(h->popup_kind==HUD_POPUP_NEAR_MISS && h->popup_multiplier>1 && s->clock_ms-h->popup_started>=1000.0/25.3)
-    snprintf(score,sizeof score,"+%d x%d",h->popup_score,h->popup_multiplier);
+   if(h->popup_kind==HUD_POPUP_NEAR_MISS && h->popup_multiplier>1)
+    snprintf(score,sizeof score,"+%dx%d",h->popup_score,h->popup_multiplier);
    else snprintf(score,sizeof score,"+%d",h->popup_score);
    text(h,i,k?score:(h->popup_kind==HUD_POPUP_POWER_SLIDE?"POWER SLIDE":"AVOIDED ACCIDENT"),w,height);h->tint_on=0;*n=saved;
   }

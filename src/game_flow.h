@@ -36,7 +36,7 @@ typedef struct GfCommand { GfCmdKind kind; char name[32]; int event_id, laps, di
 /* state values (GameFlow.state) */
 enum {
     GF_IDLE = 0, GF_LOADING, GF_TRACK, GF_CAR, GF_FREE_STOP, GF_ARM, GF_ARM_CHECK, GF_CLOSE, GF_WAIT_RACE,
-    GF_RUNNING, GF_RESULTS, GF_QUIT_MAIN, GF_QUIT_STOP, GF_QR_TRACK
+    GF_RUNNING, GF_RESULTS, GF_QUIT_MAIN, GF_QUIT_STOP, GF_QUIT_READY, GF_QR_TRACK
 };
 
 typedef struct GameFlow { int enabled, state; GfLaunch launch, last; float timer; int frames; } GameFlow;
@@ -47,8 +47,8 @@ void gf_start(GameFlow *g, const GfLaunch *l);
 GfCommand gf_step(GameFlow *g, const GfHost *h, float dt);
 /* Non-career pause: mode 0; free roam shows "Return to Free Run". */
 void gf_pause_context(const GameFlow *g, int race_active, PauseContext *c);
-/* 1 when handled (QUIT, RESTART, RESUME); 0 otherwise and always while disabled. QUIT queues OPEN_MAIN then
- * STOP_RACE, RESTART queues ARM_EVENT of the last launch; both are delivered by following gf_step() calls. */
+/* 1 when handled (QUIT, RESTART, RESUME); 0 otherwise and always while disabled. QUIT queues SHOW_LOADING,
+ * STOP_RACE, then OPEN_MAIN after the host confirms the race stopped; RESTART queues ARM_EVENT of the last launch; both are delivered by following gf_step() calls. */
 int gf_pause_action(GameFlow *g, FeAction a);
 
 #ifdef __cplusplus

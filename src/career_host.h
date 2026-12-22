@@ -184,6 +184,10 @@ void ch_first_message_shown(CareerHost *ch);
 const PresetCar *ch_loan_look(const CareerHost *ch, const char *car);
 /* Build the borrowed car's temporary performance state from its preset package. */
 int ch_loan_performance(const CareerHost *ch, const char *car, CareerState *out);
+/* Selects the driving state and installed physics mask. Loan storage is caller-owned;
+ * the returned state is either that storage or ch->st, or NULL for another car. */
+const CareerState *ch_physics_performance(const CareerHost *ch, const char *car,
+                                        CareerState *loan, uint32_t mask[3]);
 /* The one-line log of the loan look (no newline). */
 const char *ch_loan_line(const PresetCar *pc, char *buf, size_t cap);
 /* The retail preset table's first row (`car` folder and preset name), read with no profile and

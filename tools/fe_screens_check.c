@@ -1,12 +1,15 @@
+#include "music_player.h"
 #include "rhi_gl.h"
 #include <png.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "fe_menu.h"
+#include "fe_entries.h"
 #include "postrace.h"
 #include <assert.h>
 #include "game_catalog.h"
+#include "race.h"
 #include "career_data.h"
 #include "pause_menu.h"
 #include <math.h>
@@ -26,13 +29,14 @@ static void save(const char *path, int w, int h) {
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
     int back_pixels=0;
     /* QR Car Select and the car lot use the middle PC help-bar pill, scaled to 960x720. */
-    int pc_back = strstr(path, "/lot") != NULL || strstr(path, "/car.png") != NULL;
+    int pc_back = strstr(path, "/lot") != NULL || strstr(path, "/car.png") != NULL ||
+        strstr(path, "/cell-track.png") != NULL || strstr(path, "/cell-mode.png") != NULL || strstr(path, "/options.png") != NULL || strstr(path, "/mode_options.png") != NULL;
     int x0=pc_back?486:36, x1=pc_back?702:255, y0=pc_back?646:660, y1=pc_back?683:708;
     for(int y=y0;y<y1;y++)for(int x=x0;x<x1;x++) {
         size_t at=((size_t)y*w+x)*3;
         if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
     }
-    if(strstr(path,"/postmenu.png")==NULL)
+    if(strstr(path,"/title.png")==NULL && strstr(path,"/postmenu.png")==NULL)
         fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
     /* The stock purchase modal (GenericDialog_SMALL, FrontB 0x4e7480) has a 1070x650 backdrop dimmer
        (0x014245e2) over the help bar, so no Back pill: require the centred panel instead. */
@@ -57,7 +61,18 @@ static void save(const char *path, int w, int h) {
                     i?"Continue":"Back",top,bottom,label);
             assert(top>100 && bottom>100 && label>40);
         }
-    } else assert(back_pixels>100);
+    } else if (strstr(path, "/title.png") == NULL) assert(back_pixels>100);
+    if (strstr(path, "/cell-track.png") != NULL) {
+        /* UI_QRTrackSelect third row: "Best Lap:" label (0xe2103) and the 0.00 value (0xe231d); retail
+         * r04-trackselect.png. */
+        int icon=pixels_in(px,w,h,440,105,520,170,100);
+        fprintf(stderr,"track icon %s: %d pixels\n",path,icon);
+        assert(icon>30);
+        int label=pixels_in(px,w,h,455,515,560,542,150);
+        int value=pixels_in(px,w,h,465,570,530,602,150);
+        fprintf(stderr,"best lap %s: label=%d value=%d pixels\n",path,label,value);
+        assert(label>100 && value>40);
+    }
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
     png_infop i = png_create_info_struct(p);
@@ -223,6 +238,62 @@ static void pause_worldmap_checks(const char *data) {
 
     pause_menu_destroy(p);
 }
+typedef struct { UgAssets *assets; int count; } TrackIconCheck;
+static unsigned icon_u32(const unsigned char *p) {
+    return (unsigned)p[0] | (unsigned)p[1]<<8 | (unsigned)p[2]<<16 | (unsigned)p[3]<<24;
+}
+static int check_track_icons(void *user,const UgChunkRef *chunk) {
+    TrackIconCheck *check=user;
+    if(chunk->id!=0x34201u)return 0;
+    assert(chunk->size%296==0);
+    for(size_t at=0;at<chunk->size;at+=296) {
+        const unsigned char *b=chunk->payload+at;
+        unsigned flags=icon_u32(b+148);
+        int kind=flags&8192?N2_RACE_URL:flags&2048?N2_RACE_STREETX:
+            flags&8?N2_RACE_DRIFT:flags&2?N2_RACE_DRAG:
+            flags&1?N2_RACE_CIRCUIT:flags&4?N2_RACE_SPRINT:N2_RACE_UNKNOWN;
+        if(kind==N2_RACE_UNKNOWN)continue;
+        uint32_t key=gcat_track_icon((int)icon_u32(b+124),kind);
+        assert(gv_texture(check->assets,key) || gv_texture(check->assets,0x74ce8c0bu));
+        check->count++;
+    }
+    return 1;
+}
+static void track_icon_assets_check(const char *root) {
+    UgAssets assets;UgBuf data={0};char path[1024],error[160];
+    assert(ug_assets_open(&assets,root,"English",NULL,0));
+    snprintf(path,sizeof path,"%s/GLOBAL/GLOBALB.BUN",root);
+    assert(ug_bundle_read(path,&data,error,sizeof error));
+    TrackIconCheck check={&assets,0};
+    assert(ug_chunks_walk(data.data,data.len,check_track_icons,&check,error,sizeof error));
+    assert(check.count>0);
+    printf("track icon textures: %d event rows PASS\n",check.count);
+    ug_buf_free(&data);ug_assets_close(&assets);
+}
+
+static void carousel_cell_check(const char *root, GameCatalog *cat) {
+    UgAssets assets; GvScreen screen={0}; FeChoice choice={0};
+    assert(ug_assets_open(&assets,root,"English",NULL,0));
+    FeEntry entries[GC_MAX]; int count=fe_mode_entries(entries);
+    for(int i=0;i<count;i++) {
+        int tex=gv_texture(&assets,entries[i].icon_key);
+        assert(tex>0 && assets.tex.t[tex-1].blend==UG_TEX_BLEND_ADDITIVE);
+    }
+    choice.cat=cat; choice.kind=N2_RACE_CIRCUIT;
+    assert(fet_open(&choice,&screen,&assets,0));
+    gv_screen_update(&screen,1000);fet_sync(&choice,&screen,0,0);
+    int placeholder=0,backing=0,glow=0;
+    for(int i=0;i<screen.scene.n;i++) {
+        UgNode *node=&screen.scene.nodes[i];
+        if(node->obj->guid==0xddfc3) { assert(node->obj->name_hash==0x1cf6f873u && node->app_hidden);placeholder++; }
+        if(node->obj->guid==0xdf143) { assert(node->obj->name_hash==0x687fda31u && node->visible);backing++; }
+        if(node->obj->guid==0xdf304) { assert(node->obj->name_hash==0xdf422345u && node->visible);
+            assert(node->pl.cur && node->pl.cur->id==0x5a8e4ebeu);glow++; }
+    }
+    assert(placeholder==1 && backing==1 && glow==1);
+    gv_screen_free(&screen);fet_free(&choice);ug_assets_close(&assets);
+}
+
 static void lot_logo_check(const char *root) {
     UgAssets assets;
     GvScreen screen = {0};
@@ -258,22 +329,68 @@ int main(int argc, char **argv) {
     SDL_Window *win = SDL_CreateWindow("fe smoke", 0, 0, W, H, rhi_window_flags(RHI_BACKEND_DEFAULT) | SDL_WINDOW_HIDDEN);
     RhiDeviceDesc dev = { RHI_BACKEND_DEFAULT, 0, win };
     if (rhi_device_create(&dev) != RHI_OK) { printf("rhi fail\n"); return 1; }
+    track_icon_assets_check(argv[1]);
     static GameCatalog cat;
     int have = 1;   /* synthetic catalogue (the real builder needs the whole world loader) */
     for (int k = 1; k <= 6; k++) { cat.ev[cat.nev].id = 4000 + k; cat.ev[cat.nev].kind = k; strcpy(cat.ev[cat.nev].region, "RB"); cat.nev++; }
+    cat.ev[cat.nev]=cat.ev[0];cat.ev[cat.nev].id=4012;cat.ev[cat.nev].area=1;cat.nev++;
     strcpy(cat.region[0].stem, "RB"); strcpy(cat.region[0].track, "STREAML4RB"); cat.nregion = 1;
     printf("catalogue: %s nev=%d\n", have ? "built" : "none", have ? cat.nev : 0);
     FeMenu *m = fem_create(argv[1], have ? &cat : NULL, 1);
     fem_set_current(m, "MIATA", "STREAML4RA");
+    {   /* Title screen (UG_LS_Splash.fng): pulsing prompt on the upper band, copyright on the lower one,
+         * the "Licensed by" text hidden, as retail. */
+        assert(fem_boot_splash_open(m));
+        for(int n=0;n<90;n++){
+            rhi_frame_begin(NULL);
+            fem_boot_splash_draw(m,W,H,33.0f);
+            if(n==89){
+                unsigned char *px=malloc((size_t)W*H*3);
+                assert(rhi_read_pixels(0,0,W,H,RHI_READ_RGB8,px,0)==RHI_OK);
+                int green=0,white=0,licensed=0;
+                for(int y=250;y<320;y++)for(int x=190;x<500;x++){size_t at=((size_t)y*W+x)*3;
+                    if(px[at+1]>110 && px[at+1]>px[at]+25 && px[at+1]>px[at+2]+50)green++;}
+                for(int y=630;y<672;y++)for(int x=225;x<740;x++){size_t at=((size_t)y*W+x)*3;
+                    if(px[at]>215&&px[at+1]>215&&px[at+2]>215)white++;}
+                for(int y=686;y<712;y++)for(int x=300;x<660;x++){size_t at=((size_t)y*W+x)*3;
+                    if(px[at]>215&&px[at+1]>215&&px[at+2]>215)licensed++;}
+                fprintf(stderr,"title: prompt=%d copyright=%d licensed=%d pixels\n",green,white,licensed);
+
+                char out[600];snprintf(out,sizeof out,"%s/title.png",dir);save(out,W,H);
+                free(px);
+                assert(green>150 && white>150 && licensed==0);
+            }
+            rhi_frame_end();
+        }
+        fem_boot_splash_close(m);
+    }
+    {   /* The title starts the menu song once (main.c splash loop); Main's own configure/context calls with the
+         * same profile must not start another. */
+        MusicPlayer *mp=music_player_create(argv[1],44100);
+        if(mp){
+            StProfile prof;st_profile_defaults(&prof,0);
+            music_player_configure(mp,&prof);unsigned s1=0;int song=music_player_song(mp,&s1);
+            for(int n=0;n<5;n++){music_player_pump(mp);music_player_configure(mp,&prof);music_player_context(mp,0);}
+            unsigned s2=0;int song2=music_player_song(mp,&s2);
+            fprintf(stderr,"title music: song=%d serial=%u -> song=%d serial=%u\n",song,s1,song2,s2);
+            assert(song>=0 && s1==1 && s2==1 && song==song2);
+            music_player_destroy(mp);
+        }else fprintf(stderr,"title music: no music files, skipped\n");
+    }
     cat.ev[0].id=4011;cat.ev[0].name_key=ug_hash_upper("TRACK_NAME_4011");
-    cat.ev[0].length_m=1300;cat.ev[0].allows_reverse=1;
+    cat.ev[0].area=1;cat.ev[0].length_m=1300;cat.ev[0].allows_reverse=1;
     strcpy(cat.car[0].name,"MIATA");strcpy(cat.car[1].name,"RX7");cat.ncar=2;
+    carousel_cell_check(argv[1],&cat);
     cat.car[0].rated=1;cat.car[0].rating[0]=.093f;cat.car[0].rating[1]=.030f;cat.car[0].rating[2]=.405f;
-    fem_open(m,FEM_SCR_QR_TRACK);frames(m,60,"track.png");report(m,"track");assert(fem_visual_available(m));
-    key(m,SDLK_RETURN);frames(m,60,"options.png");report(m,"options");
+    #define ASSERT_ROOM(tag) do{assert(fem_uses_showroom(m) && !fem_wants_picture(m));printf("room-backdrop %s ok\n",tag);}while(0)
+    fem_open(m,FEM_SCR_QR_MODE);frames(m,60,"cell-mode.png");assert(fem_visual_available(m));ASSERT_ROOM("mode");
+    click(m,win,594,664) /* authored help-bar Back pill */;frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
+    fem_open(m,FEM_SCR_QR_MODE);frames(m,5,NULL);click(m,win,815,664) /* Continue pill */;frames(m,30,NULL);assert(fem_screen(m)!=FEM_SCR_QR_MODE);
+    fem_open(m,FEM_SCR_QR_TRACK);frames(m,60,"cell-track.png");report(m,"track");assert(fem_visual_available(m));
+    ASSERT_ROOM("track");key(m,SDLK_RETURN);frames(m,60,"options.png");report(m,"options");ASSERT_ROOM("options");
     key(m,SDLK_RIGHT);frames(m,1,NULL);key(m,SDLK_DOWN);frames(m,1,NULL);key(m,SDLK_RIGHT);frames(m,5,NULL);   /* Laps+1, Direction=Reverse */
     key(m,SDLK_RETURN);frames(m,60,"mode_options.png");key(m,SDLK_RIGHT);frames(m,5,NULL);   /* Difficulty=Medium */
-    key(m,SDLK_RETURN);frames(m,60,"car.png");report(m,"car");
+    key(m,SDLK_RETURN);frames(m,60,"car.png");report(m,"car");ASSERT_ROOM("car");
     key(m,SDLK_RIGHT);frames(m,10,NULL);printf("preview=%s\n",fem_preview_car(m));assert(!strcmp(fem_preview_car(m),"RX7"));
     key(m,SDLK_RETURN);FemRequest r=frames(m,2,NULL);
     printf("request=%d event=%d car=%s track=%s laps=%d difficulty=%d\n",r.kind,r.event_id,r.car,r.track,r.laps,r.difficulty);
@@ -289,7 +406,7 @@ int main(int argc, char **argv) {
     for(int n=0;n<60;n++){pr_update(post,1.0f/30);rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(post,W,H);if(n==59){char out[600];snprintf(out,sizeof out,"%s/postmenu.png",dir);save(out,W,H);}rhi_frame_end();}
     printf("postmenu open=%d status=%s\n",pr_is_open(post),pr_status(post));assert(pr_is_open(post) && !pr_status(post)[0]);
     pr_event(post,&next,NULL);assert(pr_update(post,0)==PR_ACT_RESTART);pr_destroy(post);
-    fem_open(m,FEM_SCR_QR_TRACK);click(m,win,145,680);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_QR_MODE);
+    fem_open(m,FEM_SCR_QR_TRACK);click(m,win,594,664) /* authored help-bar Back pill */;frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_QR_MODE);
     {   /* M6 career Car Lot (UI_CareerCarLot.fng): browse, must-buy Back block, two-step buy (touch), owned car */
         FeLotCar lot[2]={{"MIATA",0,0,1,1,{.093f,.030f,.405f}},{"RX7",0,0,1,1,{.308f,.275f,.361f}}};
         fem_open_lot(m,lot,2,1,0);frames(m,60,"lot.png");report(m,"lot");assert(fem_visual_available(m));

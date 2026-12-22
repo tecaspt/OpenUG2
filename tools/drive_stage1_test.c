@@ -129,6 +129,26 @@ static void parser_test(void){
         }
         memset(row+0x3d0,0,sizeof grip);memset(row+0x650,0,0x40);
     }
+    {   /* Tire tuning is applied exactly once: the setter is linear in the byte, so byte 50 lies
+         * halfway between byte 0 and byte 100. A second application compounds and misses it. */
+        unsigned char tune[41];memset(tune,100,sizeof tune);
+        DrvTuneDesc desc[]={{1,1,19,2,0,0},{1,1,20,2,0,0}};
+        DrvUpgrade up={0};up.tires=.5f;up.tune=tune;up.tune_desc=desc;up.ntune_desc=2;
+        for(int a=0;a<2;a++){
+            float pk=c.mu_peak[a]+.4f,sl=c.mu_slide[a]+.4f;
+            PUT(pk,0x65c+0x20*a);PUT(sl,0x660+0x20*a);
+        }
+        DrvCar t0,t50,t100;
+        tune[19]=tune[20]=0;  assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&t0));
+        tune[19]=tune[20]=50; assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&t50));
+        tune[19]=tune[20]=100;assert(stage1_car_read_upgraded(bytes,sizeof bytes,"SYNTH",&up,&t100));
+        for(int a=0;a<2;a++){
+            assert(fabsf(t0.mu_peak[a]-t100.mu_peak[a])>1e-3f);   /* the slider moves the value */
+            assert(fabsf(t50.mu_peak[a]-.5f*(t0.mu_peak[a]+t100.mu_peak[a]))<1e-5f);
+            assert(fabsf(t50.mu_slide[a]-.5f*(t0.mu_slide[a]+t100.mu_slide[a]))<1e-5f);
+        }
+        memset(row+0x650,0,0x40);
+    }
     {
         unsigned char tune[41]; memset(tune,100,sizeof tune);
         DrvTuneDesc desc[]={{8,1,9,1,-.05f,.1f},{9,2,9,1,-.1f,.2f}};

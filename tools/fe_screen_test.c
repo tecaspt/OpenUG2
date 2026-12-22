@@ -41,8 +41,8 @@ static void test_entries(void) {
     for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_GO_ONLINE && i != FE_MAIN_LAN));
     CHECK(fe_main_entries(NULL, 0) == 0);
 
-    static const char *const micon[] = { "TRACK_ICON_CIRCUIT", "TRACK_ICON_SPRINT", "TRACK_ICON_DRAG", "TRACK_ICON_DRIFT",
-                                         "TRACK_ICON_SHORT_TRACK", "TRACK_ICON_U_RACING_LEA", "TRACK_ICON_FREE_RUN" };
+    static const char *const micon[] = { "MODE_ICON_CIRCUIT", "MODE_ICON_SPRINT", "MODE_ICON_DRAG", "MODE_ICON_DRIFT",
+                                         "MODE_ICON_SHORT_TRACK", "MODE_ICON_U_RACING_LEAGUE", "MODE_ICON_FREE_RUN" };
     static const char *const mlabel[] = { "QR_CIRCUIT", "QR_SPRINT", "QR_DRAG", "QR_DRIFT", "QR_STREET_CROSS", "QR_URL", "QR_FREE_RUN" };
     /* M6 career start screen: Resume (needs a save), New; the confirm label replaces New's caption */
     n = fe_career_entries(e, 0, 0);

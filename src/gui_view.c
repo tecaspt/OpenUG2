@@ -1,3 +1,4 @@
+#include "fe_trace.h"
 /* gui_view.c -- see gui_view.h. Rules: SPEC_GUI_ART 1.2 (property writes), 1.3 (visibility), 1.4
  * (handler, exit, dim), 3 (carousel), 4 (rows, sliders, scrollbar), 5 (headers), 6 (dialogs), 8. */
 #include "gui_view.h"
@@ -86,6 +87,7 @@ static void sample_anchor(const UgScene *sc, uint32_t name_hash, GvAnchor *a) {
 }
 
 static int screen_start(GvScreen *s, const UgFngPackage *pk, const UgAssets *assets, const char *name) {
+    fe_trace("package=%s", name);
     s->pk = pk;
     s->assets = assets;
     snprintf(s->name, sizeof s->name, "%s", name ? name : "");

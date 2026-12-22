@@ -1451,6 +1451,7 @@ int world_load_events(World *w, const char *troot) {
     for(int i=0;i<w->city.nev;i++) {
         WEvent *e=&w->city.ev[i];memset(&e->info,0,sizeof e->info);
         if(n2_event_info(global,global_len,e->id,&e->info))known+=e->info.kind!=N2_RACE_UNKNOWN;
+        e->info.area=n2_event_area(global,global_len,e->id);
     }
     /* Some layout variants have no GLOBALB row. Inherit a mode only when
        their complete source path records match a classified layout, and all
@@ -1478,7 +1479,7 @@ int world_load_events(World *w, const char *troot) {
         }
         free(data);
         if(match.kind && !ambiguous) {
-            e->info=match;e->info.allows_reverse=0;snprintf(e->info.name,sizeof e->info.name,"%s route variant %d",n2_race_name(match.kind),e->id);known++;
+            int area=e->info.area;e->info=match;e->info.area=area;e->info.allows_reverse=0;snprintf(e->info.name,sizeof e->info.name,"%s route variant %d",n2_race_name(match.kind),e->id);known++;
         }
     }
     free(global);

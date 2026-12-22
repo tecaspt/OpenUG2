@@ -315,65 +315,59 @@ HudStyleScript hud_race_style_next(HudStyleQueue *queue,const HudStyleScript scr
     return (HudStyleScript){0};
 }
 
-/* Distances are centre-to-centre in metres. Require approach and departure,
-   and suppress an entire encounter after any player vehicle contact. */
-int hud_nearmiss_step(HudNearMiss *s,int present,unsigned generation,float distance,
-                      float vertical,float speed,int contact) {
-    if (!present || !isfinite(distance) || !isfinite(vertical) || !isfinite(speed)) {
+/* Retail near miss (0x56f170). gap is the OBB gap proxy in metres. */
+int hud_nearmiss_step(HudNearMiss *s,int present,float gap,float rel_speed,float player_speed,
+                      double now,double last_contact,int contact) {
+    if (!present || !isfinite(gap) || !isfinite(rel_speed) || !isfinite(player_speed)) {
         *s=(HudNearMiss){0}; return 0;
     }
-    if (s->seen && s->generation!=generation) *s=(HudNearMiss){0};
+    if (contact) { *s=(HudNearMiss){0}; return 0; }
     if (!s->active) {
-        int approaching=s->seen && distance<s->previous;
-        s->seen=1; s->generation=generation; s->previous=distance;
-        if (approaching && distance<8.0f && fabsf(vertical)<3.0f && speed>=15.0f) {
-            s->closest=distance; s->active=1; s->invalid=contact!=0;
-        }
+        if (player_speed>13.410818f && now-last_contact>0.2 && gap<1.5f && rel_speed>35.76218f)
+            s->active=1;
         return 0;
     }
-    if (contact || speed<15.0f || fabsf(vertical)>=3.0f) s->invalid=1;
-    if (distance<s->closest) s->closest=distance;
-    if (distance>=8.0f) {
-        int award=!s->invalid && s->closest<6.0f;
-        *s=(HudNearMiss){0};
-        return award;
-    }
+    if (gap>1.875f) { *s=(HudNearMiss){0}; return 1; }
     return 0;
 }
-/* Provisional free-roam thresholds: speed in m/s, slip in radians, time in seconds. */
-int hud_powerslide_step(HudPowerSlide *s, int enabled, float forward, float lateral, float dt) {
-    if (!enabled || !isfinite(forward) || !isfinite(lateral) || !isfinite(dt) || dt<=0 ||
-        forward<10.0f || fabsf(atan2f(lateral, forward))<0.20f) {
-        *s=(HudPowerSlide){0}; return 0;
+float hud_powerslide_slip(float forward, float lateral) {
+    if (!isfinite(forward) || !isfinite(lateral) || forward<1.0f) return 0;
+    return fabsf(atan2f(lateral, forward));
+}
+/* Timed update 0x56e920 with the gate of 0x56f4c0. */
+int hud_powerslide_step(HudPowerSlide *s, double now, float dt, int enabled, float speed3d,
+                        float slip, int wheels, float impulse) {
+    if (!isfinite(dt) || dt<=0 || !isfinite(now)) return HUD_PS_EV_NONE;
+    if (s->state==HUD_PS_BANK || s->state==HUD_PS_CRASH) s->state=HUD_PS_IDLE;
+    if (isfinite(impulse) && impulse>5.0f) s->last_impact=now;
+    if (s->last_impact>0 && now-s->last_impact<=0.1) {
+        if (s->state==HUD_PS_BUILD) s->state=HUD_PS_IDLE;
+        else if (s->state==HUD_PS_SHOW) { s->state=HUD_PS_CRASH; return HUD_PS_EV_CRASH; }
+        return HUD_PS_EV_NONE;
     }
-    s->seconds+=dt;
-    if (s->awarded) return 0;
-    if (s->seconds>=0.5f) { s->awarded=1; return 1; }
-    return 0;
-}
-/* UNVERIFIED extrapolation from capture frames 3126-3140 at 25.3 fps.
-   After the observed increments, continue at the last observed rate. */
-int hud_powerslide_score(float seconds) {
-    static const int scores[]={55,61,67,73,79,84,90,95,100,104,108,111,113,115,116};
-    if (!isfinite(seconds) || seconds<0.5f) return 0;
-    double frame=((double)seconds-0.5)*25.3;
-    if (frame>=14.0) {
-        double score=116.0+frame-14.0;
-        return score>=INT_MAX ? INT_MAX : (int)score;
+    if (enabled && isfinite(speed3d) && isfinite(slip) && slip>0.0872665f &&
+        speed3d>17.88109f && wheels>=4) {
+        float f=speed3d*slip/20.0f; s->f=f>1.0f?1.0f:f; s->last=now;
+        if (s->state==HUD_PS_IDLE) { s->state=HUD_PS_BUILD; s->start=now; s->score=s->raw=0; }
     }
-    int i=(int)frame;
-    return (int)(scores[i]+(scores[i+1]-scores[i])*(frame-i)+0.0001);
+    if (s->state==HUD_PS_IDLE) return HUD_PS_EV_NONE;
+    double since=now-s->last;
+    if (since>0.3) {
+        if (s->state==HUD_PS_SHOW) { s->state=HUD_PS_BANK; s->banked=(int)s->score; return HUD_PS_EV_BANK; }
+        s->state=HUD_PS_IDLE; return HUD_PS_EV_NONE;
+    }
+    if (since<2.0*dt) { s->score+=120.0*s->f*dt; s->raw+=120.0*s->f*dt; }
+    if (s->state==HUD_PS_BUILD && now-s->start>0.1 && s->raw>=50.0) {
+        s->state=HUD_PS_SHOW; return HUD_PS_EV_SHOW;
+    }
+    return HUD_PS_EV_NONE;
 }
-/* UNVERIFIED reset window: frames 2082 and 2986 are 904/25.3 seconds apart. */
-int hud_accident_chain_event(HudAccidentChain *s, double now_ms) {
-    if (!isfinite(now_ms)) return 0;
-    double gap=now_ms-s->last_ms;
-    if (s->multiplier && gap>=0 && gap<=904000.0/25.3+0.001) {
-        if (s->multiplier<5) ++s->multiplier;
-    } else s->multiplier=1;
-    s->last_ms=now_ms;
-    return s->multiplier;
+int hud_accident_chain_award(HudAccidentChain *c) {
+    int m=c->multiplier<1?1:c->multiplier;
+    c->multiplier=m<5?m+1:5;
+    return m;
 }
+void hud_accident_chain_reset(HudAccidentChain *c) { c->multiplier=1; }
 int hud_popup_phase(double age,double entrance,double fade,double *script_ms) {
     if (!isfinite(age) || age<0 || entrance<=0 || fade<=0 || age>=entrance+fade) return 0;
     if (age<entrance) { *script_ms=age; return 1; }

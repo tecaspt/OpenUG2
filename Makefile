@@ -52,17 +52,17 @@ HDRS := src/gps_graph.h src/race_ai_source.h src/world_collision_rules.h src/wor
 HDRS += src/options_menu.h src/settings.h src/controls_bind.h src/controls_menu.h src/controls_store.h src/controls_sdl.h src/pause_menu_binding.h src/pause_menu.h src/pause_menu_layout.h src/pause_screen.h src/pause_entries.h src/gui_view.h src/gui_carousel.h src/gui_dialog.h src/gui_layout.h src/gui_timing.h src/frontend/frontend.h src/frontend/frontend_draw.h $(wildcard src/ugui/*.h)
 
 # Pure (GL-free, SDL-free) building blocks of the authored-art screens, shared by the game and the tests.
-GUI_ART_SRC := src/gui_timing.c src/pause_entries.c src/gui_carousel.c src/gui_dialog.c src/gui_layout.c src/pause_screen.c src/controls_bind.c src/controls_menu.c
-GUI_ART_HDR := $(wildcard src/gui_*.h) src/pause_entries.h src/pause_screen.h src/controls_bind.h src/controls_menu.h
+GUI_ART_SRC := src/fe_trace.c src/gui_timing.c src/pause_entries.c src/gui_carousel.c src/gui_dialog.c src/gui_layout.c src/pause_screen.c src/controls_bind.c src/controls_menu.c
+GUI_ART_HDR := src/fe_trace.h $(wildcard src/gui_*.h) src/pause_entries.h src/pause_screen.h src/controls_bind.h src/controls_menu.h
 
 HDRS += src/ug2_track_collision.h src/drivetrain.h src/braking.h src/resistance.h src/lateral.h src/drive_stage1.h src/contact.h src/body_response.h src/tire_marks.h src/tire_marks_drive.h
-HDRS += src/drive_trace.h src/drive_presentation.h src/drive_session.h src/road_reflection_plane.h
+HDRS += src/drive_trace.h src/drive_presentation.h src/drive_session.h src/road_reflection_plane.h src/nitro_flame.h
 SRC += src/hud_race.c
 SRC += src/sfx_bank.c src/sfx_play.c src/sfx_game.c   # M8: retail .abk banks -> in-game impact/skid/road/shift effects
 SRC += src/sfx_fe.c   # task AQ: retail FE banks -> menu navigation sounds (drained by the audio callback)
 SFX_FE_TEST_SRC := src/sfx_fe.c src/sfx_play.c src/sfx_bank.c
-SRC += src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c
-HDRS += src/postrace_stats.h src/race_rules.h
+SRC += src/fe_trace.c src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c
+HDRS += src/fe_trace.h src/postrace_stats.h src/race_rules.h
 SRC += src/nis_flyover.c
 SRC += src/nis_anim.c $(SHOP_DOOR_SRC)
 SRC += src/fe_showroom.c
@@ -201,6 +201,18 @@ gps-marker-test: tools/gps_marker_test.c src/gps_marker.h src/nfsu2.h
 	@mkdir -p build
 	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function $(SDL_CFLAGS) -Isrc tools/gps_marker_test.c -o build/gps_marker_test -lz -lm
 	@./build/gps_marker_test; status=$$?; if [ $$status -ne 77 ]; then exit $$status; fi
+
+gps-route-test: tools/gps_route_test.c src/gps_marker.h src/nfsu2.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function $(SDL_CFLAGS) -Isrc tools/gps_route_test.c -o build/gps_route_test -lz -lm
+	./build/gps_route_test
+
+hud-blend-test: tools/hud_blend_test.c src/hud_asset.c src/hud_asset.h
+	@mkdir -p build
+	$(CC) -O2 -std=c99 -Wall -Wextra -Isrc tools/hud_blend_test.c src/hud_asset.c -o build/hud_blend_test -lm
+	./build/hud_blend_test
+
+tests: gps-route-test hud-blend-test
 
 hud-race-test: tools/hud_race_test.c src/hud_race.c src/hud_race.h src/hud.h src/hud_asset.c src/hud_asset.h src/ugui/ugui_codec.c
 	@mkdir -p build
@@ -1315,7 +1327,7 @@ fe-binding-check: tools/fe_binding_check.c src/fe_binding.h
 	./build/fe_binding_check
 fe-screens-check: tools/fe_screens_check.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build/scratch/fe-screens
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_screens_check.c $(SCREENS_TEST_SRC) -o build/fe_screens_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_screens_check.c $(SCREENS_TEST_SRC) src/music.c src/music_player.c src/music_trax.c -o build/fe_screens_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	SDL_VIDEODRIVER=offscreen ./build/fe_screens_check "$(OPENUG2_DATA)" build/scratch/fe-screens
 game-flow-test: tools/game_flow_test.c src/game_flow.c src/pause_entries.c $(HDRS)
 	@mkdir -p build
@@ -1430,7 +1442,7 @@ career-data-check: tools/career_data_check.c src/career_data.c src/career_data.h
 	@mkdir -p build
 	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/career_data_check.c src/career_data.c -o build/career_data_check -lm
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/career_data_check "$$OPENUG2_DATA"
-career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h src/preset_car.c $(CAREER_CORE)
+career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h src/preset_car.c $(CAREER_CORE) $(DRIVE_TEST_SRC)
 	@mkdir -p build/scratch/career_host_tmp
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi
 	@# Some 39-bit AArch64 kernels cannot map ASan's fixed allocator range.
@@ -1447,7 +1459,7 @@ career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h
 	        *) printf '%s\n' "$$probe_output" >&2; exit 1 ;; \
 	    esac; \
 	fi; \
-	$(CC) -O1 -g -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -fsanitize=$$sanitizers -fno-sanitize-recover=undefined $(SDL_CFLAGS) -Isrc tools/career_host_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) -o build/career_host_check -lm; \
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -fsanitize=$$sanitizers -fno-sanitize-recover=undefined $(SDL_CFLAGS) -Isrc tools/career_host_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) $(DRIVE_TEST_SRC) -o build/career_host_check -lm; \
 	./build/career_host_check "$$OPENUG2_DATA" build/scratch/career_host_tmp
 .PHONY: career-data-test career-test career-data-check career-host-check
 
@@ -1513,7 +1525,7 @@ garage-test:
 
 fe-garage-test:
 	@mkdir -p build
-	$(CC) -g -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections $(GARAGE_TEST_FLAGS) $(SDL_CFLAGS) -Isrc tools/fe_garage_test.c src/fe_garage.c src/career.c src/career_data.c src/garage.c src/fe_profile.c src/settings.c src/gui_view.c src/gui_carousel.c src/ugui/ugui_scene.c src/ugui/ugui_util.c -Wl,--gc-sections $(SETTINGS_LIBS) -lm -o build/fe_garage_test
+	$(CC) -g -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-function -ffunction-sections -fdata-sections $(GARAGE_TEST_FLAGS) $(SDL_CFLAGS) -Isrc tools/fe_garage_test.c src/fe_garage.c src/career.c src/career_data.c src/garage.c src/fe_profile.c src/settings.c src/gui_view.c src/fe_trace.c src/gui_carousel.c src/ugui/ugui_scene.c src/ugui/ugui_util.c -Wl,--gc-sections $(SETTINGS_LIBS) -lm -o build/fe_garage_test
 	./build/fe_garage_test
 
 garage-check:
@@ -1752,6 +1764,8 @@ car-lamp-socket-test: tools/car_lamp_socket_test.c src/fe_showroom_car.h src/nfs
 	./build/car_lamp_socket_test
 
 .PHONY: tests
+tests: fe-boot-prompt-test
+
 tests: fe-sponsor-test fe-showroom-camera-test car-lamp-socket-test lamp-flare-math-test nis-anim-test flyover-test car-lighting-test car-rating-test hud-race-test hud-minimap-test hud-host-map-test gps-marker-test \
        career-test career-data-test race-drag-rules-test race-drift-rules-test garage-test fe-garage-test fe-lot-test postrace-test \
        fe-track-test fe-screens-check race-series-rules-test race-options-test race-rewards-test drag-physics-test controls-test \
@@ -1913,9 +1927,9 @@ music-trax-test: tools/music_trax_test.c src/music_trax.c src/music_trax.h src/s
 tests: music-trax-test
 
 .PHONY: music-player-test
-music-player-test: tools/music_player_test.c src/music_player.c src/music_trax.c src/music_player.h src/music_trax.h src/music.h src/settings.h
+music-player-test: tools/music_player_test.c src/music_player.c src/music_trax.c src/fe_trace.c src/fe_trace.h src/music_player.h src/music_trax.h src/music.h src/settings.h
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -Isrc tools/music_player_test.c src/music_player.c src/music_trax.c -o build/scratch/music_player_test
+	$(CC) $(CFLAGS) -Isrc tools/music_player_test.c src/music_player.c src/music_trax.c src/fe_trace.c -o build/scratch/music_player_test
 	build/scratch/music_player_test
 
 tests: music-player-test
@@ -1977,9 +1991,9 @@ fe-mc-locale-test: tools/fe_mc_locale_test.c src/fe_mc_locale.c src/fe_mc_locale
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/fe_mc_locale_test.c src/fe_mc_locale.c -o build/fe_mc_locale_test
 	./build/fe_mc_locale_test
-fe-crib-save-view-test: tools/fe_crib_save_view_test.c src/fe_crib_save_view.c src/fe_mc_locale.c src/gui_view.c src/gui_timing.c $(UGUI_SRC) $(HDRS)
+fe-crib-save-view-test: tools/fe_crib_save_view_test.c src/fe_crib_save_view.c src/fe_mc_locale.c src/gui_view.c src/fe_trace.c src/gui_timing.c $(UGUI_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/fe_crib_save_view_test.c src/fe_crib_save_view.c src/fe_mc_locale.c src/gui_view.c src/gui_timing.c $(UGUI_SRC) -Wl,--gc-sections -o build/fe_crib_save_view_test -lz -lm
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/fe_crib_save_view_test.c src/fe_crib_save_view.c src/fe_mc_locale.c src/gui_view.c src/fe_trace.c src/gui_timing.c $(UGUI_SRC) -Wl,--gc-sections -o build/fe_crib_save_view_test -lz -lm
 	./build/fe_crib_save_view_test
 fe-crib-save-menu-test: tools/fe_crib_save_menu_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build
@@ -2056,3 +2070,33 @@ fe-cover-compose-test: tools/fe_cover_compose_test.c src/fe_cover_compose.h
 	build/scratch/fe_cover_compose_test
 
 tests: fe-cover-compose-test
+
+.PHONY: fe-boot-prompt-test
+fe-boot-prompt-test: tools/fe_boot_prompt_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_boot_prompt_test.c $(SCREENS_TEST_SRC) -o build/fe_boot_prompt_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_boot_prompt_test
+
+.PHONY: turbo-boost-test
+turbo-boost-test: tools/turbo_boost_test.c src/turbo_boost.h src/retail_sin16.h src/hud_asset.c src/hud_asset.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/turbo_boost_test.c src/hud_asset.c -o build/scratch/turbo_boost_test -lm
+	build/scratch/turbo_boost_test
+
+tests: turbo-boost-test
+
+.PHONY: race-exit-test
+race-exit-test: tools/race_exit_test.c $(SCREENS_TEST_SRC) src/game_flow.c src/music_player.c src/music_trax.c $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/race_exit_test.c $(SCREENS_TEST_SRC) src/game_flow.c src/music_player.c src/music_trax.c -o build/scratch/race_exit_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen OPENUG2_FE_TRACE=1 ./build/scratch/race_exit_test "$(OPENUG2_DATA)" > build/scratch/race-exit-host.log 2>&1
+	python3 -I tools/log_assert.py tools/log_specs/race_exit_host.spec build/scratch/race-exit-host.log
+
+tests: race-exit-test
+
+track-icon-test: tools/track_icon_test.c src/game_catalog.h src/race.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/track_icon_test.c -o build/track_icon_test
+	./build/track_icon_test
+
+tests: track-icon-test

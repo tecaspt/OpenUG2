@@ -84,6 +84,15 @@ double ha_retail_tach_angle(double rpm,double maximum,int scale){
  return fmod(angle,360);
 }
 
+/* Boost needle: normal 104+118*v (0x78e058/0x78e05c), drag 127-31*v (0x78e060/0x78e064);
+ * v is the signed retail boost (about -0.5..1). Wrapped past 360. */
+double ha_retail_boost_angle(double v,int drag){
+ if(!isfinite(v))v=0;
+ double a=drag?127-31*v:104+118*v;
+ if(a>360)a-=360;
+ return a;
+}
+
 double ha_retail_nos_mask_angle(double level){
  if(!isfinite(level))return -180;
  return -180+152*fmin(1,fmax(0,level>1?level-1:level));
@@ -118,6 +127,8 @@ int ha_skin(int s){return s>=0&&s<=10?s:0;}
 int ha_cash(int career,int supplied,int suppressed,int64_t b,char sep,char out[64]){out[0]=0;if(!career||!supplied||suppressed||b<0)return 0;char raw[32];snprintf(raw,sizeof raw,"%lld",(long long)b);size_t n=strlen(raw),k=0;for(size_t i=0;i<n;i++){out[k++]=raw[i];if(sep&&i+1<n&&(n-i-1)%3==0)out[k++]=sep;}out[k]=0;return 1;}
 int ha_map(double ox,double oy,double e,double x,double y,double h,double window,double out[3]){if(!isfinite(ox)||!isfinite(oy)||!isfinite(e)||e<=0||!isfinite(x)||!isfinite(y)||!isfinite(h)||!isfinite(window)||window<=0)return 0;out[0]=(x-ox)/e;out[1]=(oy-y)/e;out[2]=window/e;return isfinite(out[0])&&isfinite(out[1])&&isfinite(out[2]);}
 float ha_text_start(float a,float s,unsigned b,float w){return a-w*s*((b&2)?1:(b&1)?.5f:0);}
+/* Justification bit value 4 (e.g. 6 = right + vertical centre): anchor_y = -0.5*line*size_y. */
+float ha_text_anchor_y(unsigned b,float line,float size_y){return (b&4)?-.5f*line*size_y:0;}
 
 int ha_gear(int gear,char out[32]){out[0]=0;if(gear==-1)strcpy(out,"R");else if(gear==0)strcpy(out,"N");else if(gear>0)snprintf(out,32,"%d",gear);else return 0;return 1;}
 int ha_fit(int w,int h,float x,float y,float out[3]){if(w<=0||h<=0)return 0;out[0]=fminf(w/640.0f,h/480.0f);out[1]=w/2.0f+x*out[0];out[2]=h/2.0f+y*out[0];return 1;}
@@ -359,3 +370,4 @@ double ha_shift_elapsed(HaShiftPhase*p,int visible,double now_ms){
  return now_ms-p->start_ms;
 }
 void ha_shift_default_colour(unsigned char out[3]){out[0]=202;out[1]=244;out[2]=138;}
+int ha_blend_pipe(unsigned char blend,int masked){return masked||blend==2?HA_PIPE_ADD:HA_PIPE_ALPHA;}

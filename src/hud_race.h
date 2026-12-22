@@ -31,16 +31,22 @@ uint32_t hud_race_field_key(int kind, int field);
 /* Project a world point into the displayed authored map (logical pixels). */
 int hud_race_map_point(const HaMapFrame *frame,double x,double y,double out[2]);
 
-/* Provisional port-side encounter thresholds; see FREEROAM-HUD.md. */
-typedef struct { float seconds; int awarded; } HudPowerSlide;
-int hud_powerslide_score(float seconds);
-typedef struct { double last_ms; int multiplier; } HudAccidentChain;
-int hud_accident_chain_event(HudAccidentChain *chain, double now_ms);
-int hud_powerslide_step(HudPowerSlide *state, int enabled, float forward, float lateral, float dt);
+/* Retail style popups (docs/parity/STYLE-POPUPS.md). Power slide: detector 0x56f4c0,
+   timed update 0x56e920. Near miss: 0x56f170. Times in seconds, speeds in m/s. */
+enum { HUD_PS_IDLE, HUD_PS_BUILD, HUD_PS_SHOW, HUD_PS_BANK, HUD_PS_CRASH };
+enum { HUD_PS_EV_NONE, HUD_PS_EV_SHOW, HUD_PS_EV_BANK, HUD_PS_EV_CRASH };
+typedef struct { int state; double last, start, score, raw, last_impact; float f; int banked; } HudPowerSlide;
+/* slip: radians, 0 below 1 m/s forward. enabled: all external vetoes passed. impulse: player collision impulse. */
+int hud_powerslide_step(HudPowerSlide *s, double now, float dt, int enabled, float speed3d,
+                        float slip, int wheels, float impulse);
+float hud_powerslide_slip(float forward, float lateral);
+typedef struct { int multiplier; } HudAccidentChain;
+int hud_accident_chain_award(HudAccidentChain *chain); /* returns multiplier to display, then bumps (max 5) */
+void hud_accident_chain_reset(HudAccidentChain *chain);
 
-typedef struct { float closest, previous; unsigned generation; int active, invalid, seen; } HudNearMiss;
-int hud_nearmiss_step(HudNearMiss *state, int present, unsigned generation,
-                      float distance, float vertical, float speed, int contact);
+typedef struct { int active, invalid; } HudNearMiss;
+int hud_nearmiss_step(HudNearMiss *state, int present, float gap, float rel_speed,
+                      float player_speed, double now, double last_contact, int contact);
 int hud_popup_phase(double age_ms, double entrance_ms, double fade_ms, double *script_ms);
 typedef struct { const UgScript *script; uint32_t delay_ms; } HudStyleScript;
 typedef struct {

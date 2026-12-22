@@ -120,10 +120,14 @@ GfCommand gf_step(GameFlow *g, const GfHost *h, float dt) {
             return cmd_of(GF_CMD_NONE);
         case GF_QUIT_MAIN:
             g->state = GF_QUIT_STOP;
-            return cmd_of(GF_CMD_OPEN_MAIN);
+            return cmd_of(GF_CMD_SHOW_LOADING);
         case GF_QUIT_STOP:
-            g->state = GF_IDLE;
+            g->state = GF_QUIT_READY;
             return cmd_of(GF_CMD_STOP_RACE);
+        case GF_QUIT_READY:
+            if (h->race_active) return cmd_of(GF_CMD_NONE);
+            g->state = GF_IDLE;
+            return cmd_of(GF_CMD_OPEN_MAIN);
         default:
             return cmd_of(GF_CMD_NONE);
         }
