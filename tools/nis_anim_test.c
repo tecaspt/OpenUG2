@@ -3,6 +3,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 static unsigned char *slurp(const char *p, size_t *n) {
     FILE *f = fopen(p, "rb"); if (!f) return NULL;
     fseek(f, 0, SEEK_END); long l = ftell(f); fseek(f, 0, SEEK_SET);
@@ -16,7 +17,24 @@ static void at(const NisCarPath *p, int frame, float x, float y, float yawdeg) {
     printf("  f%-3d (%.4f %.4f %.4f) yaw %.2f\n", frame, pos[0], pos[1], pos[2], yaw * 57.29578f);
     CHECK(fabsf(pos[0] - x) < 2e-3f && fabsf(pos[1] - y) < 2e-3f && fabsf(d) < 0.2f);
 }
+static void intro_events(void) {
+    static const char text[] = "EVENT: 210 CAR_AUDIO_PATTERN 3 5 1.9f\r\n"
+        "EVENT: 0 CAR_TRIGGER_EFFECT 2 CARFX_NITRO 0.25f 3\n"
+        "EVENT: 4 SEQ_CAR_NITRO 4 1.0f\n"
+        "EVENT: 10 SEQ_CAR_BURNOUT 1 152.5f\n"
+        "EVENT: 165 CAR_TRIGGER_EFFECT 1 CARFX_NOS_BLOWOFF 0.0f 3";
+    NisEventTrack t;
+    CHECK(nis_events_parse(&t, text, sizeof text - 1) == 5);
+    CHECK(t.ev[0].frame == 210 && t.ev[0].car == 3 && t.ev[0].pattern == 5 && t.ev[0].param == 1);
+    CHECK(t.ev[1].kind == NIS_EV_EFFECT && t.ev[1].effect == NIS_FX_NITRO &&
+          t.ev[1].value == 0.25f && t.ev[1].param == 3);
+    CHECK(t.ev[2].kind == NIS_EV_NITRO && t.ev[2].car == 4 && t.ev[2].value == 1);
+    CHECK(t.ev[3].kind == NIS_EV_BURNOUT && t.ev[3].value == 152.5f);
+    CHECK(t.ev[4].effect == NIS_FX_NOS_BLOWOFF && t.ev[4].frame == 165);
+    CHECK(nis_events_parse(&t, "", 0) == 0);
+}
 int main(int argc, char **argv) {
+    intro_events();
     const char *root = argc > 1 ? argv[1] : getenv("OPENUG2_DATA");
     char path[1024]; size_t n; unsigned char *b; NisCarPath p;
     if (!root) { puts("nis_anim_test: SKIP (no data root)"); return 0; }
@@ -48,6 +66,27 @@ int main(int argc, char **argv) {
             CHECK(nis_events_parse(&t, (const char *)b, n) >= 2);
             NisDoor x = {0, 0, 0}; nis_door_step(&x, &t, -1, 0); CHECK(x.pos == 1.0f);   /* exit starts open */
             nis_door_step(&x, &t, 0, 75); CHECK(fabsf(x.pos - 0.5f) < 1e-4f);           /* close at 40 over 70 */
+            free(b);
+        }
+    }
+    for (int scene = 1; scene <= 28; ++scene) {
+        snprintf(path, sizeof path, "%s/NIS/Scene_IntroNis%02d_EvtTrk.txt", root, scene);
+        b = slurp(path, &n); CHECK(b != NULL || scene == 28);
+        if (b) {
+            NisEventTrack t;
+            int expected = 0;
+            for (size_t j = 0; j + 6 <= n; ++j)
+                if (!memcmp(b + j, "EVENT:", 6)) {
+                    size_t end = j;
+                    while (end < n && b[end] != '\n') end++;
+                    char line[256]; size_t len = end - j;
+                    if (len >= sizeof line) len = sizeof line - 1;
+                    memcpy(line, b + j, len); line[len] = 0;
+                    if (strstr(line, "CAR_AUDIO_PATTERN") || strstr(line, "CAR_TRIGGER_EFFECT") ||
+                        strstr(line, "SEQ_CAR_NITRO") || strstr(line, "SEQ_CAR_BURNOUT")) expected++;
+                }
+            CHECK(nis_events_parse(&t, (const char *)b, n) == expected);
+            if (scene == 8) CHECK(t.ev[t.n - 1].frame == 210 && t.ev[t.n - 1].pattern == 5);
             free(b);
         }
     }

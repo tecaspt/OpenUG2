@@ -325,9 +325,10 @@ void main(){
    use the same byte slot as direct diffuse color for windows and trim. */
   if(u.uVColor>1.5) lit *= vColor.rgb;
   else if(u.uVColor>0.001) lit *= vColor.rgb*2.0;
-/* Ordinary world doubles prelight; the headlight effect uses it once. */
+/* Retail headlight pixel shaders end in mul_x2: 2*t0*(v0 + t1*t2*HeadlightColor), as the ordinary
+   world doubles its prelight, so a batch keeps its brightness when the pool reaches it. */
   if(u.uPoolOn>0.5){
-    if(u.uPoolOn>1.5) lit*=0.5;
+    float poolGain=u.uPoolOn>1.5?2.0:1.0;
     vec3 pd=vPos-u.uPoolOrigin.xyz;
     float depth=dot(pd,u.uPoolFwd.xyz);
     if(depth>=u.uPoolShape.z && depth<=u.uPoolShape.w){
@@ -335,7 +336,7 @@ void main(){
       vec2 uv=vec2(0.5+dot(pd,u.uPoolRight.xyz)*u.uPoolShape.x/depth,
                    0.5+dot(pd,up)*u.uPoolShape.y/depth);
       if(uv.x>=0.0 && uv.x<=1.0 && uv.y>=0.0 && uv.y<=1.0)
-        lit+=base*texture(uHeadPool,uv).rgb*u.uPoolColor.rgb*poolClip(depth);
+        lit+=poolGain*base*texture(uHeadPool,uv).rgb*u.uPoolColor.rgb*poolClip(depth);
     }
     lit=clamp(lit,0.0,1.0);
   } else if(u.uVColor>0.001 && u.uVColor<=1.5) lit=clamp(lit,0.0,1.0);

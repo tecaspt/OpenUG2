@@ -35,7 +35,9 @@ LatCommand lat_filter(const LatFilter*i){
 float lat_decode(uint16_t u){double a=u*(360.0/65536);return (float)(a>=180?a-360:a);}
 void lat_geometry(uint16_t u,float length,float width,float a[4]){
  float theta=(float)(u*turn);if(theta>pi)theta=(float)(theta-2*(double)pi);
- double v=fabs(theta),c=length*v/(length+v*width);a[0]=(float)(theta>=0?c:-v);a[1]=(float)(theta>=0?v:-c);a[2]=a[3]=0;
+ double v=fabs(theta),c=length*v/(length+v*width);
+ /* 0x59def0: matrix +0x10 (left wheel) gets v, +0x50 gets c for a left command; the inner wheel turns more. */
+ a[0]=(float)(theta>=0?v:-c);a[1]=(float)(theta>=0?c:-v);a[2]=a[3]=0;
 }
 uint16_t lat_heading(float x,float y){
  double ax=fabs(x),ay=fabs(y);if(ax==0&&ay==0)return 0;

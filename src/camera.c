@@ -709,3 +709,8 @@ int cam_point_near_box(const float p[3], const float box_pos[3], float heading,
     float ez = p[2] < box_pos[2] ? box_pos[2] - p[2] : (p[2] > box_pos[2] + height ? p[2] - box_pos[2] - height : 0);
     return ex * ex + ey * ey + ez * ez < margin * margin;
 }
+
+void cam_wheel_surfaces(const int id[4],unsigned contact_mask,int surf[4]) {
+    for(int w=0;w<4;w++)
+        surf[w]=((contact_mask>>w)&1u) && id[w]>0 && id[w]<CAM_NSURF ? id[w] : CAM_SURF_NONE;
+}

@@ -149,6 +149,9 @@ int stage1_drive_init(Stage1Drive *state,const DrvCar *car,const ResCar *resista
 /* Spawn/reset: retain car tuning, discard transient shaft/clutch state and
  * seed wheel rolling speed from host velocity (metres per 60 Hz tick). */
 void stage1_drive_reset(Stage1Drive *state,const float velocity[2],float heading);
+/* Moves a parked dynamic body by `delta` and turns it by `yaw` radians about world z, keeping its
+ * suspension state (a scripted car carried along a path). No-op before the body is initialized. */
+void stage1_drive_carry(Stage1Drive *state,const float delta[3],float yaw);
 /* Replace the configured car atomically, retaining host providers and session
  * inputs while resetting transient motion to the supplied host velocity. */
 int stage1_drive_reconfigure(Stage1Drive *state,const DrvCar *car,const ResCar *resistance,

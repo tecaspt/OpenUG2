@@ -6,7 +6,7 @@
 #include <string.h>
 
 int post_chain_prepare(PostChain *p,int w,int h,RhiBackend b) { (void)p;(void)w;(void)h;(void)b;return 0; }
-int post_chain_draw(PostChain *p,RhiTexture t,RhiBuffer v,int w,int h,const float c[4],float g) { (void)p;(void)t;(void)v;(void)w;(void)h;(void)c;(void)g;return 0; }
+int post_chain_draw(PostChain *p,RhiTexture t,RhiBuffer v,int w,int h,const PostInputs *in) { (void)p;(void)t;(void)v;(void)w;(void)h;(void)in;return 0; }
 void post_chain_destroy(PostChain *p) { (void)p; }
 
 static RhiCaps caps;
@@ -20,6 +20,7 @@ RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out) {
     if (fail_create) return RHI_ERR_OUT_OF_MEMORY;
     out->id=next_id++; return RHI_OK;
 }
+RhiResult rhi_scene_target_set_samples(RhiSceneTarget t,int samples) { CALL(); (void)t;(void)samples; return RHI_ERR_UNSUPPORTED; }
 void rhi_scene_target_destroy(RhiSceneTarget t) { CALL(); if (t.id) ++destroys; }
 RhiTexture rhi_scene_target_color(RhiSceneTarget t) { RhiTexture x = {t.id}; CALL(); return x; }
 int rhi_scene_target_is_selected(RhiSceneTarget t) { CALL(); return t.id && selected; }
@@ -47,6 +48,7 @@ void rhi_pipeline_desc_init(RhiPipelineDesc *d) { CALL(); memset(d,0,sizeof(*d))
 RhiPipeline rhi_pipeline_create(const RhiPipelineDesc *d) {
     RhiPipeline p = {next_id++}; CALL(); assert(!d->depth_test && !d->depth_write && !d->blend && !d->stencil_test && d->color_write==15); return p;
 }
+void rhi_cmd_discard_main(void) { CALL(); assert(!selected && step==1); }
 void rhi_cmd_save_state(RhiStateSnapshot *s) { CALL(); assert(!selected && step==1); step=2; memset(s,0,sizeof(*s)); }
 void rhi_cmd_restore_state(const RhiStateSnapshot *s) { CALL(); (void)s; assert(step==3); step=4; }
 RhiResult rhi_cmd_set_viewport(int32_t x,int32_t y,int32_t w,int32_t h) { CALL(); assert(step==2 && x==0 && y==0 && w>0 && h>0); return RHI_OK; }

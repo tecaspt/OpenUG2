@@ -106,8 +106,7 @@ struct Hud {
  int layout_mode,layout_ready,race_nodes[HR_FIELD_COUNT];
  int leaderboard_root, leaderboard_data[4], leaderboard_rank[4], leaderboard_back[4];
  HudAnimation leaderboard_animation[4][2];
- int leaderboard_event, leaderboard_ready;
- double leaderboard_last, leaderboard_cross[6][512];
+ HudRaceGaps leaderboard_gaps;
  int drift_angle_left,drift_angle_right,drift_angle_compact;
  int drift_turbo_fill,drift_turbo_lines,drift_turbo_dial,drift_turbo_red[2];
  char *data_root;
@@ -1107,35 +1106,18 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
   text(h,i,buf,w,height);h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
  }
 }
-/* Record actual shared gate crossings; never invent a gap before both cars have
-   crossed the same gate. The host supplies monotonically ordered course progress. */
+/* Gap sampling is independent of the name/gap presentation cycle. */
 static void leaderboard_text(Hud*h,const HudState*s,int w,int height){
  int n=s->leaderboard_count;if(n<2||n>6||h->split_slot>=0)return;
- if(!h->leaderboard_ready||h->leaderboard_event!=s->leaderboard_event||s->elapsed_seconds<h->leaderboard_last){
-  memset(h->leaderboard_cross,0,sizeof h->leaderboard_cross);
-  h->leaderboard_event=s->leaderboard_event;h->leaderboard_ready=1;
- }
- h->leaderboard_last=s->elapsed_seconds;
+ hud_race_gaps_step(&h->leaderboard_gaps,s);
  int order[6];
  for(int j=0;j<n;j++){
   order[j]=j;
-  int gate=(int)floorf(s->leaderboard_progress[j]);
-  if(gate>0&&gate<512&&h->leaderboard_cross[j][gate]==0&&s->race_phase==HUD_RACE_RUNNING)
-   h->leaderboard_cross[j][gate]=s->elapsed_seconds+1;
   for(int k=j;k>0&&s->leaderboard_progress[order[k]]>s->leaderboard_progress[order[k-1]];k--){int t=order[k];order[k]=order[k-1];order[k-1]=t;}
  }
  for(int row=0;row<n&&row<4;row++){
   char rank[16],value[64];int car=order[row];snprintf(rank,sizeof rank,"%d :",row+1);
-  if(!car || hud_race_leaderboard_names(s->elapsed_seconds))
-   snprintf(value,sizeof value,"%s",s->leaderboard_name[car]&&s->leaderboard_name[car][0]?s->leaderboard_name[car]:"--");
-  else {
-   int gate=(int)floorf(fminf(s->leaderboard_progress[0],s->leaderboard_progress[car]));
-   if(gate>511)gate=511;
-   while(gate>0&&(!h->leaderboard_cross[0][gate]||!h->leaderboard_cross[car][gate]))gate--;
-   if(!gate)snprintf(value,sizeof value,"--");
-   else {double gap=h->leaderboard_cross[car][gate]-h->leaderboard_cross[0][gate];
-    unsigned cs=(unsigned)(fabs(gap)*100);snprintf(value,sizeof value,"%c%u:%02u.%02u",gap<0?'-':'+',cs/6000,cs/100%60,cs%100);}
-  }
+  hud_race_leaderboard_text(&h->leaderboard_gaps,s,car,value);
   text(h,h->leaderboard_rank[row],rank,w,height);
   HudAnimation *a=&h->leaderboard_animation[row][0];
   if(ug_player_start(&a->player,hud_race_leaderboard_script(!car),&a->props)){
@@ -1278,7 +1260,7 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
  if(!load_layout(h,layout_mode(s)))return;
  {HaWidget shown;ha_widget(s->career_context,s->message_waiting!=0,h->widget_ok,1,&shown);
   /* Set 4 D4: while the authored widget is drawn, inherited message visuals are suppressed. */
-  if(rp&&unused&&(!s->racing||s->nav_active)){HudState base=*s;
+  if(rp&&unused&&!s->gauge_only&&(!s->racing||s->nav_active)){HudState base=*s;
    base.racing=0;
    if(s->racing)base.notice=NULL; /* The authored race banner owns this notice. */
    if(s->racing||!ha_inherited_message_visuals(0,shown.visible,s->message_waiting!=0))base.message_waiting=0;
@@ -1386,6 +1368,8 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   ((n->name>=0xfa3d7b71u&&n->name<0xfa3d7b71u+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4))||
    (n->name>=0x4fddd64cu&&n->name<0x4fddd64cu+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4)));
  if(!gauge&&!map&&!extra&&!leaderboard&&!(s->racing&&race_image(h,i)))continue;
+ /* Race intro, before GO: only the tachometer and what hangs from it. */
+ if(s->gauge_only&&!gauge&&!(extra&&descendant(h,i,h->gauge_root)))continue;
  h->tint_on=0;h->clip[3]=0;
  if(leaderboard)for(int row=0;row<4;row++)if(i==h->leaderboard_back[row]){
   int player_rank=1;for(int j=1;j<s->leaderboard_count;j++)
@@ -1543,9 +1527,9 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
    text(h,i,k?score:(h->popup_kind==HUD_POPUP_POWER_SLIDE?"POWER SLIDE":"AVOIDED ACCIDENT"),w,height);h->tint_on=0;*n=saved;
   }
  }
- if(s->racing)race_text(h,s,w,height,compact_angle);
- if(s->racing)leaderboard_text(h,s,w,height);
- if(h->neighbourhood_visible&&h->neighbourhood_node>=0&&h->neighbourhood_text){
+ if(s->racing&&!s->gauge_only)race_text(h,s,w,height,compact_angle);
+ if(s->racing&&!s->gauge_only)leaderboard_text(h,s,w,height);
+ if(!s->gauge_only&&h->neighbourhood_visible&&h->neighbourhood_node>=0&&h->neighbourhood_text){
   HaNode *n=&h->package.nodes[h->neighbourhood_node], saved=*n;
   memcpy(n->size,h->neighbourhood.props.w+UG_P_SIZE,sizeof n->size);
   memcpy(n->position,h->neighbourhood.props.w+UG_P_POS,sizeof n->position);
@@ -1555,9 +1539,9 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
  }
  if(own_fill)rhi_texture_destroy(turbo_fill.id);
  if(own_lines)rhi_texture_destroy(turbo_lines.id);
- if(outrun){text(h,h->getaway_meters,s->imperial_units?"Feet":"Meters",w,height);
+ if(outrun&&!s->gauge_only){text(h,h->getaway_meters,s->imperial_units?"Feet":"Meters",w,height);
   text(h,h->getaway_value,outrun_text,w,height);}
- if(bank>0){role_text(h,h->bank_label,HA_TEXT_BANK_LABEL,0,0,0,ha_bank_label,w,height);role_text(h,h->bank_value,HA_TEXT_BANK_VALUE,0,0,0,bankbuf,w,height);}
+ if(bank>0&&!s->gauge_only){role_text(h,h->bank_label,HA_TEXT_BANK_LABEL,0,0,0,ha_bank_label,w,height);role_text(h,h->bank_value,HA_TEXT_BANK_VALUE,0,0,0,bankbuf,w,height);}
  rhi_cmd_restore_state(&hud_saved);
  /* Opt-in diagnostic (--route-arrow-diag); s->route_diag is zero otherwise. */
  if(s->route_diag&&rp&&unused)hud_baseline_draw_route_diag(h->auxiliary,rp,unused,s,w,height);

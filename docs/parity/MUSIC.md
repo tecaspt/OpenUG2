@@ -31,7 +31,17 @@ Open: the stream-to-song mapping and the interactive sections in MusicSFx.mpf. S
 - In random mode, `0x46b7c1–0x46b8d2` and `0x46b981–0x46ba92` count the remaining bits, choose a random ordinal and clear that bit. Thus a cycle consumes each selected track once, not independent random picks with replacement.
 - `0x47b0b1–0x47b0d7` and `0x47b196–0x47b1c9` request another selection after channel-state checks.
 
-Playback builds separate FE and IG cycles from the active profile and resets them when Trax settings change. Owner observation from retail play (2026-12-17): every menu-to-race or race-to-menu switch starts a new song from the new context, taking the next saved entry in order or the next random unplayed entry. Each list retains its own position.
+Playback builds separate FE and IG cycles from the active profile and resets them when Trax settings change. The list is the game state's (`0x46b70d`: `[[0x82b884]+0x90] == 1` or `[0x89e7b0] == 8` selects the front-end mask).
+
+## When the song changes
+
+- The update `0x47b080` asks for a new song only when the stream has ended (`[0x82b974]+0x1a0` clear; `0x47b0b1`, `0x47b196`). In the world it also needs the world object `[0x8900d8]` and no `PC_Loading.fng` (`0x4a9330`).
+- Explicit play `0x480c30` (state 1 of `0x47ac50`, stops the stream so the update picks another): the title (`0x4a9240`, argument -2: front-end mask = track 0), entry to the front end (`0x5800ce`, mode 3), EA Trax options (`0x56b279`).
+- World load: the world object's constructor `0x60a680` calls `0x481440` (stop, `0x60a888`); the first in-game song follows the loading screen.
+- In the world, `0x481210` only pauses and resumes (`0x739030`) or stops; it never selects. Which of its argument values the movie player and each screen pass is not traced.
+
+The port therefore has one input, the game mode (`src/music_mode.h`, `music_player_mode`): a change to front end or world starts one song, screens never do, a race arm in the world starts one (owner observation: race start and restart), movies and loading on the way are silent. Not proven from the executable: shops keeping the song, the shop movie resuming it, and no fade being needed when a movie starts.
+
 ## Stream 0: post-race ambience
 
 Stream 0 (distant engines, not a song) plays looped behind the post-race results screen, then the playlist resumes with the next song (src/music_player.c music_player_ambient, called while pr_is_open). Source: owner observation of retail, 2026-12-17. The exe trigger path (controller 0x47b2a0, event table 0x7ecc10, MPF `40` nodes 110/116/119/134/149/152) is still untraced; see codex/ambience notes.

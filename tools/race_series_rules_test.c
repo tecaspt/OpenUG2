@@ -1,10 +1,29 @@
 #include "race_rules.h"
 #include "career_url_result.h"
 #include <assert.h>
+#include "race.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* Grid slots (0x5264a0), fixtures for a field of four and six. */
+static void check_grid(void) {
+    static const int want[4][6]={{RR_GRID_RANDOM,4,2,3,2,1},{RR_GRID_RANDOM,4,0,1,2,3},
+                                 {RR_GRID_LAST,4,0,4,1,2},{RR_GRID_LAST,6,0,6,1,2}};
+    int s[RR_MAX_CARS];
+    for(int i=0;i<4;i++){
+        rr_grid(want[i][0],want[i][1],(uint32_t)want[i][2],0,s);
+        assert(s[0]==want[i][3] && s[1]==want[i][4] && s[2]==want[i][5]);
+    }
+    rr_grid(RR_GRID_RANDOM,4,2,0,s);assert(s[3]==4);
+    rr_grid(RR_GRID_RANDOM,4,2,1,s);assert(s[0]==1 && s[1]==2 && s[2]==3 && s[3]==4);
+    unsigned seen=0;for(uint32_t d=0;d<4;d++){rr_grid(RR_GRID_RANDOM,4,d,0,s);seen|=1u<<s[0];}
+    assert(seen==0x1e);
+    assert(rr_grid_order(N2_RACE_DRAG)==RR_GRID_RANDOM && rr_grid_order(N2_RACE_URL)==RR_GRID_LAST);
+    assert(rr_grid_order_career(3)==RR_GRID_FIRST && rr_grid_order_career(2)==RR_GRID_LAST &&
+           rr_grid_order_career(0)==RR_GRID_RANDOM);
+}
 int main(void) {
+    check_grid();
     RrKnockout ko;assert(rr_knockout_init(&ko,4));float progress[RR_MAX_CARS]={10,8,6,4};
     assert(rr_knockout_lap(&ko,1,progress)==3 && ko.place[3]==4 && ko.remaining==3);
     assert(rr_knockout_lap(&ko,1,progress)==-1 && ko.remaining==3);

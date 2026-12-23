@@ -6,6 +6,7 @@
 #include "physics.h"
 #include "debug.h"
 #include "race_ai_source.h"
+#include "career_data.h"
 
 #define N_AI 4
 #define N_RACE_AI 5
@@ -32,6 +33,7 @@ struct AiCar {
     int ride_ready;
     float wheel_steer[2]; /* actual player front angles for render interpolation */
     int render_visible; /* renderer's last conservative frustum test; never simulation input */
+    int traffic; /* free-roam traffic: career closure quads let it through */
 };
 
 /* Render-only pose between the last two ticks; never feed it to simulation.
@@ -112,6 +114,9 @@ typedef struct {
     const AiTraffic *ambient_routes;
     int ambient_count;
     const RrOptions *race_options; /* borrowed opt-in; NULL preserves legacy policy */
+    /* Career road closures (0x3414d): lines with closed_bit set in their stage
+       mask turn free-roam racers away. Borrowed; 0 bits means all open. */
+    const CdBarrier *closed; int nclosed; uint32_t closed_bit;
 } AiTrafficWorld;
 static inline int ai_actor_slot(int k,int racing) { return racing?k-N_RACE_AI:k; }
 static inline int ai_actor_present(int k,int racing,int racers,const AiTraffic *routes) {
@@ -239,12 +244,13 @@ void ai_race_eliminate(AiCar *car,AiRace *driver);
 /* Nominal intent from source settings; shared turn/body/braking limits still apply. */
 float ai_race_pace(const AiCar *car,const AiRace *driver,int index,
                   const AiTrafficWorld *world,const AiCar *player);
-/* Places numbered source grids as one field, with the player in its last slot.
+/* Places numbered source grids as one field. slot[0] is the player's 1-based place in that field and slot[k]
+   opponent k's (rr_grid); NULL, or anything but a permutation of the field, leaves the player last.
    Returns opponent count. Solo downhill returns zero with its player course
    and a borrowed player driver in drivers[0] for the physics checker. */
 int ai_race_prepare(const char *tracks_root,const WEvent *event,WRace *race,
         const AiTrafficWorld *world,N2Path *path,AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],
-        AiCar *player);
+        AiCar *player,const int *slot);
 void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int count,
         int circuit,const AiTrafficWorld *world,const AiCar *player);
 

@@ -63,6 +63,17 @@ respectively `{2}`, `{2}`, `{2,8}`; `{7,8}`, `{7}`, `{7}`; and
 connection bit 23 (`0x41aecd–0x41aee7`). These numeric tests alone do not
 establish which values represent one-way streets.
 
+## Corrections (2026-12-23)
+
+Two statements above and below are superseded. Cost is **not** plain distance:
+a step along a road adds the segment length, but a connection adds the
+displacement projected on the travel direction (`0x40cbc0`). And the start is
+seeded in both directions, with no heading rule. The captured north route
+comes from the career road closures (`BARRIERS_CAREER<stage>`), which the
+search does not cross. The search client's re-solve and arrival rules
+(`0x42a360`) are the ones that drive the arrow; see "Career route" in
+`GPS-CAPTURE-2.md`.
+
 ## Remaining gaps
 
 The result-to-HUD path, rendered node range and line style, recomputation

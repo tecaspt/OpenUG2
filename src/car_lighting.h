@@ -47,6 +47,9 @@ typedef struct ClWorldLight { float dir[3], rgb[3]; } ClWorldLight;
 float cl_world_light_attenuation(float distance_squared, float inner_squared, float outer_squared);
 /* The fixed driving rig at 0x7f3f00 (camera relative, white, 0.50/0.35/0.10). */
 const ClLightSet *cl_driving_set(void);
+/* The character set at 0x7f3ff0 (camera relative, white, three lights of 0.2): skinned models within 100 m of
+ * the camera (0x5d6c97 -> 0x48f600). */
+const ClLightSet *cl_character_set(void);
 /* cl_build_sh plus gathered world lights and the optional common RGB normalisation (0x82dae4). */
 void cl_build_sh_ex(const ClLightSet *set, const ClWorldLight *extra, int nextra, int rgb_normalise,
                     const float view_to_world[9], const float world_to_object[9], float sh[10][4]);

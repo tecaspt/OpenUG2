@@ -20,15 +20,9 @@
  * k is reached when visual_frame == k + 1.  mp_current_frame() reports that index.
  *
  * Sync model: the host's clock (`now_seconds`) paces the video and nothing else, so
- * mp_step() always lands on frame floor(t*fps), however far the time jumps ahead.  The
- * audio queue only ever bounds *memory*: the pump walks the file until the picture is
- * where the clock says it should be and until the queue holds MP_AUDIO_LEAD seconds of
- * not-yet-handed-out sound, and if the queue is already full it drops the OLDEST queued
- * sound rather than refusing to decode.  A drain-starved host therefore degrades to
- * "the first second of a jump is skipped", never to "the picture stops moving" - and a
- * host that drains normally never fills the queue (a full second of slack against a
- * 64 ms callback), so its soundtrack is never touched.  Because audio and video gaps are
- * the same frames, the pump walks through a gap in the same call.
+ * mp_step() always lands on frame floor(t*fps), however far the time jumps ahead.  Sound has
+ * its own cursor on the same data and is decoded MP_AUDIO_LEAD ahead on every step, so a
+ * slow picture cannot starve it; pictures are dropped instead.
  *
  * Locking: one mutex guards the decode state *and* the PCM queue, so mp_step() (main
  * thread) and mp_take_audio() (audio callback) may run at the same time.  The callback
@@ -55,12 +49,18 @@
  * second is enough that a 2048-sample (64 ms) callback never starves and small enough that
  * the ring cannot overflow while the slowest frame decodes. */
 #define MP_AUDIO_LEAD 1.0
+#define MP_GAP 0.2        /* picture this far ahead of the sound is a silent stretch */
+#define MP_GAP_KEEP 0.08
 
 /* ea_adpcm's own per-packet cap; a larger payload is rejected by the decoder. */
 #define MP_PKT_CAP EA_ADPCM_MAX_SAMPLES_PER_PACKET
 
 struct MoviePlayer {
     ea_movie *mov;
+    ea_movie *aud;          /* second cursor: sound is decoded ahead of the picture */
+    uint32_t aud_frames;    /* video packets the audio cursor has passed */
+    long aud_total;         /* sample frames queued so far, silence included */
+    int aud_eos;
     vp6 *dec;
 
     int width, height;
@@ -135,19 +135,14 @@ static void push_audioLocked(MoviePlayer *mp, const ea_packet *p)
     }
     if (n == 0)
         return;
-    if (mp->packets_frames >= mp->hdr_frames)
+    if (mp->aud_frames >= mp->hdr_frames)
         mp->unpaired_audio++;
     ring_writeLocked(mp, mp->pkt_pcm, n);
+    mp->aud_total += n;
 }
 
-/* Walk the file decoding video packets and queueing audio packets, stopping either at
- * `frames` video packets or as soon as the queue holds `lead` seconds of audio beyond what
- * the host has been given (whichever comes first).  `lead` is MP_AUDIO_LEAD during playback
- * and 0 while a gap must be crossed or the tail drained, which makes those cases simply
- * "keep walking".  A movie with no audio stream has nothing to pace on, so it is never
- * held back.  A full queue never blocks the video: ring_writeLocked() drops the oldest
- * sound, so the pump always makes progress toward `frames`. */
-static void pump_locked(MoviePlayer *mp, uint32_t frames, double lead)
+/* Walk the video cursor until `frames` video packets are decoded. */
+static void pump_locked(MoviePlayer *mp, uint32_t frames)
 {
     ea_packet p;
 
@@ -177,14 +172,52 @@ static void pump_locked(MoviePlayer *mp, uint32_t frames, double lead)
             if (!mp->opened)
                 mp->opened = 1;
             break;
-        case EA_PKT_AUDIO_DATA:
-            push_audioLocked(mp, &p);
-            if (mp->ring && mp->opened &&
-                (double)ring_usedLocked(mp) > lead * MP_SAMPLE_RATE)
-                return; /* the host still has `lead` seconds of sound to play */
-            break;
         default:
-            break; /* SCHl / SCCl / SCEl / unknown: nothing to do */
+            break;
+        }
+    }
+}
+
+/* A stretch of pictures without sound (story reels, up to several seconds) becomes silence, so
+ * the sound after it stays with its picture. Ordinary interleave lags by under 0.1 s. */
+static void pad_silenceLocked(MoviePlayer *mp)
+{
+    static const int16_t zero[1024 * MP_CHANNELS];
+    double video = mp->aud_frames / mp->fps;
+
+    if (video - (double)mp->aud_total / MP_SAMPLE_RATE <= MP_GAP)
+        return;
+    long want = (long)((video - MP_GAP_KEEP) * MP_SAMPLE_RATE);
+    while (mp->aud_total < want) {
+        int n = want - mp->aud_total < 1024 ? (int)(want - mp->aud_total) : 1024;
+        ring_writeLocked(mp, zero, n);
+        mp->aud_total += n;
+    }
+}
+
+/* Walk the audio cursor until MP_AUDIO_LEAD seconds are queued, whatever the picture does. */
+static void audio_fill_locked(MoviePlayer *mp)
+{
+    ea_packet p;
+
+    while (mp->aud && !mp->error && !mp->aud_eos &&
+           ring_usedLocked(mp) < (int)(MP_AUDIO_LEAD * MP_SAMPLE_RATE)) {
+        int r = ea_movie_next(mp->aud, &p);
+
+        if (r == 0) {
+            mp->aud_eos = 1;
+            break;
+        }
+        if (r < 0) {
+            mp->error = 1;
+            break;
+        }
+        if (p.type == EA_PKT_VIDEO_KEY || p.type == EA_PKT_VIDEO_DELTA) {
+            mp->aud_frames++;
+            if (mp->aud_total)
+                pad_silenceLocked(mp);
+        } else if (p.type == EA_PKT_AUDIO_DATA) {
+            push_audioLocked(mp, &p);
         }
     }
 }
@@ -214,7 +247,7 @@ static uint32_t frame_at(const MoviePlayer *mp, double t)
  * is reached on the first mp_step() with a real time, never at open. */
 static void prime_locked(MoviePlayer *mp)
 {
-    pump_locked(mp, 1, 0.0);
+    pump_locked(mp, 1);
 }
 
 MoviePlayer *mp_open(const char *path)
@@ -251,6 +284,10 @@ MoviePlayer *mp_open(const char *path)
         return NULL;
     }
     ea_adpcm_r3_reset(&mp->adpcm, MP_CHANNELS);
+    if (mp->ring && !(mp->aud = ea_movie_clone(mp->mov))) {
+        mp_close(mp);
+        return NULL;
+    }
     prime_locked(mp);
     if (!mp->opened) {
         mp_close(mp);
@@ -267,6 +304,7 @@ void mp_close(MoviePlayer *mp)
     vp6_destroy(mp->dec);
     free(mp->pkt_pcm);
     free(mp->ring);
+    ea_movie_close(mp->aud);
     ea_movie_close(mp->mov);
     free(mp);
 }
@@ -394,25 +432,12 @@ int mp_step(MoviePlayer *mp, double now_seconds)
     first = mp->visual_frame ? mp->visual_frame - 1 : 0;
     changed = (int)(want > first);
 
-    /* The clock is the only gate on the video: decode straight through to the due frame.
-     * Audio rides along, and the queue is the only thing with a size limit - MP_AUDIO_LEAD
-     * of slack normally, or the whole ring when the clock jumped past a silent stretch, so
-     * that the sound *after* the jump still lands in the queue instead of being skipped
-     * (retail has stretches of up to 3.8 s of video with no audio packet, which the 1 s
-     * lead alone cannot walk across).  If even the ring fills, ring_writeLocked() drops the
-     * oldest sound rather than holding the picture back: a host that drains at a normal
-     * rate never gets near either limit, so its soundtrack is never touched. */
-    if (want + 1 > mp->visual_frame) {
-        double lead = MP_AUDIO_LEAD;
-
-        if ((double)(want - first) * mp->fps > lead)
-            lead = (double)MP_RING_FRAMES / MP_SAMPLE_RATE;
-        pump_locked(mp, want + 1, lead);
-    }
-    /* Past the last video packet the remaining audio has no frame to ride with, so drain it
-     * here; that is also what eventually lets mp_done() fire. */
+    /* The clock is the only gate on the video; sound has its own cursor. */
+    if (want + 1 > mp->visual_frame)
+        pump_locked(mp, want + 1);
     if (mp->packets_frames >= mp->hdr_frames)
-        pump_locked(mp, UINT32_MAX, 1e9);
+        pump_locked(mp, UINT32_MAX);
+    audio_fill_locked(mp);
 
     if (mp->error) {
         pthread_mutex_unlock(&mp->lock);
@@ -429,10 +454,23 @@ int mp_done(MoviePlayer *mp)
     if (!mp)
         return 1;
     pthread_mutex_lock(&mp->lock);
-    done = (mp->eos || mp->error) && ring_usedLocked(mp) == 0 && mp->opened &&
+    done = (mp->eos || mp->error) && (mp->aud_eos || !mp->aud || mp->error) &&
+           ring_usedLocked(mp) == 0 && mp->opened &&
            (!mp->hdr_frames || mp->packets_frames >= mp->hdr_frames || mp->error);
     pthread_mutex_unlock(&mp->lock);
     return done ? 1 : 0;
+}
+
+int mp_audio_done(MoviePlayer *mp)
+{
+    int done;
+
+    if (!mp || !mp->aud)
+        return 1;
+    pthread_mutex_lock(&mp->lock);
+    done = (mp->aud_eos || mp->error) && ring_usedLocked(mp) == 0;
+    pthread_mutex_unlock(&mp->lock);
+    return done;
 }
 
 int mp_rewind(MoviePlayer *mp)
@@ -441,6 +479,11 @@ int mp_rewind(MoviePlayer *mp)
         return -1;
     pthread_mutex_lock(&mp->lock);
     ea_movie_rewind(mp->mov);
+    if (mp->aud)
+        ea_movie_rewind(mp->aud);
+    mp->aud_frames = 0;
+    mp->aud_total = 0;
+    mp->aud_eos = 0;
     mp->packets_frames = 0;
     mp->visual_frame = 0;
     mp->decode_target = 0;

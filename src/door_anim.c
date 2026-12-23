@@ -140,7 +140,7 @@ static int decode_translation(const Bank *b, uint32_t ap, float keys[DOOR_ANIM_K
         float step = 2.0f * range * r16(q + 10) / (65535.0f * 255.0f);
         for (int k = 0; k < DOOR_ANIM_KEYS; k += 8) {
             const unsigned char *block = b->data + blocks + k / 8 * 18;
-            float v = base + 2.0f * range * r16(block + c * 2) / 65535.0f;
+            float v = base + range * r16(block + c * 2) / 65535.0f;   /* 0x6e7967-0x6e798c */
             for (int j = 0; j < 8 && k + j < DOOR_ANIM_KEYS; j++) {
                 if (j) v += bias + step * block[4 + (j - 1) * 2 + c];
                 if (!isfinite(v)) return 0;

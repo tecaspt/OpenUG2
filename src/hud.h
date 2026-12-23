@@ -70,9 +70,12 @@ typedef struct {
     int race_phase;           /* HUD_RACE_*; zero withholds phase/banner */
     unsigned char have_race_time;
     double elapsed_seconds, countdown_seconds;
+    int intro_scene, gauge_only;   /* race intro: no 3/2/1/GO text; before GO only the tachometer */
     /* Ordered race progress: player first, then rivals. Negative count means unavailable. */
     int leaderboard_count, leaderboard_event;
     float leaderboard_progress[6];
+    unsigned char leaderboard_finished[6];
+    const char *leaderboard_finished_text; /* localized retail status */
     const char *leaderboard_name[6]; /* borrowed racer names */
     float drift_angle;
 

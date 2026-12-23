@@ -29,6 +29,55 @@ static void check_fallback_light_set(void) {
     const ClData data = {.sets = &unrelated, .nsets = 1};
     assert(cl_find_set(&data, "CARLOT01") == fallback);
 }
+/* Character light fixtures (event 4011 on STREAML4RA, scene 08 track 0 frame 0): red terms of the SH in world
+ * space for the anchor yaw and the track camera, without lamps, with the lamps at actor 0, and the driving rig. */
+static void check_character_set(const char *root,const ClData *d){
+    const float anchor[3]={-892.321f,-401.809f,21.527f},yaw=212.52f*(float)M_PI/180;
+    const float eye[3]={-2.133f,2.668f,1.532f},look[3]={1.966f,-6.453f,-.465f},actor[3]={-.136f,.026f,-.025f};
+    const float c=cosf(yaw),s=sinf(yaw);
+    float v[3],f[3],r[3],u[3],at[3],v2w[9];
+    for(int i=0;i<3;i++)v[i]=look[i]-eye[i];
+    f[0]=c*v[0]-s*v[1];f[1]=s*v[0]+c*v[1];f[2]=v[2];
+    float n=sqrtf(f[0]*f[0]+f[1]*f[1]+f[2]*f[2]);for(int i=0;i<3;i++)f[i]/=n;
+    n=hypotf(f[0],f[1]);r[0]=f[1]/n;r[1]=-f[0]/n;r[2]=0;
+    u[0]=r[1]*f[2]-r[2]*f[1];u[1]=r[2]*f[0]-r[0]*f[2];u[2]=r[0]*f[1]-r[1]*f[0];
+    for(int i=0;i<3;i++){v2w[3*i]=r[i];v2w[3*i+1]=u[i];v2w[3*i+2]=-f[i];}
+    at[0]=anchor[0]+c*actor[0]-s*actor[1];at[1]=anchor[1]+s*actor[0]+c*actor[1];at[2]=anchor[2]+actor[2];
+    static const float I[9]={1,0,0,0,1,0,0,0,1};
+    float sh[10][4];
+    #define CLOSE(a,b) (fabsf((a)-(b))<.002f)
+    #define L2(out) do{float t=0;for(int i=0;i<10;i++)t+=sh[i][0]*sh[i][0];(out)=sqrtf(t);}while(0)
+    float l2;
+    cl_build_sh_ex(cl_character_set(),NULL,0,0,v2w,I,sh);L2(l2);
+    assert(CLOSE(sh[0][0],.1629f)&&CLOSE(l2,.3139f));
+    assert(CLOSE(sqrtf(sh[7][0]*sh[7][0]+sh[8][0]*sh[8][0]+sh[9][0]*sh[9][0]),.1374f));
+    cl_build_sh_ex(cl_driving_set(),NULL,0,0,v2w,I,sh);L2(l2);
+    assert(CLOSE(sh[0][0],.1555f)&&CLOSE(l2,.4841f));
+    const float mat[2][3]={{0,1.5f,.5f},{0,1.25f,-.25f}};
+    const uint32_t hash[2]={0xf8e74c37u,0x00746a34u};
+    for(int i=0;i<2;i++){
+        const ClMaterial *m=cl_find_material(d,hash[i]);assert(m);
+        ClMatConsts k;cl_material_consts(m->f,0,0,&k);
+        assert(CLOSE(k.diffuse_min[0],mat[i][1])&&CLOSE(k.diffuse_range[0],mat[i][2]));
+    }
+    char path[1024];snprintf(path,sizeof path,"%s/TRACKS/STREAML4RA.BUN",root);
+    long len=0;unsigned char *bun=n2_read_file(path,&len);assert(bun);
+    static N2LightSrc lamp[8192];int nl=n2_load_light_sources(bun,len,lamp,8192);free(bun);
+    ClWorldLight wl[10];int got=0;
+    for(int i=0;i<nl&&got<10;i++){
+        float w[3]={lamp[i].pos[0]-at[0],lamp[i].pos[1]-at[1],lamp[i].pos[2]-at[2]};
+        float d2=w[0]*w[0]+w[1]*w[1]+w[2]*w[2],o2=lamp[i].r_out*lamp[i].r_out;
+        if(d2>=o2)continue;
+        float k=cl_world_light_attenuation(d2,lamp[i].r_in*lamp[i].r_in,o2)*.75f/255,inv=1/sqrtf(d2);
+        for(int j=0;j<3;j++){wl[got].dir[j]=w[j]*inv;wl[got].rgb[j]=(float)((lamp[i].rgba>>(8*j))&255)*k;}
+        got++;
+    }
+    cl_build_sh_ex(cl_character_set(),wl,got,0,v2w,I,sh);L2(l2);
+    assert(CLOSE(sh[0][0],.2524f)&&CLOSE(l2,.3684f));
+    assert(CLOSE(sh[7][0],.1371f)&&CLOSE(sh[8][0],.0630f)&&CLOSE(sh[9][0],.1334f));
+    #undef CLOSE
+    #undef L2
+}
 int main(int argc,char **argv){
     check_fallback_light_set();
     /* Retail spatial fade is linear in squared distance, with no time input. */
@@ -114,6 +163,7 @@ int main(int argc,char **argv){
     assert(NEAR(c.diffuse_min[3],.3f) && NEAR(c.diffuse_range[3],.7f));
     float eye[4];cl_local_eye((float[3]){0,0,1},eye);assert(NEAR(eye[2],2.78f));
     cl_local_eye((float[3]){0,20,0},eye);assert(NEAR(eye[1],8.f));
+    check_character_set(root,&d);
     cl_free(&d);
     {   /* driving rig 0x7f3f00 and the 0x82dae4 RGB normalisation */
         const ClLightSet *d=cl_driving_set();

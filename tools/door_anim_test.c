@@ -14,8 +14,8 @@ static int near(int panel, const char *what, float got, float want, float tolera
 
 static int check_panels(const DoorAnim *d) {
     const uint32_t models[] = {0x10246183, 0x142ef2a4, 0x183983c5, 0x1c4414e6};
-    const float dy[] = {17.29f, 14.29f, 11.29f, 8.29f};
-    const float dz[] = {0.05f, 3.04f, 6.02f, 9.01f};
+    const float dy[] = {8.74f, 7.25f, 5.75f, 4.26f};
+    const float dz[] = {0.02f, 1.52f, 3.01f, 4.51f};
     const float z[] = {23.673f, 22.179f, 20.685f, 19.191f};
     /* Closed world origins from the STREAML4RA placement rows in M9-NIS.
      * Local X/Y axes from the car-lot matrix at L4RA offset 0x56050. */
@@ -34,6 +34,21 @@ static int check_panels(const DoorAnim *d) {
         door_anim_pose(d, i, 0, m);
         for (int j = 0; j < 16; j++)
             ok &= near(i, "key-zero identity", m[j], j % 5 == 0 ? 1 : 0, 0);
+
+        /* Anchors have no factor 2 (0x6e7967-0x6e798c): no jumps at 8-key block boundaries. */
+        float prev[3] = {pivot[0], pivot[1], pivot[2]}, step = 0;
+        for (int k = 0; k <= 90; k++) {
+            float s = 0;
+            door_anim_pose(d, i, (float)k, m);
+            for (int row = 0; row < 3; row++) {
+                float p = m[row] * pivot[0] + m[4 + row] * pivot[1] +
+                          m[8 + row] * pivot[2] + m[12 + row];
+                s += (p - prev[row]) * (p - prev[row]);
+                prev[row] = p;
+            }
+            if (sqrtf(s) > step) step = sqrtf(s);
+        }
+        ok &= near(i, "largest step", step < 0.2f ? 0 : step, 0, 0);
 
         door_anim_pose(d, i, 90, m);
         for (int row = 0; row < 3; row++)

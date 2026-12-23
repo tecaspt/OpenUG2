@@ -54,6 +54,15 @@ static int wg_isolated_closure(const char *name) {
         (!strncmp(name,"BARRIERS_CAREER",15) &&
          (wg_numeric_id(name+15)>0 || !strcmp(name+15,"0")));
 }
+/* Career stage of BARRIERS_CAREER<n>, else -1. */
+static int wg_career_stage(const char *name) {
+    if(strncmp(name,"BARRIERS_CAREER",15))return -1;
+    if(!strcmp(name+15,"0"))return 0;
+    int n=wg_numeric_id(name+15);
+    return n?n:-1;
+}
+/* Selection event: -1 open, -2-stage career free roam in stage 0-4 (that
+ * stage's closures stand, 0x5782b0), positive race event, 0 unchanged. */
 /* Does this bundle author a group for the requested event? Free roam (-1) and
  * "unchanged" (0) are always answerable, so only a positive id is looked up.
  * Absence is an authoring fact, NOT a malformed table: the caller uses this to
@@ -76,7 +85,7 @@ static int wg_selected_cmp(const void *aa,const void *bb) {
 }
 static int wg_selection_open(const WGTable *table,int event,WGSelection *out) {
     memset(out,0,sizeof *out);
-    if(event < -1 || event > 65535)return 0;
+    if(event < -6 || event > 65535)return 0;
     size_t n=table->override_count;
     WGSelected *items=n?calloc(n,sizeof *items):NULL;
     if(n&&!items)return 0;
@@ -90,6 +99,7 @@ static int wg_selection_open(const WGTable *table,int event,WGSelection *out) {
         unsigned bits=event && (id || wg_isolated_closure((const char *)g+8))?WG_EVENT:WG_OTHER;
         if(!strcmp((const char *)g+8,"SMOKEABLE"))bits|=WG_KNOCKDOWN;
         if(id>0&&id==event)bits|=WG_ACTIVE;
+        if(event<=-2 && wg_career_stage((const char *)g+8)==-2-event)bits|=WG_ACTIVE;
         uint32_t refs=wg_u32(g+48);
         for(uint32_t j=0;j<refs;j++)items[wg_u16(g+52+2*(size_t)j)].membership|=(unsigned char)bits;
         p+=(size_t)((52ULL+2ULL*refs+3)&~3ULL);

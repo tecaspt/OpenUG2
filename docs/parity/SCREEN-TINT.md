@@ -33,7 +33,7 @@ filter equation in the world IDI_SCREENFILTER_FX path.
   `prev + (sample - prev) * t`. `0x5fa660`: t = (distance from the last lookup position) / 50 m (`0x7a47f4` = 50.0),
   clamped to 1 - a spatial ease, not a time one.
 - `0x5d79ae-0x5d7a47`: f = `0x60fa80()` (time of day: `[0x8a1c88]`, or 1 - it when `[0x8a1c90]` is 0). Each output =
-  Sunrise * (1 - f) + Night * f, written to the per-view record (stride 0x58): +0x70/+0x74/+0x78 = channels 0..2
+  Sunrise * f + Night * (1 - f) (f = 1 at start; an earlier note had this reversed), written to the per-view record (stride 0x58): +0x70/+0x74/+0x78 = channels 0..2
   (RGB on a 128 = neutral scale; +0x7c is the constant 128.0), +0x80 = channel 3, +0xbc/+0xc0/+0xc4 = channels 4..6.
 - Fallback without curve data: `0x5d7a60` takes fixed rows from the table at `0x800e54..` (per view type).
 Open: which shader constants read +0x70..+0xc4 (the world IDI_SCREENFILTER_FX setup), and the channel meanings.
@@ -191,3 +191,28 @@ The known filter bytecode maps `1ece6f68`, `260edbc0`, and `d6a4969a` to `IDI_SC
 The GL scene compositor now executes the grading passes on separate RGBA8 textures, the half-size extraction and two blur pairs, reverse subtraction, history decay and accumulation, and the final full-size addition. It reconstructs the captured lookup uploads from their byte values and uses the captured fixed tint and overbright constants. The first downsample and two blur pairs are also reproduced. `render_target_set_tint` now enables this captured configuration rather than deriving the parameters from `screen_tint_sample`; the curve loader and lookup remain available for other work. The path is on by default for the driving scene; `OPENUG2_NO_SCREEN_TINT=1` or `OPENUG2_SCREEN_TINT=0` disables it. At other drawable sizes the targets scale with the scene target.
 
 There are remaining differences: the capture injects separate flare primitives into the history target between its decay and the post chain; the port currently retains and decays bloom history but does not redirect those flare draws into it. Initial retail history is also unknown. Sampling at GL/D3D pixel and precision boundaries and the GLES precision can differ. The captured constants describe this frame, not the changing retail curve or exposure inputs in every location. Vulkan has neither selectable scene targets (`rhi_scene_target_create` and selection are stubs) nor registered SPIR-V shaders for the scene compositor or post chain; its ordinary texture render passes alone do not provide the scene input. The Vulkan path therefore does not run the effect.
+
+## World grade and glow chain (2026-12-23)
+Recorded free-roam frame: the arrow is on the back buffer before the copy at call 26050339, so the whole chain applies to it.
+- Tint and gain are sampled per frame from the track curves at the camera position. `blend = 0.2 + 0.8*ch3`,
+  `TintColor = 0.25*blend*RGB/255`, `alpha = ch6`, gain-map bias `0.5 - 0.3*blend` (pivot 0.4).
+  At (1722.3, -802.7), f = 1 this gives (.16751, .05495, .10015, .091), matching the recording.
+- Over-bright inputs ease once per frame (0x5bc100): `s = 0.8*s + 0.2*(0.2 + 0.8*v)`,
+  threshold `int(216 - 154*s)/510`, history gain `int(10 + 62*s)/255`; v = 0 driving, 0.45 in the front end.
+- The port omits the downsample and two blur pairs at calls 26050411-26050700: their target is
+  overwritten at call 26050927 without being read.
+- On by default in the world. Off with `OPENUG2_NO_SCREEN_TINT=1` or `OPENUG2_SCREEN_TINT=0`. With a saved
+  Level Of Detail, "Enhanced Contrast" controls the grade and "Over Bright" the glow (retail preset table).
+- The front end does not run the chain.
+
+### Anti-aliasing
+The scene target can be multisampled (4x, clamped to the device limit; GL_APPLE_framebuffer_multisample,
+ES3 or desktop framebuffer blit), resolved before it is sampled or copied. Default: on for iOS with no saved
+settings or Level Of Detail 5, off elsewhere; `OPENUG2_MSAA=1|2|4` overrides. Not in the Vulkan backend.
+
+### Open
+- Light streaks are not drawn into the glow history (0x5cbb00-0x5cbca6).
+- Motion blur (0x5cc460) is missing.
+- Retail draws the GPS arrow without clearing depth (world geometry can hide it); the port clears it.
+- Device cost of the chain and of multisampling is unmeasured.
+

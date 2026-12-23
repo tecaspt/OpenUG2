@@ -150,6 +150,16 @@ static int spawn_at_shop(CareerHost *ch, int shop)
     return 1;
 }
 
+void ch_relocate_open(CareerHost *ch, float sp[4])
+{
+    if (ch->st.stage < 1 || !spawn_at_shop(ch, crib_shop(ch))) {
+        cr_intro_park(&ch->cd, ch->spawn);
+        memcpy(ch->st.pose, ch->spawn, sizeof ch->st.pose);
+    }
+    ch->spawn_valid = 0;   /* taken by the caller */
+    memcpy(sp, ch->spawn, sizeof ch->spawn);
+}
+
 int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profile, const char *car, GfLaunch *out)
 {
     if (!ch || !ch->loaded || !root || !profile || !out) return CH_BEGIN_FAIL;
@@ -158,6 +168,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
     ch->sms_elapsed = 0;
     ch->race = -1; ch->resolved = 0; ch->spawn_valid = 0; ch->at_shop = -1;
     ch->intro_lot_open = 0; ch->lot_pending = 0; ch->post_intro_shown = 0; ch->airport_start = 0;
+    ch->loaded_pose = 0;
     ch->first_msg_armed = 0;   /* re-armed below, once per career start, by ch_first_message's own gate */
     ch->first_msg_seen = 0;
     ch->place_shop = -1;   /* a fresh career starts with no armed placement (0 would be a real shop) */
@@ -248,6 +259,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
             ch->post_intro_shown = 1;
         } else if (ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f) {
             memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn); ch->spawn_valid = 1;
+            ch->loaded_pose = 1;
         }
         if (ch->st.car[0]) car = ch->st.car;   /* [inferred] continue in the career car */
         if (ch->st.stage == 0 && ch->st.nowned == 0) ret = CH_BEGIN_LOT;   /* Stage 0 car not chosen yet */

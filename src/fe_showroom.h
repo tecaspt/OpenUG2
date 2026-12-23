@@ -118,9 +118,37 @@ static inline void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, 
 }
 int fe_showroom_camera_class(const unsigned char *data, long length, const char *car);
 
+/* Retail keys a room's light set by its file name without extension, upper
+ * case (0x4eae2e-0x4eae82). */
+static inline void fe_showroom_light_name(const char *file, char *out, size_t cap) {
+    size_t i = 0;
+    for (; file[i] && file[i] != '.' && i + 1 < cap; i++)
+        out[i] = (char)(file[i] >= 'a' && file[i] <= 'z' ? file[i] - 32 : file[i]);
+    out[i] = 0;
+}
+
+/* The parked car's yaw in degrees: the lot spins it, every other room holds
+ * the stock angle. */
+static inline float fe_showroom_car_yaw(int lot, float lot_yaw) {
+    return lot ? lot_yaw : 305.772888f;
+}
+
+/* DISC01 turns with the car about its own centre (0x4a74ef-0x4a7520). */
+static inline void fe_showroom_disc_matrix(const float center[3], float yaw_degrees, float out[16]) {
+    float to[16], turn[16], from[16], turned[16];
+    mat_trans(center[0], center[1], center[2], to);
+    mat_rotz(yaw_degrees * 3.14159265358979323846f / 180.0f, turn);
+    mat_trans(-center[0], -center[1], -center[2], from);
+    mat_mul(to, turn, turned);
+    mat_mul(turned, from, out);
+}
+
 FeShowroom *fe_showroom_load(const char *root);
 FeShowroom *fe_showroom_load_platform(const char *root, const char *file);
 void fe_showroom_free(FeShowroom *room);
+/* The one shop, crib or lot room: loaded on entry, freed on exit. */
+typedef struct { FeShowroom *room; char file[32]; } FeShowroomSlot;
+FeShowroom *fe_showroom_slot_set(FeShowroomSlot *slot, const char *root, const char *file /* NULL frees */);
 typedef struct {
     uint32_t glass, neon_floor;
     CdNeonColour neon[4];

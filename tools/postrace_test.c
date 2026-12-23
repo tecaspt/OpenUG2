@@ -64,7 +64,8 @@ int main(void) {
             assert(pr_update(p,0)==(shown==PR_SCREEN_MENU&&!career?PR_ACT_RESTART:PR_ACT_CONTINUE));checked++;   /* career: Explore is first */
         }
         pr_open(p,&info);navigate(p,method,1);
-        assert(pr_update(p,0)==(method==2 && career && kind!=N2_RACE_URL?PR_ACT_NONE:PR_ACT_QUIT_MAIN));checked++;
+        /* retail's results bar is Continue alone: a tap has no Back there */
+        assert(pr_update(p,0)==(method==2 && kind!=N2_RACE_URL?PR_ACT_NONE:PR_ACT_QUIT_MAIN));checked++;
     }
     info=(PostRaceInfo){.kind=N2_RACE_DRAG};pr_open(p,&info);
     e=(SDL_Event){0};e.type=SDL_FINGERDOWN;e.tfinger.x=.15f;e.tfinger.y=.85f;pr_event(p,&e,NULL);

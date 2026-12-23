@@ -889,6 +889,25 @@ static void test_lighting_policy(void) {
 }
 
 /* Car reflection, car shadow and road reflection per detail level. */
+static void test_post_policy(void) {
+    StGraphics g; st_gfx_defaults(&g);
+    PostPolicy p = post_policy(NULL, 0);
+    CHECK(p.grade && p.glow && p.samples == 1, "world chain on by default, no multisampling");
+    CHECK(p.streaks && p.blur, "streaks and motion blur on by default");
+    CHECK(post_policy(&g, 1).samples == 4, "iOS defaults multisample");
+    g.v[ST_GFX_PERF_LEVEL] = 3; g.v[ST_GFX_OVER_BRIGHT] = 1; g.v[ST_GFX_BLEACH_BYPASS] = 0;
+    p = post_policy(&g, 1);
+    CHECK(!p.grade && p.glow && p.samples == 1, "saved level follows the two switches");
+    g.v[ST_GFX_MOTION_BLUR] = 1; g.v[ST_GFX_LIGHT_STREAKS] = 1; g.v[ST_GFX_LIGHT_GLOW] = 1;
+    p = post_policy(&g, 0);
+    CHECK(p.streaks && p.blur, "streaks and blur follow their bytes");
+    g.v[ST_GFX_LIGHT_GLOW] = 0; g.v[ST_GFX_MOTION_BLUR] = 0;
+    p = post_policy(&g, 0);
+    CHECK(!p.streaks && !p.blur, "streaks need Light Glow; blur off by its byte");
+    g.v[ST_GFX_PERF_LEVEL] = 5;
+    CHECK(post_policy(&g, 1).samples == 4 && post_policy(&g, 0).samples == 1, "highest level multisamples on iOS");
+}
+
 static void test_detail_policy(void) {
     StGraphics g; StGfxCaps caps;
     st_gfx_defaults(&g);
@@ -929,6 +948,7 @@ int main(int argc, char **argv) {
     test_graphics_logic();
     test_lighting_policy();
     test_detail_policy();
+    test_post_policy();
     test_install_and_language();
     test_graphics_store();
     test_ini_store();

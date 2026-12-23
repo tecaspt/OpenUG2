@@ -88,6 +88,82 @@ int hud_race_leaderboard_names(double seconds) {
 uint32_t hud_race_leaderboard_script(int player) {
     return ha_hash(player?"SetPlayerColor":"Init");
 }
+void hud_race_gaps_step(HudRaceGaps *g,const HudState *s) {
+    if(!g||!s||s->leaderboard_count<2||s->leaderboard_count>6||
+       !isfinite(s->elapsed_seconds)||s->elapsed_seconds<0)return;
+    for(int car=0;car<s->leaderboard_count;car++)
+        if(!isfinite(s->leaderboard_progress[car]))return;
+    if(!g->count||g->event!=s->leaderboard_event||g->cars!=s->leaderboard_count||
+       s->elapsed_seconds<g->live.time||
+       (s->race_phase==HUD_RACE_COUNTDOWN&&g->phase!=HUD_RACE_COUNTDOWN)) {
+        memset(g,0,sizeof *g);
+        g->event=s->leaderboard_event;g->cars=s->leaderboard_count;
+        g->live.time=s->elapsed_seconds;
+        memcpy(g->live.progress,s->leaderboard_progress,sizeof g->live.progress);
+        g->sample[0]=g->live;g->count=1;
+    }
+    g->phase=s->race_phase;
+    g->live.time=s->elapsed_seconds;
+    for(int car=0;car<g->cars;car++)
+        g->live.progress[car]=fmaxf(g->live.progress[car],s->leaderboard_progress[car]);
+    int last=(g->begin+g->count-1)%HUD_GAP_SAMPLES;
+    if(g->live.time-g->sample[last].time>=.1) {
+        int next=(g->begin+g->count)%HUD_GAP_SAMPLES;
+        g->sample[next]=g->live;
+        if(g->count<HUD_GAP_SAMPLES)g->count++;
+        else g->begin=(g->begin+1)%HUD_GAP_SAMPLES;
+    }
+}
+static int gap_crossing(const HudRaceGaps *g,int car,float position,double *time) {
+    const HudGapSample *a=&g->sample[g->begin];
+    if(position<a->progress[car])return 0;
+    for(int i=1;i<=g->count;i++) {
+        const HudGapSample *b=i==g->count?&g->live:&g->sample[(g->begin+i)%HUD_GAP_SAMPLES];
+        if(a->progress[car]==position){*time=a->time;return 1;}
+        if(b->progress[car]>=position&&b->progress[car]>a->progress[car]) {
+            double fraction=(position-a->progress[car])/(double)(b->progress[car]-a->progress[car]);
+            *time=a->time+fraction*(b->time-a->time);return 1;
+        }
+        a=b;
+    }
+    return 0;
+}
+int hud_race_gap(const HudRaceGaps *g,int car,double *seconds) {
+    if(!g||!seconds||!g->count||car<0||car>=g->cars)return 0;
+    float player=g->live.progress[0],other=g->live.progress[car];
+    if(player==other){*seconds=0;return 1;}
+    double crossed;
+    if(other>player) {
+        if(!gap_crossing(g,car,player,&crossed))return 0;
+        *seconds=crossed-g->live.time;
+    } else {
+        if(!gap_crossing(g,0,other,&crossed))return 0;
+        *seconds=g->live.time-crossed;
+    }
+    return 1;
+}
+int hud_race_gap_format(double seconds,char out[64]) {
+    out[0]=0;
+    if(!isfinite(seconds)||fabs(seconds)>=360000)return 0;
+    unsigned cs=(unsigned)floor(fabs(seconds)*4000+.5)/40;
+    char sign=seconds<0?'-':'+';
+    if(cs<6000)snprintf(out,64,"%c%u.%02u",sign,cs/100,cs%100);
+    else if(cs<360000)snprintf(out,64,"%c%u:%02u.%02u",sign,cs/6000,cs/100%60,cs%100);
+    else snprintf(out,64,"%c%u:%02u:%02u.%02u",sign,cs/360000,cs/6000%60,cs/100%60,cs%100);
+    return 1;
+}
+void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,char out[64]) {
+    if(!car||hud_race_leaderboard_names(s->elapsed_seconds)) {
+        const char *name=s->leaderboard_name[car];
+        snprintf(out,64,"%s",name&&name[0]?name:"--");
+    } else if(s->leaderboard_finished[car]) {
+        snprintf(out,64,"%s",s->leaderboard_finished_text?s->leaderboard_finished_text:"Finished");
+    } else {
+        double seconds=0;
+        hud_race_gap(g,car,&seconds); /* Retail zero display until a host measurement exists. */
+        hud_race_gap_format(seconds,out);
+    }
+}
 int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds) {
     if(!profile||!seconds||!isfinite(progress)||!isfinite(profile->lap_time)||profile->lap_time<0)return 0;
     if(progress<0)progress=0;
@@ -123,9 +199,9 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
            half's end-of-race text; 1P never sets it and the chain below is unchanged. */
         if(s->race_over_text && s->race_over_text[0])snprintf(out,64,"%s",s->race_over_text);
         else if(s->notice && s->notice[0])snprintf(out,64,"%s",s->notice);
-        else if(s->race_phase==HUD_RACE_COUNTDOWN&&isfinite(s->countdown_seconds)&&s->countdown_seconds>0&&s->countdown_seconds<=3)
+        else if(s->race_phase==HUD_RACE_COUNTDOWN&&!s->intro_scene&&isfinite(s->countdown_seconds)&&s->countdown_seconds>0&&s->countdown_seconds<=3)
             snprintf(out,64,"%d",(int)ceil(s->countdown_seconds));
-        else if(s->race_phase==HUD_RACE_RUNNING&&s->have_race_time&&s->elapsed_seconds>=0&&s->elapsed_seconds<.4)snprintf(out,64,"GO!");
+        else if(s->race_phase==HUD_RACE_RUNNING&&!s->intro_scene&&s->have_race_time&&s->elapsed_seconds>=0&&s->elapsed_seconds<.4)snprintf(out,64,"GO!");
         else if(s->race_phase==HUD_RACE_FINISHED) {
             if(position && s->position==1 && s->have_race_time && s->race_kind!=N2_RACE_DRIFT) {
                 char time[64];

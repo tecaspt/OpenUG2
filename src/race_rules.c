@@ -1,5 +1,6 @@
 #include "data_path.h"
 #include "race_rules.h"
+#include "race.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -233,6 +234,24 @@ void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t se
 RrOptions rr_options_default(void){RrOptions r={-1,-1,-1,0,0};return r;}
 int rr_options_valid(const RrOptions *r){return rr_options_valid_value(r);}
 int rr_opponent_count(const RrOptions *r,int a,int g){return rr_opponent_count_value(r,a,g);}
+
+int rr_grid_order(int kind){
+    return kind==N2_RACE_CIRCUIT || kind==N2_RACE_SPRINT || kind==N2_RACE_DRAG ? RR_GRID_RANDOM : RR_GRID_LAST;
+}
+
+int rr_grid_order_career(int type){
+    return type==0 || type==1 || type==4 ? RR_GRID_RANDOM : type==3 ? RR_GRID_FIRST : RR_GRID_LAST;
+}
+
+/* Humans first then a swap with a random driver (order 3, 0x4fede0), or humans last (order 2). */
+void rr_grid(int order,int total,uint32_t draw,int prev_place,int slot[]){
+    for(int k=0;k<total;k++)slot[k]=order==RR_GRID_LAST?(k?k:total):k+1;
+    if(order==RR_GRID_RANDOM && total>0){
+        int j=(int)(draw%(uint32_t)total),held=slot[0];slot[0]=slot[j];slot[j]=held;
+    }
+    if(prev_place>=1 && prev_place<=total)
+        for(int k=1;k<total;k++)if(slot[k]==prev_place){slot[k]=slot[0];slot[0]=prev_place;break;}
+}
 int rr_traffic_target(const RrOptions *r,int host){
     const int targets[4]={RR_TRAFFIC_OFF,RR_TRAFFIC_LOW,RR_TRAFFIC_MEDIUM,RR_TRAFFIC_HIGH};
     if(!rr_options_valid_value(r)||host<0)return -1;

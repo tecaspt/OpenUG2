@@ -399,6 +399,14 @@ static inline float rr_catchup_fallback_value(float gap) {
 RrOptions rr_options_default(void);
 int rr_options_valid(const RrOptions *);
 int rr_opponent_count(const RrOptions *,int authored,int grid);
+
+/* Starting order (0x5264a0): the player's slot among the whole field. */
+enum { RR_GRID_FIRST, RR_GRID_LAST, RR_GRID_RANDOM };
+int rr_grid_order(int kind);          /* Quick Race, by N2_RACE_* (0x53f357..0x53fc0f) */
+int rr_grid_order_career(int type);   /* career, by record byte +0xf (table 0x5325bc) */
+/* slot[0] is the player's 1-based slot, slot[k] opponent k's; total <= RR_MAX_CARS. prev_place > 0 (career heat 2
+ * and later, 0x526568-0x52662e) puts the player on that slot, whatever the order. */
+void rr_grid(int order,int total,uint32_t draw,int prev_place,int slot[]);
 int rr_traffic_target(const RrOptions *,int host_default);
 float rr_catchup_fallback(float gap);
 /* [inferred] Reverse index; circuits retain the start/finish at index zero. */

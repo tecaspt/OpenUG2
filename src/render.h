@@ -16,6 +16,7 @@
 
 #include "nfsu2.h"
 #include "street_flares.h"
+#include "car_lamp_flares.h"
 
 /* Shader prologues. Desktop: GLSL 1.20, precision qualifiers compile away.
  * GLES: vertex shaders need highp (world coordinates are kilometres, mediump
@@ -175,7 +176,7 @@ typedef struct {
     RhiTexture color[2];   /* A: scene, then blurred result; B: horizontal pass */
     RhiTexture depth;      /* D16 320x240 */
     RProg capture;         /* separate UG2 params block for the target passes */
-    RhiPipeline opaque, add, blend, blur;
+    RhiPipeline opaque, add, blend, blur, lamps;
     RhiPipeline apply; uint32_t apply_shader;   /* main-shader additive EQUAL pipeline */
     RhiBuffer quad;        /* full-screen BatchedVertex quad for the blur */
     int ready, failed;
@@ -194,6 +195,10 @@ int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
                                   const N2Batch *world,int count,const N2Batch *sky,int nsky,
                                   const float mvp[16],float plane_z,int level,
                                   RoadReflectionModels models,void *models_ctx);
+/* View-4 car mode 2 is added after blur, using the unmirrored view matrix. */
+int render_road_reflection_lamps(RoadReflectionTarget *s, const CarLampQuad *lamps,
+                                  int count, RhiTexture texture, const GpuMesh *quad,
+                                  const float mvp[16]);
 /* Adds the target onto the road batches already drawn (depth EQUAL, SRC_ALPHA/ONE). */
 int render_road_reflection_apply(const RProg *r,RoadReflectionTarget *s,
                                  const N2Batch *batches,int count,const float mvp[16]);
@@ -231,16 +236,32 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
                                 const N2Batch *sky,int nsky,const float pos[3],int detail,int rate);
 void free_car_environment(CarEnvironment *s);
 
-typedef struct { RhiBuffer body, wheel; uint32_t body_key, wheel_key; int body_count, wheel_count; } CarShadow;
-/* Caller clears the frame stencil and binds r. Leaves ordinary opaque state;
- * next draw establishes its material/model/attributes. Stencil prevents
- * overlapping caster triangles from darkening the same pixel twice. */
-int render_car_shadow(const RProg *r,CarShadow *s,const N2Scene *car,const GpuMesh *gpu,
-                      int stock,const N2Scene *rims,const GpuMesh *rim_gpu,
-                      const float model[16],const float wheels[4][16],const float mvp[16],
-                      const float ground[3],const float normal[3],int quality);
+/* Retail's ground shadow (0x622103-0x622ed8): the car's <CAR>_SHADOWIG sheet
+ * on a 4x4-vertex quad that follows the ground. */
+typedef struct {
+    char car[32];       /* loaded car; empty = nothing loaded */
+    RhiTexture tex;     /* {0}: soft footprint quad instead */
+    RhiBuffer vbo;
+    float box[4];       /* x0, x1, y0, y1 in model space; all zero = unknown */
+} CarShadow;
+/* Height of retail's car origin above the road at rest: vertex alpha 216 and
+ * quad scale 1.0915 (retail frame 1480) both give h = .0526 = height/3. */
+#define CAR_SHADOW_ORIGIN_HEIGHT .1578f
+/* Ground height under (x,y); returns 0 on a miss. */
+typedef int (*CarShadowGround)(void *ctx,float x,float y,float *z);
+/* Vertices [j*4+i], i rear to front, j right to left. lift is the car's height
+ * above its resting pose. Returns the vertex alpha (0..254/255). */
+float car_shadow_quad(const float model[16],const float box[4],float lift,
+                      CarShadowGround ground,void *ctx,float ground_z,float out[16][3]);
+/* No-op while the same car is loaded. */
+void car_shadow_load(CarShadow *s,const char *dataroot,const char *car);
+/* Draws with depth test, no depth write, no fog. fallback_bb (min xyz, max xyz)
+ * serves cars without authored boxes. ground_z is the road under the origin.
+ * Returns draws; restores the uniforms and state it touches except uModel. */
+int render_car_shadow(const RProg *r,CarShadow *s,const float fallback_bb[6],const float model[16],
+                      const float mvp[16],float lift,CarShadowGround ground,void *ctx,
+                      float ground_z,int quality);
 void free_car_shadow(CarShadow *s);
-void mat_ground_shadow(const float ground[3],const float normal[3],float m[16]);
 /* One simulation tick, normalized movement; independent of the player pose. */
 void render_free_camera(float eye[3],float yaw,float pitch,const float move[3],float speed,float look[3]);
 /* Exact exponential follow for a target moving previous..desired this frame.
@@ -417,16 +438,24 @@ typedef struct {
 } UG2OverlayPipelines;
 /* The overlay pipelines of r's shader (created on first use). */
 const UG2OverlayPipelines *render_overlay_pipelines(const RProg *r);
-/* Pipelines of the overlay effects: position-only car shadow and collision
+/* Pipelines of the overlay effects: textured car shadow, position-only collision
    walls, and the screen-space rain. */
 typedef struct {
-    RhiPipeline car_shadow,      /* blend, no depth write, stencil EQUAL 0 / INCR */
+    RhiPipeline car_shadow,      /* position + uv, blend, depth test, no depth write */
                 walls[2][2],     /* [depth test][lines]: blend, no depth write */
                 rain;            /* no depth test, blend, RainVertex layout */
 } UG2EffectPipelines;
 void render_effect_pipelines(const RProg *r, UG2EffectPipelines *p);
 /* GpuMesh through the bound pipeline */
 void render_draw_gpumesh(const GpuMesh *g);
+/* Light streaks: flare quads kept back from the main view and drawn later into
+ * the glow history. begin(on) empties the list; defer takes the quad the
+ * current uMVP/uModel/uColor/uAlpha describe and returns 0 when it must be
+ * drawn now (streaks off, or the list is full). */
+void render_flares_begin(int on);
+int render_flare_defer(const RProg *r, RhiTexture texture);
+int render_flare_count(void);
+void render_flares_draw(const RProg *r, GpuMesh *quad, RhiPipeline halo);
 RhiTexture upload_tex(const N2Tex *t);
 /* Upload a decoded TPK texture, preferring a direct glCompressedTexImage2D of
    its raw S3TC blocks when the driver supports the format; falls back to the

@@ -1,4 +1,5 @@
 #include "nis_anim.h"
+#include "nis_bank.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -11,11 +12,11 @@ static float rf(const unsigned char *p) { uint32_t u = r32(p); float f; memcpy(&
 
 /* One relocated bank: a .data copy plus the bank symbol's offset. .rel.data entries are R_MIPS_32 (type 2):
  * *P = S + A, S = the symbol's value when it is defined in .data (else 0); results are .data offsets. */
-typedef struct { unsigned char *data; size_t size; uint32_t bank; } Bank;
+typedef NisBank Bank;
 
 static int in(const Bank *b, uint32_t off, size_t len) { return off <= b->size && len <= b->size - off; }
 
-static int open_bank(const unsigned char *p, size_t n, Bank *b) {
+int nis_bank_open(const unsigned char *p, size_t n, const char *prefix, NisBank *b, char *name, size_t name_cap) {
     size_t e = 0;
     if (n >= 4 && !memcmp(p, "\x7f" "ELF", 4)) e = 0;
     else if (n >= 12 && !memcmp(p + 8, "\x7f" "ELF", 4)) e = 8;     /* 8 bytes of 0x11 filler */
@@ -62,14 +63,19 @@ static int open_bank(const unsigned char *p, size_t n, Bank *b) {
         if (nm >= tsz) continue;
         const char *s = (const char *)h + to + nm;
         if (!memchr(s, 0, tsz - nm)) continue;
-        if (!strncmp(s, "__AnimationBank:::", 18)) {
+        if (!strncmp(s, prefix, strlen(prefix))) {
             b->data = copy; b->size = dsz; b->bank = val;
+            if (name) snprintf(name, name_cap, "%s", s + strlen(prefix));
             if (in(b, val, 0x18)) return 1;
             break;
         }
     }
     free(copy);
     return 0;
+}
+
+static int open_bank(const unsigned char *p, size_t n, Bank *b) {
+    return nis_bank_open(p, n, "__AnimationBank:::", b, NULL, 0);
 }
 
 /* Finds the anim named `name`; returns its .data offset or UINT32_MAX. */
@@ -180,8 +186,8 @@ int nis_events_parse(NisEventTrack *t, const char *text, size_t size) {
     t->n = 0;
     while (p < end) {
         const char *le = memchr(p, '\n', (size_t)(end - p)); if (!le) le = end;
-        char tok[6][48]; const char *q = p; int nt = 0;
-        while (nt < 6) { q = nis_ev_tok(q, le, tok[nt], sizeof tok[nt]); if (!tok[nt][0]) break; nt++; }
+        char tok[7][48]; const char *q = p; int nt = 0;
+        while (nt < 7) { q = nis_ev_tok(q, le, tok[nt], sizeof tok[nt]); if (!tok[nt][0]) break; nt++; }
         if (nt >= 3 && !strcmp(tok[0], "EVENT:") && t->n < NIS_MAX_EVENTS) {
             NisEvent ev; memset(&ev, 0, sizeof ev); ev.frame = strtof(tok[1], NULL);
             if (nt >= 6 && !strcmp(tok[2], "WORLD_MESSAGE") && !strcmp(tok[3], "DOOR_POSITION")) {
@@ -190,9 +196,20 @@ int nis_events_parse(NisEventTrack *t, const char *text, size_t size) {
                 ev.kind = NIS_EV_CAR_AUDIO; ev.car = atoi(tok[3]); ev.pattern = atoi(tok[4]);
                 ev.param = (int)strtof(tok[5], NULL);          /* float truncated to int (0x75bed4) */
             }
+            if (nt >= 5 && (!strcmp(tok[2], "SEQ_CAR_NITRO") || !strcmp(tok[2], "SEQ_CAR_BURNOUT"))) {
+                ev.kind = !strcmp(tok[2], "SEQ_CAR_NITRO") ? NIS_EV_NITRO : NIS_EV_BURNOUT;
+                ev.car = atoi(tok[3]); ev.value = strtof(tok[4], NULL);
+            } else if (nt >= 7 && !strcmp(tok[2], "CAR_TRIGGER_EFFECT")) {
+                if (!strcmp(tok[4], "CARFX_NITRO")) ev.effect = NIS_FX_NITRO;
+                else if (!strcmp(tok[4], "CARFX_NOS_BLOWOFF")) ev.effect = NIS_FX_NOS_BLOWOFF;
+                if (ev.effect) {
+                    ev.kind = NIS_EV_EFFECT; ev.car = atoi(tok[3]);
+                    ev.value = strtof(tok[5], NULL); ev.param = atoi(tok[6]);
+                }
+            }
             if (ev.kind) t->ev[t->n++] = ev;
         }
-        p = le + 1;
+        p = le < end ? le + 1 : end;
     }
     return t->n;
 }

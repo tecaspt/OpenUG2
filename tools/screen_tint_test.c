@@ -11,26 +11,32 @@ int main(int argc,char **argv) {
     ScreenTint t, reference; float a[7],b[7];
     assert(screen_tint_load(&t,data,(size_t)n));
     assert(screen_tint_sample(&t,0,0,1,a));
-    const float night[]={74.3f,145,71,0.78f,0.5f,0.68f,0.16f};
-    for(int i=0;i<7;i++) near(a[i],night[i]);
-    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,0,0,0,a));
     const float sunrise[]={175,204,150,0.823f,0.4f,0.8f,0.15f};
     for(int i=0;i<7;i++) near(a[i],sunrise[i]);
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,0,0,0,a));
+    const float night[]={74.3f,145,71,0.78f,0.5f,0.68f,0.16f};
+    for(int i=0;i<7;i++) near(a[i],night[i]);
     assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,0,0,0.25f,a));
-    for(int i=0;i<7;i++) near(a[i],sunrise[i]*0.75f+night[i]*0.25f);
+    for(int i=0;i<7;i++) near(a[i],sunrise[i]*0.25f+night[i]*0.75f);
+    /* The recorded free-roam frame: camera position, f = 1. */
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,1722.3f,-802.7f,1,a));
+    float tint[4], gain; screen_tint_constants(a,tint,&gain);
+    const float recorded[]={0.16751f,0.05495f,0.10015f,0.091f};
+    for(int i=0;i<4;i++) assert(fabsf(tint[i]-recorded[i])<0.0001f);
+    assert(fabsf(gain-0.2288f)<0.0001f);
     /* ForwardStartingPosition slot 0 from TrackPosMarkersFreeRoam: retail
      * and world coordinates share X/Y. The mirrored Y is a different cell. */
-    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,1695.2f,-883.6f,1,a));
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,1695.2f,-883.6f,0,a));
     const float airport[]={189.65f,112.76f,103.78f,0.41f,0.3f,0.48f,0.266f};
     for(int i=0;i<7;i++) near(a[i],airport[i]);
-    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,1695.2f,883.6f,1,a));
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,1695.2f,883.6f,0,a));
     near(a[0],21); near(a[1],111); near(a[2],109);
-    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,2400,0,1,a));
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,2400,0,0,a));
     for(int i=0;i<7;i++) near(a[i],i<3?128:0);
-    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,-970,-2480,1,a));
-    assert(screen_tint_load(&reference,data,(size_t)n)); assert(screen_tint_sample(&reference,-960,-2480,1,b));
+    assert(screen_tint_load(&t,data,(size_t)n)); assert(screen_tint_sample(&t,-970,-2480,0,a));
+    assert(screen_tint_load(&reference,data,(size_t)n)); assert(screen_tint_sample(&reference,-960,-2480,0,b));
     assert(b[0]>180);
-    assert(screen_tint_sample(&t,-960,-2480,1,a));
+    assert(screen_tint_sample(&t,-960,-2480,0,a));
     for(int i=0;i<7;i++) near(a[i],(i<3?128:0)*0.8f+b[i]*0.2f);
     ScreenTintCurve fog; float fog_values[8];
     assert(screen_curve_load(&fog,data,(size_t)n,0x1da6aca4,8));

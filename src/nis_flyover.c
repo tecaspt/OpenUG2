@@ -14,7 +14,10 @@ static uint32_t name_hash(const char *name) {
     while(*p) h=h*33u+*p++;
     return h;
 }
-static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32_t hash) {
+static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32_t hash,int track) {
+    char name[8]={0};
+    if(track<0 || track>9) return 0;
+    memcpy(name,"Track 0",7); name[6]=(char)('0'+track);
     if(n<8 || rd32(p)!=hash) return 0;
     uint32_t count=rd32(p+4); size_t off=8;
     if(count>128) return 0;
@@ -22,7 +25,7 @@ static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32
         if(n-off<32) return 0;
         int keys=(signed char)p[off+16];
         if(keys<1 || (size_t)keys>(n-off-32)/136) return 0;
-        if(!memcmp(p+off+18,"Track 0\0",8)) {
+        if(!memcmp(p+off+18,name,8)) {
             for(int i=0;i<keys;i++) {
                 const unsigned char *q=p+off+32+(size_t)i*136;
                 NisFlyoverKey *k=&t->keys[i];
@@ -49,14 +52,14 @@ static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32
     return 0;
 }
 /* Follow only chunk containers, never arbitrary payloads. */
-static int find_track(NisFlyoverTrack *t,const unsigned char *p,size_t n,int depth,uint32_t hash) {
+static int find_track(NisFlyoverTrack *t,const unsigned char *p,size_t n,int depth,uint32_t hash,int track) {
     if(depth>32) return 0;
     for(size_t at=0;at<n;) {
         if(n-at<8) return 0;
         uint32_t tag=rd32(p+at),size=rd32(p+at+4); at+=8;
         if(size>n-at) return 0;
-        if(tag==0x0003b210 && parse_group(t,p+at,size,hash)) return 1;
-        if((tag&0x80000000u) && find_track(t,p+at,size,depth+1,hash)) return 1;
+        if(tag==0x0003b210 && parse_group(t,p+at,size,hash,track)) return 1;
+        if((tag&0x80000000u) && find_track(t,p+at,size,depth+1,hash,track)) return 1;
         at+=size;
     }
     return 0;
@@ -75,17 +78,21 @@ static unsigned scene_frames(const unsigned char *p,size_t n,int depth,uint32_t 
     }
     return 0;
 }
-int nis_scene_camera_load(NisFlyoverTrack *t,const char *name,const unsigned char *camera,size_t camera_size,
-                          const unsigned char *scene,size_t scene_size) {
+int nis_scene_camera_load_track(NisFlyoverTrack *t,const char *name,const unsigned char *camera,size_t camera_size,
+                                const unsigned char *scene,size_t scene_size,int track) {
     NisFlyoverTrack tmp={0}; unsigned frames; uint32_t hash;
     if(!t) return 0;
     memset(t,0,sizeof *t);
     if(!name || !camera || !scene) return 0;
     hash=name_hash(name);
-    if(!(frames=scene_frames(scene,scene_size,0,hash)) || !find_track(&tmp,camera,camera_size,0,hash)) return 0;
+    if(!(frames=scene_frames(scene,scene_size,0,hash)) || !find_track(&tmp,camera,camera_size,0,hash,track)) return 0;
     /* Scene length is frames / 30; the simulation advances at 60 Hz. */
     tmp.ticks=(int)frames*2;
     *t=tmp; return 1;
+}
+int nis_scene_camera_load(NisFlyoverTrack *t,const char *name,const unsigned char *camera,size_t camera_size,
+                          const unsigned char *scene,size_t scene_size) {
+    return nis_scene_camera_load_track(t,name,camera,camera_size,scene,scene_size,0);
 }
 int nis_flyover_load(NisFlyoverTrack *t,const unsigned char *camera,size_t camera_size,
                      const unsigned char *scene,size_t scene_size) {

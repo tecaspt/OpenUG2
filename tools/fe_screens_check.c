@@ -14,6 +14,9 @@
 #include "race.h"
 #include "career_data.h"
 #include "pause_menu.h"
+#include "gui_view.h"
+#include "career.h"
+#include "garage.h"
 #include <math.h>
 
 /* Count visible pixels in a 960x720 reference rectangle, scaled with the fixture. */
@@ -38,6 +41,9 @@ static void save(const char *path, int w, int h) {
         size_t at=((size_t)y*w+x)*3;
         if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
     }
+    /* Screens on the retail help bar: its right columns, or Continue at (219,174) on the results. */
+    if(!pc_back && strstr(path,"/title.png")==NULL)
+        back_pixels+=pixels_in(px,w,h,486,646,923,717,80)+(strstr(path,"/results.png")?pixels_in(px,w,h,700,603,916,639,150):0);
     if(strstr(path,"/title.png")==NULL && strstr(path,"/postmenu.png")==NULL)
         fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
     /* The stock purchase modal (GenericDialog_SMALL, FrontB 0x4e7480) has a 1070x650 backdrop dimmer
@@ -63,7 +69,7 @@ static void save(const char *path, int w, int h) {
                     i?"Continue":"Back",top,bottom,label);
             assert(top>100 && bottom>100 && label>40);
         }
-    } else if (strstr(path, "/title.png") == NULL) assert(back_pixels>100);
+    } else if (strstr(path, "/title.png") == NULL && strstr(path, "/quit_ask.png") == NULL && strstr(path, "/pills-quit.png") == NULL) assert(back_pixels>100);
     if (strstr(path, "/cell-track.png") != NULL) {
         /* UI_QRTrackSelect third row: "Best Lap:" label (0xe2103) and the 0.00 value (0xe231d); retail
          * r04-trackselect.png. */
@@ -323,14 +329,183 @@ static void lot_logo_check(const char *root) {
     ug_assets_close(&assets);
 }
 
+static int sms_read_ok(void *user,uint32_t hash) { (void)user;(void)hash; return 1; }
+static unsigned char *grab(FeMenu *m) {
+    unsigned char *px=malloc((size_t)W*H*3);
+    rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);fem_draw(m,W,H);
+    assert(rhi_read_pixels(0,0,W,H,RHI_READ_RGB8,px,0)==RHI_OK);
+    rhi_frame_end();return px;
+}
+/* Pixels brighter than `threshold` in a 640x480 rectangle. */
+static int virtual_pixels(const unsigned char *px,int x0,int y0,int x1,int y1,int threshold) {
+    float k=fminf(W/640.0f,H/480.0f),ox=(W-640*k)/2,oy=(H-480*k)/2;int count=0;
+    for(int y=(int)(oy+y0*k);y<(int)(oy+y1*k);y++)for(int x=(int)(ox+x0*k);x<(int)(ox+x1*k);x++)
+        if(px[((size_t)y*W+x)*3]>threshold)count++;
+    return count;
+}
+static void virtual_click(FeMenu *m,SDL_Window *win,int x,int y) {
+    float k=fminf(W/640.0f,H/480.0f);
+    click(m,win,(int)lroundf((W-640*k)/2+x*k),(int)lroundf((H-480*k)/2+y*k));
+}
+/* The opened message, against retail-emu/ref-retail-sms-instructions.png. */
+static void sms_check(FeMenu *m,SDL_Window *win,const char *data) {
+    static UgAssets assets; char msg[256];
+    assert(ug_assets_open_ingame(&assets,data,NULL,msg,sizeof msg));
+    static GvScreen scr;
+    assert(gv_screen_load(&scr,&assets,"UI_EngageMessageDialog.fng"));
+    int texts=0;
+    for(int i=0;i<scr.scene.n;i++) {
+        const UgNode *n=&scr.scene.nodes[i];uint32_t g=n->obj->name_hash;
+        if(g!=0x42adb44cu && g!=0x2c167533u && g!=0xfeced617u && g!=0xde075b61u)continue;
+        assert(n->face && !strcmp(n->face->name,"conduitmditc_tt21i"));
+        assert(fabsf(n->props.w[UG_P_SIZE]-.7f)<.001f);texts++;
+    }
+    assert(texts==4);gv_screen_free(&scr);ug_assets_close(&assets);
+    CareerData *cd=calloc(1,sizeof *cd);CareerState *st=calloc(1,sizeof *st);assert(cd && st && cd_load(cd,data));
+    uint32_t hash=cd_hash("SMS_INSTRUCTION");st->nsms=1;st->sms[0].hash=hash;
+    assert(fem_open_sms_message(m,cd,st,sms_read_ok,NULL,hash));
+    frames(m,30,"sms.png");
+    {   /* the panel lies over whatever the host drew: the menu must not clear it */
+        unsigned char *px=malloc((size_t)W*H*3);
+        rhi_frame_begin(NULL);static const float red[4]={1,0,0,1};rhi_cmd_clear_main(red,1);fem_draw(m,W,H);
+        assert(rhi_read_pixels(0,0,W,H,RHI_READ_RGB8,px,0)==RHI_OK);rhi_frame_end();
+        assert(px[0]>200 && px[1]<60 && px[2]<60);free(px);
+    }report(m,"sms");assert(fem_visual_available(m));
+    unsigned char *top=grab(m);
+    int from=virtual_pixels(top,43,128,180,148,150),body=virtual_pixels(top,43,184,550,204,120),
+        gap=virtual_pixels(top,43,230,550,247,120),right=virtual_pixels(top,558,182,576,410,120);
+    int cont=virtual_pixels(top,70,436,140,450,150),back=virtual_pixels(top,510,436,570,450,150),
+        middle=virtual_pixels(top,200,434,440,450,100);
+    fprintf(stderr,"sms: from=%d body=%d gap=%d right=%d continue=%d back=%d middle=%d\n",from,body,gap,right,cont,back,middle);
+    assert(from>50 && body>200 && gap==0 && right==0 && cont>20 && back>10 && middle==0);
+    key(m,SDLK_DOWN);key(m,SDLK_DOWN);frames(m,3,NULL);
+    unsigned char *down=grab(m);assert(memcmp(top,down,(size_t)W*H*3));
+    virtual_click(m,win,591,134);frames(m,3,NULL);virtual_click(m,win,591,134);frames(m,3,NULL);
+    unsigned char *up=grab(m);assert(!memcmp(top,up,(size_t)W*H*3));
+    free(top);free(down);free(up);
+    virtual_click(m,win,320,300);assert(frames(m,3,NULL).kind==FEM_REQ_NONE);
+    virtual_click(m,win,103,443);assert(frames(m,3,NULL).kind==FEM_REQ_CAREER_ROAM);
+    assert(fem_open_sms_message(m,cd,st,sms_read_ok,NULL,hash));frames(m,30,NULL);
+    virtual_click(m,win,540,443);assert(frames(m,30,NULL).kind==FEM_REQ_NONE);
+    assert(fem_screen(m)==FEM_SCR_SMS && fem_visual_available(m));
+    free(cd);free(st);
+}
+/* Quit Game asks first; No is the default. */
+static void quit_check(const char *data,const GameCatalog *cat) {
+    FeMenu *m=fem_create(data,cat,1);assert(m);
+    frames(m,5,NULL);fem_open(m,FEM_SCR_MAIN);frames(m,60,NULL);
+    key(m,SDLK_ESCAPE);assert(frames(m,30,"quit_ask.png").kind==FEM_REQ_NONE);
+    key(m,SDLK_RETURN);assert(frames(m,30,NULL).kind==FEM_REQ_NONE && fem_screen(m)==FEM_SCR_MAIN);
+    frames(m,30,NULL);key(m,SDLK_ESCAPE);assert(frames(m,30,NULL).kind==FEM_REQ_NONE);
+    key(m,SDLK_LEFT);key(m,SDLK_RETURN);assert(frames(m,30,NULL).kind==FEM_REQ_QUIT);
+    fem_destroy(m);
+}
+
+/* A screen on retail's bar: a labelled pill at each centre (centre-origin 640x480), no touch box. */
+typedef struct { float x, y; } Pill;
+static const Pill QUIT={223,226}, CONT={223,203}, BACK3={76,203};
+static void pills_check(FeMenu *m,const char *name,int n,const Pill *at) {
+    char png[64];snprintf(png,sizeof png,"pills-%s.png",name);
+    frames(m,45,png);report(m,name);assert(fem_visual_available(m));
+    unsigned char *px=grab(m);
+    float k=fminf(W/640.0f,H/480.0f),ox=(W-640*k)/2,oy=(H-480*k)/2;
+    for(int i=0;i<n;i++) {
+        int cx=(int)at[i].x+320,cy=(int)at[i].y+240;
+        int label=virtual_pixels(px,cx-40,cy-7,cx+40,cy+5,110);
+        fprintf(stderr,"pills %s (%.0f,%.0f): %d\n",name,at[i].x,at[i].y,label);
+        assert(label>10);
+    }
+    /* the touch box's green border at (100,441) */
+    size_t q=((size_t)(oy+441*k)*W+(size_t)(ox+100*k))*3;
+    assert(!(px[q]>160 && px[q]<200 && px[q+1]>200 && px[q+2]>100 && px[q+2]<160));
+    free(px);
+}
+static void pill_click(FeMenu *m,SDL_Window *win,Pill p) { virtual_click(m,win,(int)p.x+320,(int)p.y+240); }
+/* The career and front-end screens that had the touch box. */
+static void bar_screens_check(SDL_Window *win,const char *data,const GameCatalog *cat,const char *out) {
+    char root[600];snprintf(root,sizeof root,"%s/pills-profile",out);mkdir(root,0700);
+    char ini[700];snprintf(ini,sizeof ini,"%s/config.ini",root);
+    FeMenu *m=fem_create(data,cat,1);assert(m);
+    assert(fem_set_storage(m,ini,root)==0);
+    fem_set_current(m,"MIATA","STREAML4RA");
+    CareerData *cd=calloc(1,sizeof *cd);CareerState *st=calloc(1,sizeof *st);assert(cd && st && cd_load(cd,data));
+    st->nsms=1;st->sms[0].hash=cd_hash("SMS_INSTRUCTION");
+    {   /* mailbox 0x1a500: Read Message and Back on the in-game row */
+        const Pill p[2]={{-217,202},{220,202}};
+        fem_open_sms(m,cd,st,sms_read_ok,NULL);pills_check(m,"mailbox",2,p);
+        pill_click(m,win,p[1]);assert(frames(m,3,NULL).kind==FEM_REQ_CAREER_ROAM);
+        fem_open_sms(m,cd,st,sms_read_ok,NULL);frames(m,45,NULL);
+        pill_click(m,win,p[0]);frames(m,30,"pills-mailbox-read.png");
+        pill_click(m,win,(Pill){220,203});assert(frames(m,30,NULL).kind==FEM_REQ_NONE && fem_screen(m)==FEM_SCR_SMS);
+    }
+    {   /* the driving map is UI_InGame_WorldMap, 0x18400: Back alone */
+        const Pill p={-217,202};
+        FeMapIcon icon={0};icon.kind=FWM_ICON_SHOP;icon.label_key=ug_hash_upper("MINIMAP_GARAGE");
+        fem_open_world_map(m,&icon,1,0,0,0);pills_check(m,"worldmap",1,&p);
+        pill_click(m,win,p);assert(frames(m,8,NULL).kind==FEM_REQ_CAREER_ROAM);
+    }
+    const Pill three[3]={QUIT,CONT,BACK3};
+    fem_open(m,FEM_SCR_PROFILE);pills_check(m,"profile",3,three);
+    pill_click(m,win,QUIT);assert(frames(m,30,"pills-quit.png").kind==FEM_REQ_NONE);
+    key(m,SDLK_RETURN);assert(frames(m,30,NULL).kind==FEM_REQ_NONE && fem_screen(m)==FEM_SCR_PROFILE);
+    pill_click(m,win,BACK3);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
+    fem_open(m,FEM_SCR_OPTIONS);pills_check(m,"options",3,three);
+    pill_click(m,win,BACK3);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
+    fem_open(m,FEM_SCR_OPTIONS);frames(m,45,NULL);pill_click(m,win,CONT);
+    {const Pill sub[2]={QUIT,CONT};pills_check(m,"options-page",2,sub);}
+    pill_click(m,win,CONT);frames(m,45,NULL);assert(fem_screen(m)==FEM_SCR_OPTIONS);
+    fem_open_crib(m);pills_check(m,"crib",3,three);
+    pill_click(m,win,BACK3);assert(frames(m,30,NULL).kind!=FEM_REQ_QUIT);
+    fem_open_crib_rewards(m,~0u);pills_check(m,"crib-rewards",3,three);
+    pill_click(m,win,BACK3);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_CRIB);
+    {   /* status 0x18400: Back alone */
+        const Pill p={-217,202};
+        fem_open_status(m,st,cd,"PLAYER");pills_check(m,"status",1,&p);
+        pill_click(m,win,p);assert(frames(m,30,NULL).kind==FEM_REQ_CAREER_ROAM);
+    }
+    fem_open_magazines(m,st,cd,0);pills_check(m,"magazine",3,three);
+    {   FePaintShop shop={.bank=1000};
+        const Pill p[3]={QUIT,CONT,{-72,203}};   /* 0x605: the Cancel Changes slot stays empty */
+        fem_open_paint(m,&shop);pills_check(m,"paint",3,p);
+        pill_click(m,win,p[2]);assert(frames(m,30,NULL).kind==FEM_REQ_CAREER_ROAM);
+    }
+    {   FePerfShop shop={.bank=1000,.rated=1};
+        fem_open_perf(m,&shop);pills_check(m,"performance",3,three);
+        pill_click(m,win,BACK3);assert(frames(m,30,NULL).kind==FEM_REQ_CAREER_ROAM);
+    }
+    {   static FeVinylShop shop;
+        fem_open_vinyl(m,&shop);pills_check(m,"vinyl",3,three);
+    }
+    {GarageConfig cfg={0};assert(garage_config_valid(&cfg) && fem_garage_current(m,"MIATA",&cfg));}
+    fem_open(m,FEM_SCR_GARAGE);pills_check(m,"garage",3,three);
+    fem_open_sponsor(m,cd,st);frames(m,45,"pills-sponsor.png");report(m,"sponsor");
+    free(cd);free(st);fem_destroy(m);
+}
+
 int main(int argc, char **argv) {
     if(argc!=3){fprintf(stderr,"usage: fe_screens_check DATA OUTPUT_DIR\n");return 2;}
     dir = argv[2];
     SDL_Init(SDL_INIT_VIDEO);
     rhi_prepare_window(RHI_BACKEND_DEFAULT);
+    /* FE_SMS_SIZE=WxH: only the SMS message check, on a surface of that size (pictures). */
+    const char *sms_size = getenv("FE_SMS_SIZE");
+    if (sms_size && sscanf(sms_size, "%dx%d", &W, &H) != 2) return 2;
     SDL_Window *win = SDL_CreateWindow("fe smoke", 0, 0, W, H, rhi_window_flags(RHI_BACKEND_DEFAULT) | SDL_WINDOW_HIDDEN);
     RhiDeviceDesc dev = { RHI_BACKEND_DEFAULT, 0, win };
     if (rhi_device_create(&dev) != RHI_OK) { printf("rhi fail\n"); return 1; }
+    if (getenv("FE_BARS_ONLY")) {   /* only the help-bar screens */
+        static GameCatalog none;
+        bar_screens_check(win, argv[1], &none, dir);
+        rhi_device_destroy();
+        return 0;
+    }
+    if (sms_size) {
+        FeMenu *one = fem_create(argv[1], NULL, 1);
+        fem_set_current(one, "MIATA", "STREAML4RA");
+        sms_check(one, win, argv[1]);
+        fem_destroy(one); rhi_device_destroy();
+        return 0;
+    }
     track_icon_assets_check(argv[1]);
     static GameCatalog cat;
     int have = 1;   /* synthetic catalogue (the real builder needs the whole world loader) */
@@ -398,13 +573,13 @@ int main(int argc, char **argv) {
         fem_destroy(fresh);
         if(keep){setenv("HOME",keep,1);free(keep);}
     }
-    {   /* The title starts the menu song once (main.c splash loop); Main's own configure/context calls with the
+    {   /* The title starts the menu song once (main.c splash loop); Main's own configure/mode calls with the
          * same profile must not start another. */
         MusicPlayer *mp=music_player_create(argv[1],44100);
         if(mp){
             StProfile prof;st_profile_defaults(&prof,0);
             music_player_configure(mp,&prof);unsigned s1=0;int song=music_player_song(mp,&s1);
-            for(int n=0;n<5;n++){music_player_pump(mp);music_player_configure(mp,&prof);music_player_context(mp,0);}
+            for(int n=0;n<5;n++){music_player_pump(mp);music_player_configure(mp,&prof);music_player_mode(mp,MUSIC_FRONT);}
             unsigned s2=0;int song2=music_player_song(mp,&s2);
             fprintf(stderr,"title music: song=%d serial=%u -> song=%d serial=%u\n",song,s1,song2,s2);
             assert(song>=0 && s1==1 && s2==1 && song==song2);
@@ -459,6 +634,9 @@ int main(int argc, char **argv) {
     FeMenu *standalone=fem_create(argv[1],&cat,1);assert(standalone);
     worldmap_checks(standalone,win,argv[1]);fem_destroy(standalone);
     pause_worldmap_checks(argv[1]);
+    sms_check(m,win,argv[1]);
+    quit_check(argv[1],&cat);
+    bar_screens_check(win,argv[1],&cat,dir);
     printf("fe_screens_check: PASS\n");
     fem_destroy(m);
     rhi_device_destroy();

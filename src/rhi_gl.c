@@ -64,7 +64,9 @@ static struct {
 } g_rhi;
 
 #define SCENE_MAX 64u
-typedef struct { GLuint fbo, depth; RhiTexture color; int32_t w, h; uint8_t generation; } GlScene;
+typedef struct { GLuint fbo, depth; RhiTexture color, spare; int32_t w, h; uint8_t generation;
+                 GLuint ms_fbo, ms_color, ms_depth; } GlScene;   /* ms_* = 0: single-sampled */
+static GLuint scene_draw_fbo(const GlScene *s) { return s->ms_fbo ? s->ms_fbo : s->fbo; }
 static GlScene g_scenes[SCENE_MAX];
 static RhiSceneTarget g_scene_selected;
 static int g_in_pass;
@@ -115,6 +117,65 @@ static int has_extension(const char *ext, const char *name) {
     return ext && strstr(ext, name) != NULL;
 }
 
+/* Multisample entry points: GL 3 / ES 3 names, or APPLE_framebuffer_multisample
+ * on an ES 2 context (colour resolve only). */
+static struct {
+    void (*storage)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
+    void (*blit)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum);
+    void (*resolve_apple)(void);
+} g_msaa;
+
+static void *gl_proc(const char *name) { return SDL_GL_GetProcAddress(name); }
+
+/* glInvalidateFramebuffer, or glDiscardFramebufferEXT on an ES 2 context.
+ * NULL when the context has neither: tile memory is then loaded and stored. */
+static void (*g_discard)(GLenum, GLsizei, const GLenum *);
+
+static void discard_attachments(GLenum target, GLsizei n, const GLenum *attachments) {
+    if (g_discard) g_discard(target, n, attachments);
+}
+
+static void query_msaa(RhiCaps *c, const char *ext) {
+    const char *version = (const char *)glGetString(GL_VERSION);
+    memset(&g_msaa, 0, sizeof g_msaa);
+#ifdef N2_GLES
+    if (version && strstr(version, "OpenGL ES 3.")) {
+        *(void **)&g_msaa.storage = gl_proc("glRenderbufferStorageMultisample");
+        *(void **)&g_msaa.blit = gl_proc("glBlitFramebuffer");
+    } else if (has_extension(ext, "GL_APPLE_framebuffer_multisample")) {
+        *(void **)&g_msaa.storage = gl_proc("glRenderbufferStorageMultisampleAPPLE");
+        *(void **)&g_msaa.resolve_apple = gl_proc("glResolveMultisampleFramebufferAPPLE");
+    }
+#else
+    if ((version && version[0] >= '3') || has_extension(ext, "GL_ARB_framebuffer_object")) {
+        *(void **)&g_msaa.storage = gl_proc("glRenderbufferStorageMultisample");
+        *(void **)&g_msaa.blit = gl_proc("glBlitFramebuffer");
+    }
+#endif
+    c->max_samples = 1;
+    if (g_msaa.storage && (g_msaa.blit || g_msaa.resolve_apple)) {
+        GLint n = 0;
+        glGetIntegerv(0x8D57 /* MAX_SAMPLES */, &n);
+        if (n > 1) c->max_samples = n;
+    }
+}
+
+static void query_discard(const char *ext) {
+    const char *version = (const char *)glGetString(GL_VERSION);
+    g_discard = NULL;
+#ifdef N2_GLES
+    if (version && strstr(version, "OpenGL ES 3."))
+        *(void **)&g_discard = gl_proc("glInvalidateFramebuffer");
+    else if (has_extension(ext, "GL_EXT_discard_framebuffer"))
+        *(void **)&g_discard = gl_proc("glDiscardFramebufferEXT");
+#else
+    int major = 0, minor = 0;
+    if (version) sscanf(version, "%d.%d", &major, &minor);
+    if (major > 4 || (major == 4 && minor >= 3) || has_extension(ext, "GL_ARB_invalidate_subdata"))
+        *(void **)&g_discard = gl_proc("glInvalidateFramebuffer");
+#endif
+}
+
 static void query_caps(RhiCaps *c) {
     GLint limit[2] = {0, 0};
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
@@ -145,6 +206,8 @@ static void query_caps(RhiCaps *c) {
     GLint max_texture = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture);
     c->max_texture_size = max_texture;
+    query_msaa(c, ext);
+    query_discard(ext);
     memset(&g_timer_gl, 0, sizeof g_timer_gl);
     if (has_extension(ext, "GL_EXT_timer_query")) {
         g_timer_gl.gen = (void (*)(GLsizei, GLuint *))SDL_GL_GetProcAddress("glGenQueries");
@@ -257,6 +320,8 @@ RhiResult rhi_frame_end(void) {
         if (g_in_pass) rhi_cmd_end_pass();
         rhi_cmd_unselect_scene_target();
     }
+    /* The drawable's depth is not discarded here: on V3D the world of a frame drawn straight to the
+     * drawable then disappears (gate step inv-l4rb). */
 #ifdef N2_IOS
     glBindRenderbuffer(GL_RENDERBUFFER, gls_main_renderbuffer());
 #endif
@@ -1366,6 +1431,86 @@ RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out) {
     glActiveTexture((GLenum)old_active);
     return result;
 }
+static void scene_drop_samples(GlScene *s) {
+    if (s->ms_fbo) glDeleteFramebuffers(1, &s->ms_fbo);
+    if (s->ms_color) glDeleteRenderbuffers(1, &s->ms_color);
+    if (s->ms_depth) glDeleteRenderbuffers(1, &s->ms_depth);
+    s->ms_fbo = s->ms_color = s->ms_depth = 0;
+}
+RhiResult rhi_scene_target_set_samples(RhiSceneTarget h, int samples) {
+    GlScene *s = scene_find(h);
+    if (!s || g_scene_selected.id == h.id || samples < 1) return RHI_ERR_INVALID;
+    scene_drop_samples(s);
+    if (samples == 1) return RHI_OK;
+    if (samples > g_rhi.caps.max_samples) return RHI_ERR_UNSUPPORTED;
+    GLint old_fbo, old_rb;
+    gls_get_integerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+    gls_get_integerv(GL_RENDERBUFFER_BINDING, &old_rb);
+    gl_take_error();
+    glGenFramebuffers(1, &s->ms_fbo);
+    glGenRenderbuffers(1, &s->ms_color);
+    glGenRenderbuffers(1, &s->ms_depth);
+    glBindFramebuffer(GL_FRAMEBUFFER, s->ms_fbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, s->ms_color);
+    g_msaa.storage(GL_RENDERBUFFER, samples, 0x8058 /* RGBA8 */, s->w, s->h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, s->ms_color);
+    glBindRenderbuffer(GL_RENDERBUFFER, s->ms_depth);
+    g_msaa.storage(GL_RENDERBUFFER, samples, 0x88F0 /* DEPTH24_STENCIL8 */, s->w, s->h);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->ms_depth);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->ms_depth);
+    RhiResult result = gl_result();
+    if (result == RHI_OK && glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        result = RHI_ERR_UNSUPPORTED;
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)old_rb);
+    if (result != RHI_OK) scene_drop_samples(s);
+    return result;
+}
+/* Writes the multisampled image into the texture-backed framebuffer. */
+static void scene_resolve(const GlScene *s, int depth) {
+    if (!s->ms_fbo) return;
+    GLint old_fbo;
+    gls_get_integerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
+    int scissor = glIsEnabled(GL_SCISSOR_TEST);
+    set_cap(GL_SCISSOR_TEST, 0);
+    glBindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, s->ms_fbo);
+    glBindFramebuffer(0x8CA9 /* DRAW_FRAMEBUFFER */, s->fbo);
+    if (g_msaa.resolve_apple) g_msaa.resolve_apple();
+    else g_msaa.blit(0, 0, s->w, s->h, 0, 0, s->w, s->h,
+                     GL_COLOR_BUFFER_BIT | (depth ? GL_DEPTH_BUFFER_BIT : 0), GL_NEAREST);
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
+    set_cap(GL_SCISSOR_TEST, scissor);
+}
+static void clear_target(GLbitfield bits, const float color[4], float depth);
+RhiTexture rhi_scene_target_flip(RhiSceneTarget h) {
+    GlScene *s = scene_find(h);
+    const RhiTexture none = {0};
+    if (!s || !g_rhi.in_frame || g_in_pass || g_scene_selected.id != h.id) return none;
+    if (!s->spare.id) {
+        RhiTextureDesc desc = { RHI_TEXTURE_2D, RHI_FORMAT_RGBA8, s->w, s->h,
+                                RHI_TEXTURE_SAMPLED | RHI_TEXTURE_COLOR_TARGET };
+        RhiSamplerDesc sd = { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE, RHI_WRAP_CLAMP, RHI_WRAP_CLAMP, 1.0f };
+        RhiTexture t = rhi_texture_create(&desc);
+        if (!t.id || rhi_texture_upload(t, 0, 0, NULL, 0) != RHI_OK ||
+            rhi_texture_set_sampler(t, rhi_sampler_create(&sd)) != RHI_OK) {
+            if (t.id) rhi_texture_destroy(t);
+            return none;
+        }
+        s->spare = t;
+    }
+    scene_resolve(s, 0);
+    RhiTexture done = s->color;
+    s->color = s->spare;
+    s->spare = done;
+    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture_find(s->color)->name, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
+    /* A real clear, so a tiled GPU loads no colour; depth and stencil stay. */
+    static const float black[4] = {0.f, 0.f, 0.f, 0.f};
+    set_cap(GL_SCISSOR_TEST, 0);
+    clear_target(GL_COLOR_BUFFER_BIT, black, 1.f);
+    return done;
+}
 int rhi_scene_target_is_selected(RhiSceneTarget h) {
     return h.id && h.id == g_scene_selected.id && scene_find(h) != NULL;
 }
@@ -1376,7 +1521,7 @@ RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
     GlScene *s = scene_find(h);
     if (!g_rhi.in_frame || g_in_pass || g_scene_selected.id || !s) return RHI_ERR_INVALID;
     g_scene_selected = h;
-    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
     glViewport(0, 0, s->w, s->h);
     set_cap(GL_SCISSOR_TEST, 0);
     return RHI_OK;
@@ -1384,6 +1529,22 @@ RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
 RhiResult rhi_cmd_unselect_scene_target(void) {
     if (!g_rhi.in_frame || g_in_pass) return RHI_ERR_INVALID;
     if (!g_scene_selected.id) return RHI_OK;
+    const GlScene *s = scene_find(g_scene_selected);
+    if (s) {
+        /* The scene's depth and stencil end here: drop them before the resolve
+         * so the samples are not stored, then drop the resolved colour samples. */
+        static const GLenum depth_stencil[] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
+        static const GLenum color[] = {GL_COLOR_ATTACHMENT0};
+        if (g_discard) {
+            glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
+            discard_attachments(GL_FRAMEBUFFER, 2, depth_stencil);
+        }
+        scene_resolve(s, 0);
+        if (g_discard && s->ms_fbo) {
+            glBindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, s->ms_fbo);
+            discard_attachments(0x8CA8, 1, color);
+        }
+    }
     g_scene_selected.id = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, GLS_MAIN_FRAMEBUFFER);
     glViewport(0, 0, g_rhi.frame_w, g_rhi.frame_h);
@@ -1397,9 +1558,12 @@ void rhi_scene_target_destroy(RhiSceneTarget h) {
         if (g_in_pass) { g_in_pass = 0; }
         rhi_cmd_unselect_scene_target();
     }
+    scene_drop_samples(s);
     glDeleteFramebuffers(1, &s->fbo);
     glDeleteRenderbuffers(1, &s->depth);
     rhi_texture_destroy(s->color);
+    if (s->spare.id) rhi_texture_destroy(s->spare);
+    s->spare.id = 0;
     s->fbo = s->depth = 0; s->color.id = 0;
     if (s->generation != UINT8_MAX) ++s->generation;
 }
@@ -1472,8 +1636,8 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
     int faces = color->target == GL_TEXTURE_CUBE_MAP ? 6 : 1;
     if (desc->color.face < 0 || desc->color.face >= faces ||
         (depth && desc->depth.face != 0) ||
-        (desc->color_load != RHI_LOAD_KEEP && desc->color_load != RHI_LOAD_CLEAR) ||
-        (desc->depth_load != RHI_LOAD_KEEP && desc->depth_load != RHI_LOAD_CLEAR)) return RHI_ERR_INVALID;
+        (unsigned)desc->color_load > RHI_LOAD_DISCARD ||
+        (unsigned)desc->depth_load > RHI_LOAD_DISCARD) return RHI_ERR_INVALID;
     GLenum color_target = faces == 6 ? (GLenum)(GL_TEXTURE_CUBE_MAP_POSITIVE_X + desc->color.face)
                                      : GL_TEXTURE_2D;
     int f = -1, free_slot = -1;
@@ -1503,8 +1667,16 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
     glViewport(0, 0, color->width, color->height);
     set_cap(GL_SCISSOR_TEST, 0);
     set_cap(GL_DITHER, 0);
-    clear_target((desc->color_load == RHI_LOAD_CLEAR ? GL_COLOR_BUFFER_BIT : 0) |
-                 (desc->depth_load == RHI_LOAD_CLEAR && depth ? GL_DEPTH_BUFFER_BIT : 0),
+    static const GLenum color0 = GL_COLOR_ATTACHMENT0, depth0 = GL_DEPTH_ATTACHMENT;
+    if (desc->color_load == RHI_LOAD_DISCARD) discard_attachments(GL_FRAMEBUFFER, 1, &color0);
+    if (desc->depth_load == RHI_LOAD_DISCARD && depth) discard_attachments(GL_FRAMEBUFFER, 1, &depth0);
+    /* Without a discard call a clear also spares the load. */
+    int clear_color = desc->color_load == RHI_LOAD_CLEAR ||
+                      (desc->color_load == RHI_LOAD_DISCARD && !g_discard);
+    int clear_depth = desc->depth_load == RHI_LOAD_CLEAR ||
+                      (desc->depth_load == RHI_LOAD_DISCARD && !g_discard);
+    clear_target((clear_color ? GL_COLOR_BUFFER_BIT : 0) |
+                 (clear_depth && depth ? GL_DEPTH_BUFFER_BIT : 0),
                  desc->clear_color, desc->clear_depth);
     g_in_pass = 1;
     g_pass_color = desc->color.texture;
@@ -1640,11 +1812,29 @@ void rhi_viewport(int32_t viewport[4]) {
 RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     if (!color || !g_rhi.in_frame || g_in_pass) return RHI_ERR_INVALID;
     GlScene *scene = scene_find(g_scene_selected);
-    glBindFramebuffer(GL_FRAMEBUFFER, scene ? scene->fbo : GLS_MAIN_FRAMEBUFFER);
+    glBindFramebuffer(GL_FRAMEBUFFER, scene ? scene_draw_fbo(scene) : GLS_MAIN_FRAMEBUFFER);
     glViewport(0, 0, scene ? scene->w : g_rhi.frame_w, scene ? scene->h : g_rhi.frame_h);
     set_cap(GL_SCISSOR_TEST, 0);
     clear_target(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, color, depth);
     return RHI_OK;
+}
+
+void rhi_cmd_discard_main(void) {
+    if (!g_rhi.in_frame || g_in_pass || g_scene_selected.id) return;
+    glBindFramebuffer(GL_FRAMEBUFFER, GLS_MAIN_FRAMEBUFFER);
+    glViewport(0, 0, g_rhi.frame_w, g_rhi.frame_h);
+    set_cap(GL_SCISSOR_TEST, 0);
+    if (g_discard) {
+        const GLenum all[3] = {
+            GLS_MAIN_FRAMEBUFFER ? GL_COLOR_ATTACHMENT0 : 0x1800 /* COLOR */,
+            GLS_MAIN_FRAMEBUFFER ? GL_DEPTH_ATTACHMENT : 0x1801 /* DEPTH */,
+            GLS_MAIN_FRAMEBUFFER ? GL_STENCIL_ATTACHMENT : 0x1802 /* STENCIL */
+        };
+        discard_attachments(GL_FRAMEBUFFER, 3, all);
+    } else {
+        static const float black[4] = {0.f, 0.f, 0.f, 1.f};
+        clear_target(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, black, 1.f);
+    }
 }
 
 /* ------------------------------------------------------------------------------ */
@@ -1668,6 +1858,7 @@ RhiResult rhi_cmd_copy_main_to_texture(RhiTexture texture, int32_t x, int32_t y,
     if (scene) { frame_w = scene->w; frame_h = scene->h; }
     if (w > frame_w - x || h > frame_h - y) return RHI_ERR_INVALID;
     GLuint main_fbo = scene ? scene->fbo : GLS_MAIN_FRAMEBUFFER;
+    if (scene) scene_resolve(scene, t->format == RHI_FORMAT_DEPTH);
     GLint framebuffer;
     gls_get_integerv(GL_FRAMEBUFFER_BINDING, &framebuffer);
     if (framebuffer != (GLint)main_fbo) glBindFramebuffer(GL_FRAMEBUFFER, main_fbo);

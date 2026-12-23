@@ -19,6 +19,14 @@ typedef enum SpeechCue {
 /* Resolves a supported cue in its bank's .idx and returns the offset in .big. */
 int speech_cue_offset(SpeechCue cue, const unsigned char *idx, size_t size, uint32_t *offset);
 
+/* Pure race-intro selection. scene is 1..28, camera is the effective retail
+ * camera selector 0..13 (track plus context adjustment), race_mode_three tests
+ * retail race-options +0x1c == 3. Missing tuples return 0, without fallback. */
+int speech_intro_offset(unsigned scene, unsigned camera, int race_mode_three,
+                        const unsigned char *idx, size_t size, uint32_t *offset);
+/* Loads one selected race-intro clip; caller owns it and mixes/stops it as other Speech clips. */
+Speech *speech_load_intro(const char *root, unsigned scene, unsigned camera, int race_mode_three);
+
 /* Load the mapped clips in one archive pass. Each unavailable clip is NULL. */
 void speech_load_cues(const char *dataroot, Speech *clips[SPEECH_CUE_COUNT]);
 

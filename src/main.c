@@ -34,6 +34,7 @@
 #include "render.h"
 #include "car_lamp_flares.h"
 #include "render_target.h"
+#include "speed_blur.h"
 #include "road_reflection_plane.h"
 #include "screen_tint.h"
 #include "sky_morph.h"
@@ -52,6 +53,8 @@
 #include "gps_graph.h"
 #include "gps_retail.h"
 #include "audio.h"
+#include "speech.h"
+#include "music_mode.h"
 #include "music_player.h"
 #include "music_chyron.h"
 #include "flight_rec.h"
@@ -68,6 +71,7 @@
 #include "route_guide.h"  /* GL-free route-state layer (--route-arrow-diag) */
 #include "map_bake.h"     /* city minimap detail levels */
 #include "graphics_policy.h"
+#include "perf_ladder.h"
 #include <sys/stat.h>
 #include "tex_override.h" /* --tex-overrides DIR: optional HD DDS replacements */
 #include "world_capture_policy.h"
@@ -96,6 +100,7 @@
 #include "fe_cover_store.h"
 #include "fe_worldmap.h"
 #include "career_host.h"   /* M6 career */
+#include "career_closures.h"
 #include "career_url_result.h"
 #include "postrace.h"
 #include "hud_host_map.h"
@@ -104,6 +109,8 @@
 #include "fe_showroom_car.h"
 #include "nis_flyover.h"
 #include "nis_anim.h"
+#include "race_intro.h"
+#include "nis_render.h"
 #include "shop_door.h"
 
 /* Data paths here join a --path root with a car or bundle name, and neither
@@ -146,7 +153,6 @@ DbgState g_dbg = {
     .car_cull = 1, .body_clearcoat = 0.70f, .body_drop = 0.0f,
     .light_halo = 1.0f, .light_gain = 1.0f,
     .flare_range = 200.0f,   /* the original drops lamp flares at 200 m */
-    .tail_glow = 0.9f,
     /* underglow is an OWNED customization, not a stock fitting: off until the
        player buys/enables it. The colour/strength tunables stay live. */
     .neon_on = 0, .neon_col = { 0.15f, 0.45f, 1.0f }, .neon_str = 0.85f,
@@ -280,6 +286,18 @@ static void music_render_cb(void *user, int16_t *out, int frames, float gain)
 }
 
 static void fe_nav_sound_sink(void *u, int ev) { sfx_fe_event((SfxFe *)u, ev); }
+
+/* A graphics effect is on unless its variable is "0". */
+static int env_switch(const char *name) {
+    const char *v = getenv(name);
+    return !v || strcmp(v, "0");
+}
+
+struct FlareReplay { const RProg *rp; GpuMesh *quad; RhiPipeline halo; };
+static void replay_flares(void *user) {
+    const struct FlareReplay *f = user;
+    render_flares_draw(f->rp, f->quad, f->halo);
+}
 
 static void wheel_visual_fit(const VehicleWheelConfig *wheel,int k,float m[16]) {
     float r=wheel->visual_radius_scale[k],w=wheel->visual_width_scale[k];
@@ -571,6 +589,13 @@ typedef struct {
 
 static int car_body_metrics(const N2Scene *car, float bb[6], float bloom[4][4]);
 
+typedef struct { const N2Scene *scene; float z; } CarShadowProbe;
+static int car_shadow_ground(void *ctx,float x,float y,float *z) {
+    const CarShadowProbe *p=ctx;WGroundHit hit;
+    if(world_ground_hit(p->scene,x,y,p->z,&hit)==WSURF_NONE)return 0;
+    *z=hit.z;return 1;
+}
+
 static void car_switch_release(CarSwitchCandidate *candidate) {
     if (!candidate) return;
     rhi_texture_destroy(candidate->paint.atlas);
@@ -658,6 +683,7 @@ static int prepare_car_switch(CarSwitchCandidate *candidate,
     if (!candidate->gpu) {
         car_switch_release(candidate); return 0;
     }
+    car_shadow_load(&candidate->shadow, dataroot, name);
     candidate->paint = load_stock_paint(name, candidate->globaldata, candidate->globallen,
                                        candidate->texdata, candidate->texlen);
     n2_car_profile(&candidate->scene, name, WHEEL_SEED_FRONTF, WHEEL_SEED_REARF,
@@ -2024,6 +2050,15 @@ static int track_authored_focus(const char *troot, const char *track, float xy[2
 /* M6 career: one career host; a one-shot focus override lets a career return load the city around the
  * pre-race pose instead of the authored focus (consumed by the next prepare_map_switch). */
 static CareerHost g_career;
+static int career_scenery(void) {
+    return career_closure_event(g_career.active, g_career.race, g_career.st.stage);
+}
+/* Free-roam racers turn away from the closures that stand. */
+static void career_traffic_closures(AiTrafficWorld *w) {
+    int event=career_scenery();
+    w->closed=g_career.cd.barrier;w->nclosed=g_career.cd.nbarrier;
+    w->closed_bit=event<-1 ? 1u<<(-2-event) : 0;
+}
 static int career_save_tuning(void *user, const uint8_t *records)
 {
     CareerHost *ch = user;
@@ -2109,9 +2144,26 @@ static int wm_snapshot(const CareerHost *ch, FeMapIcon out[FWM_MAX_ICONS])
     return n;
 }
 
+/* Free-roam GPS goal taken from a zone record (which alone carries a height), and whether the last
+ * retail solve failed and is to be tried again. */
+static struct { float x, y, z; int valid; } g_gps_zone_goal;
+static int g_gps_retry;
+
+/* The goal retail routes to is the zone record's x,y,z (0x3414a +20/+24/+28); (fx,fy) when it has none. */
+static void gps_want_zone(const CdZone *z, float fx, float fy)
+{
+    g_gps_zone_goal.valid = z && (z->gps[0] || z->gps[1]);
+    if (g_gps_zone_goal.valid) {
+        fx = g_gps_zone_goal.x = (float)z->gps[0];
+        fy = g_gps_zone_goal.y = (float)z->gps[1];
+        g_gps_zone_goal.z = (float)z->gps[2];
+    }
+    g_dbg.gps_want_x = fx; g_dbg.gps_want_y = fy;
+}
+
 static void wm_clear_destination(int *valid,int *owned_request,int *marker)
 {
-    *valid=0; *owned_request=0;
+    *valid=0; *owned_request=0; g_gps_retry=0;
     if (marker) *marker=0;
     g_dbg.gps_n=0; g_dbg.gps_request=0;
 }
@@ -3765,7 +3817,7 @@ static PauseMenu *pause_menu_build(const char *dataroot, StGraphics *gfx, StGfxC
    "--", so scanning for "--" tokens is enough. */
 static int direct_launch_requested(int argc, char **argv) {
     static const char *const settings[] = {
-        "--path", "--resolution", "--menu", "--no-menu", "--boot-movie", "--career-prologue-race", "--touch", "--no-touch", "--input-script", "--laps",
+        "--path", "--resolution", "--menu", "--no-menu", "--boot-movie", "--career-prologue-race", "--touch", "--no-touch", "--race-intro", "--input-script", "--laps",
         "--rendermode", "--vinyl", "--texture-detail", "--vehicle-quality", "--no-paint-shine", "--world-cull-off",
         "--road-reflections", "--no-road-reflections", "--weather-quality", "--rain", "--wetness", "--daylight", "--sky",
         "--camera", "--projection", "--chase", "--devui", "--collision-walls", "--collision-source", "--tier",
@@ -3992,7 +4044,7 @@ static int cfx_setup(UG2Params *p, const float view[16], const float model[16], 
         wd[k] = d2;
     }
     if (paint_material && !cl_find_material(&g_cfx, paint_material)) paint_material = 0;
-    if (!cl_draw_setup(&g_cfx, cl_driving_set(), wl, nw, 1, 2.78f, p, view, model, eye, cl_paint_material(material, paint_material), flags)) return 0;
+    if (!cl_draw_setup(&g_cfx, cl_driving_set(), wl, nw, 0, 2.78f, p, view, model, eye, cl_paint_material(material, paint_material), flags)) return 0;
     if (dbg_no_env) { memset(p->uCarMat[4], 0, sizeof p->uCarMat[4]); memset(p->uCarMat[5], 0, sizeof p->uCarMat[5]); }
     if (dbg_no_spec) { memset(p->uCarMat[2], 0, sizeof p->uCarMat[2]); memset(p->uCarMat[3], 0, sizeof p->uCarMat[3]); }
     if (dbg_no_pool_car) p->uPoolOn=0;
@@ -4440,10 +4492,37 @@ int main(int argc, char **argv) {
     SkyClock sky_clock; sky_clock_reset(&sky_clock);
     const char *log_sky_option=getenv("OPENUG2_LOG_SKY");
     int log_sky=log_sky_option && !strcmp(log_sky_option,"1");
-    /* Maximum visual treatment is the default driving configuration. */
+    /* The grade and glow chain is on in the world by default. */
+#ifdef N2_IOS
+    const int post_ios=1;
+#else
+    const int post_ios=0;
+#endif
+    PostPolicy gfx_post=post_policy(NULL,post_ios);
+    /* Automatic quality step-down: on for phones and tablets, off on desktop;
+     * OPENUG2_PERF_LADDER=1 or 0 overrides. */
+    PerfLadder ladder;
+    {
+#if defined(N2_IOS) || defined(__ANDROID__)
+        int on=1;
+#else
+        int on=0;
+#endif
+        const char *e=getenv("OPENUG2_PERF_LADDER");
+        if(e && *e) on=strcmp(e,"0")!=0;
+        pl_init(&ladder,on);
+    }
+    Uint64 ladder_end=0, ladder_gate=0;
+    const char *msaa_option=getenv("OPENUG2_MSAA");   /* 1 = off, 2 or 4 = samples */
+    const int bulb_colour=env_switch("OPENUG2_BULB_COLOR");   /* 0 = fixed lamp colours */
+    const int blur_switch=env_switch("OPENUG2_MOTION_BLUR");
+    const int streak_switch=env_switch("OPENUG2_LIGHT_STREAKS");
+    /* Half-size passes: full size costs 12 ms on a Pi 5 at 1298x906, half 8.6. */
+    SpeedBlur speed_blur={.half=1};
+    SpeedBlurMotion blur_motion={0};
     const char *screen_tint=getenv("OPENUG2_SCREEN_TINT");
     const char *no_screen_tint=getenv("OPENUG2_NO_SCREEN_TINT");
-    int world_tint_disabled=!(screen_tint && !strcmp(screen_tint,"1")) ||
+    int world_tint_disabled=(screen_tint && !strcmp(screen_tint,"0")) ||
                             (no_screen_tint && !strcmp(no_screen_tint,"1"));
     const char *no_track_fog=getenv("OPENUG2_NO_TRACK_FOG");
     int track_fog_disabled=no_track_fog && !strcmp(no_track_fog,"1");
@@ -4521,6 +4600,7 @@ int main(int argc, char **argv) {
     const char *boot_movie = NULL;   /* --boot-movie NAME: task BL, one retail reel before the front end */
     int touch_opt = -1;                  /* --touch 1 / --no-touch 0 / auto -1 */
     const char *script_spec = NULL;      /* --input-script SPEC */
+    int race_intro_opt = 0;              /* --race-intro: play the intro even in a scripted/capture run */
     long debug_sink = -1;                /* --debug-sink FRAME: drop the car 30 m through the world (recovery check) */
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
@@ -4612,6 +4692,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--no-touch")) touch_opt = 0;
         else if (!strcmp(argv[i], "--input-script") && i+1 < argc) script_spec = argv[++i];
         else if (!strcmp(argv[i], "--input-script-verbose")) script_verbose = 1;
+        else if (!strcmp(argv[i], "--race-intro")) race_intro_opt = 1;
         else if (!strcmp(argv[i], "--verbose")) verbose = 1;
         else if (!strcmp(argv[i], "--career-dev") && i+1 < argc) career_dev = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
@@ -5016,6 +5097,7 @@ int main(int argc, char **argv) {
                    "  --menu / --no-menu      force or skip the front end\n"
                    "  --boot-movie NAME       play MOVIES/NAME.vp6 before the front end (skippable)\n"
                    "  --touch / --no-touch    force or disable the on-screen touch overlay\n"
+                   "  --race-intro            play the race intro in scripted and capture runs too\n"
                    "  --input-script SPEC     scripted input (F:key=NAME, F:click=X:Y, F:tdown=BTN, F:shot=PATH, F:quit; @FILE)\n");
             return 0;
         }
@@ -7296,6 +7378,7 @@ int main(int argc, char **argv) {
     RhiTexture opponent_paint = stock_paint.atlas;
     const CdPaint *opponent_paint_part = stock_paint.part;
     N2Scene opponent_car=car;
+    char opponent_name[32];snprintf(opponent_name,sizeof opponent_name,"%s",carname);
     GpuMesh *opponent_cgm=cgm;
     const int opponent_ncar=ncar;
     const int opponent_stock_wheel=stock_wheel;
@@ -7603,7 +7686,10 @@ int main(int argc, char **argv) {
        the merged RoutesFreeRoam graph stays as fallback. */
     static GpsRetailNetwork gps_retail; static float gps_retail_xy[2*8192];
     const float *gps_xy=gps_graph.roads.xy; int gps_xy_n=gps_graph.roads.n;
-    if(world2){char rp[1100];snprintf(rp,sizeof rp,"%.1024s/ROUTESL4RA/RoutesAll.bin",troot);
+    static GpsRetailRoute gps_active;        /* the retail route in gps_retail_xy */
+    static GpsRetailPoint gps_goal; int gps_goal_has_z=0, gps_was_on=0;
+    int gps_closure_stage=-1, gps_closures=0; /* -1: no career, every road open */
+    if(world2){char rp[1100];snprintf(rp,sizeof rp,"%.1024s/ROUTESL4RA/RoutesFreeRoam.bin",troot);
         if(!gps_retail_load(&gps_retail,rp))memset(&gps_retail,0,sizeof gps_retail);}
     AiRoadNet roam_roads={0};
     if(world2)ai_roads_load(&roam_roads,troot);
@@ -8623,6 +8709,7 @@ int main(int argc, char **argv) {
     int city_map_size = 0;
     StGraphics saved_gfx = graphics_from_store();
     LightingPolicy lighting = lighting_policy(&saved_gfx);
+    gfx_post = post_policy(&saved_gfx, post_ios);
     apply_detail_policy(detail_policy(&saved_gfx), vehicle_quality_explicit, road_reflections_explicit);
     /* Last frame's HUD state. The minimap pick must invert the SAME transform
        the player clicked on, so it reads the state that was actually drawn
@@ -8736,6 +8823,19 @@ int main(int argc, char **argv) {
     NisFlyoverTrack shop_nis_exit_track={0}; int shop_nis_leaving=0, shop_exit_pending=0;
     static NisEventTrack shop_nis_events, shop_nis_exit_events; NisDoor shop_door={0,0,0}; float shop_door_frame=-1;
     int shop_nis_audio_pattern=0, shop_nis_audio_tick=0;   /* CAR_AUDIO_PATTERN cue (M9-NIS.md section 9) */
+    /* Retail race intro (docs/parity/RACE-INTRO.md). intro_slot[0] is the player's grid slot, [k+1] opponent k's.
+       intro_settle: the parked body keeps running from the cinematic's end to the first pedal. */
+    static RaceIntro intro; int intro_slot[N_RACE_AI+1], intro_restart_event=0, intro_settle=0;
+    /* Starting slots of the current race (rr_grid), kept over a restart, and the last URL heat's place. */
+    int grid_slot[N_RACE_AI+1]={0}, grid_event=0, grid_total=0, url_prev_place=0;
+    /* Scene characters play from frame 0 past GO to the scene end (frame A). */
+    NisSceneChars *intro_chars=NULL; NisRender *intro_char_render=NULL; int intro_scene_tick=-1;
+    /* Scene events (rows are unsorted: every row in (prev, now] is dispatched). Only the player's car has an engine
+       voice; after GO the last pattern sample is blended back into the drivetrain model. */
+    static NisEventTrack intro_events; float intro_event_frame=-1, intro_cue_frame=-1, intro_burnout[RACE_INTRO_CARS]={0};
+    unsigned intro_pattern=0; int intro_cue_tick=0, intro_engine_blend=0, intro_nitro_logged=0;
+    float intro_engine_rev=0, intro_engine_load=0;
+    enum { INTRO_ENGINE_BLEND = 24 };
     {
         char camera_path[1024], scene_path[1024]; long camera_len=0, scene_len=0;
         snprintf(camera_path,sizeof camera_path,"%s/GLOBAL/InGameFreeRoam.bun",dataroot);
@@ -8828,11 +8928,7 @@ int main(int argc, char **argv) {
     }
     if (fe_enabled) {
         if (!gcat_build(&g_catalog, dataroot)) fprintf(stderr, "front end: event catalogue unavailable; races cannot be launched\n");
-        int allow_quit = 1;
-#ifdef N2_IOS
-        allow_quit = 0;
-#endif
-        fem = fem_create(dataroot, &g_catalog, allow_quit);
+        fem = fem_create(dataroot, &g_catalog, 1);   /* iOS too: retail's Quit Game, after a question */
         if (fem) fem_set_profile_delete(fem, fem_profile_delete_hook);   /* Task AT: the retail three-button delete */
         if (fem && adev) {   /* task AQ: menu sounds; NULL-safe, the FE stays silent without them */
             SfxFe *sfe = sfx_fe_create(dataroot, 44100);
@@ -8868,8 +8964,10 @@ int main(int argc, char **argv) {
                 if (!prompting && (splash_pressed || boot_splash_timeout((SDL_GetPerformanceCounter() - start) / freq))) {
                     if (!splash_pressed) {   /* idle: FMVOpening, then the title picture returns for the prompt */
                         fem_boot_splash_close(fem);
+                        music_player_mode(music, MUSIC_SILENT);
                         if (play_movie_blocking(win, adev, dataroot, "FMVOpening", 0, 0, &boot_quit, NULL) < 0)
                             fprintf(stderr, "boot movie: FMVOpening not playable from %s\n", dataroot);
+                        music_player_mode(music, MUSIC_FRONT);
                         movie_played = 1;
                         if (boot_quit || !fem_boot_splash_open(fem)) break;
                         last = SDL_GetPerformanceCounter();
@@ -8960,10 +9058,11 @@ int main(int argc, char **argv) {
         if (!fem) fe_enabled = 0;
         else {
             SDL_ShowCursor(SDL_ENABLE);
-            if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+            if (adev) audio_menu_only(adev, 1);
         }
     }
-    music_player_context(music, !fe_enabled);
+    MusicMode music_mode = fe_enabled ? MUSIC_FRONT : MUSIC_WORLD;
+    music_player_mode(music, music_mode);
     gf_init(&gflow, fe_enabled);
     PostRace *post = fe_enabled ? pr_create(dataroot) : NULL;   /* retail post-race results (M1) */
     if(g_stage1_requested && !g_stage1.ready) {
@@ -9002,7 +9101,7 @@ int main(int argc, char **argv) {
     tm_load_textures(dataroot);
     FeShowroomCamera showroom_camera = {0};
     FeShowroom *showroom = fe_showroom_load(dataroot);
-    FeShowroom *lotroom = fe_showroom_load_platform(dataroot, "CarLot01.BIN");   /* the career car lot's own platform */
+    FeShowroomSlot shop_room = {0};   /* lot, shop or crib room, named by the shop record */
     GpsMarker *gps_marker = gps_marker_load(dataroot);   /* M9: 3D GPS arrow; NULL omits the solid, retaining the minimap destination */
     FeMapDestination wm_destination={0};
     int sms_open=0;
@@ -9133,6 +9232,7 @@ int main(int argc, char **argv) {
     const double sim_frequency=(double)SDL_GetPerformanceFrequency();
     const int deterministic_sim=shot || raudit || daudit || resident_route_audit || resident_drive_audit || script_spec!=NULL;
     float throttle=0,player_wheel_angle=0;int handbrake=0,nitro_active=0;
+    int motion_held=0;   /* the last tick held the player's car in place */
     /* One-tick display delay: interpolate only copies, never gameplay state. */
     AiCar pose_before={0},pose_now={0};
     DrivePresentation dynamic_before={0},dynamic_now={0};
@@ -9159,7 +9259,9 @@ int main(int argc, char **argv) {
      * Display. The renderer does not read them yet: see the re-init hook after pause_menu_update. */
     float fe_master_gain = 1.0f, fe_engine_gain = 1.0f, fe_tire_gain = 1.0f;   /* M2 profile audio */
     StGraphics opt_gfx;StGfxCaps opt_caps;StRegStore opt_store;int opt_store_open=0;
-    while (running) { N2_IOS_FRAME_GATE();
+    while (running) {
+        { Uint64 before=SDL_GetPerformanceCounter(); N2_IOS_FRAME_GATE();
+          ladder_gate+=SDL_GetPerformanceCounter()-before; }
         if(fr_on()) {   /* flight recorder: pose once a second, screen and race changes */
             static int fr_screen=-1,fr_race=-1,fr_pause=-1;
             int fs=fem && fem_is_open(fem)?(int)fem_screen(fem):0,fr_ev=world.city.race.active?world.city.race.ev:-1,fp=pause_menu_is_open(pause_menu);
@@ -9324,7 +9426,6 @@ int main(int argc, char **argv) {
             if (!music_profile) music_profile = &mirror_session_profile;
             music_player_configure(music, music_profile);
         }
-        music_player_ambient(music, post && pr_is_open(post));
         music_player_pump(music);
         FeShowroomLotInput lot_input = {0};
         SDL_Event e;
@@ -9333,6 +9434,20 @@ int main(int argc, char **argv) {
         }
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) { running = 0; continue; }
+            /* Any accept/start press or tap skips the intro cinematic (never the countdown). */
+            if (race_state==0 && race_intro_cinematic(&intro) && !pause_menu_is_open(pause_menu) &&
+                !(fem && fem_is_open(fem)) &&
+                ((e.type==SDL_KEYDOWN && !e.key.repeat && (e.key.keysym.sym==SDLK_RETURN ||
+                  e.key.keysym.sym==SDLK_KP_ENTER || e.key.keysym.sym==SDLK_SPACE ||
+                  cx_key_is(&g_cx,(int)e.key.keysym.scancode,CB_ACT_ENTER_RACE))) ||
+                 (e.type==SDL_CONTROLLERBUTTONDOWN && (e.cbutton.button==SDL_CONTROLLER_BUTTON_A ||
+                  e.cbutton.button==SDL_CONTROLLER_BUTTON_START)) ||
+                 (e.type==SDL_MOUSEBUTTONDOWN && e.button.button==SDL_BUTTON_LEFT) || e.type==SDL_FINGERDOWN)) {
+                race_intro_skip(&intro); presentation_snap=1; g_ride_ready=0;
+                audio_intro_speech(adev,NULL);
+                printf("race intro: skipped at frame %ld\n",sf);
+                continue;
+            }
             if (flyover_active) continue;
             if (fem_screen(fem) == FEM_SCR_CAREER_LOT)
                 fe_showroom_lot_mouse_event(&lot_input, &e);
@@ -9367,7 +9482,7 @@ int main(int argc, char **argv) {
                     sms_open=1;pause_frame=1;
                     pause_cursor=SDL_ShowCursor(SDL_QUERY);SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);mlook=0;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     continue;
                 }
             }
@@ -9387,7 +9502,7 @@ int main(int argc, char **argv) {
                         pause_cursor = SDL_ShowCursor(SDL_QUERY);
                         SDL_ShowCursor(SDL_ENABLE);
                         SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                        if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                        if (adev) audio_menu_only(adev, 1);
                         printf("world map: opened icons=%d player=(%.3f %.3f)\n", n, carpos[0], carpos[1]);
                         if (world_map_dev) {
                             const FeWorldMap *state = fem_world_map_state(fem);
@@ -9756,12 +9871,14 @@ int main(int argc, char **argv) {
             if (om_take_reinit_request(om)) {
                 om_take_apply_request(om);
                 lighting = lighting_policy(&opt_gfx);
+                gfx_post = post_policy(&opt_gfx, post_ios);
                 apply_detail_policy(detail_policy(&opt_gfx), vehicle_quality_explicit, road_reflections_explicit);
                 if (fem) fem_set_graphics(fem, &opt_gfx);   /* FE Display mirrors pause edits (M2) */
                 fprintf(stderr, "options: display re-init requested (resolution %d, vsync %d, filtering %d); renderer hook not wired\n",
                         opt_gfx.v[ST_GFX_RESOLUTION], opt_gfx.v[ST_GFX_VSYNC], opt_gfx.v[ST_GFX_TEXTURE_FILTERING]);
             } else if (om_take_apply_request(om)) {
                 lighting = lighting_policy(&opt_gfx);
+                gfx_post = post_policy(&opt_gfx, post_ios);
                 apply_detail_policy(detail_policy(&opt_gfx), vehicle_quality_explicit, road_reflections_explicit);
                 if (fem) fem_set_graphics(fem, &opt_gfx);
                 fprintf(stderr, "options: lighting, car reflection/shadow and road reflection updated\n");
@@ -9797,6 +9914,7 @@ int main(int argc, char **argv) {
             pause_action = fem_is_open(fem) ? FE_ACTION_NONE : FE_ACTION_RESUME;
         }
         int gf_handled = pause_action != FE_ACTION_NONE ? gf_pause_action(&gflow, pause_action) : 0;
+        if(gf_handled && pause_action==FE_ACTION_RESTART)intro_restart_event=gflow.last.event_id;
         /* Task AX: "Return to Explore Mode" from a race pause. The retail race pause offers the entry
            and the pause screen confirms it, so leaving a drive this way is a player action, not a
            developer one; until now the entry existed and did nothing here (the branch below logged an
@@ -9936,7 +10054,7 @@ int main(int argc, char **argv) {
                     pause_frame = 1;
                     pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             #undef AS_PUSH_KEY
@@ -10106,7 +10224,7 @@ int main(int argc, char **argv) {
                 award_final = (FeCoverGate){0};
                 fem_close(fem);
                 SDL_ShowCursor(pause_cursor);
-                if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset = 1;
                 frq.kind = FEM_REQ_NONE;
             }
@@ -10133,7 +10251,7 @@ int main(int argc, char **argv) {
                 }
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset=1;
             }
             /* Task AS: leaving the career-status / magazine screen returns to roam the same way
@@ -10144,17 +10262,17 @@ int main(int argc, char **argv) {
                 fem_close(fem); frq.kind=FEM_REQ_NONE;
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3?SDL_TRUE:SDL_FALSE);
-                if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset=1;
             }
             if ((wm_from_pause || crib_map) && fem_screen(fem)==FEM_SCR_WORLD_MAP &&
                 frq.kind==FEM_REQ_SET_DESTINATION) {
-                FeMapDestination canonical;
+                FeMapDestination canonical; int zone=-1;
                 if (isfinite(frq.destination.x) && isfinite(frq.destination.y) &&
-                    wm_resolve(&g_career,frq.destination.kind,frq.destination.id,&canonical,NULL)) {
+                    wm_resolve(&g_career,frq.destination.kind,frq.destination.id,&canonical,&zone)) {
                     wm_destination=canonical; wm_destination_valid=1; wm_owned_request=1;
                     printf("world map: selected kind=%d id=%08x x=%.3f y=%.3f\n",canonical.kind,canonical.id,canonical.x,canonical.y);
-                    g_dbg.gps_want_x=canonical.x; g_dbg.gps_want_y=canonical.y; g_dbg.gps_request=1;
+                    gps_want_zone(&g_career.cd.zone[zone],canonical.x,canonical.y); g_dbg.gps_request=1;
                 } else fprintf(stderr,"world map: destination no longer available\n");
                 frq.kind=FEM_REQ_NONE;
             }
@@ -10162,7 +10280,7 @@ int main(int argc, char **argv) {
                 wm_from_pause=0; fem_close(fem);
                 SDL_ShowCursor(pause_cursor);
                 SDL_SetRelativeMouseMode(g_dbg.freecam && race_state!=3 ? SDL_TRUE : SDL_FALSE);
-                if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset=1;
                 frq.kind=FEM_REQ_NONE;
             }
@@ -10173,6 +10291,7 @@ int main(int argc, char **argv) {
                 if (fg) {
                     opt_gfx = *fg;
                     lighting = lighting_policy(fg);
+                    gfx_post = post_policy(fg, post_ios);
                     apply_detail_policy(detail_policy(fg), vehicle_quality_explicit, road_reflections_explicit);
                 }
                 if (fe_apply & FEM_APPLY_REINIT)
@@ -10255,7 +10374,13 @@ int main(int argc, char **argv) {
                 fem_show_error(fem, "Invalid race options");
                 frq.kind = FEM_REQ_NONE;
             }
-            if (frq.kind == FEM_REQ_QUIT) running = 0;
+            if (frq.kind == FEM_REQ_QUIT) {
+                const StProfile *qp = fem_current_profile(fem);
+                if (qp && qp->autosave && career_has_save(fem) && g_career.loaded &&
+                    cr_save_file(g_career.root, g_career.profile, &g_career.st) != ST_OK)
+                    fprintf(stderr, "career: save on quit failed\n");
+                running = 0;
+            }
             else if (frq.kind == FEM_REQ_CAREER_ROAM && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT &&
                      !fel_leave_allowed(lot_must_buy)) {
                 /* The host mirrors the lot's own rule: fel_input refuses Back while the visit is a
@@ -10330,6 +10455,7 @@ int main(int argc, char **argv) {
                         int mq = 0;
                         for (int mi = 0; mi < 1 && !mq; mi++) {
                             int msk = 0;
+                            music_player_mode(music, MUSIC_SILENT);   /* the world entry starts the next song */
                             long mf = play_movie_blocking(win, adev, dataroot, career_movies[mi], script_spec != NULL, sf, &mq, &msk);
                             printf("career: movie %s frames=%ld skipped=%d\n", career_movies[mi], mf < 0 ? 0L : mf, msk);
                         }
@@ -10526,7 +10652,7 @@ int main(int argc, char **argv) {
                         if (idx >= 0) pending_car = idx;
                     }
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
-                    if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                    if (adev) audio_menu_only(adev, 0);
                     sim_reset = 1;
                     printf("career: back to free roam\n");
                     int ms = g_career.at_shop;
@@ -10550,7 +10676,7 @@ int main(int argc, char **argv) {
                 sponsor_offer_stage=g_career.st.stage;
                 fem_open_sponsor(fem,&g_career.cd,&g_career.st);
                 printf("career: sponsor offer stage %d bank %lld\n",g_career.st.stage,(long long)g_career.st.bank);
-                if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                if (adev) audio_menu_only(adev, 1);
             }
             /* Retail startup dispatches SMS_INSTRUCTION at 0x534322 after its readiness check. */
             if (flyover_armed && gflow.state == GF_RUNNING && gflow.launch.free_run &&
@@ -10587,7 +10713,7 @@ int main(int argc, char **argv) {
                     sms_open = 1; pause_frame = 1;
                     pause_cursor = SDL_ShowCursor(SDL_QUERY); SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE); mlook = 0;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                 }
             }
             /* M6: the must-buy lot of a new career opens once its free-roam launch is running. A hand-over that
@@ -10602,7 +10728,7 @@ int main(int argc, char **argv) {
             if (lot_pending && g_career.active && !flyover_armed && !flyover_active && gflow.state == GF_RUNNING && gflow.launch.free_run && !fem_is_open(fem)) {
                 lot_pending = 0; lot_dev_frames = 0;
                 career_open_lot(fem, lot_must_buy);
-                if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                if (adev) audio_menu_only(adev, 1);
             }
             /* --career-dev: buy the first listed car on a must-buy lot with the player's keys (Return, Left, Return). */
             if (career_dev > 0 && lot_must_buy && fem_is_open(fem) && fem_screen(fem) == FEM_SCR_CAREER_LOT) {
@@ -10633,8 +10759,7 @@ int main(int argc, char **argv) {
                         award_offer = (CrAward){0};
                         if (award.page == CR_AWARD_DRIVE) {
                             int z = cr_award_zone(&g_career.cd, award.award);
-                            g_dbg.gps_want_x = g_career.cd.zone[z].cx;
-                            g_dbg.gps_want_y = g_career.cd.zone[z].cy;
+                            gps_want_zone(&g_career.cd.zone[z], g_career.cd.zone[z].cx, g_career.cd.zone[z].cy);
                             g_dbg.gps_request = 1;
                         }
                     }
@@ -10653,7 +10778,7 @@ int main(int argc, char **argv) {
                     SDL_ShowCursor(SDL_ENABLE);
                     SDL_SetRelativeMouseMode(SDL_FALSE);
                     mlook = 0;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     pause_frame = 1;
                 }
             } else if (!career_roam && !fem_is_open(fem) && award.page == CR_AWARD_DRIVE) {
@@ -10722,7 +10847,7 @@ int main(int argc, char **argv) {
                 career_enter = 0;   /* never engage unasked, also while a question is up */
                 if (!ask_live && pause_menu_confirm(PAUSE_MENU_READY, GD_ENGAGE_RACE)) {
                     ask_live = 1; ask_x = ce_x; ask_y = ce_y; ask_z = ce_z; ask_heading = ce_heading; ask_kmh = ce_kmh;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to race (%.1f %.1f)\n", ce_x, ce_y);
                 }
             }
@@ -10741,16 +10866,16 @@ int main(int argc, char **argv) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     crib_garage = 1;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: crib %s, Garage\n", g_career.cd.shop[sh].name);
                 } else if (career_dev && !career_ask) {
                     vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading);
                     lot_must_buy = g_career.st.nowned == 0;
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                 } else if (!shop_ask_live && !ask_live && career_confirm_shop(PAUSE_MENU_READY, &g_career.cd.shop[sh])) {
                     shop_ask_live = 1; shop_ask_shop = sh;
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: asking to enter %s\n", g_career.cd.shop[sh].name);
                 }
             }
@@ -10796,12 +10921,14 @@ int main(int argc, char **argv) {
                         g_career.cd.race[obj].shop_hash == g_career.cd.shop[at].hash) {
                         char mv[40]; int mq = 0, msk = 0;
                         snprintf(mv, sizeof mv, "Scene%s_en", g_career.cd.shop[at].movie + 5);
+                        music_player_pause(music, 1);   /* in the world: the same song goes on after */
                         long mf = play_movie_blocking(win, adev, dataroot, mv, script_spec != NULL, sf, &mq, &msk);
+                        music_player_pause(music, 0);
                         printf("career: shop movie %s frames=%ld skipped=%d\n", mv, mf < 0 ? 0L : mf, msk);
                         if (mq) running = 0;
                     }
                     shop_loading=1; shop_loading_start=SDL_GetTicks();
-                    if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                    if (adev) audio_menu_only(adev, 1);
                     printf("career: shop entry finished, door open %.3f\n", shop_door.pos);
             }
             if (career_enter) {
@@ -10829,6 +10956,16 @@ int main(int argc, char **argv) {
                 /* --career-place-shop was armed at the career start and applied by the host at the hand-over, so
                    the spawn taken below is already the shop marker's when that flag was given. */
                 if (ch_take_spawn(&g_career, sp)) {
+                    if (g_career.loaded_pose) {
+                        g_career.loaded_pose = 0;
+                        if (career_pose_shut_in(&gps_retail, &g_career.cd, g_career.st.stage, sp)) {
+                            printf("career: saved pose (%.1f %.1f) is in a closed district at stage %d, moved",
+                                   sp[0], sp[1], g_career.st.stage);
+                            ch_relocate_open(&g_career, sp);
+                            printf(" to (%.1f %.1f %.1f)\n", sp[0], sp[1], sp[2]);
+                        }
+                        gps_closure_stage = -2; /* the check left the router open */
+                    }
                     g_focus_override[0] = sp[0]; g_focus_override[1] = sp[1]; g_focus_override_set = 1;
                     career_heading = sp[3]; career_heading_set = 1;
                     memcpy(career_raw_pose, sp, sizeof career_raw_pose);
@@ -10866,7 +11003,8 @@ int main(int argc, char **argv) {
             case PR_ACT_RESTART:
                 if (g_career.active && g_career.race >= 0) g_career.resolved = 0;   /* a retry is a new attempt */
                 if (url_live) rr_url_undo_last(&url_series);                       /* M7 P4: replay this round */
-                gf_pause_action(&gflow, FE_ACTION_RESTART); break;
+                if(gf_pause_action(&gflow, FE_ACTION_RESTART))intro_restart_event=gflow.last.event_id;
+                break;
             case PR_ACT_QUIT_MAIN: url_live = knockout_live = 0; gf_pause_action(&gflow, FE_ACTION_QUIT); break;
             case PR_ACT_SAVE:
                 if(cr_save_file(g_career.root,g_career.profile,&g_career.st)!=ST_OK)
@@ -10970,6 +11108,7 @@ int main(int argc, char **argv) {
                 else { vel[0] = vel[1] = 0; speed = 0; stage1_drive_reset(&g_stage1, vel, heading); pending_car = idx; }
                 break; }
             case GF_CMD_ARM_EVENT: {
+                music_player_race_start(music);
                 pr_stats_reset(&race_stats);
                 wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
                 int evi = -1;
@@ -11023,10 +11162,12 @@ int main(int argc, char **argv) {
                     break;
                 }
                 if (fem) fem_close(fem);
-                if (adev) { audio_menu_only(adev, 0); music_player_context(music, 1); }
+                if (adev) audio_menu_only(adev, 0);
                 sim_reset = 1;
                 break;
             case GF_CMD_OPEN_MAIN:
+                intro_restart_event=0;
+                intro.ready=intro.running=0;intro_scene_tick=-1;intro_engine_blend=0;audio_intro_speech(adev,NULL);
                 wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on); wm_from_pause=0;
                 if (g_career.active) {   /* M6: keep the free-roam pose; an unfinished race counts as aborted */
                     ch_suspend(&g_career, carpos[0], carpos[1], carpos[2], heading);
@@ -11057,6 +11198,7 @@ int main(int argc, char **argv) {
                     url_live = 0;
                     url_invalid = 1;
                 }
+                if (url_live) url_prev_place = places[0];
                 if (g_career.active && g_career.race >= 0 &&
                     (!url_live || url_series.completed == url_series.races)) {
                     const CdRace *race = &g_career.cd.race[g_career.race];
@@ -11192,18 +11334,23 @@ int main(int argc, char **argv) {
                     gf_pause_action(&gflow, FE_ACTION_QUIT);
                     break;
                 }
-                if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                if (adev) audio_menu_only(adev, 1);
                 break; }
             case GF_CMD_ERROR:
                 url_live = url_pending_count = knockout_live = 0;
                 fprintf(stderr, "fe: launch failed: %s\n", gcmd.message);
                 if (world.city.race.active) g_dbg.race_stop_request = 1;
                 if (fem) fem_show_error(fem, gcmd.message);   /* back to Track Select with the reason */
-                if (adev) { audio_menu_only(adev, 1); music_player_context(music, 0); }
+                if (adev) audio_menu_only(adev, 1);
                 break;
             case GF_CMD_NONE: default: break;
             }
         }
+        /* The one place that picks the music: by game mode, not by which screen is open. */
+        music_mode = music_mode_for(music_mode, gflow.enabled, gflow.state, main_return_pending != 0,
+                                    garage_reload_pending || pending_car >= 0 || pending_track >= 0);
+        music_player_mode(music, music_mode);
+        music_player_ambient(music, post && pr_is_open(post));
 
         /* Track changes are transactional: build the new resident and its
            navigation/event catalog first, then atomically swap the active
@@ -11402,8 +11549,9 @@ int main(int argc, char **argv) {
                     world_resident_free(candidate_resident);
                     candidate_resident = NULL;
                 }
+                int switch_scenery = scenery_preview_set?scenery_event:career_scenery();
                 int ok = fabsf(PHYS_KMH(speed)) <= 1.0f &&
-                    prepare_map_switch(fem, troot, next_track, scenery_preview_set?scenery_event:-1,
+                    prepare_map_switch(fem, troot, next_track, switch_scenery,
                                        sky_profile, &resident_policy,
                                        &next_resident, next_spawn, &next_heading);
                 if (ok) ok = world_city_load(&next_city, &next_resident->world,
@@ -11529,7 +11677,7 @@ int main(int argc, char **argv) {
                     }
                     career_report_pose = NULL;
                 }
-                    resident_args.scenery_event=resident_scenery_applied=scenery_preview_set?scenery_event:-1;
+                    resident_args.scenery_event=resident_scenery_applied=switch_scenery;
                     if (career_heading_set && career_place_raw) {   /* --career-place-raw: tests park inside a shop zone */
                         next_spawn[0] = career_raw_pose[0]; next_spawn[1] = career_raw_pose[1]; next_spawn[2] = career_raw_pose[2];
                         printf("career: raw placement (%.1f %.1f %.1f)\n", next_spawn[0], next_spawn[1], next_spawn[2]);
@@ -11573,12 +11721,15 @@ int main(int argc, char **argv) {
                                 gx = mk >= 0 ? g_career.cd.marker[mk].x : g_career.cd.zone[zn].cx;
                                 gy = mk >= 0 ? g_career.cd.marker[mk].y : g_career.cd.zone[zn].cy;
                             }
+                            if (zn >= 0 && (g_career.cd.zone[zn].gps[0] || g_career.cd.zone[zn].gps[1])) {
+                                gx = (float)g_career.cd.zone[zn].gps[0]; gy = (float)g_career.cd.zone[zn].gps[1];
+                            }
                             /* Placed at (or next to) the objective itself, e.g. a dev placement at the lot: there is
                                no route to show, so leave the guidance alone. */
                             float odx = gx - next_spawn[0], ody = gy - next_spawn[1];
                             if ((mk >= 0 || zn >= 0) && odx*odx + ody*ody > 60.0f * 60.0f) {
                                 wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
-                                g_dbg.gps_want_x = gx; g_dbg.gps_want_y = gy; g_dbg.gps_request = 1;
+                                gps_want_zone(zn >= 0 ? &g_career.cd.zone[zn] : NULL, gx, gy); g_dbg.gps_request = 1;
                                 printf("career: gps to %s (%.1f %.1f)\n", g_career.cd.shop[sh].name, gx, gy);
                             }
                             career_handover = 0;
@@ -11596,6 +11747,7 @@ int main(int argc, char **argv) {
                     memcpy(traffic_world.eye,carpos,sizeof traffic_world.eye);
                     traffic_world.view[0]=cosf(heading);
                     traffic_world.view[1]=sinf(heading);
+                    career_traffic_closures(&traffic_world);
                     nai = ai_traffic_spawn(&roam_roads,&traffic_world,ais,traffic_routes,carpos,heading);
                     if(roam_roads.n && !traffic_loaded) {
                         load_traffic_visuals(dataroot,traffic_names,ntraffic_names,
@@ -11776,7 +11928,12 @@ int main(int argc, char **argv) {
             (!capture_policy.freeze_motion || resident_route_audit || resident_drive_audit);
         int wanted_scenery=world.city.mode==MODE_RACE_EVENT && world.city.active_ev>=0
             ?world.city.ev[world.city.active_ev].id:runtime_scenery_event;
-        if(world.city.mode==MODE_FREEROAM && !scenery_preview_set)wanted_scenery=-1;
+        if(world.city.mode==MODE_FREEROAM && !scenery_preview_set) {
+            wanted_scenery=career_scenery();
+            /* A suspended career keeps its city behind the menu: no rebuild. */
+            if(!g_career.active && fem_screen(fem)!=FEM_SCR_NONE && resident_args.scenery_event<-1)
+                wanted_scenery=resident_args.scenery_event;
+        }
         if(resident_enabled && wanted_scenery!=resident_args.scenery_event) {
             world_resident_job_cancel(&resident_job);
             world_resident_free(candidate_resident);candidate_resident=NULL;
@@ -12093,6 +12250,10 @@ int main(int argc, char **argv) {
         }
         if(race_prepare_pending && race_state==0 && !resident_job && !candidate_resident) {
             sim_reset=1;drag_shift=drag_change=0;race_prepare_pending=0;g_dbg.race_error[0]=0;
+            intro.ready=intro.running=0;intro_settle=0;intro_scene_tick=-1;
+            intro_events.n=0;intro_event_frame=intro_cue_frame=-1;intro_pattern=0;intro_engine_blend=0;
+            memset(intro_burnout,0,sizeof intro_burnout);
+            audio_intro_speech(adev,NULL);
             if(!race_place_on_grid(&world,&scene,carpos,&heading)) {
                 snprintf(g_dbg.race_error,sizeof g_dbg.race_error,"This course has no usable starting grid in the loaded area.");
                 fprintf(stderr,"race start rejected: no supported grid in the loaded neighborhood\n");
@@ -12144,8 +12305,25 @@ int main(int argc, char **argv) {
                         ais[k]=opponent_template(&traffic[visual],&g_dbg.wheel,&carprof);
                     }
                 }
+                int total=wanted+1;
+                if(have_field && total>1 && total<=N_RACE_AI+1 &&
+                   !(intro_restart_event==event->id && grid_event==event->id && grid_total==total)) {
+                    /* Scripted and capture runs keep the player last, so that references stay valid;
+                     * OPENUG2_GRID_DRAW gives them the retail order with that draw. */
+                    const char *forced=getenv("OPENUG2_GRID_DRAW");
+                    int fixed=deterministic_sim && !forced;
+                    int order=fixed?RR_GRID_LAST:career_field?
+                        rr_grid_order_career(g_career.cd.race[g_career.race].type):rr_grid_order(event->info.kind);
+                    uint64_t mix=SDL_GetPerformanceCounter()^((uint64_t)time(NULL)<<32)^gflow.launch.quick_race_seed;
+                    mix^=mix>>33;mix*=0xff51afd7ed558ccdULL;mix^=mix>>33;
+                    int prev=!fixed && career_field && url_live && !url_pending_count && url_series.completed>0?
+                        url_prev_place:0;
+                    rr_grid(order,total,forced?(uint32_t)strtoul(forced,NULL,0):(uint32_t)mix,prev,grid_slot);
+                    grid_event=event->id;grid_total=total;
+                }
                 nai=have_field?ai_race_prepare(troot,event,&world.city.race,
-                    &traffic_world,&aipath,ais,race_drivers,&player):0;
+                    &traffic_world,&aipath,ais,race_drivers,&player,
+                    total==grid_total && grid_event==event->id?grid_slot:NULL):0;
                 if(saved_traffic_target<0)saved_traffic_target=g_dbg.traffic_target;
                 g_dbg.race_ai_active=nai && race_drivers[0].source
                     ?race_ai_source_select_event(race_ai_source,event->id,wanted,g_dbg.race_ai_choice,
@@ -12219,6 +12397,63 @@ int main(int argc, char **argv) {
                         race_traffic_count=ai_traffic_spawn(&roam_roads,&traffic_world,
                             ais+N_RACE_AI,traffic_routes,carpos,heading);
                     }
+                    /* Scripted and capture runs keep the fixed 180-tick start unless --race-intro. */
+                    if(race_intro_opt || !deterministic_sim) {
+                        Uint64 load_start=SDL_GetPerformanceCounter();
+                        int cars=nai+1;
+                        for(int k=0;k<cars && k<=N_RACE_AI;k++) {
+                            const float *p=k?ais[k-1].pos:carpos; float best=1e30f;
+                            intro_slot[k]=0;
+                            for(int g=0;g<world.city.race.ngrid;g++) {
+                                float d=hypotf(world.city.race.grid[g][0]-p[0],world.city.race.grid[g][1]-p[1]);
+                                if(d<best){best=d;intro_slot[k]=g;}
+                            }
+                        }
+                        NisAnchor anchor; Uint64 mark[3]={0};
+                        if(world_race_start_line(&world,troot,event->id,race_options.reverse,&anchor) &&
+                           race_intro_load(&intro,dataroot,event->id,event->info.intro_type,cars,
+                               getenv("OPENUG2_INTRO_SLOT")?atoi(getenv("OPENUG2_INTRO_SLOT")):intro_slot[0]+1,   /* camera check against a capture */
+                               gflow.launch.quick_race_seed?gflow.launch.quick_race_seed:(unsigned)event->id)) {
+                            anchor.pos[2]=nis_root_ground(&scene,anchor.pos[0],anchor.pos[1],anchor.pos[2]);
+                            intro.anchor=anchor; intro_settle=1;
+                        } else intro.ready=0;
+                        race_intro_start(&intro,intro_restart_event==event->id);
+                        mark[0]=SDL_GetPerformanceCounter();
+                        nis_render_free(intro_char_render); intro_char_render=NULL;
+                        nis_scene_chars_free(intro_chars); intro_chars=NULL; intro_scene_tick=-1;
+                        mark[1]=SDL_GetPerformanceCounter();
+                        if(intro.ready && g_cfx_loaded && !getenv("OPENUG2_INTRO_NO_CHARS")) {
+                            char bundle[1200]; long bundle_size=0;
+                            snprintf(bundle,sizeof bundle,"%s/NIS/Scene_IntroNis%02d_BundleB.bun",dataroot,intro.scene);
+                            unsigned char *bytes=n2_read_file(bundle,&bundle_size);
+                            if(bytes && bundle_size>0) intro_chars=nis_scene_chars_load(bytes,(size_t)bundle_size);
+                            free(bytes);
+                            if(intro_chars) intro_char_render=nis_render_create(intro_chars);
+                            printf("race intro: characters %s\n",intro_char_render?"loaded":"unavailable");
+                        }
+                        if(intro.ready)printf("race intro: event %d IntroNis%02d track %d slot %d cars %d C %d B %d%s frame %ld\n",
+                            event->id,intro.scene,intro.track,intro_slot[0]+1,cars,intro.c,intro.b,
+                            intro.tick?" restart":"",sf);
+                        else printf("race intro: event %d has no scene, hold 162 ticks, frame %ld\n",event->id,sf);
+                        mark[2]=SDL_GetPerformanceCounter();
+                        if(intro.ready) {
+                            char path[1200]; long size=0;
+                            snprintf(path,sizeof path,"%s/NIS/Scene_IntroNis%02d_EvtTrk.txt",dataroot,intro.scene);
+                            unsigned char *text=n2_read_file(path,&size);
+                            if(text && size>0)nis_events_parse(&intro_events,(const char *)text,(size_t)size);
+                            free(text);
+                            intro_scene_tick=intro.tick;
+                            /* Only a first start has the stream: a restart begins at StartCountdown. */
+                            if(!intro.tick && adev)audio_intro_speech(adev,speech_load_intro(dataroot,
+                                (unsigned)intro.scene,(unsigned)intro.track,0));
+                        }
+                        {   double ms=1000.0/SDL_GetPerformanceFrequency(); Uint64 end=SDL_GetPerformanceCounter();
+                            printf("race intro: events %d, load %.1f ms (scene %.1f, characters %.1f, audio %.1f)\n",
+                                intro_events.n,(end-load_start)*ms,(mark[0]-load_start)*ms,(mark[2]-mark[1])*ms,
+                                (end-mark[2])*ms);
+                        }
+                    }
+                    intro_restart_event=0;
                 }
             }
         }
@@ -12594,9 +12829,29 @@ int main(int argc, char **argv) {
             if (da> 0.06f) { da= 0.06f; } if (da<-0.06f) da=-0.06f;
             heading += da;
         }
+        /* Intro cinematic: every car follows its ZPM_Car path (car k+1 = grid slot k) up to StartCountdown and
+           then stays at the path end. */
+        if(race_state==0 && intro.ready && intro.running && intro.tick<=2*intro.c) {
+            for(int k=0;k<=nai && k<=N_RACE_AI;k++) {
+                float p[3],h;
+                if(!race_intro_car_pose(&intro,intro_slot[k],p,&h))continue;
+                float *pos=k?ais[k-1].pos:carpos;
+                const float old[3]={pos[0],pos[1],pos[2]};
+                pos[0]=p[0];pos[1]=p[1];
+                pos[2]=world_ground_z(&scene,p[0],p[1],pos[2]);
+                if(k){ais[k-1].head=h;ais[k-1].spd=0;ais[k-1].vel[0]=ais[k-1].vel[1]=0;ais[k-1].ride_ready=0;}
+                else {
+                    /* Move the settled body with the path, so the suspension keeps its sag. */
+                    const float delta[3]={p[0]-old[0],p[1]-old[1],pos[2]-world_ground_z(&scene,old[0],old[1],old[2])};
+                    stage1_drive_carry(&g_stage1,delta,h-heading);
+                    heading=h;vel[0]=vel[1]=speed=0;
+                }
+            }
+        }
         float ground_old[3]={carpos[0],carpos[1],carpos[2]}, ground_oldh=heading;
         int player_motion_allowed=player_motion_tick(&player_motion,race_state==1,
             player_placed,throttle>0 || throttle<0);
+        motion_held=!player_motion_allowed;
         player_placed=0;
         /* Owner build-25 report: the parked car sat ~8 cm high until the first pedal because the
            dynamic body (and its suspension sag) only started then. A held ordinary-session car in
@@ -12605,10 +12860,12 @@ int main(int argc, char **argv) {
         if(!player_motion_allowed) {
             throttle=steer=steer_filtered=0;handbrake=1;
             vel[0]=vel[1]=speed=0;
-            hold_settle=stage1_active && race_state==1 && !world.city.race.active;
+            hold_settle=stage1_active && ((race_state==1 && (!world.city.race.active || intro_settle)) ||
+                (race_state==0 && intro.ready && intro.running));
             if(!hold_settle && (g_stage1.dynamic_initialized || g_stage1.prepared))
                 stage1_drive_reset(&g_stage1,vel,heading);
         }
+        if(player_motion_allowed)intro_settle=0;
         float drive_trace_incoming[3];
         memcpy(drive_trace_incoming,g_stage1.body.force,sizeof drive_trace_incoming);
         float drive_trace_ground_fraction=1;
@@ -13579,12 +13836,65 @@ int main(int argc, char **argv) {
             race_prepare_pending?0:race_state,1.0/PHYS_TICKRATE);
         /* race state machine: countdown -> racing -> finished */
         racetimer++;
-        if (race_state == 0 && !race_prepare_pending && racetimer >= COUNTDOWN) {
+        if(race_state!=0)intro.running=0;
+        if (race_state == 0 && !race_prepare_pending &&
+            (intro.running ? race_intro_step(&intro)==RACE_INTRO_GO : racetimer >= COUNTDOWN)) {
+            if(intro.tick)printf("race intro: GO after %d ticks, frame %ld\n",racetimer,sf);
+            intro.tick=0;
             race_state = 1; racetimer = 0;
             world_race_begin(&world.city.race,carpos[0],carpos[1]);
             int ev=world.city.race.ev;
             pr_stats_start(&race_stats,world.city.race.active?
                 ev>=0 && ev<world.city.nev && world.city.ev[ev].circuit:ai_race);
+        }
+        if(intro_engine_blend>0 && race_state==1)--intro_engine_blend;
+        if(intro_scene_tick>=0) {
+            if(race_state==0 && intro.running) intro_scene_tick=intro.tick;
+            else if(race_state!=1 || !world.city.race.active || ++intro_scene_tick>2*intro.a) {
+                intro_scene_tick=-1; audio_intro_speech(adev,NULL);
+                printf("race intro: scene end, frame %ld\n",sf);
+            }
+        }
+        if(intro_scene_tick>=0) {
+            float now=intro_scene_tick*0.5f; int jump=now-intro_event_frame>2.0f;
+            for(int e=0;e<intro_events.n;e++) {
+                const NisEvent *ev=&intro_events.ev[e];
+                if(!(ev->frame>intro_event_frame && ev->frame<=now))continue;
+                if(ev->kind==NIS_EV_CAR_AUDIO && ev->car==intro_slot[0]+1 && ev->frame>=intro_cue_frame) {
+                    intro_cue_frame=ev->frame; intro_pattern=(unsigned)ev->pattern; intro_cue_tick=(int)(ev->frame*2.0f);
+                    printf("race intro: engine pattern %u at scene tick %d\n",intro_pattern,intro_scene_tick);
+                } else if(ev->kind==NIS_EV_BURNOUT && !jump && ev->car>=1 && ev->car<=RACE_INTRO_CARS) {
+                    intro_burnout[ev->car-1]=ev->frame+ev->value;   /* [inferred] the argument is a length in frames */
+                } else if((ev->kind==NIS_EV_NITRO || ev->kind==NIS_EV_EFFECT) && !intro_nitro_logged) {
+                    intro_nitro_logged=1;
+                    printf("race intro: nitrous purge events are not drawn (the port has no purge effect)\n");
+                }
+            }
+            intro_event_frame=now;
+            if(verbose && intro_scene_tick%40==0)   /* body height over the ground, all cars */
+                for(int k=0;k<=nai && k<=N_RACE_AI;k++) {
+                    const float *p=k?ais[k-1].pos:carpos;
+                    printf("race intro: tick %d car %d z-ground %.3f",intro_scene_tick,k,
+                        p[2]-world_ground_z(&scene,p[0],p[1],p[2]));
+                    if(!k)printf(" ride %.3f compression %.3f %.3f %.3f %.3f contacts %u dynamic %d",g_ride.z-p[2],
+                        g_ride.compression[0],g_ride.compression[1],g_ride.compression[2],g_ride.compression[3],
+                        (unsigned)g_ride.contact_mask,g_stage1.dynamic_initialized);
+                    printf("\n");
+                }
+            for(int k=0;k<=nai && k<=N_RACE_AI;k++) {   /* burnout: the drift smoke at the rear wheels */
+                int car=intro_slot[k];
+                if(car<0 || car>=RACE_INTRO_CARS || now>=intro_burnout[car])continue;
+                const float *p=k?ais[k-1].pos:carpos; float h=k?ais[k-1].head:heading;
+                for(int wi=0;wi<2 && smoken<MAXSMOKE;wi++) {
+                    float side=wi?-0.8f:0.8f; int si=smoken++;
+                    smoke[si].p[0]=p[0]-cosf(h)*1.3f-sinf(h)*side+(rand()%100-50)*0.006f;
+                    smoke[si].p[1]=p[1]-sinf(h)*1.3f+cosf(h)*side+(rand()%100-50)*0.006f;
+                    smoke[si].p[2]=p[2]+0.25f;
+                    smoke[si].v[0]=(rand()%100-50)*0.0012f; smoke[si].v[1]=(rand()%100-50)*0.0012f;
+                    smoke[si].v[2]=0.02f+(rand()%40)*0.0008f;
+                    smoke[si].life=0.8f; smoke[si].size=0.4f+(rand()%40)*0.008f;
+                }
+            }
         }
         int drag_failure=race_drag_failure(drag_gear.failed,wall_impulse,race_contact);
         if(drag_active && race_state==1 && drag_failure) {
@@ -13799,6 +14109,15 @@ int main(int argc, char **argv) {
         }
         /* A reset/car swap may render before another simulation tick. */
         if(stage1_active)stage1_presentation(&g_stage1,&gear,&gear_changing);
+        if(intro_pattern && intro_scene_tick>=0 && race_state==0 && intro.running) {
+            audio_nis_engine_step(intro_pattern,(unsigned)(intro_scene_tick>intro_cue_tick?intro_scene_tick-intro_cue_tick:0));
+            intro_engine_rev=(g_engine.target_rpm-g_engine.rpm_idle)/(g_engine.rpm_redline-g_engine.rpm_idle);
+            intro_engine_load=g_engine.load; intro_engine_blend=INTRO_ENGINE_BLEND;
+        } else if(intro_engine_blend>0 && race_state==1) {   /* from the scene's last sample to the model, in rev range */
+            float w=(float)intro_engine_blend/INTRO_ENGINE_BLEND;
+            float rpm=g_engine.rpm_idle+intro_engine_rev*(g_engine.rpm_redline-g_engine.rpm_idle);
+            g_engine.target_rpm+=w*(rpm-g_engine.target_rpm); g_engine.load+=w*(intro_engine_load-g_engine.load);
+        }
         g_sfx_gear = gear;   /* M8 shift sounds */
         float render_alpha=pause_frame || pose_snap || deterministic_sim || sstatic || capture_policy.freeze_motion
             ?1:(float)(sim_clock.remainder*PHYS_TICKRATE);
@@ -13917,7 +14236,8 @@ int main(int argc, char **argv) {
         /* Scripted cameras own the lens and eye, including shots through the
            space where a chase camera would retract toward the car. */
         const int award_camera = award.page == CR_AWARD_PREVIEW || award_capture;
-        const int cinematic_camera = flyover_active || shop_nis_active || award_camera;
+        const int intro_camera = race_state==0 && race_intro_cinematic(&intro);
+        const int cinematic_camera = flyover_active || shop_nis_active || award_camera || intro_camera;
         float scripted_fov = 0.9f;
         if (flyover_active && gcam_on) {
             NisFlyoverPose end, pose;
@@ -13956,6 +14276,13 @@ int main(int argc, char **argv) {
         if (shop_nis_active) {
             NisFlyoverPose pose;
             nis_scene_camera_sample(shop_nis_leaving ? &shop_nis_exit_track : &shop_nis_track,shop_nis_tick,&shop_nis_anchor,&pose);
+            scripted_fov=pose.fov;
+            for(int c=0;c<3;c++) { cam[c]=pose.eye[c]; camtgt[c]=pose.look[c]; look[c]=pose.look[c]-pose.eye[c]; }
+            gcam_on=0;
+        }
+        if (intro_camera) {
+            NisFlyoverPose pose;
+            nis_scene_camera_sample(&intro.camera,intro.tick,&intro.anchor,&pose);
             scripted_fov=pose.fov;
             for(int c=0;c<3;c++) { cam[c]=pose.eye[c]; camtgt[c]=pose.look[c]; look[c]=pose.look[c]-pose.eye[c]; }
             gcam_on=0;
@@ -14029,7 +14356,7 @@ int main(int argc, char **argv) {
         const StGameplay *gameplay=gameplay_profile?&gameplay_profile->gameplay:&mirror_session_profile.gameplay;
         int mirror_enabled=rear_mirror_override>=0?rear_mirror_override:gameplay->rearview_mirror;
         int mirror_draws=0;
-        int mirror_draw=rear_mirror_camera_allowed(gc.settings.opt[0]) && !flyover_active && !shop_nis_active && rear_mirror_visible(mirror_enabled,
+        int mirror_draw=rear_mirror_camera_allowed(gc.settings.opt[0]) && !flyover_active && !shop_nis_active && !(intro.ready && intro.running) && rear_mirror_visible(mirror_enabled,
             pause_frame || pause_menu_is_open(pause_menu) || pr_is_open(post) || (fem && fem_is_open(fem)),
             race_state==3 || race_state==2,free_active || orbit_active,passmode!=0 || g_debug_mode);
         if(mirror_draw && rear_mirror_begin(&rear_mirror)) {
@@ -14199,14 +14526,17 @@ int main(int argc, char **argv) {
             cam_view_matrix(view_cam,gcam_pose.look,gcam_pose.up,V);
             for(int c=0;c<3;c++)look[c]=gcam_pose.look[c]-view_cam[c];
             if(!sstatic && !capture_policy.freeze_motion && GAMECAM_SHAKE) {
-                /* SPEC 8. Road type is the ground under the car for every wheel in
-                   contact (docs/CAMERA.md D7); wheels in the air count as NONE. */
-                WGroundHit sg;int cat=world_ground_hit(&scene,render_player.pos[0],render_player.pos[1],
-                                                       render_player.pos[2],&sg);
-                int base=cat==WSURF_ROAD?CAM_SURF_ROAD:cat==WSURF_TERRAIN?CAM_SURF_GRASS:CAM_SURF_NONE;
-                int surf[4];
-                for(int w=0;w<4;w++)
-                    surf[w]=!render_player.ride_ready || ((render_player.ride.contact_mask>>w)&1u)?base:CAM_SURF_NONE;
+                /* SPEC 8. Retail reads the surface id per wheel (car+0x394..0x3a0, 0x452f30-0x452f8c), not the
+                   mesh class: the airport apron is terrain mesh with ROAD polygons (docs/CAMERA.md D7). */
+                int surf[4],wheel_id[4];
+                int live=stage1_active && g_stage1.dynamic_initialized,under=CT_SURFACE_ID_DEFAULT;
+                if(!live) {
+                    int id=ct_surface_id(ug2_tc_surface_attribute(&world.neighborhood.track_collision,
+                        render_player.pos[0],render_player.pos[1],render_player.pos[2],PHYS_RIDE_REACH_UP,PHYS_RIDE_REACH_DOWN));
+                    if(id>=0)under=id;
+                }
+                for(int w=0;w<4;w++)wheel_id[w]=live?g_stage1.contacts.wheel[w].surface:under;
+                cam_wheel_surfaces(wheel_id,render_player.ride_ready?render_player.ride.contact_mask:15u,surf);
                 float mps=fabsf(speed)*PHYS_TICKRATE;
                 CamShakeParams sp;
                 cam_shake_params(mps,GAMECAM_SHAKE_VMAX,surf,
@@ -14217,9 +14547,21 @@ int main(int argc, char **argv) {
             }
         } else
         mat_lookat(view_cam, look, V);
-        /* Maximum visual treatment uses the captured post-chain constants. */
-        const float tint_values[7] = {0};
-        render_target_set_tint(&scene_target, world_tint_disabled ? NULL : tint_values);
+        /* Grade and glow from the track curves at the camera; the front end keeps its own look. */
+        {
+            float tint_values[7];
+            int fe_open = fem && fem_is_open(fem);
+            int chain = !world_tint_disabled && !fe_open && (gfx_post.grade || gfx_post.glow) &&
+                        screen_tint_sample(&world_tint,view_cam[0],view_cam[1],factor,tint_values);
+            render_target_set_tint(&scene_target, chain ? tint_values : NULL);
+            if (fe_open) render_target_front_end(&scene_target);
+            scene_target.no_grade = !gfx_post.grade;
+            scene_target.no_glow = !gfx_post.glow;
+            scene_target.samples = msaa_option ? atoi(msaa_option) : gfx_post.samples;
+            scene_target.ladder = pl_rung(&ladder, gfx_post.ladder_floor);
+            if (scene_target.ladder >= 2 && !msaa_option && scene_target.samples > 2) scene_target.samples = 2;
+            if (scene_target.ladder >= 3) scene_target.no_glow = 1;
+        }
         float fog_color[3]={g_dbg.fog_r,g_dbg.fog_g,g_dbg.fog_b};
         float fog_density=g_dbg.fog_density, normal_fog[8], night_fog[8];
         if (!track_fog_disabled && world_tint_bundle &&
@@ -14231,6 +14573,11 @@ int main(int argc, char **argv) {
         }
         /* scene-only scaled target (Task L): W/H stay the drawable size for camera and UI */
         render_target_begin(&scene_target,W,H,render_scale);
+        /* Light streaks: the flares go into the glow history instead of the view. */
+        const int streaks_on=gfx_post.streaks && streak_switch && render_target_streaks(&scene_target);
+        render_flares_begin(streaks_on);
+        if(gps_marker)gps_marker->keep_depth=streaks_on;
+        scene_target.history_frames=pause_frame?-1.0f:ui_frame_seconds*60.0f;
         if(frame.frame_index==0)printf("render scale: requested=%.3f effective=%.3f drawable=%dx%d scene=%dx%d\n",
             render_scale,scene_target.effective_scale,W,H,scene_target.scene_w,scene_target.scene_h);
         if(fr_on()) {
@@ -14340,6 +14687,30 @@ int main(int argc, char **argv) {
         /* Retail road reflection target (view 4, 0x5cab15). */
         int road_reflection_on=g_dbg.show_track && passmode==0 && !g_debug_mode && !g_dbg.show_uv_checker &&
             g_dbg.road_reflection_level>0;
+        /* Up to seven layers per car (two per front, one per rear/centre).
+           Collected separately from mode 0, submitted into view 4 after blur. */
+        CarLampQuad reflected_lamps[7*(draw_nai+1)];
+        int n_reflected_lamps=0;
+        /* Retail takes HEADLIGHTCOLOR from the installed bulb part (slot 159).
+           A missing part uses the executable's packed 0x90aa90 fallback. */
+        uint8_t bulb_rgb[3] = {144, 170, 144};
+        const unsigned char *lamp_rgb = g_career.active ? bulb_rgb : car_lamp_stock_bulb;
+        if (g_career.active) {
+            const PresetCar *loan = ch_loan_look(&g_career, carname);
+            uint32_t bulb_key = 0;
+            if (loan) {
+                for (int i = 0; i < loan->nslot; i++)
+                    if (loan->slot[i].off == 712) { bulb_key = loan->slot[i].hash; break; }
+            } else if (g_career.st.active < g_career.st.nowned &&
+                       g_career.st.active < CR_MAX_OWNED &&
+                       !strcmp(g_career.st.owned[g_career.st.active], carname)) {
+                bulb_key = g_career.st.extra_visual[g_career.st.active][159];
+            }
+            const CdVisualPart *bulb = cd_extra_visual_part(&g_career.cd, 159, bulb_key);
+            if (bulb) memcpy(bulb_rgb, bulb->rgb, sizeof bulb_rgb);
+        }
+        int lamp_reflection_on=car_lamp_mode2_pass(4,g_dbg.road_reflection_level,
+            road_reflection_on,1,!dbg_no_lamps && g_dbg.show_lights);
         int road_target_drawn=0;   /* drawn after the opaque player car (it is drawn into it) */
         if(!road_reflection_on)road_reflection_target.ready=0;
 
@@ -14377,14 +14748,17 @@ int main(int argc, char **argv) {
             float MVPsky[16], Psky[16];
             if(gcam_on)cam_projection(arg_cam_projection,gcam_pose.fov_bau,W,H,GAMECAM_MAIN_VIEW_SCALING,znear,30000.0f,Psky);
             else mat_persp(scripted_fov, (float)W/H, znear, 30000.0f, Psky);
-            mat_mul(Psky, V, MVPsky);
+            /* Retail draws the dome centred on the camera (WVP translation 0.0001, GPS.trace call 6167925). */
+            float Vsky[16]; memcpy(Vsky,V,sizeof Vsky); Vsky[12]=Vsky[13]=Vsky[14]=0.0f;
+            mat_mul(Psky, Vsky, MVPsky);
             ug2_copy(rp.p->uMVP, MVPsky, 16);
             rp.p->uUnlit = 0.0f;
             rp.p->uEmissiveTex = 1.0f;
             rp.p->uUseTex = 1.0f;
             rp.p->uAlpha = 1.0f;
             ug2_vec3(rp.p->uColor, 1.0f, 1.0f, 1.0f);
-            rp.p->uFogDensity = 0.0f;
+            /* Same track fog as the world: beyond about 220 m the floor leaves 40% fog (VS 27aa5376 c8). */
+            rp.p->uFogDensity = fog_density < 0.0f ? fog_density : 0.0f;
             int dynamic_sky=sky_morph_enabled && !sky_profile_explicit && sky_ring_ready;
             int sky_current=sky_morph_profile(sky_clock.ring_index);
             int sky_previous=sky_morph_previous(sky_clock.ring_index);
@@ -14636,23 +15010,6 @@ int main(int argc, char **argv) {
                     pool_logged=1; pool_log_tick=now;
                 }
             }
-            /* Retail takes HEADLIGHTCOLOR from the installed bulb part (slot 159).
-               A missing part uses the executable's packed 0x90aa90 fallback. */
-            uint8_t bulb_rgb[3] = {144, 170, 144};
-            if (g_career.active) {
-                const PresetCar *loan = ch_loan_look(&g_career, carname);
-                uint32_t bulb_key = 0;
-                if (loan) {
-                    for (int i = 0; i < loan->nslot; i++)
-                        if (loan->slot[i].off == 712) { bulb_key = loan->slot[i].hash; break; }
-                } else if (g_career.st.active < g_career.st.nowned &&
-                           g_career.st.active < CR_MAX_OWNED &&
-                           !strcmp(g_career.st.owned[g_career.st.active], carname)) {
-                    bulb_key = g_career.st.extra_visual[g_career.st.active][159];
-                }
-                const CdVisualPart *bulb = cd_extra_visual_part(&g_career.cd, 159, bulb_key);
-                if (bulb) memcpy(bulb_rgb, bulb->rgb, sizeof bulb_rgb);
-            }
             ug2_vec4(rp.p->uPoolOrigin, po[0], po[1], po[2], 0.0f);
             ug2_vec4(rp.p->uPoolFwd, pf[0], pf[1], pf[2], 0.0f);
             ug2_vec4(rp.p->uPoolRight, pr[0], pr[1], pr[2], 0.0f);
@@ -14858,8 +15215,21 @@ int main(int argc, char **argv) {
         }
 
         pf_mark(PF_WORLD_DRAW);
-        /* Low detail uses a cheap square footprint. Medium/High draw actual
-           model silhouettes with the current body/wheel transforms below. */
+        /* Speed blur over the world only: cars, arrow and HUD come after it. */
+        {
+            float v_fwd=vel[0]*cosf(heading)+vel[1]*sinf(heading);
+            int burning=nitro_active>0 && !pause_frame;
+            speed_blur_track(&blur_motion,view_cam,pause_frame?0.0f:ui_frame_seconds,pose_snap || sim_reset);
+            if(!pause_frame)
+                blur_motion.nitrous=speed_blur_nitrous(blur_motion.nitrous,burning && v_fwd>0 &&
+                    !speed_blur_purging(burning,throttle,hypotf(vel[0],vel[1])*PHYS_TICKRATE));
+            if(gfx_post.blur && blur_switch && pl_rung(&ladder,gfx_post.ladder_floor)<1 && !(fem && fem_is_open(fem)) && rhi_caps())
+                speed_blur_draw(&speed_blur,scene_target.active?scene_target.scene_w:W,
+                                scene_target.active?scene_target.scene_h:H,
+                                rhi_caps()->backend,&blur_motion,V);
+        }
+        /* Low detail uses a cheap square footprint. Medium/High draw retail's
+           textured ground shadow below. */
         if (ncar) {
             rhi_cmd_bind_pipeline(cpipe.glass);   /* alpha blend, depth tested, no write */
             rp.p->uUnlit = 1.0f; rp.p->uUseTex = 0.0f; rp.p->uSoft = 0.0f;
@@ -14913,27 +15283,7 @@ int main(int argc, char **argv) {
                 rp.p->uAlpha = 1.0f; rp.p->uSoft = 0.0f;
                 ug2_copy(rp.p->uMVP, MVP, 16);
             }
-            /* Tail lights on the road: a soft red pool behind and under the rear
-               bumper, as the retail night capture shows, brighter under braking.
-               Night only; an additive pool in daylight reads as a bug. */
-            if (!dbg_no_lamps && !player_hidden && g_dbg.night_mode && g_dbg.show_lights && lighting.glow &&
-                g_dbg.tail_glow > 0.001f) {
-                int braking = stage1_active ? g_stage1.drivetrain.brake>.1f || handbrake
-                                            : (throttle < -0.1f && speed > 0.01f) || handbrake;
-                float rear[6] = { carbb[0]-1.7f, carbb[1], carbb[2], carbb[0]+0.8f, carbb[4], carbb[5] };
-                rhi_cmd_bind_pipeline(cpipe.halo);   /* additive, depth tested, no write */
-                rp.p->uUnlit = 1.0f; rp.p->uUseTex = 0.0f; rp.p->uSoft = 1.0f;
-                ug2_vec3(rp.p->uColor, 1.0f, 0.07f, 0.04f);
-                float gp[3]={render_player.pos[0],render_player.pos[1],render_player.pos[2]},up[3],M[16];
-                world_ground_pose(&scene,gp[0],gp[1],gp[2],&gp[2],up);
-                mat_car_footprint(gp,render_player.head,up,rear,1.0f,1.3f,.025f,M);
-                float MV[16]; mat_mul(MVP,M,MV);
-                ug2_copy(rp.p->uMVP, MV, 16);
-                rp.p->uAlpha = g_dbg.tail_glow * (braking ? 1.0f : 0.45f);
-                render_draw_gpumesh(&quad); g_dbg.drawn++;
-                rp.p->uAlpha = 1.0f; rp.p->uSoft = 0.0f;
-                ug2_copy(rp.p->uMVP, MVP, 16);
-            }
+            /* No red pool under the tail: retail lights the road from rear lamps only through the reflection target. */
         }
 
         pf_mark(PF_CAR_SHADOW);
@@ -14974,6 +15324,17 @@ int main(int argc, char **argv) {
                 }
                 render_mark_end(&rp,&tm_saved);
             }
+        }
+        if (intro_char_render && intro_scene_tick<0) {
+            nis_render_free(intro_char_render); intro_char_render=NULL;
+            nis_scene_chars_free(intro_chars); intro_chars=NULL;
+        }
+        if (intro_char_render && passmode==0) {
+            float ic=cosf(intro.anchor.yaw),is=sinf(intro.anchor.yaw);
+            const float place[16]={ic,is,0,0, -is,ic,0,0, 0,0,1,0, intro.anchor.pos[0],intro.anchor.pos[1],intro.anchor.pos[2],1};
+            NisRenderPass cp={.r=&rp,.light=&g_cfx,.view=V,.viewproj=MVP,.eye=view_cam,
+                              .lights=world.neighborhood.lights,.nlights=world.neighborhood.nlights};
+            nis_render_draw(intro_char_render,&cp,place,intro_scene_tick*0.5f,1);
         }
         /* legacy path only: arcade skid ribbons, flat dark quads on the ground, alpha-blended */
         if (skidn > 0) {
@@ -15094,17 +15455,20 @@ int main(int argc, char **argv) {
             }
             WGroundHit shadow_ground;
             if(!player_hidden && world_ground_hit(&scene,render_player.pos[0],render_player.pos[1],render_player.pos[2],&shadow_ground)!=WSURF_NONE) {
-                float gp[3]={render_player.pos[0],render_player.pos[1],shadow_ground.z};
-                const N2Scene *rims=nwheelgm>0 && (wheel_brand!=0 || wheel_style!=1)?&wheellib:NULL;
-                int casts=render_car_shadow(&rp,&player_shadow,&car,cgm,stock_wheel,rims,wheelgm,
-                    Model,(const float (*)[16])wheelWorld,MVP,gp,shadow_ground.normal,g_dbg.car_shadow_quality);
+                CarShadowProbe probe={&scene,render_player.pos[2]};
+                car_shadow_load(&player_shadow,dataroot,carname);
+                int casts=render_car_shadow(&rp,&player_shadow,carbb,Model,MVP,
+                    fmaxf(0,render_player.pos[2]-shadow_ground.z),car_shadow_ground,&probe,
+                    shadow_ground.z,g_dbg.car_shadow_quality);
                 if(casts>0)g_dbg.drawn+=casts;
                 ug2_copy(rp.p->uMVP, MVPc, 16);render_model(&rp,Model);
             }
             float *pnt = g_dbg.paint_override ? g_dbg.paint : paint;
+            /* The parking hold of a free-roam car is not a brake input; the race grid hold is (0x41e388). */
+            int shown_handbrake=handbrake && (!motion_held || race_state==0);
             int brake_lights=stage1_active
-                ? g_stage1.drivetrain.brake>.1f || handbrake
-                : (throttle < -0.1f && speed > 0.01f) || handbrake;
+                ? g_stage1.drivetrain.brake>.05f || shown_handbrake   /* 0x6157d5 */
+                : (throttle < -0.1f && speed > 0.01f) || shown_handbrake;
             int tail_on=g_dbg.night_mode || brake_lights;
             int vq=g_dbg.vehicle_quality<0?0:g_dbg.vehicle_quality>2?2:g_dbg.vehicle_quality;
             static const float qspec[3]={.55f,1.0f,1.10f};
@@ -15205,10 +15569,12 @@ int main(int argc, char **argv) {
                 }
                 WGroundHit shadow_ground;
                 if(world_ground_hit(&scene,render_ais[k].pos[0],render_ais[k].pos[1],render_ais[k].pos[2],&shadow_ground)!=WSURF_NONE) {
-                    float gp[3]={render_ais[k].pos[0],render_ais[k].pos[1],shadow_ground.z};
                     CarShadow *cache=tv?&traffic[visual].shadow:&opponent_shadow;
-                    int casts=render_car_shadow(&rp,cache,draw_scene,draw_gpu,draw_stock_wheel,NULL,NULL,
-                        AIModel,(const float (*)[16])aiWheelWorld,MVP,gp,shadow_ground.normal,g_dbg.car_shadow_quality);
+                    if(!tv)car_shadow_load(cache,dataroot,opponent_name);
+                    CarShadowProbe probe={&scene,render_ais[k].pos[2]};
+                    int casts=render_car_shadow(&rp,cache,tv?tv->bb:carbb,AIModel,MVP,
+                        fmaxf(0,render_ais[k].pos[2]-shadow_ground.z),car_shadow_ground,&probe,
+                        shadow_ground.z,g_dbg.car_shadow_quality);
                     if(casts>0)g_dbg.drawn+=casts;
                 }
                 ug2_copy(rp.p->uMVP, AIMVPc, 16);
@@ -15419,11 +15785,23 @@ int main(int argc, char **argv) {
                     float cw = MVP[3]*pos[0] + MVP[7]*pos[1] + MVP[11]*pos[2] + MVP[15];
                     float cz = MVP[2]*pos[0] + MVP[6]*pos[1] + MVP[10]*pos[2] + MVP[14];
                     float ndc = cw > 1e-6f ? cz/cw*.5f + .5f : 0.0f;
+                    float ground=9999.0f;
+                    if (lamp_reflection_on && !world_ground_at(&scene,pos[0],pos[1],pos[2],&ground))
+                        ground=9999.0f;
+                    float reflected_depth=vdepth+2*(ground-pos[2])*ld[2];
                     for (int li = front ? 0 : 2; li < (front ? 2 : 3); li++) {
                         CarLampQuad q;
                         if (!car_lamp_tex[li].id) continue;
+                        if (lamp_reflection_on && car_lamp_tex[2].id &&
+                            car_lamp_mode2_visible(pos,ground,1.0f,MVP) &&
+                            car_lamp_mode2_quad(&car_lamp_layer[li],gain,pos,axis,cam,rt,down,
+                                reflected_depth,flare_depth,ground,1.0f,&reflected_lamps[n_reflected_lamps])) {
+                            if (front && bulb_colour) car_lamp_bulb(&reflected_lamps[n_reflected_lamps], lamp_rgb);
+                            n_reflected_lamps++;
+                        }
                         if (!car_lamp_layer_quad(&car_lamp_layer[li], gain, pos, axis, cam, rt, down,
                                                  vdepth, ndc, render_width, flare_depth, &q)) continue;
+                        if (front && bulb_colour) car_lamp_bulb(&q, lamp_rgb);
                         float M[16] = {q.edge_u[0],q.edge_u[1],q.edge_u[2],0,
                                        q.edge_v[0],q.edge_v[1],q.edge_v[2],0, 0,0,1,0,
                                        q.origin[0],q.origin[1],q.origin[2],1};
@@ -15431,20 +15809,11 @@ int main(int argc, char **argv) {
                         ug2_copy(rp.p->uMVP, MV, 16);
                         ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
                         rp.p->uAlpha = q.alpha;
-                        rhi_cmd_bind_texture(0, car_lamp_tex[li]);
-                        render_draw_gpumesh(&quad); g_dbg.drawn++;
-                        float ground = world_ground_z(&scene, pos[0], pos[1], pos[2]);
-                        if (car_lamp_tex[2].id && car_lamp_mode2_quad(&car_lamp_layer[li], gain,
-                                pos, axis, cam, rt, down, vdepth, flare_depth, ground, 1.0f, &q)) {
-                            float R[16] = {q.edge_u[0],q.edge_u[1],q.edge_u[2],0,
-                                           q.edge_v[0],q.edge_v[1],q.edge_v[2],0, 0,0,1,0,
-                                           q.origin[0],q.origin[1],q.origin[2],1};
-                            mat_mul(MVP, R, MV); ug2_copy(rp.p->uMVP, MV, 16);
-                            ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
-                            rp.p->uAlpha = q.alpha;
-                            rhi_cmd_bind_texture(0, car_lamp_tex[2]);
-                            render_draw_gpumesh(&quad); g_dbg.drawn++;
+                        if (!render_flare_defer(&rp, car_lamp_tex[li])) {
+                            rhi_cmd_bind_texture(0, car_lamp_tex[li]);
+                            render_draw_gpumesh(&quad);
                         }
+                        g_dbg.drawn++;
                     }
                 }
                 rp.p->uAlpha = 1.0f; rp.p->uSoft = 0.0f; rp.p->uUnlit = 0.0f; rp.p->uUseTex = 0.0f;
@@ -15607,7 +15976,8 @@ int main(int argc, char **argv) {
             if (!lamp_clock_init) { for (int k = 0; k < 64; k++) lamp_last_brake[k] = -1.0f; lamp_clock_init = 1; }
             lamp_clock += ui_frame_seconds;
             for (int c=0; c<draw_nai; c++) {
-                if((!ai_actor_present_rules(c,ai_race,nai,traffic_routes,race_drivers)) || !render_ais[c].render_visible)continue;
+                if(!ai_actor_present_rules(c,ai_race,nai,traffic_routes,race_drivers) ||
+                   (!render_ais[c].render_visible && !lamp_reflection_on))continue;
                 int visual=race_actor_visual(c,ai_race,nai,world.city.race.active,quick_field);
                 const CarSwitchCandidate *tv=(!ai_race || world.city.race.active) && traffic[visual].gpu?&traffic[visual]:NULL;
                 const float (*lamps)[4]=tv?tv->bloom:opponent_bloom;
@@ -15649,6 +16019,10 @@ int main(int argc, char **argv) {
                     float cw=MVP[3]*pos[0]+MVP[7]*pos[1]+MVP[11]*pos[2]+MVP[15];
                     float cz=MVP[2]*pos[0]+MVP[6]*pos[1]+MVP[10]*pos[2]+MVP[14];
                     float ndc=cw>1e-6f?cz/cw*.5f+.5f:0.0f;
+                    float ground=9999.0f;
+                    if (lamp_reflection_on && !world_ground_at(&scene,pos[0],pos[1],pos[2],&ground))
+                        ground=9999.0f;
+                    float reflected_depth=vdepth+2*(ground-pos[2])*ld[2];
                     for(int li=front?0:2; li<(front?2:3); li++) {
                         CarLampQuad q;
                         if(!car_lamp_tex[li].id)continue;
@@ -15660,8 +16034,17 @@ int main(int argc, char **argv) {
                             layer.facing_power *= 0.75f;
                             layer.size_min *= 2.7f; layer.size_max *= 2.7f;
                         }
+                        if (lamp_reflection_on && car_lamp_tex[2].id &&
+                            car_lamp_mode2_visible(pos,ground,1.0f,MVP) &&
+                            car_lamp_mode2_quad(&layer,gain,pos,axis,cam,rt,down,
+                                reflected_depth,flare_depth,ground,1.0f,&reflected_lamps[n_reflected_lamps])) {
+                            if (front && bulb_colour) car_lamp_bulb(&reflected_lamps[n_reflected_lamps], car_lamp_stock_bulb);
+                            n_reflected_lamps++;
+                        }
+                        if(!render_ais[c].render_visible)continue;
                         if(!car_lamp_layer_quad(&layer, gain, pos, axis,
                                                 cam, rt, down, vdepth, ndc, render_width, flare_depth, &q))continue;
+                        if(front && bulb_colour)car_lamp_bulb(&q, car_lamp_stock_bulb);
                         float M[16]={q.edge_u[0],q.edge_u[1],q.edge_u[2],0,
                                      q.edge_v[0],q.edge_v[1],q.edge_v[2],0, 0,0,1,0,
                                      q.origin[0],q.origin[1],q.origin[2],1};
@@ -15669,20 +16052,11 @@ int main(int argc, char **argv) {
                         ug2_copy(rp.p->uMVP, MV, 16);
                         ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
                         rp.p->uAlpha = q.alpha;
-                        rhi_cmd_bind_texture(0, car_lamp_tex[li]);
-                        render_draw_gpumesh(&quad);
-                        g_dbg.drawn++;
-                        float ground = world_ground_z(&scene, pos[0], pos[1], pos[2]);
-                        if (car_lamp_tex[2].id && car_lamp_mode2_quad(&layer, gain, pos, axis,
-                                cam, rt, down, vdepth, flare_depth, ground, 1.0f, &q)) {
-                            float R[16]={q.edge_u[0],q.edge_u[1],q.edge_u[2],0,
-                                         q.edge_v[0],q.edge_v[1],q.edge_v[2],0, 0,0,1,0,
-                                         q.origin[0],q.origin[1],q.origin[2],1};
-                            mat_mul(MVP,R,MV); ug2_copy(rp.p->uMVP, MV, 16);
-                            ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
-                            rp.p->uAlpha = q.alpha; rhi_cmd_bind_texture(0, car_lamp_tex[2]);
-                            render_draw_gpumesh(&quad); g_dbg.drawn++;
+                        if (!render_flare_defer(&rp, car_lamp_tex[li])) {
+                            rhi_cmd_bind_texture(0, car_lamp_tex[li]);
+                            render_draw_gpumesh(&quad);
                         }
+                        g_dbg.drawn++;
                     }
                 }
             }
@@ -15808,6 +16182,8 @@ int main(int argc, char **argv) {
             if(d>0)g_dbg.drawn+=d;
         }
         if(road_reflection_on) {
+            g_dbg.drawn+=render_road_reflection_lamps(&road_reflection_target,
+                reflected_lamps,n_reflected_lamps,car_lamp_tex[2],&quad,MVP);
             int d=render_road_reflection_apply(&rp,&road_reflection_target,wbatch,nbatch,MVP);
             if(d>0){g_dbg.road_reflection_draws+=d;g_dbg.drawn+=d;}
         }
@@ -15880,6 +16256,8 @@ int main(int argc, char **argv) {
         collision_debug_draw(&rp,&wall_debug_vbo,&scene,
             (const float (*)[4])world.neighborhood.mbb,obstsrc,nobst,
             g_dbg.freecam?cam:render_player.pos,render_player.pos,MVP);
+        struct FlareReplay flare_replay={&rp,&quad,cpipe.halo};
+        if(render_flare_count()) { scene_target.streaks=replay_flares; scene_target.streaks_user=&flare_replay; }
         render_target_present(&scene_target);   /* upscale; HUD/FE/pause/touch below draw on the physical drawable */
         if (award_capture) {
             unsigned char *pixels = W > 0 && H > 0 ? malloc((size_t)W * H * 3) : NULL;
@@ -15918,7 +16296,7 @@ int main(int argc, char **argv) {
                pause menu. The free-roam HUD is separately withheld from drawing while pause_frame holds anyway,
                so what this really fixes is the race HUD path and the 3D GPS arrow, both of which used to keep
                drawing under the message. */
-            int intro_sms_hud = (career_intro_pending && sms_open) || flyover_active;
+            int intro_sms_hud = sms_open || flyover_active;   /* the world shows under the SMS panel, not the HUD */
         int hud_active=hud && race_state!=3 && (hud_opt || world.city.race.active || ai_race) && !intro_sms_hud && !fem_uses_showroom(fem);
         /* HUD: race-position leaderboard — one colour bar per car, ordered by
            progress along the racing line (leader on top); player bar wider. */
@@ -16102,11 +16480,11 @@ int main(int argc, char **argv) {
             ug2_vec3(rp.p->uColor, 0.15f*pulse, 0.85f*pulse, 0.3f*pulse);
             render_draw_gpumesh(&quad);
             g_dbg.drawn++;
-        } else if (draw_menu_hud && race_state == 0) {  /* 3-2-1 / GO, big and centred */
+        } else if (draw_menu_hud && race_state == 0 && !intro.ready) {  /* 3-2-1 / GO, big and centred */
             char b[16]; snprintf(b,sizeof b,"%d", 3 - racetimer/60);
             ug2_vec3(rp.p->uColor, 0.95f, 0.25f, 0.15f);
             draw_text(&quad, &rp, b, -text_width(b,0.026f)/2, 0.35f, 0.026f, 0.038f);
-        } else if(draw_menu_hud && ai_race && race_state==1 && racetimer<24) {
+        } else if(draw_menu_hud && ai_race && race_state==1 && racetimer<24 && !intro.ready) {
             ug2_vec3(rp.p->uColor, 0.2f, 0.95f, 0.3f);
             draw_text(&quad,&rp,"GO",-text_width("GO",0.026f)/2,0.35f,0.026f,0.038f);
         } else if (draw_menu_hud && race_state == 2) {  /* finished: FINISH + place */
@@ -16135,6 +16513,7 @@ int main(int argc, char **argv) {
         if (g_dbg.mode_request) {
             wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
             g_dbg.mode_request = 0;g_dbg.race_ai_choice=-1;
+            intro.ready=intro.running=0;intro_scene_tick=-1;intro_engine_blend=0;audio_intro_speech(adev,NULL);
             world_race_stop(&world);
             world_set_mode(&world, g_dbg.want_mode, g_dbg.want_event);
             if(g_dbg.want_mode==MODE_FREEROAM){
@@ -16146,7 +16525,7 @@ int main(int argc, char **argv) {
             } else {
                 ai_race=0;nai=0;race_prepare_pending=0;race_state=1;racetimer=0;
             }
-            g_dbg.gps_n = 0;             /* the old route may cross a new barrier */
+            g_dbg.gps_n = 0; g_gps_retry = 0;   /* the old route may cross a new barrier */
         }
         if (g_dbg.race_start_request) {
             g_dbg.race_start_request = 0;
@@ -16166,6 +16545,7 @@ int main(int argc, char **argv) {
         }
         if (g_dbg.race_stop_request) {
             g_dbg.race_stop_request=0;world_race_stop(&world);
+            intro.ready=intro.running=0;intro_scene_tick=-1;intro_engine_blend=0;audio_intro_speech(adev,NULL);
             race_options=rr_options_default();
             race_lap_knockout=0;
             quick_field=0;
@@ -16179,6 +16559,28 @@ int main(int argc, char **argv) {
         /* GPS: solve a fresh route whenever the panel asks for a destination */
         static GpsRouteState gps_route_state;
         {
+            career_traffic_closures(&traffic_world);
+            /* Career road closures follow the career stage; none outside a career. */
+            int stage=gps_retail.connections && g_career.active ? g_career.st.stage : -1;
+            if (stage!=gps_closure_stage) {
+                GpsRetailBarrier closed[CD_MAX_BARRIERS]; int n=0;
+                for (int i=0;stage>=0 && stage<32 && i<g_career.cd.nbarrier;i++) {
+                    const CdBarrier *b=&g_career.cd.barrier[i];
+                    if (b->stages>>stage&1) closed[n++]=(GpsRetailBarrier){b->x0,b->y0,b->x1,b->y1};
+                }
+                if (gps_retail_set_barriers(&gps_retail,closed,(size_t)n)) {
+                    gps_closure_stage=stage; gps_closures=n;
+                    printf("GPS closures: stage %d, %d\n",stage,n);
+                    if ((g_dbg.gps_n>0 || g_gps_retry) && !g_dbg.gps_request) {
+                        g_dbg.gps_request=1; wm_owned_request=wm_destination_valid;
+                    }
+                }
+            }
+            /* [host choice, not retail] a failed solve is tried again after 5 m of movement. */
+            float rx=carpos[0]-gps_route_state.solve_x, ry=carpos[1]-gps_route_state.solve_y;
+            if (g_gps_retry && !g_dbg.gps_request && !world.city.race.active && rx*rx+ry*ry>5.f*5.f) {
+                g_dbg.gps_request=1; wm_owned_request=wm_destination_valid;
+            }
             if (g_dbg.gps_request) {
                 if (!wm_owned_request) wm_destination_valid=0; /* any manual/debug replacement */
                 wm_owned_request=0;
@@ -16194,19 +16596,26 @@ int main(int argc, char **argv) {
                    nearest node instead of showing nothing. */
                 if((s0<0 || layer_distance>50.0f) && closest>=0 && nearest<=100.0f){s0=closest;layer_distance=0;}
                 int gn=0; gps_xy=gps_graph.roads.xy; gps_xy_n=gps_graph.roads.n;
+                g_gps_retry=0; gps_was_on=0;
+                gps_retail_route_free(&gps_active);
+                /* The height comes with a zone goal; a picked point takes the nearest road node's. */
+                gps_goal_has_z=g_gps_zone_goal.valid && g_dbg.gps_want_x==g_gps_zone_goal.x &&
+                               g_dbg.gps_want_y==g_gps_zone_goal.y;
+                gps_goal=(GpsRetailPoint){g_dbg.gps_want_x,g_dbg.gps_want_y,
+                    gps_goal_has_z?g_gps_zone_goal.z:g0>=0?gps_graph.z[g0]:carpos[2]};
                 if(gps_retail.connections){
-                    /* Retail seeds only the start direction the car faces (both captures leave the
-                       airport northward, including where south is shorter). */
-                    GpsRetailRoute rr={0};
                     GpsRetailPoint st={carpos[0],carpos[1],carpos[2]};
-                    GpsRetailPoint gl={g_dbg.gps_want_x,g_dbg.gps_want_y,g0>=0?gps_graph.z[g0]:carpos[2]};
-                    gps_retail_set_heading(&gps_retail,cosf(heading),sinf(heading));
-                    if(gps_retail_branch_search(&gps_retail,st,gl,0,&rr,NULL) && rr.count>=2 && rr.count<=8192){
-                        for(size_t i=0;i<rr.count;i++){gps_retail_xy[2*i]=rr.points[i].x;gps_retail_xy[2*i+1]=rr.points[i].y;gps_path[i]=(int)i;}
-                        gn=(int)rr.count; gd=rr.cost; gps_xy=gps_retail_xy; gps_xy_n=gn;
+                    /* Both start directions, as retail (0x422dad-0x422ec9). */
+                    if(gps_retail_branch_search(&gps_retail,st,gps_goal,0,&gps_active,NULL) &&
+                       gps_active.count>=1 && gps_active.count<8192){
+                        for(size_t i=0;i<gps_active.count;i++){gps_retail_xy[2*i]=gps_active.points[i].x;gps_retail_xy[2*i+1]=gps_active.points[i].y;gps_path[i]=(int)i;}
+                        gn=(int)gps_active.count; gd=gps_active.cost;
+                        /* A route of one point (goal on the car's own segment) is closed with the goal. */
+                        if(gn==1) { gps_retail_xy[2]=gps_goal.x; gps_retail_xy[3]=gps_goal.y; gps_path[1]=1; gn=2; }
+                        gps_xy=gps_retail_xy; gps_xy_n=gn;
                     }
-                    gps_retail_route_free(&rr);
-                    printf("GPS retail router: %s start=%.1f,%.1f,%.1f heading=%.3f goal=%.1f,%.1f,%.1f\n",gn?"route":"no route, graph fallback",st.x,st.y,st.z,heading,gl.x,gl.y,gl.z);
+                    if(!gn) { gps_retail_route_free(&gps_active); g_gps_retry=1; }
+                    printf("GPS retail router: %s start=%.1f,%.1f,%.1f heading=%.3f goal=%.1f,%.1f,%.1f\n",gn?"route":"no route, graph fallback",st.x,st.y,st.z,heading,gps_goal.x,gps_goal.y,gps_goal.z);
                 }
                 if(!gn) gn = s0>=0 && layer_distance<=50.0f ? gps_graph_route(&gps_graph,s0,g0,gps_path,8192,&gd) : 0;
                 if(closest>=0)printf("GPS nearest: node=%d distance=%.2f z=%.2f\n",closest,nearest,gps_graph.z[closest]);
@@ -16219,9 +16628,10 @@ int main(int argc, char **argv) {
                 gps_route_state.off_seconds=0;
                 gps_route_state.solve_x=carpos[0]; gps_route_state.solve_y=carpos[1];
                 printf("GPS route: %d nodes, %.0f m, %d ms\n", gn, gd, g_dbg.gps_ms);
-                fr_line('G',"solve\tnodes=%d\tlen=%.0f\tsolver=%s\tpos=%.1f,%.1f,%.1f\thead=%.3f\tgoal=%.1f,%.1f",gn,gd,
+                fr_line('G',"solve\tnodes=%d\tlen=%.0f\tsolver=%s\tpos=%.1f,%.1f,%.1f\thead=%.3f\tgoal=%.1f,%.1f\tstage=%d\tclosures=%d",gn,gd,
                         gps_xy==gps_retail_xy?"retail":"graph",carpos[0],carpos[1],carpos[2],heading,
-                        gn>0?gps_xy[2*gps_path[gn-1]]:0.0f,gn>0?gps_xy[2*gps_path[gn-1]+1]:0.0f);
+                        gn>0?gps_xy[2*gps_path[gn-1]]:0.0f,gn>0?gps_xy[2*gps_path[gn-1]+1]:0.0f,
+                        gps_closure_stage,gps_closures);
             }
         }
         if (wm_destination_valid) {
@@ -16431,6 +16841,7 @@ int main(int argc, char **argv) {
                 }
                 hs.position = g_dbg.race_cars>0?g_dbg.race_pos:1;
                 hs.cars = g_dbg.race_cars>0?g_dbg.race_cars:1;
+                if(race_state==0 && race_intro_cinematic(&intro)) hs.hide_gauge=1;   /* retail: the gauges arrive with the race camera */
                 hs.race_phase=race_state==0?HUD_RACE_COUNTDOWN:race_state==1?HUD_RACE_RUNNING:
                     wr->failed?HUD_RACE_FAILED:HUD_RACE_FINISHED;
                 hs.have_race_time=1;hs.elapsed_seconds=hud_race_clock.elapsed;
@@ -16438,15 +16849,21 @@ int main(int argc, char **argv) {
                     int count=nai<5?nai:5;
                     hs.leaderboard_count=count+1;hs.leaderboard_event=wr->ev;
                     FeProfile *leader_profile=fem_profile_handle(fem);
-                    hs.leaderboard_name[0]=leader_profile&&leader_profile->valid?leader_profile->value.name:"PLAYER";
+                    hs.leaderboard_name[0]=leader_profile&&leader_profile->valid&&leader_profile->value.name[0]
+                        ?leader_profile->value.name:pause_menu_text(PAUSE_MENU_READY,0xcf4f80c2u,"No Profile");
+                    hs.leaderboard_finished_text=pause_menu_text(PAUSE_MENU_READY,0xd4293449u,"Finished");
+                    hs.leaderboard_finished[0]=wr->finished;
                     hs.leaderboard_progress[0]=world_race_progress_value(wr,carpos[0],carpos[1]);
                     for(int i=0;i<count;i++){
+                        hs.leaderboard_finished[i+1]=race_drivers[i].progress.finished;
                         hs.leaderboard_progress[i+1]=world_race_progress_value(&race_drivers[i].progress,ais[i].pos[0],ais[i].pos[1]);
                         if(race_drivers[i].source && g_dbg.race_ai_active>=0)
                             hs.leaderboard_name[i+1]=race_drivers[i].source->event[g_dbg.race_ai_active].driver[i].name;
                     }
                 }
                 hs.countdown_seconds=race_prepare_pending?3:fmax(0,(COUNTDOWN-racetimer)/PHYS_TICKRATE);
+                hs.intro_scene=intro.ready;
+                hs.gauge_only=intro.ready && intro.running && race_state==0;
                 static float opponent_xy[N_RACE_AI*2];
                 int opponents=ai_race?nai:0;if(opponents>N_RACE_AI)opponents=N_RACE_AI;
                 static float opponent_head[N_RACE_AI];
@@ -16506,6 +16923,7 @@ int main(int argc, char **argv) {
             /* Project onto the route and advance only forward until the next solve. */
             if (g_dbg.gps_n > 1 && gps_xy) {
                 GpsRouteSample sample;
+                gps_route_state.speed=speed*PHYS_TICKRATE;
                 float gps_dt=frame_scale/PHYS_TICKRATE;
                 if (gps_route_sample(&gps_route_state,gps_xy,gps_xy_n,
                         gps_path,g_dbg.gps_n,carpos[0],carpos[1],&sample)) {
@@ -16528,13 +16946,22 @@ int main(int argc, char **argv) {
                         }
                         fr_bearing=hs.nav_bearing;
                     }
-                    /* A solve can start far from the road graph. Require movement since
-                       that solve before retrying, avoiding repeated stationary solves. */
                     float mx=carpos[0]-gps_route_state.solve_x,my=carpos[1]-gps_route_state.solve_y;
-                    if(sample.distance>GPS_OFF_ROUTE_M) gps_route_state.off_seconds+=gps_dt;
-                    else gps_route_state.off_seconds=0;
-                    if(gps_route_state.off_seconds>GPS_OFF_ROUTE_SECONDS &&
-                       mx*mx+my*my>GPS_RETRY_MOVE_M*GPS_RETRY_MOVE_M && !g_dbg.gps_request) {
+                    int again=0;
+                    if(gps_xy==gps_retail_xy) {
+                        /* Retail searches again as soon as the car is in no segment of the route. When the
+                           solve did not put it in one, wait for 5 m of movement [host choice]. */
+                        GpsRetailPoint at={carpos[0],carpos[1],carpos[2]};
+                        if(gps_retail_on_route(&gps_retail,&gps_active,at,5.f)) gps_was_on=1;
+                        else again=gps_was_on || mx*mx+my*my>5.f*5.f;
+                    } else {
+                        /* Graph route: require movement since the solve, avoiding repeated stationary solves. */
+                        if(sample.distance>GPS_OFF_ROUTE_M) gps_route_state.off_seconds+=gps_dt;
+                        else gps_route_state.off_seconds=0;
+                        again=gps_route_state.off_seconds>GPS_OFF_ROUTE_SECONDS &&
+                              mx*mx+my*my>GPS_RETRY_MOVE_M*GPS_RETRY_MOVE_M;
+                    }
+                    if(again && !g_dbg.gps_request) {
                         g_dbg.gps_request=1;
                         wm_owned_request=wm_destination_valid;
                     }
@@ -16542,9 +16969,11 @@ int main(int argc, char **argv) {
                         printf("GPSNAV f=%ld car=%.1f,%.1f n=%d segment=%d d=%.1f target=%.1f,%.1f next=%.1f,%.1f bearing=%.5f\n",
                             sf,carpos[0],carpos[1],g_dbg.gps_n,sample.segment,sample.distance,sample.x,sample.y,
                             gps_xy[2*gps_path[sample.segment+1]],gps_xy[2*gps_path[sample.segment+1]+1],hs.nav_bearing);
-                    float ddx=hs.nav_target_x-carpos[0],ddy=hs.nav_target_y-carpos[1];
-                    if(!wm_destination_valid && ddx*ddx+ddy*ddy<25.0f*25.0f) {
-                        g_dbg.gps_n=0;hs.nav_active=0;
+                    GpsRetailPoint at={carpos[0],carpos[1],carpos[2]}, to=gps_goal;
+                    if(!gps_goal_has_z) to.z=carpos[2];   /* a picked point has no height of its own */
+                    if(gps_retail_arrived(at,to)) {
+                        wm_clear_destination(&wm_destination_valid,&wm_owned_request,&gps_marker_on);
+                        hs.nav_active=0;
                         printf("HUD: destination reached\n");
                     }
                 }
@@ -17511,7 +17940,7 @@ int main(int argc, char **argv) {
                     room_body_paint = fem_paint_preview(fem,0);
                     if (!room_body_paint && (fem_screen(fem)==FEM_SCR_CAREER ||
                         fem_screen(fem)==FEM_SCR_GARAGE || fem_screen(fem)==FEM_SCR_CAREER_PAINT ||
-                        fem_screen(fem)==FEM_SCR_CAREER_VINYL))
+                        fem_screen(fem)==FEM_SCR_CAREER_VINYL || fem_in_career_shop(fem)))
                         room_body_paint = career_car_paint(carname,0);
                     uint32_t key = on_car_select || strcmp(carname, main_preview.car)
                                    ? 0 : main_preview.paint;
@@ -17526,7 +17955,18 @@ int main(int argc, char **argv) {
                    implies (the live run's suspension drop is a driving tune, not a
                    property of the car on show); fe_showroom_car.h does the rest. */
                 /* The shared front-end room stays up while a selected car loads. */
-                int on_lot = fem_screen(fem)==FEM_SCR_CAREER_LOT && lotroom;
+                const CdShop *shop = g_career.active && g_career.at_shop >= 0 &&
+                    g_career.at_shop < g_career.cd.nshop ? &g_career.cd.shop[g_career.at_shop] : NULL;
+                int lot_screen = fem_screen(fem)==FEM_SCR_CAREER_LOT;
+                const char *room_file = lot_screen ?
+                    (shop && shop->type==CD_SHOP_CAR_LOT ? shop->platform : "CarLot01.BIN") :
+                    fem_in_career_shop(fem) && shop ? shop->platform : NULL;
+                /* A screen that borrows no room of its own keeps the loaded one
+                   until the Showroom comes back or the front end closes. */
+                if (room_file) fe_showroom_slot_set(&shop_room, dataroot, room_file);
+                else if (fem_uses_showroom(fem)) fe_showroom_slot_set(&shop_room, dataroot, NULL);
+                FeShowroom *shoproom = room_file ? shop_room.room : NULL;
+                int on_lot = lot_screen && shoproom;
                 RhiTexture room_atlas = fe_showroom_select_paint_atlas(&showroom_paint,
                     room_body_paint, stock_paint.part, stock_paint.atlas, g_car_vinyl_tex,
                     g_showroom_vinyl, carname, ctdata, ctlen, g_tex_aniso);
@@ -17536,7 +17976,9 @@ int main(int argc, char **argv) {
                 int stock_rsx_preview = (on_car_select || fem_screen(fem) == FEM_SCR_MAIN) &&
                     !strcmp(carname,"RSX") && !carcfg.parts[N2_PART_HEADLIGHT];
                 int on_garage = fem_screen(fem) == FEM_SCR_GARAGE;
-                int room_visible=fem_uses_showroom(fem) || on_lot || on_garage;
+                /* The performance shop and the crib show a car only in their own room. */
+                int room_visible=fem_uses_showroom(fem) || on_lot || on_garage ||
+                    (shoproom && fem_in_career_shop(fem));
                 N2CarConfig room_config=carcfg;
                 FeShowroomLook look={0};
                 fe_showroom_bulb_rgb(NULL,0,look.bulb_rgb);
@@ -17687,7 +18129,7 @@ int main(int argc, char **argv) {
                 if (room_visible || showroom_camera.lot)
                     fe_showroom_camera_update_sim(&showroom_camera, showroom_camera_class, on_lot,
                                                   ui_frame_seconds, showroom_steps / PHYS_TICKRATE, lot_input);
-                int drawn = room_visible && fe_showroom_draw(on_lot?lotroom:showroom,ow,oh,
+                int drawn = room_visible && fe_showroom_draw(shoproom?shoproom:showroom,ow,oh,
                     &showroom_camera,ui_frame_seconds,
                     car_ready?room_car:NULL,preview_kit?showroom_kit.gpu:cgm,
                     preview_kit?showroom_kit.stock_wheel:stock_wheel,
@@ -17740,6 +18182,7 @@ int main(int argc, char **argv) {
                 unsigned idle_row = showroom_camera.idle_row;
                 showroom_camera = (FeShowroomCamera){0};
                 showroom_camera.idle_row = idle_row;
+                fe_showroom_slot_set(&shop_room, dataroot, NULL);
             }
             if (hud && loading_up && g_career.active && g_career.race>=0 && !pr_is_open(post))
                 hud_draw_loading(hud,SDL_GetTicks(),ow,oh);
@@ -17790,7 +18233,33 @@ int main(int argc, char **argv) {
             }
         }
         pf_mark(PF_POST_DRAW); pf_gpu(pf_frame,-1);
+        Uint64 ladder_swap=SDL_GetPerformanceCounter();
         rhi_frame_end();
+        if (ladder.enabled) {
+            /* Play only: loading, menus, pause and result screens restart the window. */
+            int play = (gflow.state==GF_IDLE || gflow.state==GF_RUNNING) && !shop_loading && !sms_open &&
+                       pending_car<0 && pending_track<0 && !(fem && fem_is_open(fem)) &&
+                       !pause_menu_is_open(pause_menu) && !pr_is_open(post);
+            Uint64 end=SDL_GetPerformanceCounter();
+            double ms=1000.0/(double)SDL_GetPerformanceFrequency();
+            float total=ladder_end ? (float)((end-ladder_end)*ms) : 0.0f;
+            float cpu=total-(float)((end-ladder_swap+ladder_gate)*ms);
+            unsigned useful=((gfx_post.glow && !scene_target.post.old_chain) || (gfx_post.blur && blur_switch) ? 2u : 0u) |
+                            (!msaa_option && gfx_post.samples>2 ? 4u : 0u) | (gfx_post.glow ? 8u : 0u);
+            SDL_DisplayMode mode;
+            float refresh=SDL_GetCurrentDisplayMode(0,&mode)==0 && mode.refresh_rate>0 ?
+                          1000.0f/(float)mode.refresh_rate : 1000.0f/60.0f;
+            int step=pl_frame(&ladder,total,cpu,play,useful,gfx_post.ladder_floor,refresh);
+            if (step) {
+                int rung=pl_rung(&ladder,gfx_post.ladder_floor);
+                printf("quality ladder: %s to rung %d (frame %.1f ms, outside the swap %.1f ms)\n",
+                       step>0?"down":"up",rung,(double)ladder.med_total,(double)ladder.med_cpu);
+                fr_line('Q',"ladder\trung=%d\tstep=%d\tframe=%.1f\tcpu=%.1f",
+                        rung,step,(double)ladder.med_total,(double)ladder.med_cpu);
+            }
+            ladder_end=end;
+        }
+        ladder_gate=0;
         if (main_return_pending == 2) {
             fe_trace("return presented");
             if (adev) audio_menu_only(adev, 1);
@@ -17850,7 +18319,7 @@ int main(int argc, char **argv) {
     free(showroom_decals.data);
     body_kit_release(&showroom_kit);
     fe_showroom_free(showroom);
-    fe_showroom_free(lotroom);
+    fe_showroom_slot_set(&shop_room, dataroot, NULL);
     gps_marker_free(gps_marker);
     hud_free(&hud);        /* releases its textures; safe when never created */
     free_scene_gpu(wheelgm, nwheelgm);
@@ -17874,6 +18343,7 @@ int main(int argc, char **argv) {
     }
     g_ai_contact_hook=NULL;
     gps_graph_free(&gps_graph);
+    gps_retail_route_free(&gps_active);
     gps_retail_free(&gps_retail);
     ai_roads_free(&roam_roads);
     n2_free_scene(&wheellib);
@@ -17910,6 +18380,7 @@ int main(int argc, char **argv) {
     free(aipath.xy);
     free(ai_drive_path.xy);
     rhi_shader_destroy(dbgshader);
+    audio_intro_speech(adev,NULL);
     if (adev) SDL_CloseAudioDevice(adev);
     { SfxGame *sg = g_sfx_game; g_sfx_game = NULL; sfg_destroy(sg); }
     { gv_set_nav_hook(NULL, NULL); SfxFe *f = g_sfx_fe; g_sfx_fe = NULL; sfx_fe_destroy(f); }
@@ -17933,6 +18404,7 @@ int main(int argc, char **argv) {
     tex_override_shutdown();   /* frees the index only; no-op when off */
     rear_mirror_destroy(&rear_mirror);
     render_target_destroy(&scene_target);
+    speed_blur_destroy(&speed_blur);
     free(world_tint_bundle);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit();
     return final_status;

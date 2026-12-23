@@ -18,4 +18,15 @@ int screen_curve_sample(ScreenTintCurve *c, float x, float y, float distance, fl
 void screen_fog_blend(const float normal[8], const float night[8], float factor, float rgb[3], float *start, float *floor_visibility);
 int screen_tint_load(ScreenTint *t, const void *bundle, size_t size);
 int screen_tint_sample(ScreenTint *t, float x, float y, float night_factor, float out[7]);
+
+/* Screen-filter constants from the seven curve channels (reproduces the
+ * recorded world frame): channels 0..2 are RGB on a 128 = neutral scale,
+ * channel 3 scales the tint and sets the gain-map bias, channel 6 is the
+ * tint alpha. */
+static inline void screen_tint_constants(const float v[7], float tint[4], float *gain) {
+    float blend = 0.2f + 0.8f * v[3];
+    for (int i = 0; i < 3; i++) tint[i] = 0.25f * blend * v[i] / 255.0f;
+    tint[3] = v[6];
+    *gain = 0.5f - 0.3f * blend;
+}
 #endif

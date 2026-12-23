@@ -1,4 +1,5 @@
 /* world.c — OpenUG2 World module implementation. */
+#include "race_intro.h"
 #include "shop_door.h"
 #include <stdio.h>
 #include <string.h>
@@ -537,7 +538,7 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
             int eff = w->neighborhood.inst_stats.scenery_effective;
             printf("SCENERY SELECTION mode=%s event=%d hidden-placements=%ld "
                    "[load-time only; shared/unknown groups and direction flags unchanged]\n",
-                   eff == -1 ? "free" : eff ? "event" : "unfiltered",
+                   eff == -1 ? "free" : eff < -1 ? "career" : eff ? "event" : "unfiltered",
                    options->scenery_event, w->neighborhood.inst_stats.scenery_hidden);
         }
         for (int r = 0; r < nreg; r++) {
@@ -1778,6 +1779,20 @@ static int race_load_grid_named(const World *w, const char *troot, int evid,
 }
 
 static int wg_unique_road(const N2Scene *scene,float x,float y,float *z);
+int world_race_start_line(const World *w, const char *troot, int evid, int reverse, NisAnchor *out) {
+    int found = 0;
+    for (int r = 0; w && troot && r < w->neighborhood.nreg && !found; r++) {
+        const char *rn = w->neighborhood.rgn[r].name;
+        const char *stem = strncmp(rn, "STREAM", 6) ? rn : rn + 6;
+        char p[1024];
+        snprintf(p, sizeof p, "%s/ROUTES%s/TrackPosMarkersAll.bin", troot, stem);
+        long len = 0; unsigned char *d = n2_read_file(p, &len);
+        if (d && len > 0) found = race_intro_marker(d, (size_t)len, 0, evid, reverse, out);
+        free(d);
+    }
+    return found;
+}
+
 /* Match terrain-labelled pavement only at the shipped height on a drivable slope.
    Some authored markers have obsolete heights. Preserve a matching road layer;
    otherwise project XY only when the loaded geometry has ONE road layer.
@@ -2860,6 +2875,7 @@ int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
     for(int cy=y0;cy<=y1;cy++)for(int cx=x0;cx<=x1;cx++)
     for(int k=g_grid.start[cy*g_grid.gw+cx];k<g_grid.start[cy*g_grid.gw+cx+1];k++) {
         int mi=g_grid.list[k];PhysWallContact c;
+        if(g_phys_pass_closures && s->meshes[mi].career_closure)continue;
         /* Terrain also contains tall retaining walls. The narrow phase clips
            to actual body height and rejects thin sloping curbs; the legacy
            rail census's height ceiling must not remove these solid faces. */

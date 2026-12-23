@@ -533,8 +533,11 @@ at 0x7f1aa8 (stride 0x34). The car group (0x459240) and installed engine level
 (0x4594b2) select the record through table 0x7f2230; `ENG_CARS` in `audio.c`
 lists the result. Records are read from the user's `speed2.exe`. Where that
 executable protects its data section on disk, the two tables come from the optional file `engine_records.bin`
-in the data folder (`tools/engine_records_extract.py`, from the user's own unprotected executable). Without it the
-port uses the approximate engine sound and says so once. The table itself is never part of the repository.
+in the data folder (`tools/engine_records_extract.py`, from the user's own unprotected executable). Nobody needs that
+file: without it `audio_engine_record_builtin` supplies every record. It plays the same recordings and banks, takes
+the rpm ranges from the recordings' own headers, and uses one common mix for all cars (this project's own round
+values). Against the retail table, over 43 records and a grid of throttle, rpm and rpm change, the summed gain
+differs by 1.1 dB on average and 5.8 dB at worst; idle maps up to 550 rpm away in the recording. The table itself is never part of the repository.
 
 The update is 0x470540. Sound rpm 1000..10000 is idle..redline of the host
 drivetrain and maps linearly to the record's min..max rpm (0x47c40c-0x47c44b).

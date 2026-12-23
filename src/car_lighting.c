@@ -203,6 +203,16 @@ const ClLightSet *cl_driving_set(void) {
     return &rig;
 }
 
+/* Character set at 0x7f3ff0, rows at +0x20, pushed at 0x5d6c97 for skinned models (header +0xe & 0x40, 0x488ec0). */
+const ClLightSet *cl_character_set(void) {
+    static const ClLightSet set = { 0, {
+        {1, 200.f, 50.f, {1.f, 1.f, 1.f}, .2f},
+        {1, 0.f, 330.f, {1.f, 1.f, 1.f}, .2f},
+        {1, 0.f, 0.f, {1.f, 1.f, 1.f}, .2f},
+    } };
+    return &set;
+}
+
 static void add_light(float sh[10][4], const float rgb[3], const float world[3], const float world_to_object[9]) {
     float obj[3];
     mul3(world_to_object, world, obj);

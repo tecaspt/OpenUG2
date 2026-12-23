@@ -1130,6 +1130,62 @@ void gv_touch_back(UgCanvas *cv,const UgAssets *assets) {
 void gv_helpbar_main(GvScreen *s,const char *upper,const char *lower,const char *name,const char *cash) {
     gv_helpbar(s,NULL,NULL,upper,lower,name,cash);
 }
+/* [data] 0x5428b0: with flag 0x10000 the bar plays one of these scripts on its pills. */
+static void helpbar_layout(GvScreen *s,unsigned layout) {
+    static const char *const script[]={"Init","In_Game","Event_Results","Pause_Menu_Main","Pause_Options"};
+    if(s->bar_layout==layout)return;
+    s->bar_layout=layout;
+    for(int k=0;k<12;k++) {
+        int i=ug_scene_find_name(&s->scene,k<6?0x62376d18u+(uint32_t)k:0xb8a7c6ccu+(uint32_t)(k-6));
+        if(i<0 || !ug_scene_start_script(&s->scene,i,hn(script[layout])))continue;
+        UgNode *n=&s->scene.nodes[i];
+        if(n->pl.cur)ug_player_update(&n->pl,n->pl.cur->length,&n->props);
+    }
+    ug_scene_relayout(&s->scene);
+}
+/* [data] 0x54e88e..0x54e94e: every set bit but the four modifiers takes the next slot, low bit first. */
+static int helpbar_slots(unsigned mask,unsigned bits[6]) {
+    int n=0;
+    for(unsigned b=0;b<31 && n<6;b++) {
+        unsigned bit=1u<<b;
+        if((mask&bit) && bit!=0x8000u && bit!=0x10000u && bit!=0x20000u)bits[n++]=bit;
+    }
+    return n;
+}
+void gv_helpbar_mask(GvScreen *s,const UgAssets *a,unsigned mask,unsigned shown,const char *name,const char *cash) {
+    gv_helpbar(s,NULL,NULL,NULL,NULL,name,cash);
+    helpbar_layout(s,!(mask&0x10000u)?0:mask&0x8000u?1:mask&0x80000000u?2:mask&0x20000u?3:4);
+    unsigned bits[6];int n=helpbar_slots(mask,bits);
+    for(int k=0;k<n;k++) {
+        /* [data] labels: 0x52d330 */
+        uint32_t key=0;const char *fallback="";
+        switch(bits[k]) {
+        case GV_BAR_QUIT: key=0x1c101778u;fallback="Quit Game";break;
+        case GV_BAR_CONTINUE: key=0x9f1b2c7au;fallback="Continue";break;
+        case GV_BAR_PART: key=0x7eff16c2u;fallback="Install Part";break;
+        case GV_BAR_PACKAGE: key=0x9e067677u;fallback="Install Package";break;
+        case GV_BAR_READ: key=0xe24b4bd5u;fallback="Read Message";break;
+        case GV_BAR_BACK: key=0x1c0787e6u;fallback="Back";break;
+        default: break;
+        }
+        if(!(shown&bits[k]) || !key)continue;
+        int img=ug_scene_find_name(&s->scene,0x62376d18u+(uint32_t)k),txt=ug_scene_find_name(&s->scene,0xb8a7c6ccu+(uint32_t)k);
+        if(img>=0)s->scene.nodes[img].app_hidden=0;
+        if(txt>=0){s->scene.nodes[txt].app_hidden=0;s->scene.nodes[txt].text_override=gv_text(a,key,fallback);}
+    }
+    int panel=ug_scene_find_name(&s->scene,0x3b949cd0u);
+    if(panel>=0)s->scene.nodes[panel].app_hidden=(mask&GV_BAR_NO_PANEL)!=0;
+}
+int gv_helpbar_pills(const GvScreen *s,unsigned mask,unsigned shown,unsigned bit[6],float x[6],float y[6]) {
+    unsigned bits[6];int n=helpbar_slots(mask,bits),out=0;
+    for(int k=0;k<n;k++) {
+        int img=ug_scene_find_name(&s->scene,0x62376d18u+(uint32_t)k);
+        if(img<0 || !(shown&bits[k]) || s->scene.nodes[img].app_hidden)continue;
+        bit[out]=bits[k];x[out]=s->scene.nodes[img].we;y[out]=s->scene.nodes[img].wf;out++;
+    }
+    return out;
+}
+
 /* Optional upper pills at x -72 (Customize) and x 76 (Back). */
 void gv_helpbar(GvScreen *s,const char *left,const char *mid,const char *upper,const char *lower,const char *name,const char *cash) {
     static const uint32_t off[]={0x62376d1cu,0x62376d1du,
@@ -1137,6 +1193,9 @@ void gv_helpbar(GvScreen *s,const char *left,const char *mid,const char *upper,c
         0xa444d16eu,0xa444d16fu,0xa444d170u,0xa444d171u,0xa444d172u,0xe0ae8220u,
         0xe8e1e297u,0xe8e1e298u,0xe8e1e29au,0x5145a2bcu,0x5145a2bdu,0x5145a2bfu};
     UgScene *sc=&s->scene;
+    helpbar_layout(s,0);
+    int panel=ug_scene_find_name(sc,0x3b949cd0u);
+    if(panel>=0)sc->nodes[panel].app_hidden=0;
     for(int i=0;i<sc->n;i++) {
         uint32_t h=sc->nodes[i].obj->name_hash;
         for(size_t k=0;k<sizeof off/sizeof *off;k++)if(h==off[k])sc->nodes[i].app_hidden=1;

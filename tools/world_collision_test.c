@@ -339,16 +339,17 @@ static void bun_event_walls(void) {
         memcpy(polygons[k].corners,points,sizeof points);polygons[k].metadata[0]=(unsigned char)k;polygons[k].source_offset=32*k;
         strcpy((char*)data.activation.records[k]+9,names[k]);
     }
-    const int events[]={-1,4004,4103,4999,0};
-    for(int q=0;q<5;q++) {
+    const int events[]={-1,4004,4103,4999,0,-2,-6};
+    for(int q=0;q<7;q++) {
         int event=events[q];N2Scene scene={0};assert(wce_bun(&scene,&data,7,event));
         float obst[6][4],z[6][2];int src[6];int count=phys_collect_walls(&scene,obst,src,z,6);
-        assert(count==(event==-1||event==4999?2:event==4004||event==4103?3:6));
+        assert(count==(event==-1||event==4999||event==-6?2:event==4004||event==4103||event==-2?3:6));
         assert(bun_probe(&scene,10.1f));
         assert(bun_probe(&scene,40.1f)); /* unknown/common retained */
         assert(!!bun_probe(&scene,20.1f)==(event==4004||event==0));
         assert(!!bun_probe(&scene,30.1f)==(event==4103||event==0));
-        assert(!!bun_probe(&scene,50.1f)==(event==0)); /* career: closed only in */
+        assert(!!bun_probe(&scene,50.1f)==(event==0||event==-2)); /* career stage 0 */
+        for(int k=0;k<scene.count;k++)assert(scene.meshes[k].career_closure==(event==-2 && scene.meshes[k].verts[0]==50));
         assert(!!bun_probe(&scene,60.1f)==(event==0)); /* explicit unfiltered scene */
         for(int k=0;k<scene.count;k++){free(scene.meshes[k].verts);free(scene.meshes[k].idx);}free(scene.meshes);
     }

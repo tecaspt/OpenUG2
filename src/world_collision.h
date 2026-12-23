@@ -19,7 +19,7 @@ static uint64_t wce_polygon_id(uint32_t bundle,uint64_t source_offset) {
     return id?id:1;
 }
 static int wce_bun(N2Scene *scene,const UG2TrackCollision *data,uint32_t bundle,int event) {
-    if(!scene || !data || event < -1 || event > 65535 || !data->activation.count || data->activation.count>256 ||
+    if(!scene || !data || event < -6 || event > 65535 || !data->activation.count || data->activation.count>256 ||
        scene->count<0 || data->count>(size_t)(INT_MAX-scene->count) ||
        (data->count && !data->polygons))return 0;
     N2Mesh *walls=data->count?calloc(data->count,sizeof *walls):NULL;
@@ -32,11 +32,13 @@ static int wce_bun(N2Scene *scene,const UG2TrackCollision *data,uint32_t bundle,
         const char *name=(const char*)data->activation.records[group]+9;
         int owner=wg_event_id(name);
         /* shortcut: named group selection; decode retail activation flags before widening this policy. */
-        if(event && ((owner && owner!=event) || wg_isolated_closure(name)))continue;
+        int own=event<=-2 && wg_career_stage(name)==-2-event;
+        if(event && !own && ((owner && owner!=event) || wg_isolated_closure(name)))continue;
         for(int v=0;v<4;v++)memcpy(verts+v*5,poly->corners[v],3*sizeof(float));
         uint16_t indices[]={0,1,2,0,2,3};
         N2Mesh m={0};m.verts=verts;m.idx=indices;m.nverts=4;m.nidx=6;
         m.cat=N2_COLLISION;m.scen=N2_SC_WALL;m.ground_disabled=1;
+        m.career_closure=(unsigned char)own;
         if(!phys_wall_debug_face(&m,0,WALL_MIN_FACE_SPAN,face) &&
            !phys_wall_debug_face(&m,1,WALL_MIN_FACE_SPAN,face))continue;
         m.verts=malloc(sizeof verts);m.idx=malloc(sizeof indices);

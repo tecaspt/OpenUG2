@@ -139,9 +139,11 @@ The "unknown" decisions are isolated behind a named constant or input flag.
   hit (`GAMECAM_PROBE_LIFT`). The probe only runs when an in-car view is
   requested. Condition 3 (vehicle state S2) has no engine equivalent
   (`CamInput.vehicle_s2` stays 0).
-* **D7 (SPEC 8, 13.8-13.10) Shake.** Surface type per wheel: the engine knows
-  only `WSURF_ROAD`/`WSURF_TERRAIN`; road maps to ROAD, terrain to GRASS
-  (0.05 roughness), a wheel without contact to NONE. vmax is 100 m/s
+* **D7 (SPEC 8, 13.8-13.10) Shake.** Surface type per wheel: the contact
+  surface id, as retail (car+0x394..0x3a0, `0x452f30-0x452f8c`), through
+  `cam_wheel_surfaces`; a wheel without contact is NONE (host choice). The mesh
+  class is not used: the airport apron and some streets are terrain mesh with
+  ROAD polygons, which gave 11 to 20 times the retail shake. vmax is 100 m/s
   (`GAMECAM_SHAKE_VMAX`). "Drag event" = race kind drag, nitrous = the engine's
   `nitro_active`, "effectively stopped" = below 2.2 m/s. The camera-space axes
   and signs follow SPEC 1/8 literally: pitch about camera x then yaw about camera

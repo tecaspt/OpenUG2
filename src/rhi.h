@@ -82,6 +82,7 @@ typedef struct RhiCaps {
     uint8_t    scene_target;     /* RGBA8 + packed depth/stencil scene targets */
     uint8_t    gpu_timer;        /* RhiTimer measurements work (profiling) */
     int32_t    max_texture_size; /* largest texture width/height, pixels */
+    int32_t    max_samples;      /* scene-target multisampling limit; <= 1 = none */
 } RhiCaps;
 
 const RhiCaps *rhi_caps(void);   /* valid after rhi_device_create */
@@ -177,7 +178,15 @@ RhiResult rhi_read_pass_rgba8(RhiTexture texture, int32_t width, int32_t height,
  * Color is borrowed until destroy. Frame end recovers a missed unselect without
  * compositing. The selection query is CPU-only. */
 RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out);
+/* Renders the target multisampled and resolves it before it is sampled or
+ * copied. On failure the target stays single-sampled. Not while selected. */
+RhiResult rhi_scene_target_set_samples(RhiSceneTarget target, int samples);
 RhiTexture rhi_scene_target_color(RhiSceneTarget target);
+/* Finishes the selected scene's picture so far and returns it, then gives the
+ * target a second colour texture (rhi_scene_target_color) to carry on in,
+ * cleared to black. The depth and stencil are kept.
+ * {0}, with nothing changed, on failure or a backend without it (Vulkan). */
+RhiTexture rhi_scene_target_flip(RhiSceneTarget target);
 int rhi_scene_target_is_selected(RhiSceneTarget target);
 void rhi_scene_target_destroy(RhiSceneTarget target);
 RhiResult rhi_cmd_select_scene_target(RhiSceneTarget target);
@@ -433,7 +442,8 @@ void rhi_cmd_draw(uint32_t vertex_count, uint32_t first_vertex);
 /* ------------------------------------------------------------------------------ */
 typedef enum RhiLoadOp {
     RHI_LOAD_KEEP = 0,    /* previous contents */
-    RHI_LOAD_CLEAR = 1    /* clear to the pass's clear value */
+    RHI_LOAD_CLEAR = 1,   /* clear to the pass's clear value */
+    RHI_LOAD_DISCARD = 2  /* contents undefined: every pixel must be written */
 } RhiLoadOp;
 
 typedef struct RhiAttachment {
@@ -475,6 +485,12 @@ RhiResult rhi_cmd_copy_main_to_texture(RhiTexture texture, int32_t x, int32_t y,
  * write masks do not apply (they are restored afterwards).
  * Only inside a frame and outside a pass. */
 RhiResult rhi_cmd_clear_main(const float color[4], float depth);
+
+/* Makes the physical drawable's colour, depth and stencil undefined, so a tiled
+ * GPU need not load them; every pixel must be drawn afterwards. Binds it and
+ * sets the viewport to its size, like rhi_cmd_clear_main. Only inside a frame,
+ * outside a pass and with no scene selected. */
+void rhi_cmd_discard_main(void);
 
 /* The viewport the next draw uses: x, y, width, height in pixels from the
  * bottom left of the target. */

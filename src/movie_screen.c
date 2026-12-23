@@ -7,6 +7,7 @@
  * drawn through rhi.h, so no GL header is needed here at all. */
 #include "movie_screen.h"
 #include "audio.h"
+#include "movie_pcm.h"
 #include "movie_player.h"
 #include "render.h"   /* render_shader_create + this build's GLSL_*_HEADER prologues */
 #include "rhi.h"
@@ -17,7 +18,6 @@
 
 #define MS_MAX_SIDE 1024       /* the RGBA picture is allocated up front: keep it bounded */
 #define MS_AUDIO_TAIL 0.25     /* hold the last picture this long after the sound ran out */
-#define MS_RING_FRAMES 4096    /* the host's own PCM ring: 128 ms at 32 kHz */
 #define MS_COVER_SLACK 12      /* cover instead of letterbox when the bars would be under 12 % */
 
 /* One RGBA8 texture per picture rather than one per plane: rhi.h exposes no single- or
@@ -32,14 +32,7 @@ struct MovieScreen {
 
     SDL_AudioDeviceID adev;        /* device the sink is attached to right now, 0 = not */
     SDL_AudioDeviceID adev_want;   /* the device ms_audio() was given, kept for the retry */
-    int16_t *pcm;              /* MS_RING_FRAMES * MP_CHANNELS: the queue this host pulls */
-    volatile long pcm_head;    /* written by the main thread */
-    volatile long pcm_tail;    /* written by the audio thread: the device's position */
-    long pulled;               /* main-thread shadow of the write position */
-    int starved;               /* 1: the audio thread found nothing to play since the last
-                                * step, i.e. the device ran ahead of the decode.  It makes the
-                                * next step take the wall clock again, so a stalled decoder
-                                * costs one hiccup instead of freezing the picture. */
+    MoviePcm *pcm;             /* the ring between this thread and the audio callback */
     AudioSink sink;
     int silent;                /* 1: no audio path - the wall clock paces the video */
     int sound;                 /* 1: the movie carries a soundtrack */
@@ -329,79 +322,25 @@ void ms_draw(MovieScreen *ms) {
 
 /* ------------------------------------------------------------------ audio */
 
-/* The audio thread.  The movie's 32 kHz stereo ring is down-mixed to mono and resampled by
- * linear interpolation, in fixed point so the 44100/32000 ratio costs no float divide per
- * sample.  It never calls mp_take_audio() (that lock is held through a frame decode) and
- * never decodes; on an empty ring it emits silence and flags the main thread, which then
- * holds the picture instead of running ahead of the sound. */
+/* The audio thread. It never calls mp_take_audio() (that lock is held through a frame decode) and
+ * never decodes: it only reads the ring the main thread keeps MPCM_LEAD ahead (movie_pcm.h). */
 static void ms_audio_fill(void *user, int16_t *out, int frames) {
     MovieScreen *ms = (MovieScreen *)user;
-    const long step = (long)(((double)MP_SAMPLE_RATE / 44100.0) * 65536.0 + 0.5);
-    const long head = ms->pcm_head;
-    /* Start at the oldest sample still in the ring rather than wherever the sink's position was
-     * left. pcm_head and pcm_tail count samples of the reel's own 32 kHz stream from the first one
-     * this host ever pulled, while the ring holds only MS_RING_FRAMES of them and ms_audio_pump()
-     * indexes it with % MS_RING_FRAMES - so a tail that has run ahead of the head names a slot the
-     * ring can no longer answer, `idx >= head` then holds for every sample of every buffer, and the
-     * starvation branch below emits zeros for the whole reel while the picture, the ring and the
-     * attach all look healthy. That is reachable whenever the sink attaches after the host has been
-     * pulling audio for a while, which is what a late attach is. Head only grows, so this bites
-     * once, at the attach; afterwards the tail advances legitimately with playback. */
-    long pos = (ms->pcm_tail > head ? head : ms->pcm_tail) << 16;
-    int i;
-    for (i = 0; i < frames; i++) {
-        const long idx = pos >> 16;
-        const long frac = pos & 0xffff;
-        int v;
-        if (idx >= head) {
-            ms->starved = 1;
-            out[i] = 0;
-            pos += step;
-            continue;
-        }
-        {
-            const long a = idx % MS_RING_FRAMES;
-            const long b = (idx + 1 < head ? idx + 1 : idx) % MS_RING_FRAMES;
-            int left = ms->pcm[a * 2] +
-                       (int)(((long)(ms->pcm[b * 2] - ms->pcm[a * 2]) * frac) >> 16);
-            int right = ms->pcm[a * 2 + 1] +
-                        (int)(((long)(ms->pcm[b * 2 + 1] - ms->pcm[a * 2 + 1]) * frac) >> 16);
-            v = (left + right) / 2;
-        }
-        if (v > 32767) v = 32767;
-        if (v < -32768) v = -32768;
-        out[i] = (int16_t)v;
-        pos += step;
-    }
-    ms->pcm_tail = pos >> 16;
+    mpcm_fill(ms->pcm, out, frames, MP_SAMPLE_RATE, 44100);
 }
 
-/* Pull what the player has decoded but not handed out into this host's ring.  The player's
- * own queue is bounded (src/movie_player.c), so this loop is bounded.  The ring is 128 ms
- * deep against a callback that consumes 1024 frames (23 ms of movie sound) every 23 ms, so
- * the drain keeps up unless the main thread stalls for over half a ring; an overrun drops
- * the oldest half rather than blocking the audio thread. */
+/* Top the host ring up from the player's queue; what does not fit stays queued there. */
 static void ms_audio_pump(MovieScreen *ms) {
     static int16_t buf[512 * MP_CHANNELS];
-    int got;
+    int got, room;
     if (ms->silent) {   /* nobody plays the sound: drain it, or mp_done() never sees the ring empty */
         while (mp_take_audio(ms->mp, buf, 512) > 0) {}
         return;
     }
-    while ((got = mp_take_audio(ms->mp, buf, 512)) > 0) {
-        int i;
-        if (ms->pulled + got > ms->pcm_tail + MS_RING_FRAMES) {
-            long keep = ms->pulled - MS_RING_FRAMES / 2;
-            if (keep > ms->pcm_tail) ms->pcm_tail = keep;
-        }
-        for (i = 0; i < got; i++) {
-            const long slot = (ms->pulled + i) % MS_RING_FRAMES;
-            ms->pcm[slot * 2] = buf[i * 2];
-            ms->pcm[slot * 2 + 1] = buf[i * 2 + 1];
-        }
-        ms->pulled += got;
-        ms->pcm_head = ms->pulled;     /* slots are filled before the head moves past them */
-    }
+    while ((room = mpcm_room(ms->pcm)) > 0 &&
+           (got = mp_take_audio(ms->mp, buf, room < 512 ? room : 512)) > 0)
+        mpcm_push(ms->pcm, buf, got);
+    ms->pcm->eof = mp_audio_done(ms->mp);
 }
 
 static void ms_audio_stop(MovieScreen *ms) {
@@ -444,7 +383,7 @@ MovieScreen *ms_open(const char *dataroot, const char *name) {
         return NULL;
     }
     ms->rgb = (unsigned char *)malloc((size_t)ms->w * (size_t)ms->h * 4);
-    ms->pcm = (int16_t *)calloc((size_t)MS_RING_FRAMES * MP_CHANNELS, sizeof(int16_t));
+    ms->pcm = (MoviePcm *)calloc(1, sizeof *ms->pcm);
     if (!ms->rgb || !ms->pcm) {
         free(ms->rgb);
         free(ms->pcm);
@@ -485,11 +424,14 @@ static int ms_audio_try(MovieScreen *ms) {
     const SDL_AudioDeviceID adev = ms->adev_want;
     if (!adev || !mp_has_audio(ms->mp)) return 0;
     if (!audio_device_playing(adev)) return 0;
+    /* decode ahead before the callback may ask */
+    mp_step(ms->mp, ms->clock);
+    ms->silent = 0;
+    ms_audio_pump(ms);
     ms->sink.fill = ms_audio_fill;
     ms->sink.user = ms;
     audio_attach_sink(adev, &ms->sink);
     ms->adev = adev;
-    ms->silent = 0;
     ms->sound = 1;
     /* Where the reel's soundtrack starts on the device's side. audio_produced_frames() counts
      * device frames at 44.1 kHz, not samples of the reel's 32 kHz stream: the two scales differ by
@@ -516,6 +458,8 @@ void ms_close(MovieScreen *ms) {
     if (!ms) return;
     ms_audio_stop(ms);
     ms->adev_want = 0;             /* nothing left to retry: the reel is over */
+    printf("movie: audio %s underruns=%ld silent_samples=%ld\n", ms->name,
+           ms->pcm->underruns, ms->pcm->missing);
     printf("movie: end %s frames=%ld skipped=%d\n", ms->name, ms->frames_shown,
            ms->skipped ? 1 : 0);
     ms_gpu_release(ms);
@@ -591,7 +535,6 @@ int ms_step(MovieScreen *ms) {
      * video and will not run past the ring, so a host that drains it as here cannot get ahead of
      * its own soundtrack by more than the queue's lead. */
     ms->clock = wall;
-    ms->starved = 0;
 
     if (mp_step(ms->mp, ms->clock) < 0) {
         fprintf(stderr, "movie: %s decode error at t=%.3f\n", ms->name, ms->clock);

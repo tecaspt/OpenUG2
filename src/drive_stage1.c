@@ -503,6 +503,16 @@ int stage1_drive_init(Stage1Drive *s,const DrvCar *car,const ResCar *resistance,
     fresh.nos_capacity=fresh.nos_remaining=car->nos_capacity;
     fresh.ready=1;*s=fresh;return 0;
 }
+void stage1_drive_carry(Stage1Drive *s,const float delta[3],float yaw) {
+    if(!s || !s->dynamic_initialized)return;
+    float c=cosf(yaw),n=sinf(yaw);
+    float *axis[3]={s->motion.axes.forward,s->motion.axes.lateral,s->motion.axes.up};
+    for(int i=0;i<3;i++) {
+        float x=axis[i][0],y=axis[i][1];
+        axis[i][0]=c*x-n*y;axis[i][1]=n*x+c*y;
+    }
+    for(int k=0;k<3;k++)s->motion.position[k]+=delta[k];
+}
 void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
     if(!s || !s->ready)return;
     /* Keep supplied tuning/environment while resetting dynamic state. */

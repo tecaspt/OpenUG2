@@ -97,6 +97,11 @@ void ea_movie_close(ea_movie *m)
     free(m);
 }
 
+ea_movie *ea_movie_clone(const ea_movie *m)
+{
+    return m ? ea_movie_open_mem(m->data, m->len) : NULL;
+}
+
 int ea_movie_width(const ea_movie *m) { return m->width; }
 int ea_movie_height(const ea_movie *m) { return m->height; }
 uint32_t ea_movie_frame_count(const ea_movie *m) { return m->frames; }

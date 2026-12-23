@@ -40,12 +40,17 @@ int car_panel_step(const CarPanelClip *clip, float *time, int open, float dt, fl
 
 /* NIS event tracks (NIS/Scene_<name>_EvtTrk.txt): "EVENT: <frame> <type> <args>", frames at 30/s.
  * Retail parser 0x432d00; WORLD_MESSAGE DOOR_POSITION (event 12 subtype 1) and CAR_AUDIO_PATTERN (event 13);
- * docs/parity/M9-NIS.md section 8. Other event kinds are skipped. */
-#define NIS_MAX_EVENTS 32
-enum { NIS_EV_DOOR = 1, NIS_EV_CAR_AUDIO = 2 };
-typedef struct { float frame; int kind; float target, duration; int car, pattern, param; } NisEvent;
+ * docs/parity/M9-NIS.md section 8. Intro car effects and sequence cues are retained; other kinds are skipped. */
+#define NIS_MAX_EVENTS 128
+enum { NIS_EV_DOOR = 1, NIS_EV_CAR_AUDIO = 2, NIS_EV_NITRO, NIS_EV_EFFECT, NIS_EV_BURNOUT };
+enum { NIS_FX_NITRO = 10, NIS_FX_NOS_BLOWOFF = 13 };
+typedef struct {
+    float frame; int kind; float target, duration; int car, pattern, param;
+    int effect; float value; /* intensity or sequence parameter, without integer truncation */
+} NisEvent;
 typedef struct { int n; NisEvent ev[NIS_MAX_EVENTS]; } NisEventTrack;
-/* Parses the text; returns the number of events kept (0 when none). */
+/* Parses bounded text, including a final line without a newline. Keeps file order
+ * (intro tracks are not chronological); returns the number of supported events kept. */
 int nis_events_parse(NisEventTrack *t, const char *text, size_t size);
 /* Door controller (0x435660/0x435140): a zero duration snaps to the target endpoint, otherwise the
  * door moves toward it at 1/duration per frame. State is the open fraction 0..1. */

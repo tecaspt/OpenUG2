@@ -1726,8 +1726,11 @@ fail:
     s->color.id = 0; memset(t, 0, sizeof *t);
     return RHI_ERR_OUT_OF_MEMORY;
 }
+/* Multisampled scene targets are not implemented on this backend (caps.max_samples 0). */
+RhiResult rhi_scene_target_set_samples(RhiSceneTarget h, int samples) { (void)h; (void)samples; return RHI_ERR_UNSUPPORTED; }
 int rhi_scene_target_is_selected(RhiSceneTarget h) { return h.id && h.id == g_vk.selected_scene.id && scene_find(h); }
 RhiTexture rhi_scene_target_color(RhiSceneTarget h) { VkScene *s = scene_find(h); return s ? s->color : (RhiTexture){0}; }
+RhiTexture rhi_scene_target_flip(RhiSceneTarget h) { (void)h; return (RhiTexture){0}; }
 RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
     VkScene *s = scene_find(h);
     if (!g_vk.in_frame || g_vk.pass.active || g_vk.selected_scene.id || !s) return RHI_ERR_INVALID;
@@ -1798,6 +1801,9 @@ RhiResult rhi_frame_end(void) {
     g_vk.frame_index++;
     return RHI_OK;
 }
+
+/* The present pass overwrites the whole image; nothing to hint here yet. */
+void rhi_cmd_discard_main(void) {}
 
 /* -------------------------------------------------------------------------- */
 /* Clear                                                                      */
@@ -2782,10 +2788,11 @@ static const uint32_t *vk_shader_spirv(const char *label, int frag, size_t *byte
         if (frag) { *bytes = sizeof vk_showroom_overbright_frag; return vk_showroom_overbright_frag; }
         *bytes = sizeof vk_showroom_overbright_vert; return vk_showroom_overbright_vert;
     }
-    if (label && (!strcmp(label, "scene composite") || !strcmp(label, "world screen tint") || !strcmp(label, "world post chain"))) {
+    if (label && (!strcmp(label, "scene composite") || !strcmp(label, "world screen tint") || !strcmp(label, "world post chain") || !strcmp(label, "speed blur"))) {
         if (!frag) { *bytes = sizeof vk_composite_vert; return vk_composite_vert; }
         if (!strcmp(label, "world screen tint")) { *bytes = sizeof vk_screen_tint_frag; return vk_screen_tint_frag; }
         if (!strcmp(label, "world post chain")) { *bytes = sizeof vk_post_chain_frag; return vk_post_chain_frag; }
+        if (!strcmp(label, "speed blur")) { *bytes = sizeof vk_speed_blur_frag; return vk_speed_blur_frag; }
         *bytes = sizeof vk_composite_frag; return vk_composite_frag;
     }
     if (label && (!strcmp(label, "movie") || !strcmp(label, "rear mirror"))) {
@@ -3502,8 +3509,8 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
     int faces = c->layers == 6 ? 6 : 1;
     if (desc->color.face < 0 || desc->color.face >= faces ||
         (d && desc->depth.face != 0) ||
-        (desc->color_load != RHI_LOAD_KEEP && desc->color_load != RHI_LOAD_CLEAR) ||
-        (desc->depth_load != RHI_LOAD_KEEP && desc->depth_load != RHI_LOAD_CLEAR)) return RHI_ERR_INVALID;
+        (unsigned)desc->color_load > RHI_LOAD_DISCARD ||
+        (unsigned)desc->depth_load > RHI_LOAD_DISCARD) return RHI_ERR_INVALID;   /* DISCARD keeps here */
     /* An attachment must cover the render area. */
     if (d && (d->width < c->width || d->height < c->height)) return RHI_ERR_UNSUPPORTED;
     if (!ensure_recording()) return RHI_ERR_DEVICE_LOST;

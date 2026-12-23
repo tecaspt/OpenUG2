@@ -121,6 +121,7 @@ typedef struct {
     unsigned prop_revision;
     unsigned char prop_broken;
     unsigned char prop_door; /* animated shop-door panel (src/shop_door.c); never a knockdown */
+    unsigned char career_closure; /* career road-closure quad; traffic drives through it */
 } N2Mesh;
 
 static int n2_world_body_disabled(const N2Mesh *m) {
@@ -407,6 +408,7 @@ static int n2_event_info(const unsigned char *data,long len,int id,N2EventInfo *
             info.downhill=info.kind==N2_RACE_DRIFT && n2_u32(b+128)==1;
             /* The retail FE looks up the signed track ID at +0x8a and tests +0x86. */
             info.allows_reverse=b[134]==1 && (b[138] | b[139]<<8)==id;
+            info.intro_type=(signed char)b[246];   /* race-intro selector 0x436d20 */
             *out=info;return 1;
         }
     }
@@ -3628,6 +3630,34 @@ static const unsigned char *n2_tpk_slots(const unsigned char *d, long len, uint3
         o += 8 + s;
     }
     return NULL;
+}
+
+/* Union of the authored boxes of every solid in a car GEOMETRY.BIN, all kit
+ * parts included (0x134011 header after its 0x11 filler: minimum at +0x20,
+ * maximum at +0x30). out = {x0, x1, y0, y1}; returns the number of solids. */
+static int n2_car_header_box(const unsigned char *d, long beg, long end, float out[4]) {
+    int n = 0;
+    for (long o = beg; o + 8 <= end;) {
+        uint32_t m = n2_u32(d + o); long s = (long)n2_u32(d + o + 4);
+        if (s < 0 || s > end - o - 8) break;
+        if (m == 0x00134011u) {
+            long p = o + 8, e = o + 8 + s;
+            while (p < e && d[p] == 0x11) p++;
+            if (p + 0x40 <= e) {
+                float lo[2], hi[2];
+                memcpy(lo, d + p + 0x20, 8); memcpy(hi, d + p + 0x30, 8);
+                if (lo[0] < hi[0] && lo[1] < hi[1] && lo[0] > -20 && hi[0] < 20 && lo[1] > -20 && hi[1] < 20) {
+                    for (int a = 0; a < 2; a++) {
+                        if (lo[a] < out[a*2]) out[a*2] = lo[a];
+                        if (hi[a] > out[a*2+1]) out[a*2+1] = hi[a];
+                    }
+                    n++;
+                }
+            }
+        } else if (m & 0x80000000u) n += n2_car_header_box(d, o + 8, o + 8 + s, out);
+        o += 8 + s;
+    }
+    return n;
 }
 
 /* All texture keys present in the car TPK (offset-slot table). Returns count. */

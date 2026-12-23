@@ -1,4 +1,5 @@
 /* Synthetic audio regression checks; includes the private callback for offline rendering. */
+#include <errno.h>
 #include <SDL.h>
 #include <assert.h>
 static int test_locked, test_locks, test_loads;
@@ -192,6 +193,65 @@ static void test_nis_engine(void) {
     assert(g_engine.target_rpm == 1000.0f && g_engine.load == 0.0f);
     assert(!audio_nis_engine_step(2, 0));
     assert(g_engine.target_rpm == 1000.0f && g_engine.load == 0.0f);
+    static const struct { unsigned pattern, tick; float rpm, load; } samples[] = {
+        {5, 0, 1157.75f, 0.207500f},
+        {5, 3, 1631.00f, 0.830000f},
+        {5, 54, 9487.50f, 0.370000f},
+        {5, 106, 1717.00f, 0.000000f},
+        {5, 107, 1717.00f, 0.000000f},
+        {5, 108, 1217.00f, 0.000000f},
+        {5, 140, 1000.00f, 0.000000f},
+        {6, 0, 1013.00f, 0.025000f},
+        {6, 3, 1052.00f, 0.100000f},
+        {6, 44, 9073.25f, 0.682500f},
+        {6, 86, 2253.00f, 0.000000f},
+        {6, 87, 2253.00f, 0.000000f},
+        {6, 88, 1753.00f, 0.000000f},
+        {6, 120, 1000.00f, 0.000000f},
+        {7, 0, 1075.75f, 0.487500f},
+        {7, 3, 1192.00f, 0.540000f},
+        {7, 38, 6919.50f, 0.000000f},
+        {7, 74, 1882.00f, 0.000000f},
+        {7, 75, 1882.00f, 0.000000f},
+        {7, 76, 1382.00f, 0.000000f},
+        {7, 108, 1000.00f, 0.000000f},
+        {8, 0, 2535.50f, 1.000000f},
+        {8, 3, 2714.00f, 1.000000f},
+        {8, 134, 7247.50f, 1.000000f},
+        {8, 266, 2165.00f, 0.000000f},
+        {8, 267, 2165.00f, 0.000000f},
+        {8, 268, 1665.00f, 0.000000f},
+        {8, 300, 1000.00f, 0.000000f},
+        {10, 0, 2175.75f, 0.970000f},
+        {10, 3, 3111.00f, 1.000000f},
+        {10, 68, 5622.00f, 0.407500f},
+        {10, 134, 1287.00f, 0.000000f},
+        {10, 135, 1287.00f, 0.000000f},
+        {10, 136, 1000.00f, 0.000000f},
+        {10, 168, 1000.00f, 0.000000f},
+        {11, 0, 1412.75f, 0.475000f},
+        {11, 3, 2207.00f, 1.000000f},
+        {11, 60, 7933.75f, 0.120000f},
+        {11, 118, 2956.00f, 0.000000f},
+        {11, 119, 2956.00f, 0.000000f},
+        {11, 120, 2456.00f, 0.000000f},
+        {11, 152, 1000.00f, 0.000000f},
+        {12, 0, 1490.00f, 0.475000f},
+        {12, 3, 2300.00f, 1.000000f},
+        {12, 58, 9711.75f, 0.600000f},
+        {12, 114, 4389.25f, 0.000000f},
+        {12, 115, 4389.25f, 0.000000f},
+        {12, 116, 3889.25f, 0.000000f},
+        {12, 148, 1000.00f, 0.000000f},
+    };
+    for (unsigned i = 0; i < sizeof samples / sizeof *samples; ++i) {
+        float rpm, load;
+        assert(audio_nis_engine_sample(samples[i].pattern, samples[i].tick, &rpm, &load));
+        assert(fabsf(rpm - samples[i].rpm) < 0.01f);
+        assert(fabsf(load - samples[i].load) < 1e-6f);
+        assert(audio_nis_engine_step(samples[i].pattern, samples[i].tick));
+        assert(g_engine.target_rpm == rpm && g_engine.load == load);
+    }
     puts("NIS engine: cue, interpolation, final span and idle decay: PASS");
 }
 
@@ -227,8 +287,29 @@ static void test_hybrid_mix(void) {
     puts("layered engine: record 18 mix fixtures, car records, rpm remap: PASS");
 }
 
+/* A disc with a protected executable: the record comes from the recordings' own headers. */
+static void write_gin(const char *path,float a,float b) {
+    unsigned char h[16]="Gnsu20";memcpy(h+8,&a,4);memcpy(h+12,&b,4);
+    FILE *f=fopen(path,"wb");assert(f && fwrite(h,1,16,f)==16);fclose(f);
+}
+static void test_builtin_record(void) {
+    EngineRecord r;
+    assert(!mkdir("build/ae_disc",0777) || errno==EEXIST);
+    assert(!mkdir("build/ae_disc/SOUND",0777) || errno==EEXIST);
+    assert(!mkdir("build/ae_disc/SOUND/ENGINE",0777) || errno==EEXIST);
+    remove("build/ae_disc/SOUND/ENGINE/GIN_240SX_Decel.gin");
+    write_gin("build/ae_disc/SOUND/ENGINE/GIN_Nissan_240SX.gin",1526,7037);
+    assert(!audio_engine_record("build/ae_disc",18,&r));                      /* a missing recording */
+    write_gin("build/ae_disc/SOUND/ENGINE/GIN_240SX_Decel.gin",7012,1120);    /* decel ranges may descend */
+    assert(audio_engine_record("build/ae_disc",18,&r));
+    assert(r.bank==18 && r.has_decel && r.rpm_min==1200 && r.rpm_max==7037 && r.fade_lo==1120 && r.fade_hi==7012);
+    float o[3];settle(&r,1,150,4000,o);assert(o[1]>.7f && o[1]<.85f && o[2]==0);
+    assert(!audio_engine_record("build/ae_disc",43,&r) && !audio_engine_record("build/ae_disc",-1,&r));
+    puts("engine record without the executable's table: PASS");
+}
+
 int main(void) {
-    test_hybrid_mix();
+    test_hybrid_mix();test_builtin_record();
     test_selection();test_swap();test_rpm_endpoints();
     float hz[4]={1000,2000,6000,10000};
     for(int i=0;i<4;i++){test_sine(3000,1,hz[i],32000);test_sine(3000,1,hz[i],24000);}

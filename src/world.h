@@ -5,6 +5,7 @@
 #ifndef OPENUG2_WORLD_H
 #define OPENUG2_WORLD_H
 
+#include "nis_flyover.h"
 #include "nfsu2.h"
 #include "street_flares.h"
 #include "physics.h"
@@ -120,7 +121,7 @@ typedef struct {
     int enabled;
     float focus_x, focus_y;
     float view_radius;
-    int scenery_event; /* 0 unchanged, -1 free, positive event; load-time preview */
+    int scenery_event; /* 0 unchanged, -1 free, -2..-6 career stage 0-4, positive event */
 } WLoadOptions;
 
 /* Load the navigation graph for the loaded regions from TRACKS/ROUTES<REGION>/
@@ -195,6 +196,8 @@ int world_set_mode(World *w, int mode, int evidx);
  * the 0x34146 start grid, so both decodes agree on where the start line is.
  *
  * Returns the gate count (gate 0 = start/finish, 1.. = checkpoints). */
+/* Forward/BackwardStartLine marker of one event (0x34146): position and heading for the race intro. */
+int world_race_start_line(const World *w, const char *troot, int event_id, int reverse, NisAnchor *out);
 int world_race_grid_ground(const N2Scene *scene,const WEvent *event,const float grid[3],float *z);
 int world_race_start(World *w, const char *troot, int evidx, int maxlaps);
 /* [data] Named backward grid required. [inferred] Reverse checkpoint order.

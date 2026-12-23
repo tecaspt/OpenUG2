@@ -29,6 +29,8 @@ typedef struct ea_movie ea_movie;
 ea_movie *ea_movie_open_mem(const uint8_t *data, size_t len);
 ea_movie *ea_movie_open_file(const char *path);
 void ea_movie_close(ea_movie *m);
+/* A second read cursor on the same data, from the start; close it before the original. */
+ea_movie *ea_movie_clone(const ea_movie *m);
 
 int ea_movie_width(const ea_movie *m);
 int ea_movie_height(const ea_movie *m);

@@ -4,11 +4,9 @@
  *
  * Clock model: the caller owns time.  mp_step(mp, now) decodes every video frame whose
  * display window has opened by `now` (frame k shows while floor(now*fps) == k) and
- * decodes the audio packets that belong to those frames into a PCM queue, which the
- * caller drains from its audio callback with mp_take_audio().  Because the retail
- * container interleaves one video frame and one audio packet per frame slot
- * (docs/parity/M3-VP6.md), queueing audio together with frames keeps both streams
- * aligned; mp_drain() pulls any trailing audio that has no video frame of its own.
+ * keeps about one second of sound decoded ahead into a PCM queue, which the caller
+ * drains with mp_take_audio().  Stretches of video without sound packets are queued
+ * as silence.
  *
  * Usage:
  *   MoviePlayer *mp = mp_open("movie.vp6");
@@ -72,10 +70,7 @@ int mp_c_stride(const MoviePlayer *mp);
  * current frame's window decode nothing.  Returns 1 when a new frame became visible by
  * this call, 0 when the picture is unchanged, -1 on a container/decoder error.
  * If `now` jumps ahead (a stalled host), the frames in between are decoded and dropped so
- * the due one is on screen after this call; if it falls behind, the current frame is kept
- * (audio keeps draining).  The host must still drain mp_take_audio() at a normal rate: the
- * PCM queue is finite, and a jump over a silent stretch can only carry the sound that still
- * fits in it (see the file note in movie_player.c). */
+ * the due one is on screen after this call.  The sound is not touched. */
 int mp_step(MoviePlayer *mp, double now_seconds);
 
 /* Pull up to `max_frames` stereo frames (max_frames * MP_CHANNELS samples) of pending
@@ -105,6 +100,8 @@ uint32_t mp_pending_frame(const MoviePlayer *mp);
 /* 1 once the last video frame is displayed and no audio is pending (or the stream hit
  * an error / end of file early), else 0. */
 int mp_done(MoviePlayer *mp);
+/* 1 once the whole soundtrack has been handed out: silence after this is not an underrun. */
+int mp_audio_done(MoviePlayer *mp);
 
 /* Rewind to the first frame and reset the audio predictor and queue (the movie restarts
  * at t = 0).  Returns 0 on success, -1 when the stream cannot be replayed. */

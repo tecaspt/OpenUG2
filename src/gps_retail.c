@@ -9,7 +9,7 @@ static unsigned u16(const unsigned char *p) { return p[0] | (unsigned)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return u16(p) | (uint32_t)u16(p+2)<<16; }
 void gps_retail_free(GpsRetailNetwork *n) {
     if (!n) return;
-    road_sectors_free(&n->roads); free(n->connections); memset(n,0,sizeof *n);
+    road_sectors_free(&n->roads); free(n->connections); free(n->seg_blocked); free(n->conn_blocked); memset(n,0,sizeof *n);
 }
 void gps_retail_route_free(GpsRetailRoute *r) {
     if (!r) return;
@@ -49,8 +49,8 @@ fail:
 }
 static int contains(const RoadSegment *s, GpsRetailPoint p, float margin) {
     float x=p.x-s->x,y=p.y-s->y;
-    float along=x*s->dir_x+y*s->dir_y, lateral=-x*s->dir_y+y*s->dir_x;
-    return fabsf(p.z-s->z)<=4 && along>=-margin && along<=s->length+margin &&
+    float along=x*s->dir_x+y*s->dir_y, lateral=x*s->dir_y-y*s->dir_x;
+    return fabsf(p.z-s->z)<4 && along>=-margin && along<=s->length+margin &&
            lateral>=-s->left_width-margin && lateral<=s->right_width+margin;
 }
 /* 0x413250 checks the lateral road bounds and both adjacent lengths. */
@@ -94,6 +94,63 @@ static GpsRetailPoint locate_goal(const RoadSectors *r, GpsRetailPoint p) {
     if (t<0) t=0;
     if (t>g->length) t=g->length;
     return (GpsRetailPoint){g->x+t*g->dir_x,g->y+t*g->dir_y,p.z}; /* height test (0x4132ab) still applies */
+}
+static int cross2(const GpsRetailBarrier *b,float ax,float ay,float bx,float by) {
+    float rx=b->x1-b->x0, ry=b->y1-b->y0, sx=bx-ax, sy=by-ay, den=rx*sy-ry*sx;
+    if (den==0) return 0;
+    float t=((ax-b->x0)*sy-(ay-b->y0)*sx)/den, u=((ax-b->x0)*ry-(ay-b->y0)*rx)/den;
+    return t>=0 && t<=1 && u>=0 && u<=1;
+}
+static int hits(const GpsRetailBarrier *b,size_t n,const RoadSegment *a,const RoadSegment *c) {
+    for (size_t i=0;i<n;i++) if (cross2(b+i,a->x,a->y,c->x,c->y)) return 1;
+    return 0;
+}
+int gps_retail_set_barriers(GpsRetailNetwork *n, const GpsRetailBarrier *b, size_t count) {
+    free(n->seg_blocked); free(n->conn_blocked);
+    n->seg_blocked=calloc(n->roads.segment_count+1,1); n->conn_blocked=calloc(n->connection_count+1,1);
+    if (!n->seg_blocked || !n->conn_blocked) return 0;
+    static int lookup[65536]; for (int i=0;i<65536;i++) lookup[i]=-1;
+    for (size_t i=0;i<n->roads.sector_count;i++) lookup[n->roads.sectors[i].id]=(int)i;
+    for (size_t i=0;i<n->roads.sector_count;i++) {
+        const RoadSector *s=&n->roads.sectors[i];
+        for (size_t j=0;j<s->segment_count;j++) {
+            size_t k=s->first_segment+j; const RoadSegment *g=&n->roads.segments[k];
+            if (j+1<s->segment_count) n->seg_blocked[k]=(unsigned char)hits(b,count,g,g+1);
+            for (int e=0;e<2;e++) {
+                unsigned ref=g->connection[e]; if (ref>=n->connection_count) continue;
+                const GpsRetailConnection *c=&n->connections[ref]; int end=(c->flags&15)==3;
+                int sid=c->sector[end], ix=c->index[end];
+                if (sid<0 || ix<0 || lookup[sid]<0 || (size_t)ix>=n->roads.sectors[lookup[sid]].segment_count) continue;
+                if (hits(b,count,g,&n->roads.segments[n->roads.sectors[lookup[sid]].first_segment+(size_t)ix])) n->conn_blocked[ref]=1;
+            }
+        }
+    }
+    return 1;
+}
+/* 0x40cbc0: a transition costs the XY displacement projected on the travel direction. */
+static float transition(const RoadSegment *segs,size_t si,size_t first,int d,size_t to) {
+    const RoadSegment *s=&segs[si], *v=(!d && si>first)?s-1:s; float k=d?1.f:-1.f;
+    return k*((segs[to].x-s->x)*v->dir_x+(segs[to].y-s->y)*v->dir_y);
+}
+int gps_retail_on_route(const GpsRetailNetwork *n, const GpsRetailRoute *route,
+                        GpsRetailPoint p, float margin) {
+    if (!n || !route) return 0;
+    const RoadSector *s=NULL;
+    for (size_t k=0;k<route->count;k++) {
+        GpsRetailStep step=route->steps[k];
+        if (!s || s->id!=step.sector) {
+            s=NULL;
+            for (size_t i=0;i<n->roads.sector_count;i++)
+                if (n->roads.sectors[i].id==step.sector) { s=&n->roads.sectors[i]; break; }
+        }
+        if (!s || step.segment>=s->segment_count) continue;
+        const RoadSegment *o=&n->roads.segments[s->first_segment+step.segment];
+        float x=p.x-o->x, y=p.y-o->y, along=x*o->dir_x+y*o->dir_y, lateral=x*o->dir_y-y*o->dir_x;
+        float prev=step.segment ? o[-1].length : o->length;
+        if (along>-prev-margin && along<o->length+margin &&
+            lateral>-o->left_width-margin && lateral<o->right_width+margin) return 1;
+    }
+    return 0;
 }
 typedef struct { size_t state; float g, f; int parent; } Node;
 int gps_retail_search(const GpsRetailNetwork *n, GpsRetailPoint start, GpsRetailPoint goal, int mode, GpsRetailRoute *out) {
@@ -206,11 +263,13 @@ static Branch walk_branch(const BranchContext *c, size_t first, int direction,
             if (((f>>18)&1u)==(unsigned)direction) { if (type==3) seq=0; continue; }
             int stop=t==2 || (c->mode==2 && t==8);
             if (!stop && (t==5 || t==10 || t==7 || (c->mode==0 && t==8))) continue;
+            if (c->network->conn_blocked && c->network->conn_blocked[ref]) continue;
             int end=type==3, sid=conn->sector[end], index=conn->index[end];
             if (sid>=0 && index>=0 && c->lookup[sid]>=0 &&
                 (size_t)index<r->sectors[c->lookup[sid]].segment_count) decision=1;
             if (stop) break;
         }
+        if (c->network->seg_blocked && (direction?c->network->seg_blocked[si]:local>0 && c->network->seg_blocked[si-1])) seq=0;
         if (decision || !seq || (direction ? local+1>=sector->segment_count : local==0)) break;
         b.g+=direction || !local ? s->length : r->segments[si-1].length;
         b.last=direction?si+1:si-1;
@@ -244,7 +303,21 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
     size_t seed=find_seed(r,start); goal=locate_goal(r,goal);
     if (seed==r->segment_count || owner[seed]<0) goto done;
     BranchContext ctx={n,owner,lookup,goal,mode};
-    for (int d=0;d<2;d++) { if (!seed_ok(n,&r->segments[seed],d)) continue; nodes[count]=walk_branch(&ctx,seed,d,0,-1); if (nodes[count].g<=10000.f) open[on++]=count++; }
+    int seeds=0;
+    for (size_t k=0;k<=r->sector_count;k++) {
+        size_t at=seed;
+        if (k<r->sector_count) {
+            const RoadSector *sec=&r->sectors[k]; size_t j=0;
+            for (;j<sec->segment_count;j++) { const RoadSegment *q=&r->segments[sec->first_segment+j];
+                if ((q->flags & (1u<<(mode==0?11:mode==1?25:27))) && contains(q,start,5)) break; }
+            if (j==sec->segment_count) continue;
+            at=sec->first_segment+j; seeds++;
+        } else if (seeds) break;   /* off-network start: nearest segment */
+        for (int d=0;d<2 && count<GPS_OPEN_MAX;d++) {
+            if (!seed_ok(n,&r->segments[at],d)) continue;
+            nodes[count]=walk_branch(&ctx,at,d,0,-1); if (nodes[count].g<=10000.f) open[on++]=count++;
+        }
+    }
     while (on && cn<GPS_CLOSED_MAX) {
         int oi=0; for (int i=1;i<on;i++) if (nodes[open[i]].f<nodes[open[oi]].f) oi=i;
         int cur=open[oi]; memmove(open+oi,open+oi+1,(size_t)(--on-oi)*sizeof *open);
@@ -260,6 +333,7 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
             if (((f>>18)&1u)==(unsigned)b.direction) { if (type==3) seq=0; continue; }
             unsigned t=(f>>(mode==1?4:0))&15; int stop=t==2 || (mode==2 && t==8);
             if (!stop && (t==5 || t==10 || t==7 || (mode==0 && t==8))) continue;
+            if (n->conn_blocked && n->conn_blocked[ref]) continue;
             int end=type==3, sid=c->sector[end], index=c->index[end];
             if (sid>=0 && index>=0 && lookup[sid]>=0) {
                 const RoadSector *dest=&r->sectors[lookup[sid]];
@@ -267,10 +341,12 @@ int gps_retail_branch_search(const GpsRetailNetwork *n, GpsRetailPoint start,
             }
             if (stop) break;
         }
+        if (n->seg_blocked && (b.direction?n->seg_blocked[si]:local>0 && n->seg_blocked[si-1])) seq=0;
+        size_t connections=(size_t)num;
         if (seq && (b.direction ? local+1<sector->segment_count : local>0)) { next[num]=b.direction?si+1:si-1; nd[num++]=b.direction; }
         float g=b.g+(b.direction || !local ? s->length : r->segments[si-1].length);
         for (int j=0;j<num;j++) {
-            Branch v=walk_branch(&ctx,next[j],nd[j],g,cur);
+            Branch v=walk_branch(&ctx,next[j],nd[j],(size_t)j<connections?b.g+transition(r->segments,si,sector->first_segment,b.direction,next[j]):g,cur);
             if (v.g>10000.f) continue;
             int reject=0, replace=-1;
             for (int k=0;k<cn;k++) if (nodes[closed[k]].last==v.last && nodes[closed[k]].direction==v.direction && nodes[closed[k]].g<=v.g) { reject=1; break; }

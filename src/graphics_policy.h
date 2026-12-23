@@ -30,7 +30,7 @@ static LightingPolicy lighting_policy(const StGraphics *g) {
  * the scene capture (the preset for Level Of Detail 1 and 2), 1..3 refresh a face
  * every third frame, every other frame or every frame; Car Reflection Detail picks
  * 64 or 128 px faces. Car Shadow 0 draws the square footprint and 1..2 the
- * projected body and wheel shadows. Road Reflection Detail 0..1 keeps the
+ * textured ground shadow. Road Reflection Detail 0..1 keeps the
  * surface highlights only; 2 adds the wet-road scene reflections and 3 traces
  * them with twice the steps. */
 typedef struct {
@@ -54,6 +54,29 @@ static DetailPolicy detail_policy(const StGraphics *g) {
     p.road_reflections = road >= 2;
     p.road_reflection_quality = road >= 3 ? 2 : 1;
     p.road_reflection_level = road < 0 ? 0 : road > 3 ? 3 : road;
+    return p;
+}
+
+/* The world grade and glow chain and scene multisampling. Enhanced Contrast
+ * (g_BleachByPassEnable) gates the grade and Over Bright the glow; with no
+ * saved level both stay on. Motion Blur and Light Streaks follow their own
+ * bytes and are on with no saved level; streaks also need Light Glow.
+ * Multisampling (4x) is on by default only on iOS with no saved level or at
+ * the highest one, until its device cost is known. ladder_floor is the lowest
+ * rung of perf_ladder.h the saved level asks for, used only where the ladder
+ * is on. */
+typedef struct { int grade, glow, samples, streaks, blur, ladder_floor; } PostPolicy;
+
+static PostPolicy post_policy(const StGraphics *g, int ios) {
+    PostPolicy p = { 1, 1, 1, 1, 1, 0 };
+    int level = g ? g->v[ST_GFX_PERF_LEVEL] : 0;
+    if (ios && (level <= 0 || level >= 5)) p.samples = 4;
+    if (level <= 0) return p;
+    p.ladder_floor = level <= 2 ? 2 : level == 3 ? 1 : 0;
+    p.grade = g->v[ST_GFX_BLEACH_BYPASS] != 0;
+    p.glow = g->v[ST_GFX_OVER_BRIGHT] != 0;
+    p.streaks = g->v[ST_GFX_LIGHT_STREAKS] != 0 && g->v[ST_GFX_LIGHT_GLOW] != 0;
+    p.blur = g->v[ST_GFX_MOTION_BLUR] != 0;
     return p;
 }
 

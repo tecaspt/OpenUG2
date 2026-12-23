@@ -112,6 +112,13 @@ replacing the existing GPS API.
 
 ## Start direction: seed along the car heading (2026-12-20)
 
+**Wrong (corrected 2026-12-23).** Retail seeds both start directions
+(`0x422dad-0x422ec9`). The heading rule below only looked right because the
+heading proxy was the later driving direction; at the car's real start heading
+(-0.178) it allows only south, for the circuit too. The route differed because
+of the career road closures and the connection cost. See "Career route" at the
+end. The text below is kept as the record.
+
 Both captures begin with the car parked at the airport spawn (1695.1, -883.6)
 facing north, and in both retail's first route leaves northward. With both
 start directions seeded, the experimental router chooses north for the circuit
@@ -173,3 +180,36 @@ are ranked by the `0x5d4410` segment distance and must be under 90 m
 (0x784e8c). `find_seed()` in `src/gps_retail.c` now uses a containing segment
 first, otherwise the nearest segment under 90 m. From the gate's lot start, the offline
 router now finds a route to the circuit (2057 m, 126 steps).
+
+## Career route (2026-12-23)
+
+The port now does what retail does, and the in-game router is this one.
+
+- Road closures: the `0x3414d` records of `PathsFreeRoam.bin` whose names
+  contain `BARRIERS_CAREER<stage>` are active (`0x57826a-0x578296`,
+  `0x5d5010`); the search does not cross them. Stages 0-4 have 11, 11, 5, 4
+  and 5; outside a career none are active.
+- Both start directions. A connection costs the displacement projected on the
+  travel direction (`0x40cbc0`, used at `0x41ad85` and `0x4203b3`).
+- Goal: the integer x,y,z at +20/+24/+28 of the `0x3414a` zone record (read at
+  `0x5294bc`): car lot (-723, -913, 17), circuit EV_35 (719, -505, 11).
+- Road file: `RoutesFreeRoam.bin`, the only one the executable names.
+- Lookahead: max(100 m, 1.5 x speed in m/s) (`0x40a2a0`).
+- Re-solve: when the car is in no segment of the route (5 m margin,
+  `0x41af90`, `0x42a5ab`). Waiting for 5 m of movement after a solve that did
+  not place the car on its route is a host choice.
+- Arrival: under 30 m and |dz| under 4 (`0x42a3b2-0x42a3e2`).
+
+`gps-career-test` replays both captures with the 100 m lookahead (the captures
+have no frame times): recorded arrow within 15 degrees on 1529/1544 frames of
+the lot drive (before: 915/1544) and 1385/1423 of the circuit (before:
+717/1409). Spawn costs: lot 3436.4, circuit 1633.4, both starting north.
+
+Appending the goal to the route line was tried: it changed neither capture,
+including the last 15 frames of the lot drive (retail points up to 27 degrees
+away from the goal there), so it is only done for a one-point route.
+
+Not established: route existence agrees with retail's search on 286 of 326
+sampled queries, mostly differing in areas locked at stage 0, where retail
+closes branches. The graph fallback used when no route is found ignores the
+closures, and the closure walls are still absent from free-roam collision.

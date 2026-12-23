@@ -34,6 +34,99 @@ static void check(float scale, RenderTarget *rt) {
     for(y=0;y<128;y++) for(x=30;x<=32;x++) { unsigned char *p=pixels+(y*256+x)*4; if(x==31 && y>=81 && y<88) assert(p[0]==255 && p[1]==255 && p[2]==255); else assert(p[2]<100); }
     assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
 }
+/* The chain against the recorded world frame's constants: six uniform inputs,
+ * history and over-bright settled, expected values from evaluating the recorded
+ * retail passes. */
+static void six_colours(RenderTarget *rt) {
+    static const float values[7]={189,62,113,0.88f,0,0,0.091f};
+    static const int in[6][3]={{0,0,0},{32,32,36},{128,128,128},{255,220,160},{255,40,40},{255,255,255}};
+    static const int out[6][3]={{15,5,7},{26,16,18},{183,171,181},{255,240,200},{248,40,35},{255,255,255}};
+    render_target_set_tint(rt,values);
+    for(int k=0;k<6;k++) {
+        unsigned char p[4];
+        float color[]={in[k][0]/255.f,in[k][1]/255.f,in[k][2]/255.f,1};
+        for(int i=0;i<60;i++) {
+            assert(rhi_frame_begin(NULL)==RHI_OK);
+            assert(render_target_begin(rt,320,180,1.f));
+            assert(rhi_cmd_clear_main(color,1)==RHI_OK);
+            render_target_present(rt);
+            if(i==59) assert(rhi_read_pixels(128,90,1,1,RHI_READ_RGBA8,p,0)==RHI_OK);
+            assert(rhi_frame_end()==RHI_OK);
+        }
+        printf("chain %3d,%3d,%3d -> %3d,%3d,%3d (retail %3d,%3d,%3d)\n",in[k][0],in[k][1],in[k][2],
+               p[0],p[1],p[2],out[k][0],out[k][1],out[k][2]);
+        for(int c=0;c<3;c++) assert(abs(p[c]-out[k][c])<=3);
+        assert(glGetError()==GL_NO_ERROR);
+    }
+    render_target_set_tint(rt,NULL);
+}
+/* A slanted edge gains intermediate levels when the target is multisampled;
+ * a mid-frame copy and a resize stay free of errors. */
+static void multisample(SDL_Window *win,RenderTarget *rt) {
+    static const float slant[]={-1,-1, 1,-1, -1,0.37f};
+    static const float values[7]={128,128,128,0.5f,0,0,0.1f};
+    RhiBufferDesc bd={0}; bd.usage=RHI_BUFFER_VERTEX; bd.update=RHI_UPDATE_STATIC; bd.size=sizeof slant; bd.data=slant;
+    RhiBuffer edge=rhi_buffer_create(&bd); assert(edge.id);
+    RhiTexture copy=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,320,180,RHI_TEXTURE_SAMPLED|RHI_TEXTURE_COPY_DST});
+    assert(copy.id);
+    printf("max samples %d\n",(int)rhi_caps()->max_samples);
+    for(int step=0;step<4;step++) {
+        int samples=step&1?64:0, w=step<2?320:256, h=step<2?180:128, mixed=0;
+        if(step==2) { SDL_SetWindowSize(win,w,h); SDL_PumpEvents(); }
+        rt->samples=samples; render_target_set_tint(rt,NULL);
+        float black[]={0,0,0,1};
+        assert(rhi_frame_begin(NULL)==RHI_OK);
+        /* Unscaled, untinted and single-sampled rendering stays direct. */
+        assert(render_target_begin(rt,w,h,1.f)==(samples!=0));
+        assert(rhi_cmd_clear_main(black,1)==RHI_OK);
+        rhi_cmd_bind_pipeline(pipeline); rhi_cmd_bind_vertex_buffer(0,edge,0); rhi_cmd_draw(3,0);
+        /* Only the scene target is sure to have alpha for a GLES copy. */
+        if(samples) assert(rhi_cmd_copy_main_to_texture(copy,0,0,w,h)==RHI_OK);
+        render_target_present(rt);
+        assert(rhi_read_pixels(0,0,w,h,RHI_READ_RGBA8,pixels,0)==RHI_OK);
+        for(int i=0;i<w*h;i++) mixed+=pixels[4*i+2]>4 && pixels[4*i+2]<60;
+        if(samples && rhi_caps()->max_samples>1) assert(mixed>w/4); else assert(mixed==0);
+        assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
+        /* The chain on the same target. */
+        render_target_set_tint(rt,values);
+        assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(rt,w,h,.75f));
+        gradient(); render_target_present(rt);
+        assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
+    }
+    render_target_set_tint(rt,NULL); rt->samples=0;
+    rhi_texture_destroy(copy); rhi_buffer_destroy(edge);
+}
+/* One presented frame of a uniform colour through the chain; returns a pixel. */
+static void chain_frame(RenderTarget *rt,int level,int w,int h,unsigned char p[4]) {
+    float color[]={level/255.f,level/255.f,level/255.f,1};
+    assert(rhi_frame_begin(NULL)==RHI_OK);
+    assert(render_target_begin(rt,w,h,1.f));
+    assert(rhi_cmd_clear_main(color,1)==RHI_OK);
+    render_target_present(rt);
+    assert(rhi_read_pixels(w/2,h/2,1,1,RHI_READ_RGBA8,p,0)==RHI_OK);
+    assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
+}
+/* The glow history ends with a menu or loading screen and with a resize, odd
+ * sizes are reduced to even scene sizes, and each pass can be off alone. */
+static void transitions(RenderTarget *rt) {
+    static const float values[7]={189,62,113,0.88f,0,0,0.091f};
+    unsigned char first[4],settled[4],p[4];
+    render_target_set_tint(rt,NULL); render_target_set_tint(rt,values);
+    chain_frame(rt,220,320,180,first);
+    for(int i=0;i<20;i++) chain_frame(rt,220,320,180,settled);
+    assert(settled[1]>first[1] || settled[0]>first[0] || settled[2]>first[2]);
+    render_target_set_tint(rt,NULL); render_target_set_tint(rt,values);
+    chain_frame(rt,220,320,180,p); assert(!memcmp(p,first,3));
+    chain_frame(rt,220,319,179,p); assert(rt->scene_w==318 && rt->scene_h==178 && !memcmp(p,first,3));
+    rt->no_grade=1;
+    for(int i=0;i<20;i++) chain_frame(rt,220,320,180,p);
+    assert(p[0]>=220);
+    chain_frame(rt,0,320,180,p);
+    rt->no_grade=0; rt->no_glow=1;
+    chain_frame(rt,0,320,180,p); assert(abs(p[0]-15)<=3 && abs(p[1]-5)<=3 && abs(p[2]-7)<=3);
+    chain_frame(rt,0,319,179,p); assert(abs(p[0]-15)<=3 && abs(p[1]-5)<=3 && abs(p[2]-7)<=3);
+    rt->no_glow=0; render_target_set_tint(rt,NULL);
+}
 int main(void) {
     RenderTarget rt={0}; int i;
     assert(SDL_Init(SDL_INIT_VIDEO)==0); assert(rhi_prepare_window(RHI_BACKEND_DEFAULT)==RHI_OK);
@@ -59,26 +152,9 @@ int main(void) {
     SDL_SetWindowSize(win,320,180); SDL_PumpEvents();
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(&rt,320,180,.75f)); assert(rt.scene_w==240 && rt.scene_h==135); gradient(); render_target_present(&rt);
     assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
-    /* Exercise the grading and bloom passes, including retained history. */
-    {
-        const float tint[7]={0};
-        render_target_set_tint(&rt,tint);
-        unsigned char dark[4];
-        for (i=0;i<3;i++) {
-            assert(rhi_frame_begin(NULL)==RHI_OK);
-            assert(render_target_begin(&rt,320,180,1.f));
-            { float value=i==1 ? 1.f : 0.f; float color[]={value,value,value,1};
-              assert(rhi_cmd_clear_main(color,1)==RHI_OK); }
-            render_target_present(&rt);
-            assert(rhi_read_pixels(128,90,1,1,RHI_READ_RGBA8,pixels,0)==RHI_OK);
-            if(i==0) { memcpy(dark,pixels,4); assert(dark[0]>=15 && dark[0]<=19 && dark[1]>=12 && dark[1]<=16); }
-            if(i==1) assert(pixels[0]>200 && pixels[1]>200 && pixels[2]>200);
-            if(i==2) assert(pixels[0]>dark[0] && pixels[1]>dark[1] && pixels[2]>dark[2]);
-            assert(glGetError()==GL_NO_ERROR);
-            assert(rhi_frame_end()==RHI_OK);
-        }
-        render_target_set_tint(&rt,NULL);
-    }
+    six_colours(&rt);
+    multisample(win,&rt);
+    transitions(&rt);
     render_target_destroy(&rt); rhi_buffer_destroy(vertices); rhi_shader_destroy(shader); i=glGetError(); assert(i==GL_NO_ERROR);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit(); puts("render_target GPU: OK"); return 0;
 }

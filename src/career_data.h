@@ -145,7 +145,12 @@ enum { CD_PAINT_GLOSS = 0, CD_PAINT_METAL, CD_PAINT_PEARL, CD_PAINT_RIM, CD_PAIN
 typedef struct CdPaint { uint32_t key, material; uint8_t group, level, rgb[3], gloss; char name[32]; } CdPaint;
 typedef struct CdVinylPart { uint32_t key; int remap; char texture[32]; } CdVinylPart;
 int cd_parse_vinyl_parts(CdVinylPart *parts, int capacity, const uint8_t *buf, size_t len);
-typedef struct CdZone   { uint32_t hash; float cx, cy, poly[4][2]; } CdZone;           /* hash = locator hash */
+typedef struct CdZone   { uint32_t hash; float cx, cy, poly[4][2];
+                          int gps[3]; /* record +20/+24/+28: the GPS goal x,y,z (read at 0x5294bc) */
+                        } CdZone;                                                     /* hash = locator hash */
+/* PathsFreeRoam 0x3414D road closures named BARRIERS_CAREER<stage> (0x5d5010). */
+#define CD_MAX_BARRIERS 128
+typedef struct CdBarrier { float x0, y0, x1, y1; uint32_t stages; } CdBarrier;       /* bit n = stage n */
 typedef struct CdMarker { uint32_t hash; float x, y, z, heading; } CdMarker;
 /* Scripted race cars (GLOBALB chunk 0x80030220, 824-byte records): a race's preset_hash names one of these and
  * the record carries the car that race must be driven in. Each record is {u32, u32, char[32] car folder at
@@ -207,6 +212,7 @@ typedef struct CareerData {
     CdRace   race[CD_MAX_RACES];   int nrace;
     CdStage  stage[CD_MAX_STAGES]; int nstage;
     CdZone   zone[CD_MAX_ZONES];   int nzone;
+    CdBarrier barrier[CD_MAX_BARRIERS]; int nbarrier;
     /* Neighbourhood polygons (PathsFreeRoam 0x3414A records whose hash is one of the retail district names in the
      * static table at 0x800c38; retail queries zone type 0x11 at the car every 8 frames, 0x5eb060). */
     struct { uint32_t hash; char name[24]; int n; float poly[16][2]; } hood[16]; int nhood;
@@ -263,6 +269,8 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len);
 /* Index of the neighbourhood containing (x, y), or -1. */
 int cd_hood_at(const CareerData *cd, float x, float y);
 int cd_parse_zones(CareerData *cd, const uint8_t *paths_freeroam, size_t len);
+/* Road closures of the career stages; returns the number kept (0 when the table is missing). */
+int cd_parse_barriers(CareerData *cd, const uint8_t *buf, size_t len);
 int cd_parse_markers(CareerData *cd, const uint8_t *trackpos, size_t len);
 /* Loads all three files under dataroot (career city L4RA). 1 ok (races, stages and zones all > 0), 0 error. */
 int cd_load(CareerData *cd, const char *dataroot);

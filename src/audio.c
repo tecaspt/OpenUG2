@@ -39,6 +39,19 @@ SfxFe *volatile g_sfx_fe = NULL;       /* AQ: menu sounds; NULL = silent menus *
 Speech *g_speech[SPEECH_CUE_COUNT];
 volatile float g_speech_volume = 1.0f;
 static unsigned speech_pending;
+static Speech *speech_intro;   /* race-intro start stream; silent (held) while a menu owns the mix */
+
+void audio_intro_speech(SDL_AudioDeviceID device, Speech *s)
+{
+    Speech *old;
+    if (device) SDL_LockAudioDevice(device);
+    old = speech_intro;
+    speech_stop(old);
+    speech_intro = s;
+    speech_play(s, g_speech_volume);
+    if (device) SDL_UnlockAudioDevice(device);
+    speech_destroy(old);
+}
 
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues)
 {
@@ -207,7 +220,77 @@ static const NisEngineKnot nis_engine_exit[] = {
     {1000, 0},
 };
 
-int audio_nis_engine_step(unsigned pattern, unsigned update) {
+/* Retail 0x7f0328, 27 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_5[] = {
+    {1000, 0}, {1631, 83}, {2833, 100}, {4250, 100}, {5856, 100}, {6746, 70},
+    {6098, 0}, {5970, 30}, {7556, 100}, {9337, 100}, {9939, 100}, {9946, 100},
+    {9964, 100}, {9906, 100}, {9348, 16}, {8678, 0}, {7979, 0}, {7267, 0},
+    {6551, 0}, {5830, 0}, {5111, 0}, {4395, 0}, {3676, 0}, {2959, 0},
+    {2377, 0}, {2137, 0}, {1897, 0}, {1657, 0},
+};
+
+/* Retail 0x7f0398, 22 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_6[] = {
+    {1000, 0}, {1052, 10}, {2010, 96}, {3285, 100}, {4770, 100}, {6427, 100},
+    {7965, 90}, {7571, 3}, {6864, 0}, {6219, 10}, {7544, 96}, {9154, 90},
+    {8831, 3}, {8154, 0}, {7443, 0}, {6727, 0}, {6008, 0}, {5291, 0},
+    {4572, 0}, {3853, 0}, {3137, 0}, {2433, 0}, {2193, 0},
+};
+
+/* Retail 0x7f03f8, 19 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_7[] = {
+    {1037, 47}, {1192, 54}, {1674, 72}, {2496, 85}, {3506, 87}, {4960, 100},
+    {6634, 100}, {8375, 97}, {8146, 12}, {7455, 0}, {6741, 0}, {6022, 0},
+    {5304, 0}, {4591, 0}, {3872, 0}, {3272, 20}, {2823, 6}, {2302, 0},
+    {2062, 0}, {1822, 0},
+};
+
+/* Retail 0x7f0448, 67 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_8[] = {
+    {2476, 100}, {2714, 100}, {2763, 100}, {2747, 100}, {2944, 100}, {3093, 100},
+    {3240, 100}, {3393, 100}, {3550, 100}, {3707, 100}, {3868, 100}, {4031, 100},
+    {4197, 100}, {4365, 100}, {4535, 100}, {4707, 100}, {4882, 100}, {5058, 100},
+    {5230, 100}, {5409, 100}, {5591, 100}, {5773, 100}, {5958, 100}, {6144, 100},
+    {6330, 100}, {6518, 100}, {6542, 16}, {6430, 0}, {6328, 14}, {6359, 76},
+    {6538, 100}, {6727, 100}, {6916, 100}, {7105, 100}, {7295, 100}, {7485, 100},
+    {7675, 100}, {7866, 100}, {8058, 100}, {8234, 90}, {8048, 3}, {7614, 0},
+    {7136, 0}, {6689, 0}, {6246, 0}, {5909, 0}, {5722, 0}, {5582, 0},
+    {8915, 62}, {9083, 68}, {8884, 6}, {8618, 0}, {8182, 0}, {7646, 0},
+    {7014, 0}, {6275, 0}, {5443, 0}, {4696, 0}, {4412, 0}, {4134, 0},
+    {3862, 0}, {3595, 0}, {3335, 0}, {3079, 0}, {2829, 0}, {2582, 0},
+    {2342, 0}, {2106, 0},
+};
+
+/* Retail 0x7f0640, 34 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_10[] = {
+    {1864, 96}, {3111, 100}, {4570, 100}, {6211, 100}, {7707, 81}, {8127, 47},
+    {8455, 49}, {8571, 38}, {8611, 38}, {8650, 38}, {8689, 38}, {8731, 38},
+    {8629, 24}, {8023, 0}, {7315, 0}, {6590, 0}, {5879, 0}, {5290, 21},
+    {6618, 100}, {6547, 16}, {5839, 0}, {7064, 83}, {7489, 37}, {6814, 0},
+    {6098, 0}, {5376, 0}, {4663, 0}, {3947, 0}, {3227, 0}, {2525, 0},
+    {2187, 0}, {1947, 0}, {1707, 0}, {1467, 0}, {1227, 0},
+};
+
+/* Retail 0x7f06d0, 30 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_11[] = {
+    {1148, 30}, {2207, 100}, {3517, 100}, {5035, 100}, {6716, 100}, {8489, 100},
+    {9788, 100}, {9508, 16}, {8852, 0}, {8161, 0}, {7450, 0}, {6733, 0},
+    {6013, 0}, {6603, 60}, {8317, 100}, {8107, 16}, {7414, 0}, {7371, 30},
+    {9029, 100}, {9892, 100}, {9783, 70}, {9170, 0}, {8492, 0}, {7793, 0},
+    {7077, 0}, {6360, 0}, {5646, 0}, {4927, 0}, {4209, 0}, {3496, 0},
+    {2776, 0},
+};
+
+/* Retail 0x7f0750, 29 intervals plus lookahead. */
+static const NisEngineKnot nis_engine_12[] = {
+    {1220, 30}, {2300, 100}, {3634, 100}, {5163, 100}, {6849, 100}, {7537, 42},
+    {7288, 21}, {6711, 0}, {5991, 0}, {6775, 83}, {8390, 90}, {8085, 3},
+    {8402, 60}, {9433, 70}, {9375, 30}, {9824, 70}, {9844, 30}, {9837, 70},
+    {9919, 70}, {9644, 40}, {9840, 60}, {9784, 70}, {9172, 0}, {8492, 0},
+    {7795, 0}, {7079, 0}, {6360, 0}, {5649, 0}, {4927, 0}, {4210, 0},
+};
+
+int audio_nis_engine_sample(unsigned pattern, unsigned update, float *out_rpm, float *out_load) {
     const NisEngineKnot *knots;
     unsigned spans;
     switch (pattern) {
@@ -218,6 +301,34 @@ int audio_nis_engine_step(unsigned pattern, unsigned update) {
     case 4:
         knots = nis_engine_exit;
         spans = sizeof nis_engine_exit / sizeof *nis_engine_exit - 1;
+        break;
+    case 5:
+        knots = nis_engine_5;
+        spans = sizeof nis_engine_5 / sizeof *nis_engine_5 - 1;
+        break;
+    case 6:
+        knots = nis_engine_6;
+        spans = sizeof nis_engine_6 / sizeof *nis_engine_6 - 1;
+        break;
+    case 7:
+        knots = nis_engine_7;
+        spans = sizeof nis_engine_7 / sizeof *nis_engine_7 - 1;
+        break;
+    case 8:
+        knots = nis_engine_8;
+        spans = sizeof nis_engine_8 / sizeof *nis_engine_8 - 1;
+        break;
+    case 10:
+        knots = nis_engine_10;
+        spans = sizeof nis_engine_10 / sizeof *nis_engine_10 - 1;
+        break;
+    case 11:
+        knots = nis_engine_11;
+        spans = sizeof nis_engine_11 / sizeof *nis_engine_11 - 1;
+        break;
+    case 12:
+        knots = nis_engine_12;
+        spans = sizeof nis_engine_12 / sizeof *nis_engine_12 - 1;
         break;
     default:
         return 0;
@@ -236,9 +347,17 @@ int audio_nis_engine_step(unsigned pattern, unsigned update) {
         rpm -= 500.0f * decay;
         throttle -= 15.0f * decay;
     }
-    g_engine.rpm_idle = 1000.0f; g_engine.rpm_redline = 10000.0f;   /* the knots are sound rpm */
-    g_engine.target_rpm = fmaxf(ENG_IDLE_RPM, rpm);
-    g_engine.load = fmaxf(0.0f, throttle) * 0.01f;
+    if (!out_rpm || !out_load) return 0;
+    *out_rpm = fmaxf(ENG_IDLE_RPM, rpm);
+    *out_load = fminf(100.0f, fmaxf(0.0f, throttle)) * 0.01f;
+    return 1;
+}
+
+int audio_nis_engine_step(unsigned pattern, unsigned update) {
+    float rpm, load;
+    if (!audio_nis_engine_sample(pattern, update, &rpm, &load)) return 0;
+    g_engine.rpm_idle = 1000.0f; g_engine.rpm_redline = 10000.0f;
+    g_engine.target_rpm = rpm; g_engine.load = load;
     return 1;
 }
 
@@ -653,9 +772,8 @@ typedef struct {
 } DecRef;
 
 /* Retail 1.2 tables: engine records at 0x7f0de0 (stride 0x4c), decel records at 0x7f1aa8 (stride 0x34).
- * Some executables keep them protected on disk; then the two tables come from the optional file
- * engine_records.bin in the data folder (both tables back to back, made by
- * tools/engine_records_extract.py from the user's own executable). Names are read from speed2.exe. */
+ * Original discs keep them protected on disk; then audio_engine_record_builtin supplies the record, or the
+ * optional file engine_records.bin in the data folder (tools/engine_records_extract.py) for the exact levels. */
 #define ENG_VA      0x7f0de0u
 #define ENG_STRIDE  0x4c
 #define DEC_VA      0x7f1aa8u
@@ -747,7 +865,88 @@ static int engine_record_parse(const unsigned char *p, size_t n, const unsigned 
     return 1;
 }
 
-int audio_engine_record(const char *dataroot, int index, EngineRecord *out) {
+/* The recordings of each engine record, SOUND/ENGINE/GIN_<name>.gin: on and off throttle ("" = none).
+ * Record n plays with bank CAR_nn; the last two reuse banks 14 and 12. */
+static const struct { const char *on, *off; } ENG_FILES[ENG_RECORDS] = {
+    { "HondaS2000_Church", "S2000_Church_DCL" },
+    { "Ferrari_360", "Ferrari_360_DCL" },
+    { "Trueno_AE86", "Trueno_DCL" },
+    { "Honda_S2000_5zigen", "Honda_S2000_5zigen_DCL" },
+    { "Honda_S2000_Spugen", "Honda_S2000_Spugen_DCL" },
+    { "Honda_S2000_spliced", "Honda_S2000_2f2f_DCL" },
+    { "MitsEclipse_2000", "Eclipse_2000_DCL" },
+    { "Nissan_300ZX_Street", "300ZX_DCL" },
+    { "Eclipse_5zigen", "Mits_5zigen_DCL" },
+    { "Nissan_Skyline", "" },
+    { "Mazda_RX7", "Mazda_RX7_DCL" },
+    { "RX8_Ramp_v1_CD", "Mazda_RX8_DCL" },
+    { "Mustang_Drag", "Mustang_Drag_DCL" },
+    { "Bronco_Comp", "Bronco_DCL" },
+    { "MustSal_Ramp_V2_CD", "Mustang_Saleen_DCL" },
+    { "WRXSTi_Pull_09", "WRX_STi_DCL" },
+    { "WRX_Street", "WRX_Street_DCL" },
+    { "WRX_2F2F", "WRX2F2F_DCL" },
+    { "Nissan_240SX", "240SX_Decel" },
+    { "Toyota_GTS", "Toyota_GTS_DCL" },
+    { "Honda_Prelude", "Honda_Prelude_DCL" },
+    { "VW_Scirocco", "VW_Scirocco_DCL" },
+    { "Honda_S2000_APEX", "HONDA_S2000_Apex_DCL" },
+    { "Mazda_Miata", "Mazda_Miata_DCL" },
+    { "VW_Drag_GTi", "VW_Drag_GTi_DCL" },
+    { "G35_350ZX_Comp_v2_AB", "Infinit_G35_DCL" },
+    { "350Z_01d_shrt2", "Infinit_G35_DCL" },
+    { "350Z_Jason_shrt2", "Nissan_350ZX_Jason_DCL" },
+    { "VR6_Jetta_M3", "VW_Jetta_M3_DCL" },
+    { "VW_Cabriolet", "VW_Cab_DCL" },
+    { "VR6_Jetta_M4", "VW_Jetta_M4_DCL" },
+    { "FordFocus_Road", "Ford_Focus2_DCL" },
+    { "FordFocus_comp2", "Ford_Focus2_DCL" },
+    { "Protege_Ramp_V2_CD", "Protege_Lev2_DCL" },
+    { "Protege_Ramp_Lev2_CD", "Protege_Lev2_DCL" },
+    { "Mustang_Nscr_COMP", "Nascar_DCL" },
+    { "Cavel_v1_Base", "Cavel_DCL" },
+    { "Cavel_v1_Lev1", "Cavel_DCL" },
+    { "Hummer", "" },
+    { "Porsche_Cayenne", "Porsche_Cayenne_DCL" },
+    { "Acura_ITR", "Acura_ITR_DCL" },
+    { "MustSal_Ramp_V2_CD", "Mustang_Saleen_DCL" },
+    { "Mustang_Drag", "Mustang_Drag_DCL" },
+};
+
+static int gin_range(const char *dataroot, const char *name, float *lo, float *hi) {
+    char path[1024]; unsigned char h[16];
+    if (snprintf(path, sizeof path, "%s/SOUND/ENGINE/%s", dataroot, name) >= (int)sizeof path) return 0;
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return 0;
+    size_t n = fread(h, 1, sizeof h, f); fclose(f);
+    if (n != sizeof h || memcmp(h, "Gnsu20", 6)) return 0;
+    float a = rdf(h + 8), b = rdf(h + 12);
+    *lo = fminf(a, b); *hi = fmaxf(a, b);
+    return *hi > *lo;
+}
+
+/* The record when the executable keeps its table protected, as original discs do: rpm ranges come from the
+ * user's recordings, the levels are one common mix for all cars (this project's own round values). */
+int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *out) {
+    if (index < 0 || index >= ENG_RECORDS) return 0;
+    EngineRecord r = { .bank = index < 41 ? index : index == 41 ? 14 : 12, .aems_vol = 18000, .gin_vol = 28000,
+        .span = 150, .hi = {.15f, .9f}, .lo = {.85f, .2f}, .steady = {.75f, .15f}, .cutoff = 300,
+        .dec_aems = 12000, .dec_gin = 18000, .dec_span = 150, .dec_hi = {.3f, .75f}, .dec_lo = {.8f, .15f},
+        .fade_top = .05f, .fade_bottom = .3f };
+    float lo, hi;
+    snprintf(r.gin, sizeof r.gin, "GIN_%s.gin", ENG_FILES[index].on);
+    if (!gin_range(dataroot, r.gin, &lo, &hi)) return 0;
+    r.rpm_min = fminf(lo, 1200.0f); r.rpm_max = hi;   /* idle lies below the start of most recordings */
+    if (ENG_FILES[index].off[0]) {
+        snprintf(r.dgin, sizeof r.dgin, "GIN_%s.gin", ENG_FILES[index].off);
+        if (!gin_range(dataroot, r.dgin, &lo, &hi)) return 0;
+        r.has_decel = 1; r.fade_lo = (int)lo; r.fade_hi = (int)hi;
+    }
+    *out = r;
+    return 1;
+}
+
+static int engine_record_exact(const char *dataroot, int index, EngineRecord *out) {
     AUDIO_LOAD_PROBE();
     char path[1024];
     if (snprintf(path, sizeof path, "%s/speed2.exe", dataroot) >= (int)sizeof path) return 0;
@@ -763,13 +962,13 @@ int audio_engine_record(const char *dataroot, int index, EngineRecord *out) {
             got = fread(side, 1, sizeof side, f); fclose(f);
         }
         ok = engine_record_parse(d, (size_t)len, got == ENG_SIDE_SIZE ? side : NULL, index, out);
-        if (!ok && got != ENG_SIDE_SIZE) {
-            static int told;
-            if (!told++) fprintf(stderr, "engine audio: speed2.exe keeps its engine table protected and engine_records.bin is missing; using the approximate engine sound\n");
-        }
     }
     free(d);
     return ok;
+}
+
+int audio_engine_record(const char *dataroot, int index, EngineRecord *out) {
+    return engine_record_exact(dataroot, index, out) || audio_engine_record_builtin(dataroot, index, out);
 }
 
 /* Trapezoid over the record rpm (curve built at 0x45cf90): 0 up to the decel range, ramps up over
@@ -1200,6 +1399,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     audio_music_mix(g_bus, n, 0); mix_bus(n);
     if (g_sfx_fe) { sfx_fe_render(g_sfx_fe, g_bus, n); mix_bus(n); }   /* AQ: drains the menu-event ring */
     audio_speech_mix(g_bus, n); mix_bus(n);
+    speech_render(speech_intro, g_bus, n); mix_bus(n);
     mix_out(out, n);
 }
 

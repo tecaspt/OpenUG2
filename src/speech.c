@@ -1,5 +1,6 @@
 /* SDATA stream decoding and career cue lookup. See docs/parity/CAREER-SPEECH.md. */
 #include "speech.h"
+#include "data_path.h"
 
 #include "bigf.h"
 #include "mtalk.h"
@@ -191,7 +192,7 @@ static Speech *speech_from_pcm(int16_t *pcm, uint32_t samples, uint32_t rate,
     return s;
 }
 
-/* Only the two indexed event sets used by the current career scenes are needed here. */
+/* Indexed selectors for the supported career and NIS cues. */
 static const struct CueSelector {
     int nis;
     uint16_t event;
@@ -204,14 +205,14 @@ static const struct CueSelector {
     [SPEECH_SHOP_EXIT]     = {1, 0x4024, {9, 15, 0}},
 };
 
-int speech_cue_offset(SpeechCue cue, const unsigned char *idx, size_t size, uint32_t *offset)
+static int selector_offset(const struct CueSelector *selector, unsigned unit,
+                           const unsigned char *idx, size_t size, uint32_t *offset)
 {
-    if ((unsigned)cue >= SPEECH_CUE_COUNT || !idx || !offset ||
+    if (!idx || !offset ||
         size < 0x50 || le32(idx) != 1) return 0;
     uint32_t count = le32(idx + 4);
     if (count < 2 || count > (size - 0x50) / 16) return 0;
 
-    const struct CueSelector *selector = &cue_selectors[cue];
     size_t table_end = 0x50 + (size_t)count * 16;
     for (uint32_t i = 1; i < count; ++i) {
         const unsigned char *row = idx + 0x50 + (size_t)i * 16;
@@ -226,7 +227,7 @@ int speech_cue_offset(SpeechCue cue, const unsigned char *idx, size_t size, uint
             entries > (len - 12) / 5) continue;
         for (unsigned j = 0; j < entries; ++j) {
             const unsigned char *entry = record + 12 + j * 5;
-            uint32_t relative = (uint32_t)(entry[0] << 8 | entry[1]) * (selector->nis ? 512u : 256u);
+            uint32_t relative = (uint32_t)(entry[0] << 8 | entry[1]) * unit;
             if (memcmp(entry + 2, selector->bits, sizeof selector->bits) == 0 &&
                 relative <= UINT32_MAX - base) {
                 *offset = base + relative;
@@ -235,6 +236,25 @@ int speech_cue_offset(SpeechCue cue, const unsigned char *idx, size_t size, uint
         }
     }
     return 0;
+}
+
+int speech_cue_offset(SpeechCue cue, const unsigned char *idx, size_t size, uint32_t *offset)
+{
+    if ((unsigned)cue >= SPEECH_CUE_COUNT) return 0;
+    return selector_offset(&cue_selectors[cue], cue_selectors[cue].nis ? 512u : 256u,
+                           idx, size, offset);
+}
+
+/* Retail 0x4847b1-0x4848d5 / 0x484a50-0x484a60. camera is the
+ * effective selector camera (authored track plus retail's context adjustment). */
+int speech_intro_offset(unsigned scene, unsigned camera, int race_mode_three,
+                        const unsigned char *idx, size_t size, uint32_t *offset)
+{
+    if (scene < 1 || scene > 28 || camera > 13) return 0;
+    struct CueSelector selector = {1, 0x4023,
+        {(unsigned char)(scene - 1), (unsigned char)(camera ? camera - 1 : 13),
+         (unsigned char)(race_mode_three ? 2 : 0)}};
+    return selector_offset(&selector, 2048u, idx, size, offset);
 }
 
 static uint32_t decode_nis(const unsigned char *d, size_t len, uint32_t *rate, int16_t **out)
@@ -334,6 +354,52 @@ void speech_load_cues(const char *root, Speech *clips[SPEECH_CUE_COUNT])
         clips[cue] = speech_from_pcm(pcm, frames, rate, CUE_OUTPUT_RATE);
     }
     bigf_close(&viv);
+}
+
+/* Reads `size` bytes at `off`; NULL on any failure. */
+static unsigned char *read_range(FILE *f, uint32_t off, size_t size)
+{
+    unsigned char *p = size && fseek(f, (long)off, SEEK_SET) == 0 ? malloc(size) : NULL;
+    if (p && fread(p, 1, size, f) != size) { free(p); p = NULL; }
+    return p;
+}
+
+/* This runs at race start on the game thread, and sdat.viv is about 260 MB, so only the BIG4 directory
+ * (bigf.h), the stream index and the one selected stream are read. */
+Speech *speech_load_intro(const char *root, unsigned scene, unsigned camera, int race_mode_three)
+{
+    enum { MAX_STREAM = 4 << 20, MAX_DIRECTORY = 1 << 20 };
+    char path[1024];
+    unsigned char head[16], *dir = NULL, *index = NULL, *stream = NULL;
+    uint32_t idx_off = 0, idx_size = 0, big_off = 0, big_size = 0, offset = 0;
+    Speech *clip = NULL;
+    if (!root || snprintf(path, sizeof path, "%s/SDATA/sdat.viv", root) >= (int)sizeof path) return NULL;
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return NULL;
+    uint32_t dir_size = fread(head, 1, sizeof head, f) == sizeof head && !memcmp(head, "BIG4", 4)
+                        ? be32(head+12) : 0;
+    if (dir_size > 16 && dir_size <= MAX_DIRECTORY) dir = read_range(f, 0, dir_size);
+    for (size_t at = 16, n = dir ? be32(head+8) : 0; n && at + 8 < dir_size; n--) {
+        const unsigned char *name = dir + at + 8, *end = memchr(name, 0, dir_size - at - 8);
+        if (!end) break;
+        if (!strcmp((const char *)name, NIS_BANK ".idx")) { idx_off = be32(dir+at); idx_size = be32(dir+at+4); }
+        if (!strcmp((const char *)name, NIS_BANK ".big")) { big_off = be32(dir+at); big_size = be32(dir+at+4); }
+        at = (size_t)(end - dir) + 1;
+    }
+    if (idx_size && idx_size <= MAX_DIRECTORY && big_size) index = read_range(f, idx_off, idx_size);
+    if (index && speech_intro_offset(scene, camera, race_mode_three, index, idx_size, &offset) &&
+        offset < big_size) {
+        size_t size = big_size - offset < MAX_STREAM ? big_size - offset : MAX_STREAM;
+        if ((stream = read_range(f, big_off + offset, size))) {
+            uint32_t rate = DEF_RATE;
+            int16_t *pcm = NULL;
+            uint32_t frames = decode_nis(stream, size, &rate, &pcm);
+            clip = speech_from_pcm(pcm, frames, rate, CUE_OUTPUT_RATE);
+        }
+    }
+    free(stream); free(index); free(dir);
+    fclose(f);
+    return clip;
 }
 
 void speech_destroy(Speech *s)

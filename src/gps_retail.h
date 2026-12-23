@@ -8,6 +8,8 @@ typedef struct {
     RoadSectors roads;
     GpsRetailConnection *connections;
     size_t connection_count;
+    unsigned char *seg_blocked;  /* step segment i -> i+1 crosses an active closure */
+    unsigned char *conn_blocked; /* per connection, bit slot-independent */
     float heading[2]; /* car heading for the start seed; (0,0) = both directions */
 } GpsRetailNetwork;
 typedef struct { uint16_t sector, segment; unsigned char direction; } GpsRetailStep;
@@ -17,11 +19,23 @@ typedef struct {
     size_t count;
     float cost;
 } GpsRetailRoute;
-/* Load RoutesAll.bin. Network and route outputs must be zero initialized. */
+/* Load RoutesFreeRoam.bin (or RoutesAll.bin). Network and route outputs must be zero initialized. */
 int gps_retail_load(GpsRetailNetwork *network, const char *path);
+typedef struct { float x0,y0,x1,y1; } GpsRetailBarrier;
+/* Active 0x3414d closures (0x5d5010). count 0 opens everything. */
+int gps_retail_set_barriers(GpsRetailNetwork *network, const GpsRetailBarrier *b, size_t count);
+/* 1 when p is inside some segment of the route, within margin (0x41af90; the previous segment's length
+ * extends it backwards). Retail searches again when the car is in none (0x42a5ab). */
+int gps_retail_on_route(const GpsRetailNetwork *network, const GpsRetailRoute *route,
+                        GpsRetailPoint p, float margin);
+/* Retail clears the arrow under 30 m from the goal with |dz| under 4 (0x42a3b2-0x42a3e2). */
+static inline int gps_retail_arrived(GpsRetailPoint car, GpsRetailPoint goal) {
+    float x=goal.x-car.x, y=goal.y-car.y, z=goal.z-car.z;
+    return x*x+y*y<30.f*30.f && z<4.f && z>-4.f;
+}
 void gps_retail_free(GpsRetailNetwork *network);
-/* Seed only the start direction along the car heading (both captures, docs/parity/GPS-CAPTURE-2.md).
- * Pass (0,0) to seed both directions. */
+/* Optionally seed only the start direction along a heading. The game leaves it at (0,0): retail seeds
+ * both directions (0x422dad-0x422ec9). */
 void gps_retail_set_heading(GpsRetailNetwork *network, float hx, float hy);
 void gps_retail_route_free(GpsRetailRoute *route);
 /* Returns 1 on success, 0 if no route or on error. mode is 0, 1 or 2. */

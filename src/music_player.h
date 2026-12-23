@@ -13,11 +13,16 @@ void music_player_destroy(MusicPlayer *p);
 
 /* Configure from the active profile; a change resets both selection cycles. */
 void music_player_configure(MusicPlayer *p, const StProfile *profile);
-/* Select front end (0) or in game (1). */
-void music_player_context(MusicPlayer *p, int in_game);
+/* The one input of the song rule (music_mode.h): game mode, never which screen is open. A change of
+ * mode to front end or world starts one song of that list; the same mode again does nothing.
+ * MUSIC_SILENT (movies, loading) drops the song until the next front end or world. */
+typedef enum { MUSIC_FRONT = 0, MUSIC_WORLD = 1, MUSIC_SILENT = 2 } MusicMode;
+void music_player_mode(MusicPlayer *p, MusicMode mode);
+/* A race is armed: a new song when already in the world (docs/parity/MUSIC.md). */
+void music_player_race_start(MusicPlayer *p);
 /* Freeze playback and retain the current stream and buffered samples. */
 void music_player_pause(MusicPlayer *p, int paused);
-/* Silence and stop decoding while the return loading frame owns presentation. */
+/* music_player_mode(MUSIC_SILENT) for the return loading frame. */
 void music_player_hold(MusicPlayer *p, int hold);
 /* After Main is presented: leave results ambience and start one FE song atomically. */
 void music_player_menu_ready(MusicPlayer *p);

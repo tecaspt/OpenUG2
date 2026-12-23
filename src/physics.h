@@ -332,6 +332,9 @@ int cw_probe_contact(const N2Scene *s, int mi, float px, float py,
 int cw_mesh_feature(const N2Scene *s, int mi, float px, float py,
                     float r, float cz0, float cz1, PhysWallContact *out);
 
+/* Set while a traffic vehicle is resolved: career closure meshes do not touch
+   it (retail 0x5f54a0 gives the closure list to player and racers only). */
+extern int g_phys_pass_closures;
 int collide_walls(float *pos, float *vel, const float obst[][4],
                   const float obz[][2], int nobst, float r, float cz0, float cz1,
                   const N2Scene *scene, const int *src,

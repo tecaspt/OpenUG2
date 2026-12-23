@@ -1197,6 +1197,8 @@ static int cw_body_shape(float heading,const float bb[6],float *r,
     return 1;
 }
 
+int g_phys_pass_closures;
+
 /* Resolution order is the obstacle order phys_collect_walls produced (mesh
    index order, stable across runs). Each contact is resolved against the
    position the previous one left behind, so overlapping walls compose instead
@@ -1209,6 +1211,8 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
                   float ax,float ay,float bx,float by,int preview) {
         if(preview && scene && src && src[o]>=0 && src[o]<scene->count &&
            scene->meshes[src[o]].prop_id)return 0;
+        if(g_phys_pass_closures && scene && src && src[o]>=0 && src[o]<scene->count &&
+           scene->meshes[src[o]].career_closure)return 0;
         float x0=obst[o][0]-r, y0=obst[o][1]-r, x1=obst[o][2]+r, y1=obst[o][3]+r;
         if (pos[0]+fmaxf(ax,bx)<=x0 || pos[0]+fminf(ax,bx)>=x1 ||
             pos[1]+fmaxf(ay,by)<=y0 || pos[1]+fminf(ay,by)>=y1) return 0;

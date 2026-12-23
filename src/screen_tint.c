@@ -67,7 +67,8 @@ int screen_curve_sample(ScreenTintCurve *c,float x,float y,float distance,float 
 int screen_tint_sample(ScreenTint *t,float x,float y,float f,float out[7]) {
     if(!t || !out || !t->sunrise.ready || !t->night.ready || !isfinite(x) || !isfinite(y) || !isfinite(f)) return 0;
     if(!sample(&t->sunrise,x,y,50.0f) || !sample(&t->night,x,y,50.0f)) return 0;
-    for(int i=0;i<7;i++) out[i]=t->sunrise.value[i]*(1.0f-f)+t->night.value[i]*f;
+    /* 0x5d79ae-0x5d7a47: f = 0x60fa80() weighs Sunrise, 1-f weighs Night. */
+    for(int i=0;i<7;i++) out[i]=t->sunrise.value[i]*f+t->night.value[i]*(1.0f-f);
     return 1;
 }
 

@@ -305,10 +305,10 @@ from key 0 to key 90, in track units and in A/B/C/D order:
 
 | Panel | Local ΔY | Local ΔZ |
 | --- | ---: | ---: |
-| A | 17.29 | 0.05 |
-| B | 14.29 | 3.04 |
-| C | 11.29 | 6.02 |
-| D | 8.29 | 9.01 |
+| A | 8.74 | 0.02 |
+| B | 7.25 | 1.52 |
+| C | 5.75 | 3.01 |
+| D | 4.26 | 4.51 |
 
 The rotation is staggered, reaching the folded pose around keys
 20/40/55/70. Translation comes from two active DOFs in the type `0x15`
@@ -316,7 +316,8 @@ child, with local X from the bind pose. The decoder at `0x6e78f0` and
 `0x6e7a80` reads component quantizers and 8-key blocks (two u16
 anchors, then seven pairs of u8 deltas). For each component record
 `{base, range, bias_u16, span_u16}`, the anchor is
-`base + 2*range*anchor/65535` and each step adds
+`base + range*anchor/65535` (no factor 2: the quantiser setup at
+`0x6e7967–0x6e798c` multiplies range by 1/65535 only) and each step adds
 `range*(2*bias/65535 - 1) + 2*range*span*code/(65535*255)`.
 Translation lerps between keys (`0x6e8064–0x6e807a`,
 `0x6e8122–0x6e8139`). Rotation uses the type `0x0b` quaternion

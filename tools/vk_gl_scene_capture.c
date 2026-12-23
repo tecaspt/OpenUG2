@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
     if(ok) ok=rhi_frame_begin(NULL)==RHI_OK;
     if(ok) {
         const float black[4]={0,0,0,1};
-        if(driving) { const float tint[7]={0}; render_target_set_tint(&target,tint); ok=render_target_begin(&target,W,H,1); }
+        if(driving) { const float tint[7]={189,62,113,0.88f,0,0,0.091f}; render_target_set_tint(&target,tint); ok=render_target_begin(&target,W,H,1); }
         if(ok) ok=rhi_cmd_clear_main(black,1)==RHI_OK;
         if(showroom) {
             FeShowroomCamera camera={0}; FeShowroomLotInput input={0};

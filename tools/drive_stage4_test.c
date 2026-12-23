@@ -57,7 +57,7 @@ static void integration(void){
  assert(a.h>.02f&&b.h<-.02f&&a.v[1]>0&&b.v[1]<0);
  assert(fabsf(a.h+b.h)<.005f&&fabsf(a.drive.yaw_rate+b.drive.yaw_rate)<.02f);
  assert(zero.h==0&&zero.v[1]==0&&zero.drive.yaw_rate==0);
- assert(a.drive.wheel_angle[0]>0&&a.drive.wheel_angle[1]>a.drive.wheel_angle[0]);
+ assert(a.drive.wheel_angle[1]>0&&a.drive.wheel_angle[0]>a.drive.wheel_angle[1]);   /* inner wheel turns more */
  /* Prepared force/moment are final sums, without accumulating provisional passes. */
  float sum[2]={0},moment=0;
  for(int i=0;i<4;i++){for(int axis=0;axis<2;axis++)sum[axis]+=a.drive.prepared_wheel[i][axis];moment+=a.drive.prepared_moment[i];}

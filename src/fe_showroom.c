@@ -19,8 +19,6 @@ struct FeShowroom {
     float neon_time;
     FeShowroomHydraulics hydraulics;
     RhiBuffer neon_strip_uv, neon_cap_uv;
-    RhiTexture glow_source, glow_graded, glow_half[3], glow_streak;
-    int glow_width, glow_height, glow_streak_valid;
     RProg program;
     RProg glow_program;
     RhiPipeline pipeline, additive, contact, glass, lamp_cover;
@@ -28,7 +26,7 @@ struct FeShowroom {
     GpuMesh contact_quad;
     float disc_center[3];
     int started;
-    int manual_spin;
+    int is_lot, car_effects, shared, showroom;
     ClData light;               /* retail light sets + light materials (car_lighting.h) */
     const ClLightSet *light_set;/* Platform light set or retail fallback */
 };
@@ -138,17 +136,29 @@ static const unsigned char glow_fs[] =
     "if(uSoft==4.0)c*=80.0/255.0;"
     "gl_FragColor=vec4(c,1.0);}";
 
-static void free_glow_textures(FeShowroom *r) {
-    if(r->glow_source.id)rhi_texture_destroy(r->glow_source);
-    r->glow_source=(RhiTexture){0};
-    if(r->glow_graded.id)rhi_texture_destroy(r->glow_graded);
-    r->glow_graded=(RhiTexture){0};
-    if(r->glow_streak.id)rhi_texture_destroy(r->glow_streak);
-    r->glow_streak=(RhiTexture){0};
-    r->glow_streak_valid=0;
+/* At most the Showroom and one shop room are loaded, and only one of them
+ * draws in a frame: they share programs, pipelines and the full-window glow
+ * targets. */
+static struct {
+    int users;
+    RProg program, glow_program;
+    RhiPipeline pipeline, additive, contact, glass, lamp_cover, glow_filter, glow_composite, glow_decay;
+    RhiTexture glow_source, glow_graded, glow_half[3], glow_streak;
+    int glow_width, glow_height, glow_streak_valid;
+    const void *glow_owner;
+} room_shared;
+
+static void free_glow_textures(void) {
+    if(room_shared.glow_source.id)rhi_texture_destroy(room_shared.glow_source);
+    room_shared.glow_source=(RhiTexture){0};
+    if(room_shared.glow_graded.id)rhi_texture_destroy(room_shared.glow_graded);
+    room_shared.glow_graded=(RhiTexture){0};
+    if(room_shared.glow_streak.id)rhi_texture_destroy(room_shared.glow_streak);
+    room_shared.glow_streak=(RhiTexture){0};
+    room_shared.glow_streak_valid=0;
     for(int i=0;i<3;i++){
-        if(r->glow_half[i].id)rhi_texture_destroy(r->glow_half[i]);
-        r->glow_half[i]=(RhiTexture){0};
+        if(room_shared.glow_half[i].id)rhi_texture_destroy(room_shared.glow_half[i]);
+        room_shared.glow_half[i]=(RhiTexture){0};
     }
 }
 
@@ -159,8 +169,6 @@ void fe_showroom_free(FeShowroom *r) {
     if(r->window.id)rhi_texture_destroy(r->window);
     for(int i=0;i<3;i++)if(r->lamp_flare[i].id)rhi_texture_destroy(r->lamp_flare[i]);
     for(int i=0;i<2;i++)if(r->rsx_lamp[i].id)rhi_texture_destroy(r->rsx_lamp[i]);
-    free_glow_textures(r);
-    if(r->glow_program.shader.id)rhi_shader_destroy(r->glow_program.shader);
     rhi_texture_destroy(r->neon_blur);
     rhi_texture_destroy(r->neon_floor);
     rhi_buffer_destroy(r->neon_strip_uv);
@@ -172,7 +180,12 @@ void fe_showroom_free(FeShowroom *r) {
     if (r->textures) for (int i=0;i<r->scene.count;i++)
         if (r->textures[i].id) rhi_texture_destroy(r->textures[i]);
     free(r->textures);
-    if (r->program.shader.id) rhi_shader_destroy(r->program.shader);
+    if(r->shared && !--room_shared.users) {
+        free_glow_textures();
+        if(room_shared.glow_program.shader.id)rhi_shader_destroy(room_shared.glow_program.shader);
+        if(room_shared.program.shader.id)rhi_shader_destroy(room_shared.program.shader);
+        memset(&room_shared,0,sizeof room_shared);
+    }
     n2_free_scene(&r->scene);
     free(r);
 }
@@ -408,6 +421,50 @@ static void load_showroom_textures(FeShowroom *r, const char *root) {
     }
 }
 
+static int create_room_programs(void) {
+    static const char *const attributes[]={"aPos","aUV","aNor","aColor"};
+    static const RhiParamLayout *const blocks[]={&ug2_params_layout};
+    room_shared.program.shader=render_shader_create("showroom",GLSL_VS_HEADER,room_vs,sizeof room_vs-1,
+        GLSL_FS_HEADER,room_fs,sizeof room_fs-1,attributes,4,blocks,1);
+    room_shared.program.p=rhi_shader_params(room_shared.program.shader,0);
+    RhiPipelineDesc d;rhi_pipeline_desc_init(&d);d.shader=room_shared.program.shader;
+    d.vertex.attribs[0]=(RhiVertexAttrib){3,2,0,RHI_VERTEX_UNORM8X4};
+    d.vertex.attribs[1]=(RhiVertexAttrib){0,0,0,RHI_VERTEX_FLOAT3};
+    d.vertex.attribs[2]=(RhiVertexAttrib){1,0,12,RHI_VERTEX_FLOAT2};
+    d.vertex.attribs[3]=(RhiVertexAttrib){2,1,0,RHI_VERTEX_FLOAT3};
+    d.vertex.attrib_count=4;d.vertex.stride[0]=5*sizeof(float);
+    d.vertex.stride[1]=3*sizeof(float);d.vertex.stride[2]=4;
+    d.cull=RHI_CULL_NONE;d.depth_test=1;d.depth_write=1;
+    room_shared.pipeline=rhi_pipeline_create(&d);
+    d.depth_write=0;d.blend=1;
+    d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
+    room_shared.additive=rhi_pipeline_create(&d);
+    d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
+    room_shared.contact=rhi_pipeline_create(&d);
+    d.cull=RHI_CULL_BACK;
+    room_shared.glass=rhi_pipeline_create(&d);
+    d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
+    room_shared.lamp_cover=rhi_pipeline_create(&d);
+    d.cull=RHI_CULL_NONE;
+    room_shared.glow_program.shader=render_shader_create("showroom overbright",GLSL_VS_HEADER,
+        glow_vs,sizeof glow_vs-1,GLSL_FS_HEADER,glow_fs,sizeof glow_fs-1,attributes,4,blocks,1);
+    room_shared.glow_program.p=rhi_shader_params(room_shared.glow_program.shader,0);
+    if(room_shared.glow_program.p){
+        d.shader=room_shared.glow_program.shader;d.depth_test=0;d.blend=0;
+        room_shared.glow_filter=rhi_pipeline_create(&d);
+        d.blend=1;d.src_rgb=d.dst_rgb=RHI_BLEND_ONE;
+        room_shared.glow_composite=rhi_pipeline_create(&d);
+        d.src_rgb=RHI_BLEND_ZERO;d.dst_rgb=RHI_BLEND_SRC_COLOR;
+        room_shared.glow_decay=rhi_pipeline_create(&d);
+    }
+    if(room_shared.program.shader.id && room_shared.program.p && room_shared.pipeline.id &&
+       room_shared.additive.id && room_shared.contact.id)return 1;
+    if(room_shared.glow_program.shader.id)rhi_shader_destroy(room_shared.glow_program.shader);
+    if(room_shared.program.shader.id)rhi_shader_destroy(room_shared.program.shader);
+    memset(&room_shared,0,sizeof room_shared);
+    return 0;
+}
+
 FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     const char *dir="/FRONTEND/PLATFORMS/";
     size_t n=strlen(root)+strlen(dir)+strlen(file)+1;
@@ -416,11 +473,16 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     long len=0; unsigned char *data=n2_read_file(path,&len); free(path);
     if(!data)return NULL;
     FeShowroom *r=calloc(1,sizeof *r); if(!r){free(data);return NULL;}
-    r->manual_spin=!strcmp(file,"CarLot01.BIN");
-    /* retail FE light-set choice: SHOWROOM unless the scene names its own set (CARLOT01) */
+    r->is_lot=n2_path_equal(file,"CarLot01.BIN");
+    r->car_effects=!r->is_lot;
+    r->showroom=n2_path_equal(file,"Showroom.BIN");
+    /* each room has its own light set */
     cl_load(&r->light,root);
-    if(r->light.nmats)
-        r->light_set=cl_find_set(&r->light,strcmp(file,"CarLot01.BIN")?"SHOWROOM":"CARLOT01");
+    if(r->light.nmats) {
+        char set[32];
+        fe_showroom_light_name(file,set,sizeof set);
+        r->light_set=cl_find_set(&r->light,set);
+    }
     N2Tpk tpk=n2_tpk_open(data,len);
     uint32_t keys[2048];int nk=n2_tpk_keys(data,tpk,keys,2048);
     n2_load_scene(data,len,&r->scene,keys,nk);
@@ -457,33 +519,16 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     }
     r->environment=showroom_environment(data,len,tpk);
     free(tpk.blk);free(data);data=NULL;tpk.blk=NULL;
-    if(!r->manual_spin)load_showroom_textures(r,root);
+    if(r->car_effects)load_showroom_textures(r,root);
     r->gpu=upload_scene(&r->scene);
-    static const char *const attributes[]={"aPos","aUV","aNor","aColor"};
-    static const RhiParamLayout *const blocks[]={&ug2_params_layout};
-    r->program.shader=render_shader_create("showroom",GLSL_VS_HEADER,room_vs,sizeof room_vs-1,
-        GLSL_FS_HEADER,room_fs,sizeof room_fs-1,attributes,4,blocks,1);
-    r->program.p=rhi_shader_params(r->program.shader,0);
-    RhiPipelineDesc d;rhi_pipeline_desc_init(&d);d.shader=r->program.shader;
-    d.vertex.attribs[0]=(RhiVertexAttrib){3,2,0,RHI_VERTEX_UNORM8X4};
-    d.vertex.attribs[1]=(RhiVertexAttrib){0,0,0,RHI_VERTEX_FLOAT3};
-    d.vertex.attribs[2]=(RhiVertexAttrib){1,0,12,RHI_VERTEX_FLOAT2};
-    d.vertex.attribs[3]=(RhiVertexAttrib){2,1,0,RHI_VERTEX_FLOAT3};
-    d.vertex.attrib_count=4;d.vertex.stride[0]=5*sizeof(float);
-    d.vertex.stride[1]=3*sizeof(float);d.vertex.stride[2]=4;
-    d.cull=RHI_CULL_NONE;d.depth_test=1;d.depth_write=1;
-    r->pipeline=rhi_pipeline_create(&d);
-    d.depth_write=0;d.blend=1;
-    d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
-    r->additive=rhi_pipeline_create(&d);
-    d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
-    r->contact=rhi_pipeline_create(&d);
-    if(!r->manual_spin){
-        d.cull=RHI_CULL_BACK;
-        r->glass=rhi_pipeline_create(&d);
-        d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
-        r->lamp_cover=rhi_pipeline_create(&d);
-        d.cull=RHI_CULL_NONE;
+    if(!room_shared.users && !create_room_programs())goto fail;
+    room_shared.users++; r->shared=1;
+    r->program=room_shared.program;
+    r->pipeline=room_shared.pipeline; r->additive=room_shared.additive; r->contact=room_shared.contact;
+    if(r->car_effects) {
+        r->glass=room_shared.glass; r->lamp_cover=room_shared.lamp_cover;
+        r->glow_program=room_shared.glow_program; r->glow_filter=room_shared.glow_filter;
+        r->glow_composite=room_shared.glow_composite; r->glow_decay=room_shared.glow_decay;
     }
     r->contact_quad=make_quad();
     if(r->neon_blur.id) {
@@ -492,19 +537,6 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
         const float cap[]={0,0,0,0,0, 1,0,0,.5f,0, 1,1,0,.5f,1, 0,1,0,0,1};
         r->neon_strip_uv=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,sizeof strip,strip});
         r->neon_cap_uv=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,sizeof cap,cap});
-    }
-    if(!r->manual_spin){
-        r->glow_program.shader=render_shader_create("showroom overbright",GLSL_VS_HEADER,
-            glow_vs,sizeof glow_vs-1,GLSL_FS_HEADER,glow_fs,sizeof glow_fs-1,attributes,4,blocks,1);
-        r->glow_program.p=rhi_shader_params(r->glow_program.shader,0);
-        if(r->glow_program.p){
-            d.shader=r->glow_program.shader;d.depth_test=0;d.blend=0;
-            r->glow_filter=rhi_pipeline_create(&d);
-            d.blend=1;d.src_rgb=d.dst_rgb=RHI_BLEND_ONE;
-            r->glow_composite=rhi_pipeline_create(&d);
-            d.src_rgb=RHI_BLEND_ZERO;d.dst_rgb=RHI_BLEND_SRC_COLOR;
-            r->glow_decay=rhi_pipeline_create(&d);
-        }
     }
     if(!r->gpu || !r->program.shader.id || !r->program.p || !r->pipeline.id || !r->additive.id ||
        !r->contact.id || !r->contact_quad.vbo.id || !r->contact_quad.nbo.id || !r->contact_quad.ibo.id)goto fail;
@@ -725,56 +757,57 @@ static int glow_pass(FeShowroom *r, RhiTexture target, RhiTexture source, float 
 static void draw_showroom_glow(FeShowroom *r, int width, int height) {
     if(!r->glow_filter.id || !r->glow_composite.id || !r->glow_decay.id || width<2 || height<2)return;
     const int half_width=width/2, half_height=height/2;
-    if(r->glow_width!=width || r->glow_height!=height || !r->glow_source.id){
-        free_glow_textures(r);
-        r->glow_width=width;r->glow_height=height;
-        r->glow_source=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+    if(room_shared.glow_owner!=r){room_shared.glow_owner=r;room_shared.glow_streak_valid=0;}
+    if(room_shared.glow_width!=width || room_shared.glow_height!=height || !room_shared.glow_source.id){
+        free_glow_textures();
+        room_shared.glow_width=width;room_shared.glow_height=height;
+        room_shared.glow_source=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
             width,height,RHI_TEXTURE_COPY_DST|RHI_TEXTURE_SAMPLED});
-        r->glow_graded=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+        room_shared.glow_graded=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
             width,height,RHI_TEXTURE_COLOR_TARGET|RHI_TEXTURE_SAMPLED});
-        r->glow_streak=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+        room_shared.glow_streak=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
             width,height,RHI_TEXTURE_COLOR_TARGET|RHI_TEXTURE_SAMPLED});
         RhiSampler sampler=rhi_sampler_create(&(RhiSamplerDesc){RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,
             RHI_MIP_NONE,RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1});
-        if(!r->glow_source.id || !r->glow_graded.id || !r->glow_streak.id || !sampler.id ||
-           rhi_texture_upload(r->glow_graded,0,0,NULL,0)!=RHI_OK ||
-           rhi_texture_upload(r->glow_streak,0,0,NULL,0)!=RHI_OK ||
-           rhi_texture_set_sampler(r->glow_source,sampler)!=RHI_OK ||
-           rhi_texture_set_sampler(r->glow_graded,sampler)!=RHI_OK ||
-           rhi_texture_set_sampler(r->glow_streak,sampler)!=RHI_OK){free_glow_textures(r);return;}
+        if(!room_shared.glow_source.id || !room_shared.glow_graded.id || !room_shared.glow_streak.id || !sampler.id ||
+           rhi_texture_upload(room_shared.glow_graded,0,0,NULL,0)!=RHI_OK ||
+           rhi_texture_upload(room_shared.glow_streak,0,0,NULL,0)!=RHI_OK ||
+           rhi_texture_set_sampler(room_shared.glow_source,sampler)!=RHI_OK ||
+           rhi_texture_set_sampler(room_shared.glow_graded,sampler)!=RHI_OK ||
+           rhi_texture_set_sampler(room_shared.glow_streak,sampler)!=RHI_OK){free_glow_textures();return;}
         for(int i=0;i<3;i++){
-            r->glow_half[i]=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+            room_shared.glow_half[i]=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
                 half_width,half_height,RHI_TEXTURE_COLOR_TARGET|RHI_TEXTURE_SAMPLED});
-            if(!r->glow_half[i].id ||
-               rhi_texture_upload(r->glow_half[i],0,0,NULL,0)!=RHI_OK ||
-               rhi_texture_set_sampler(r->glow_half[i],sampler)!=RHI_OK){free_glow_textures(r);return;}
+            if(!room_shared.glow_half[i].id ||
+               rhi_texture_upload(room_shared.glow_half[i],0,0,NULL,0)!=RHI_OK ||
+               rhi_texture_set_sampler(room_shared.glow_half[i],sampler)!=RHI_OK){free_glow_textures();return;}
         }
     }
-    if(rhi_cmd_copy_main_to_texture(r->glow_source,0,0,width,height)!=RHI_OK)return;
+    if(rhi_cmd_copy_main_to_texture(room_shared.glow_source,0,0,width,height)!=RHI_OK)return;
     RhiStateSnapshot main_target;
     rhi_cmd_save_state(&main_target);
     UG2Params *p=r->glow_program.p;
     p->uTex=0;p->uReflectionColor=3;
-    if(!glow_pass(r,r->glow_graded,r->glow_source,6) ||
-       !glow_pass(r,r->glow_half[0],r->glow_graded,0) ||
-       !glow_pass(r,r->glow_half[1],r->glow_half[0],1))goto restore;
+    if(!glow_pass(r,room_shared.glow_graded,room_shared.glow_source,6) ||
+       !glow_pass(r,room_shared.glow_half[0],room_shared.glow_graded,0) ||
+       !glow_pass(r,room_shared.glow_half[1],room_shared.glow_half[0],1))goto restore;
     /* Two four-tap horizontal/vertical pairs, 0x5cca69–0x5ccac1. */
     for(int i=0;i<2;i++){
         ug2_vec3(p->uColor,1.f/half_width,0,0);
-        if(!glow_pass(r,r->glow_half[2],r->glow_half[1],2))goto restore;
+        if(!glow_pass(r,room_shared.glow_half[2],room_shared.glow_half[1],2))goto restore;
         ug2_vec3(p->uColor,0,1.f/half_height,0);
-        if(!glow_pass(r,r->glow_half[1],r->glow_half[2],2))goto restore;
+        if(!glow_pass(r,room_shared.glow_half[1],room_shared.glow_half[2],2))goto restore;
     }
-    rhi_cmd_bind_texture(3,r->glow_half[0]);
-    if(!glow_pass(r,r->glow_half[2],r->glow_half[1],3))goto restore;
+    rhi_cmd_bind_texture(3,room_shared.glow_half[0]);
+    if(!glow_pass(r,room_shared.glow_half[2],room_shared.glow_half[1],3))goto restore;
 
     /* 0x5cbb91 decays the previous streak target. 0x5ccba5 adds this
        frame's filtered overbright and 0x5ccbf0 composites it at unit gain. */
-    RhiPassDesc streak_pass={.color={r->glow_streak,0},
-        .color_load=r->glow_streak_valid?RHI_LOAD_KEEP:RHI_LOAD_CLEAR};
-    rhi_cmd_bind_texture(0,r->glow_half[2]);
+    RhiPassDesc streak_pass={.color={room_shared.glow_streak,0},
+        .color_load=room_shared.glow_streak_valid?RHI_LOAD_KEEP:RHI_LOAD_CLEAR};
+    rhi_cmd_bind_texture(0,room_shared.glow_half[2]);
     if(rhi_cmd_begin_pass(&streak_pass)!=RHI_OK)goto restore;
-    if(r->glow_streak_valid){
+    if(room_shared.glow_streak_valid){
         rhi_cmd_bind_pipeline(r->glow_decay);
         p->uSoft=5;
         render_draw_gpumesh(&r->contact_quad);
@@ -783,21 +816,21 @@ static void draw_showroom_glow(FeShowroom *r, int width, int height) {
     p->uSoft=4;
     render_draw_gpumesh(&r->contact_quad);
     rhi_cmd_end_pass();
-    r->glow_streak_valid=1;
+    room_shared.glow_streak_valid=1;
 
     /* Retail adds the streak to the graded RGBA8 target, then copies the
        result to the backbuffer before UI rendering (draws 12968 and 12999). */
-    RhiPassDesc graded_pass={.color={r->glow_graded,0},.color_load=RHI_LOAD_KEEP};
+    RhiPassDesc graded_pass={.color={room_shared.glow_graded,0},.color_load=RHI_LOAD_KEEP};
     if(rhi_cmd_begin_pass(&graded_pass)!=RHI_OK)goto restore;
     p->uSoft=0;
     rhi_cmd_bind_pipeline(r->glow_composite);
-    rhi_cmd_bind_texture(0,r->glow_streak);
+    rhi_cmd_bind_texture(0,room_shared.glow_streak);
     render_draw_gpumesh(&r->contact_quad);
     rhi_cmd_end_pass();
 
     rhi_cmd_restore_state(&main_target);
     rhi_cmd_bind_pipeline(r->glow_filter);
-    rhi_cmd_bind_texture(0,r->glow_graded);
+    rhi_cmd_bind_texture(0,room_shared.glow_graded);
     render_draw_gpumesh(&r->contact_quad);
     return;
 
@@ -1094,22 +1127,38 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
     float identity[16];mat_trans(0,0,0,identity);ug2_copy(p->uModel,identity,16);
     ug2_copy(p->uMVP,vp,16);
     rhi_cmd_bind_pipeline(r->pipeline);
+    float disc[16],disc_mvp[16];
+    fe_showroom_disc_matrix(r->disc_center,fe_showroom_car_yaw(r->is_lot,camera->lot_yaw),disc);
+    mat_mul(vp,disc,disc_mvp);
     for(int i=0;i<r->scene.count;i++) {
         const N2Mesh *m=&r->scene.meshes[i];
         if(!strcmp(m->sname,"DISC02") || !strcmp(m->sname,"DISC03"))continue;
         if(!r->textures[i].id || m->texkey==0xb323bfb1u || m->texkey==0x17e5ebd2u)continue;
+        /* Retail draws PLATFORMBASE only in its mirrored pass (0x4a770f). */
+        if(!r->showroom && !strcmp(m->sname,"PLATFORMBASE"))continue;
+        const int turns=!r->showroom && !strcmp(m->sname,"DISC01");
+        ug2_copy(p->uModel,turns?disc:identity,16);
+        ug2_copy(p->uMVP,turns?disc_mvp:vp,16);
         /* The flat showroom subdisk uses the authored vertex colour
            directly in the world texture product. */
         const int painted_disc=m->texkey==0xeb977660u;
-        if(painted_disc)ug2_vec3(p->uColor,1,1,1);
-        else if(!strcmp(m->sname,"DISC01"))ug2_vec3(p->uColor,1.0f,.95f,.85f);
-        else ug2_vec3(p->uColor,.55f,.50f,.46f);
-        p->uUseTex=1;p->uVColor=m->vcol?(painted_disc?2:1):0;
+        p->uUseTex=1;
+        if(!r->showroom) {
+            /* Retail's room material: 2 x texture x vertex colour. */
+            const float gain=m->vcol?2.f:1.f;
+            ug2_vec3(p->uColor,gain,gain,gain);p->uVColor=m->vcol?2:0;
+        } else {
+            if(painted_disc)ug2_vec3(p->uColor,1,1,1);
+            else if(!strcmp(m->sname,"DISC01"))ug2_vec3(p->uColor,1.0f,.95f,.85f);
+            else ug2_vec3(p->uColor,.55f,.50f,.46f);
+            p->uVColor=m->vcol?(painted_disc?2:1):0;
+        }
         /* floors carry a blend mask in alpha, not a cutout (CarLot01's
            BACKDROP_FLOOR); testing it punches black holes through the floor */
         p->uAlphaTest=(m->texkey!=0xeb977660u && m->texkey!=0x957c075eu && strcmp(m->sname,"BACKDROP_FLOOR"))?1:0;
         rhi_cmd_bind_texture(0,r->textures[i]);render_draw_gpumesh(r->gpu+i);
     }
+    ug2_copy(p->uModel,identity,16);ug2_copy(p->uMVP,vp,16);
     /* Flare cards add light; drawing their dark RGB as opaque makes black cones. */
     rhi_cmd_bind_pipeline(r->additive);p->uTextureAlpha=1;p->uVColor=0;p->uAlphaTest=0;
     ug2_vec3(p->uColor,1,1,1);
@@ -1132,13 +1181,13 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         float body_ride=fe_showroom_body_ride(wheel_ride,body_bottom,0.02f);
         float lowest=fe_showroom_tyre_lowest(wheel_scene,custom_rims?-1:stock_wheel,wheel);
         FeShowroomStance stance=fe_showroom_stance(body_ride,wheel_ride,body_bottom,lowest);
-        float heading=(r->manual_spin ? camera->lot_yaw : 305.772888f)*radians;
+        float heading=fe_showroom_car_yaw(r->is_lot,camera->lot_yaw)*radians;
         float car_pos[3]={pos[0],pos[1],pos[2]};
         float body_height=stance.body;
         float parked[4][16];
         const int captured_pose=(stock_rsx_preview || eclipse_preview) &&
-            !r->manual_spin && !custom_rims && stock_wheel>=0;
-        if (r->manual_spin) {
+            !r->is_lot && !custom_rims && stock_wheel>=0;
+        if (r->is_lot) {
             /* 0x4a6fc3 applies the front steer before the hub translation. */
             float steer[16];
             mat_rotz(camera->lot_steer * radians, steer);
@@ -1403,10 +1452,22 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         if(light_glow && (headlight_flares || look->bulb_preview) && geometry)
             draw_lamp_flares(r,car,look,geometry,geometry_length,width,model,view,projection,vp,eye);
     }
-    if(light_glow && !r->manual_spin) draw_showroom_glow(r,width,height);
-    else r->glow_streak_valid=0;
+    if(light_glow && r->car_effects) draw_showroom_glow(r,width,height);
+    else room_shared.glow_streak_valid=0;
     /* Cube bindings are not included in the RHI snapshot. Restore the
        gameplay probe explicitly so the next world pass keeps its own cube. */
     if(p->uEnvReady>0.5f && restore_environment.id)rhi_cmd_bind_texture(5,restore_environment);
     rhi_cmd_restore_state(&saved);return 1;
+}
+
+FeShowroom *fe_showroom_slot_set(FeShowroomSlot *slot, const char *root, const char *file) {
+    if(file && !strcmp(slot->file,file))return slot->room;   /* a missing file is not retried */
+    fe_showroom_free(slot->room);
+    slot->room=NULL;slot->file[0]=0;
+    if(file) {
+        snprintf(slot->file,sizeof slot->file,"%s",file);
+        slot->room=fe_showroom_load_platform(root,file);
+        if(!slot->room)fprintf(stderr,"showroom: no room %s\n",file);
+    }
+    return slot->room;
 }

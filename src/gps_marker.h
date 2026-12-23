@@ -40,7 +40,9 @@
 /* [observed] Side-view framing fit; metric offsets/interpolation are inferred. */
 
 /* Route guidance tuning [inferred]: metres and seconds. */
-#define GPS_LOOKAHEAD_M 50.0f
+/* Retail aims at the route point max(100 m, 1.5 x speed in m/s) ahead (0x40a2a0, 0x5f3d59-0x5f3d7d). */
+#define GPS_LOOKAHEAD_M 100.0f
+#define GPS_LOOKAHEAD_SECONDS 1.5f
 #define GPS_OFF_ROUTE_M 30.0f
 #define GPS_OFF_ROUTE_SECONDS 1.5f
 #define GPS_RETRY_MOVE_M 30.0f
@@ -48,6 +50,7 @@
 typedef struct {
     int segment, bearing_valid;
     float fraction, bearing, off_seconds, solve_x, solve_y;
+    float speed;   /* m/s, for the lookahead; 0 gives the minimum */
 } GpsRouteState;
 
 typedef struct { float x, y, distance, remaining; int segment; } GpsRouteSample;
@@ -75,7 +78,7 @@ static int gps_route_sample(GpsRouteState *s,const float *xy,int nn,const int *p
     s->segment=bi;s->fraction=bt;
     int a=path[bi]*2,b=path[bi+1]*2;
     float px=xy[a]+bt*(xy[b]-xy[a]),py=xy[a+1]+bt*(xy[b+1]-xy[a+1]);
-    float left=GPS_LOOKAHEAD_M,remaining=0,tx=px,ty=py; int picked=0;
+    float left=fmaxf(GPS_LOOKAHEAD_M,GPS_LOOKAHEAD_SECONDS*fabsf(s->speed)),remaining=0,tx=px,ty=py; int picked=0;
     for(int i=bi;i<count-1;i++) {
         int end=path[i+1]*2; float dx=xy[end]-px,dy=xy[end+1]-py,len=sqrtf(dx*dx+dy*dy);
         remaining+=len;
@@ -345,6 +348,7 @@ typedef struct GpsMarker {
     int core;
     RProg material;
     RhiPipeline halo,solid;
+    int keep_depth;             /* the scene depth is still needed afterwards */
 } GpsMarker;
 
 static void gps_marker_free(GpsMarker *m) {
@@ -414,6 +418,15 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     gls_get_floatv(GL_DEPTH_CLEAR_VALUE,&clear_depth);
     if(scissor) glDisable(GL_SCISSOR_TEST);
     glDepthMask(GL_TRUE);
+    /* With the scene depth kept, the marker gets the nearest slice of the
+       range instead: in front of the world, and still self-occluding. */
+    if(m->keep_depth) {
+#ifdef N2_GLES
+        glDepthRangef(0.0f,0.02f);
+#else
+        glDepthRange(0.0,0.02);
+#endif
+    } else {
 #ifdef N2_GLES
     glClearDepthf(1.0f);
 #else
@@ -425,6 +438,7 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
 #else
     glClearDepth(clear_depth);
 #endif
+    }
     glDepthMask(depth_mask);
     if(scissor) glEnable(GL_SCISSOR_TEST);
 #endif
@@ -438,6 +452,15 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     ug2_vec3(p->uColor,1.0f,1.0f,1.0f);
     rhi_cmd_bind_pipeline(m->halo);rhi_cmd_bind_texture(0,m->tex[1-m->core]);
     render_draw_gpumesh(m->gpu+1-m->core);
+#ifndef N2_VULKAN
+    if(m->keep_depth) {
+#ifdef N2_GLES
+        glDepthRangef(0.0f,1.0f);
+#else
+        glDepthRange(0.0,1.0);
+#endif
+    }
+#endif
     rhi_cmd_restore_state(&saved);
 }
 

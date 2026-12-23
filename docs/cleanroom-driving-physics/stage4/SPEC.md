@@ -165,8 +165,9 @@ boundary; do not infer a division-by-zero input policy.
 Let L=mount0.x-mount3.x and W=mount0.y-mount1.y, both positive. Convert command
 u to theta=`b32(u*b32(0.00009587380191078410))` radians; subtract twice
 `b32(3.141592741012573)` when theta exceeds that pi value. Let a=abs(theta)
-and c=L*a/(L+a*W). For theta>=0 the front angles are (c,a); for theta<0 they
-are (-a,-c). Rear steer angles are zero. This is the evidenced rational mapping;
+and c=L*a/(L+a*W). For theta>=0 the front angles are (a,c); for theta<0 they
+are (-c,-a) (`0x59def0`: left wheel matrix +0x10, right +0x50; corrected
+2026-12-23, the inner wheel turns more). Rear steer angles are zero. This is the evidenced rational mapping;
 there is no tangent/atan Ackermann substitution. Exact zero gives both zero.
 In exact arithmetic mirror commands exchange the front angles and negate
 them; binary32 command conversion can introduce the small asymmetry shown

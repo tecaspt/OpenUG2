@@ -70,7 +70,7 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
             g_ai_wall_audit_hook=ca_hook;
         }
         for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f,.mass=1.4f};
-        *spawned=ai_race_prepare(root,e,&w.city.race,&world,&course,cars,drivers,&player);
+        *spawned=ai_race_prepare(root,e,&w.city.race,&world,&course,cars,drivers,&player,NULL);
         int wanted=e->info.downhill?1:e->info.kind==N2_RACE_URL?5:3,driven=*spawned;
         if(e->info.downhill && course.n>1 && drivers[0].drive.path==&course) {
             cars[0]=player;cars[0].head=ai_course_heading(&course,player.pos);driven=1;

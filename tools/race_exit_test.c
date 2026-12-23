@@ -63,7 +63,7 @@ int main(int argc, char **argv) {
     for(int route=0;route<3;route++) {
         fe_trace_frame(100+route*100);
         fem_close(m);
-        music_player_context(music,1);
+        music_player_mode(music,MUSIC_WORLD);
         if(route)music_player_ambient(music,1);
         GameFlow flow; gf_init(&flow,1);
         flow.state=route?GF_RESULTS:GF_RUNNING;
@@ -108,7 +108,7 @@ int main(int argc, char **argv) {
             fem_set_career(m,route!=1,route==2);
             music_player_configure(music,&profile);
             music_player_ambient(music,0);
-            music_player_context(music,0);
+            music_player_mode(music,MUSIC_FRONT);
             assert(gf_step(&flow,&host,.016f).kind==GF_CMD_NONE);
             assert(serial(music)==before+1);
         }

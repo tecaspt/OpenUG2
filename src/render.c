@@ -24,6 +24,8 @@
 typedef struct { uint32_t shader; UG2WorldPipelines world; UG2CarPipelines car;
                  UG2EffectPipelines effect; UG2OverlayPipelines overlay; } ShaderPipelines;
 static const ShaderPipelines *pipelines_of(const RProg *r);
+static RhiPipelineDesc car_pipeline(const RProg *r, RhiCullMode cull, int depth_write,
+                                    int blend, RhiBlendFactor dst);
 static RhiPipelineDesc world_pipeline_desc(RhiShader shader);   /* below */
 
 /* World glows use world coordinates, never the preceding car/smoke matrix.
@@ -221,6 +223,43 @@ int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
     return draws;
 }
 
+/* One frame's deferred flares. The shared parameters are those of the first. */
+#define FLARE_MAX 2048
+static struct { float mvp[16], model[16], color[3], alpha; RhiTexture texture; } g_deferred[FLARE_MAX];
+static UG2Params g_deferred_base;
+static int g_deferred_count, g_defer;
+
+void render_flares_begin(int on) { g_defer = on; g_deferred_count = 0; }
+int render_flare_count(void) { return g_deferred_count; }
+
+int render_flare_defer(const RProg *r, RhiTexture texture) {
+    if (!g_defer || g_deferred_count >= FLARE_MAX) return 0;
+    if (!g_deferred_count) g_deferred_base = *r->p;
+    int n = g_deferred_count++;
+    ug2_copy(g_deferred[n].mvp, r->p->uMVP, 16);
+    ug2_copy(g_deferred[n].model, r->p->uModel, 16);
+    ug2_copy(g_deferred[n].color, r->p->uColor, 3);
+    g_deferred[n].alpha = r->p->uAlpha;
+    g_deferred[n].texture = texture;
+    return 1;
+}
+
+void render_flares_draw(const RProg *r, GpuMesh *quad, RhiPipeline halo) {
+    if (!g_deferred_count) return;
+    UG2Params saved = *r->p;
+    *r->p = g_deferred_base;
+    rhi_cmd_bind_pipeline(halo);
+    for (int i = 0; i < g_deferred_count; i++) {
+        ug2_copy(r->p->uMVP, g_deferred[i].mvp, 16);
+        ug2_copy(r->p->uModel, g_deferred[i].model, 16);
+        ug2_copy(r->p->uColor, g_deferred[i].color, 3);
+        r->p->uAlpha = g_deferred[i].alpha;
+        rhi_cmd_bind_texture(0, g_deferred[i].texture);
+        render_draw_gpumesh(quad);
+    }
+    *r->p = saved;
+}
+
 /* Track flares (0x135102) through the retail builder 0x490920 in mode 0 with
  * the type 9 layer at 0x7f3b90: size 30..30 x depth scale (0.001..0.1), RGB
  * 110/100/75, doubled alpha 110, facing power 1, eye offset 4, texture index 2
@@ -286,7 +325,9 @@ static int render_street_flares_view(const RProg *r, GpuMesh *quad, RhiTexture t
         ug2_copy(rp.p->uMVP, LMVP, 16);
         ug2_vec3(rp.p->uColor, q.rgb[0], q.rgb[1], q.rgb[2]);
         rp.p->uAlpha = q.alpha;
-        render_draw_gpumesh(quad); draws++;
+        /* Main view only: captures and the mirror draw their own. */
+        if (environment || !render_flare_defer(&rp, texture)) render_draw_gpumesh(quad);
+        draws++;
     }
     for (int i=0; i<5; i++) *scalar_loc[i] = scalars[i];
     ug2_copy(rp.p->uColor, color, 3);
@@ -576,6 +617,42 @@ restore:
     return draws;
 }
 
+/* 0x5cac4a-0x5cacaa: additive flares after world/blur, still in target A.
+   The reflected positions are already in the quads: do not mirror the VP again. */
+int render_road_reflection_lamps(RoadReflectionTarget *s, const CarLampQuad *lamps,
+                                  int count, RhiTexture texture, const GpuMesh *quad,
+                                  const float mvp[16]) {
+    if (!s->ready || s->failed || count <= 0 || !texture.id) return 0;
+    if (!s->lamps.id) {
+        RhiPipelineDesc d=car_pipeline(&s->capture,RHI_CULL_NONE,0,1,RHI_BLEND_ONE);
+        d.depth_test=0;
+        s->lamps=rhi_pipeline_create(&d);
+        if (!s->lamps.id) return 0;
+    }
+    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
+    if (rhi_cmd_begin_pass(&(RhiPassDesc){{s->color[0],0},{{0},0},RHI_LOAD_KEEP,
+                                           RHI_LOAD_KEEP,{0,0,0,1},1.0f})!=RHI_OK) {
+        rhi_cmd_restore_state(&saved); return 0;
+    }
+    const RProg *r=&s->capture;
+    render_model(r,NULL);
+    r->p->uRoadReflection=0; r->p->uEmissiveTex=1; r->p->uUseTex=1;
+    r->p->uVColor=0; r->p->uUnlit=0; r->p->uSoft=0;
+    ug2_vec3(r->p->uFogColor,0,0,0);
+    rhi_cmd_bind_pipeline(s->lamps); rhi_cmd_bind_texture(0,texture);
+    for (int i=0; i<count; i++) {
+        const CarLampQuad *q=lamps+i;
+        float m[16]={q->edge_u[0],q->edge_u[1],q->edge_u[2],0,
+                     q->edge_v[0],q->edge_v[1],q->edge_v[2],0, 0,0,1,0,
+                     q->origin[0],q->origin[1],q->origin[2],1};
+        mat_mul(mvp,m,r->p->uMVP);
+        ug2_copy(r->p->uColor,q->rgb,3); r->p->uAlpha=q->alpha;
+        render_draw_gpumesh(quad);
+    }
+    rhi_cmd_end_pass(); rhi_cmd_restore_state(&saved);
+    return count;
+}
+
 int render_road_reflection_apply(const RProg *r,RoadReflectionTarget *s,
                                  const N2Batch *batches,int count,const float mvp[16]) {
     if(!s->ready || s->failed)return 0;
@@ -652,94 +729,97 @@ void render_free_camera(float eye[3],float yaw,float pitch,const float move[3],f
     for(int a=0;a<3;a++)eye[a]+=step*delta[a];
 }
 
-/* Affine projection along the same key-light direction as the lit materials.
- * ponytail: one receiving ground plane per car; a terrain shadow map is needed
- * if silhouettes must wrap stairs or nearby walls instead of the road plane. */
-void mat_ground_shadow(const float ground[3],const float normal[3],float m[16]) {
-    float light[3]={N2_SUN_X,N2_SUN_Y,N2_SUN_Z};
-    float d=0,plane=.025f;
-    for(int a=0;a<3;a++){d+=normal[a]*light[a];plane+=normal[a]*ground[a];}
-    if(d<.15f){for(int a=0;a<3;a++)light[a]=normal[a];d=1;}
-    memset(m,0,16*sizeof *m);m[15]=1;
-    for(int a=0;a<3;a++) {
-        for(int b=0;b<3;b++)m[b*4+a]=(a==b?1:0)-light[a]*normal[b]/d;
-        m[12+a]=light[a]*plane/d;
+float car_shadow_quad(const float model[16],const float box[4],float lift,
+                      CarShadowGround ground,void *ctx,float ground_z,float out[16][3]) {
+    float h=fminf(1,fmaxf(0,(CAR_SHADOW_ORIGIN_HEIGHT+lift)/3));
+    float scale=1.05f*(1+.75f*h);
+    for(int j=0;j<4;j++)for(int i=0;i<4;i++) {
+        float x=scale*(box[0]+(box[1]-box[0])*i/3),y=scale*(box[2]+(box[3]-box[2])*j/3);
+        float *p=out[j*4+i],z;
+        for(int a=0;a<2;a++)p[a]=model[a]*x+model[4+a]*y+model[12+a];
+        if(!ground(ctx,p[0],p[1],&z))z=ground_z;
+        p[2]=z+.04f+((i==1||i==2)&&(j==1||j==2)?.08f:0);
     }
+    int alpha=(int)(228*(1-h)*fabsf(model[10]));
+    return (alpha>254?254:alpha)/255.0f;
 }
 
 void free_car_shadow(CarShadow *s) {
-    rhi_buffer_destroy(s->body);
-    rhi_buffer_destroy(s->wheel);
+    rhi_texture_destroy(s->tex);
+    rhi_buffer_destroy(s->vbo);
     memset(s,0,sizeof *s);
 }
 
-/* Flatten indices once per loaded model, not once per frame/traffic actor.
- * Position-only casters merge material slices into one draw per rigid part. */
-static int shadow_vertices(const N2Scene *car,int stock,const N2Scene *rims,
-                           int wheel,RhiBuffer *buffer,int *vertices) {
-    const N2Scene *source=wheel && rims && rims->count?rims:car;
-    size_t count=0;
-    for(int i=0;i<source->count;i++) {
-        const N2Mesh *m=source->meshes+i;
-        if(wheel) {
-            if(source==car && (stock<0 || m->car_mount!=N2_MOUNT_WHEEL ||
-               m->tierid!=car->meshes[stock].tierid))continue;
-        }else if(m->car_mount!=N2_MOUNT_BODY)continue;
-        count+=(size_t)m->nidx;
+void car_shadow_load(CarShadow *s,const char *dataroot,const char *car) {
+    if(!strncmp(s->car,car,sizeof s->car-1))return;
+    free_car_shadow(s);
+    snprintf(s->car,sizeof s->car,"%s",car);
+    char path[1024];long len=0;
+    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",dataroot,car);
+    unsigned char *data=n2_read_file(path,&len);
+    float box[4]={1e30f,-1e30f,1e30f,-1e30f};
+    if(data && n2_car_header_box(data,0,len,box))memcpy(s->box,box,sizeof box);
+    free(data);
+    snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",dataroot,car);
+    data=n2_read_file(path,&len);
+    if(data && len==0) {   /* traffic cars keep theirs in the shared pack */
+        free(data);snprintf(path,sizeof path,"%s/CARS/TEXTURES.BIN",dataroot);
+        data=n2_read_file(path,&len);
     }
-    if(!count){*vertices=0;return 1;}
-    if(count>INT_MAX || count>SIZE_MAX/(3*sizeof(float)))return 0;
-    float *positions=malloc(count*3*sizeof *positions);if(!positions)return 0;
-    size_t n=0;
-    for(int i=0;i<source->count;i++) {
-        const N2Mesh *m=source->meshes+i;
-        if(wheel) {
-            if(source==car && (stock<0 || m->car_mount!=N2_MOUNT_WHEEL ||
-               m->tierid!=car->meshes[stock].tierid))continue;
-        }else if(m->car_mount!=N2_MOUNT_BODY)continue;
-        for(int j=0;j+2<m->nidx;j+=3) {
-            if(m->idx[j]>=m->nverts || m->idx[j+1]>=m->nverts || m->idx[j+2]>=m->nverts)continue;
-            for(int k=0;k<3;k++){memcpy(positions+n*3,m->verts+m->idx[j+k]*5,3*sizeof(float));n++;}
-        }
+    uint32_t key=0xFFFFFFFFu;
+    char name[64];snprintf(name,sizeof name,"%s_SHADOWIG",car);
+    for(const char *p=name;*p;p++)key=key*33+(unsigned char)toupper((unsigned char)*p);
+    N2Tex tex={0};
+    if(data && n2_load_car_tex_by_key(data,len,key,&tex)) {
+        s->tex=upload_tex(&tex);
+        if(s->tex.id)render_texture_clamp(s->tex);
     }
-    *buffer=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX, RHI_UPDATE_STATIC, n*3*sizeof *positions, positions});
-    free(positions);*vertices=(int)n;return 1;
+    free(tex.rgb);free(tex.alpha);free(tex.dxt);free(data);
+    if(!s->tex.id)fprintf(stderr,"car shadow: %s not found, using the soft footprint\n",name);
 }
 
-int render_car_shadow(const RProg *r,CarShadow *s,const N2Scene *car,const GpuMesh *gpu,
-                      int stock,const N2Scene *rims,const GpuMesh *rim_gpu,
-                      const float model[16],const float wheels[4][16],const float mvp[16],
-                      const float ground[3],const float normal[3],int quality) {
-    if(!car || !car->count || !gpu || quality<=0)return 0;
-    uint32_t body_key=gpu[0].vbo.id,wheel_key=rims && rims->count && rim_gpu?rim_gpu[0].vbo.id:
-                                      stock>=0?gpu[stock].vbo.id:0;
-    if(s->body_key!=body_key || s->wheel_key!=wheel_key) {
-        free_car_shadow(s);
-        if(!shadow_vertices(car,stock,rims,0,&s->body,&s->body_count) ||
-           !shadow_vertices(car,stock,rims,1,&s->wheel,&s->wheel_count)) {
-            free_car_shadow(s);return -1;
+int render_car_shadow(const RProg *r,CarShadow *s,const float fallback_bb[6],const float model[16],
+                      const float mvp[16],float lift,CarShadowGround ground,void *ctx,
+                      float ground_z,int quality) {
+    if(quality<=0)return 0;
+    float box[4];memcpy(box,s->box,sizeof box);
+    if(box[1]<=box[0]) {
+        box[0]=fallback_bb[0];box[1]=fallback_bb[3];box[2]=fallback_bb[1];box[3]=fallback_bb[4];
+    }
+    float grid[16][3],alpha=car_shadow_quad(model,box,lift,ground,ctx,ground_z,grid);
+    float data[54*5];int n=0;
+    for(int j=0;j<3;j++)for(int i=0;i<3;i++) {
+        static const int corner[6][2]={{0,0},{1,0},{1,1},{0,0},{1,1},{0,1}};
+        for(int k=0;k<6;k++) {
+            int u=i+corner[k][0],v=j+corner[k][1];
+            memcpy(data+n,grid[v*4+u],3*sizeof(float));
+            data[n+3]=u/3.0f;data[n+4]=v/3.0f;n+=5;
         }
-        s->body_key=body_key;s->wheel_key=wheel_key;
     }
-    float projection[16],projected[16];mat_ground_shadow(ground,normal,projection);
-    mat_mul(mvp,projection,projected);
-    int draws=0;
-    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
+    if(!s->vbo.id)s->vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STREAM,0,NULL});
+    if(!s->vbo.id)return 0;
+    float *const loc[]={&r->p->uUnlit,&r->p->uEmissiveTex,&r->p->uUseTex,&r->p->uSoft,&r->p->uAlpha,
+        &r->p->uVista,&r->p->uUVCheck,&r->p->uVColor,&r->p->uRoadReflection,&r->p->uCarModel,&r->p->uAlphaTest};
+    enum { N=sizeof loc/sizeof *loc };
+    float saved[N],matrix[16],color[3],fog[3];
+    for(int i=0;i<N;i++){saved[i]=*loc[i];*loc[i]=0;}
+    ug2_copy(matrix,r->p->uMVP,16);ug2_copy(color,r->p->uColor,3);ug2_copy(fog,r->p->uFogColor,3);
+    RhiStateSnapshot state; rhi_cmd_save_state(&state);
+    /* black output: the fog mix of black with a black fog colour stays black */
+    ug2_vec3(r->p->uColor,0,0,0);ug2_vec3(r->p->uFogColor,0,0,0);
+    ug2_copy(r->p->uMVP,mvp,16);render_model(r,NULL);
+    r->p->uAlpha=alpha;
+    if(s->tex.id)r->p->uEmissiveTex=r->p->uUseTex=1;
+    else {r->p->uUnlit=1;r->p->uSoft=2;}
+    rhi_buffer_replace(s->vbo,sizeof data,data);
     rhi_cmd_bind_pipeline(pipelines_of(r)->effect.car_shadow);
-    r->p->uUnlit = 1;r->p->uSoft = 0;r->p->uUseTex = 0;
-    ug2_vec3(r->p->uColor, 0, 0, 0);r->p->uAlpha = .48f;
-    /* Body and wheel coverage share the stencil reference for this actor. */
-    for(int part=0;part<5;part++) {
-        RhiBuffer buffer=part?s->wheel:s->body;int n=part?s->wheel_count:s->body_count;
-        if(!buffer.id || !n)continue;
-        float matrix[16];mat_mul(projected,part?wheels[part-1]:model,matrix);
-        ug2_copy(r->p->uMVP, matrix, 16);
-        rhi_cmd_bind_vertex_buffer(0,buffer,0);
-        rhi_cmd_draw((uint32_t)n,0);draws++;
-    }
-    r->p->uUnlit = 0;r->p->uAlpha = 1;
-    rhi_cmd_restore_state(&saved);
-    return draws;
+    if(s->tex.id)rhi_cmd_bind_texture(0,s->tex);
+    rhi_cmd_bind_vertex_buffer(0,s->vbo,0);
+    rhi_cmd_draw(54,0);
+    for(int i=0;i<N;i++)*loc[i]=saved[i];
+    ug2_copy(r->p->uMVP,matrix,16);ug2_copy(r->p->uColor,color,3);ug2_copy(r->p->uFogColor,fog,3);
+    rhi_cmd_restore_state(&state);
+    return 1;
 }
 
 void free_car_environment(CarEnvironment *s) {
@@ -2109,7 +2189,7 @@ void render_mark_end(const RProg *r, const RMarkSaved *saved) {
 }
 
 /* ---- effect pipelines ----
- * Car shadow and collision walls: position only (attribute 0, 12 B). Rain:
+ * Car shadow: position and uv. Collision walls: position only (12 B). Rain:
  * RainVertex (position, uv, fade). All blend with alpha and never cull or
  * write depth; the shadow and the walls test depth with LEQUAL. */
 static RhiPipelineDesc effect_pipeline(const RProg *r, int depth_test, RhiPrimitive primitive) {
@@ -2131,12 +2211,9 @@ static RhiPipelineDesc effect_pipeline(const RProg *r, int depth_test, RhiPrimit
 
 void render_effect_pipelines(const RProg *r, UG2EffectPipelines *p) {
     RhiPipelineDesc d = effect_pipeline(r, 1, RHI_PRIMITIVE_TRIANGLES);
-    /* each pixel of an actor's shadow is darkened once: draw where the
-       stencil is still 0 and count it up */
-    d.stencil_test = 1;
-    d.stencil_compare = RHI_COMPARE_EQUAL;
-    d.stencil_ref = 0;
-    d.stencil_pass = RHI_STENCIL_INCR;
+    d.vertex.attribs[1] = (RhiVertexAttrib){ 1, 0, 12, RHI_VERTEX_FLOAT2 };
+    d.vertex.attrib_count = 2;
+    d.vertex.stride[0] = 5 * sizeof(float);
     p->car_shadow = rhi_pipeline_create(&d);
     for (int depth = 0; depth < 2; depth++)
         for (int lines = 0; lines < 2; lines++) {

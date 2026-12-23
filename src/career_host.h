@@ -45,6 +45,7 @@ typedef struct CareerHost {
     int  intro;           /* career start sequence: CH_BEGIN_INTRO while the scripted drive runs, else 0 */
     int  dev_auto;        /* --career-dev is on: the whole career loop is automated, so the hand-over opens the lot */
     int  no_prologue;     /* main.c sets it unless --career-prologue-race: a new career skips the scripted drive and starts at the hand-over */
+    int  loaded_pose;     /* ch_begin took the pose from the save: main.c checks it is not shut in */
     int  airport_start;   /* ch_begin put a new career straight at the hand-over (no prologue drive): main.c plays the two movies */
     int  intro_lot_open;  /* the developer ended the prologue drive on its own tick (main.c's --career-dev path,
                            * which automates the whole opening). The hand-over then opens the must-buy lot itself,
@@ -102,6 +103,9 @@ int  ch_place_at_shop(CareerHost *ch, int shop);
 /* Applies (and consumes) that armed placement, if any. Called by ch_intro_finish, and by the host after any
  * other career launch, so a data set with no prologue is placed the same way. 1 when a placement was applied. */
 int  ch_apply_place_shop(CareerHost *ch);
+/* Old save inside a district that is closed now: move to the crib marker (stage 1 on) or the airport
+ * spawn (stage 0). Updates sp and the saved pose. */
+void ch_relocate_open(CareerHost *ch, float sp[4]);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set).
  * The prologue drive is the exception - the hand-over spot is not the pre-race pose, so ch_begin/
  * ch_intro_finish have already queued that spawn and it is used as-is. */

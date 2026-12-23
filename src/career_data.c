@@ -922,11 +922,42 @@ int cd_parse_zones(CareerData *cd, const uint8_t *buf, size_t len) {
         cd->zone[n].cx = (bb[0] + bb[2]) * 0.5f;
         cd->zone[n].cy = (bb[1] + bb[3]) * 0.5f;
         for (k = 0; k < 4; k++) { cd->zone[n].poly[k][0] = pt[2 * k]; cd->zone[n].poly[k][1] = pt[2 * k + 1]; }
+        for (k = 0; k < 3; k++) cd->zone[n].gps[k] = (int32_t)rd32(r + 20 + 4 * k);
         n++;
     }
     cd->nzone = n;
     if (!n) return cd_fail(cd, "no zones found");
     return n;
+}
+
+/* 0x3414D: 36-byte records [f32 x0,y0,x1,y1; +0x10 active byte; +0x11 hash count; +0x14 name hashes], after
+ * alignment filler (the payload size modulo 36). */
+int cd_parse_barriers(CareerData *cd, const uint8_t *buf, size_t len) {
+    size_t co, cs, p, xo, xs;
+    uint32_t name[CD_MAX_STAGES];
+    cd->nbarrier = 0;
+    if (!buf) return 0;
+    if (!find_chunk(buf, 0, len, 0x0003414Du, &co, &cs) &&
+        (!find_chunk(buf, 0, len, 0x80034147u, &xo, &xs) ||
+         !find_chunk(buf, xo, xo + xs, 0x0003414Du, &co, &cs))) return 0;
+    int stages = CD_MAX_STAGES < 32 ? CD_MAX_STAGES : 32;
+    for (int i = 0; i < stages; i++) {
+        char key[32];
+        snprintf(key, sizeof key, "BARRIERS_CAREER%d", i);
+        name[i] = cd_hash(key);
+    }
+    for (p = co + cs % 36; p + 36 <= co + cs && cd->nbarrier < CD_MAX_BARRIERS; p += 36) {
+        const uint8_t *r = buf + p;
+        uint32_t mask = 0;
+        for (unsigned k = 0; k < r[0x11] && k < 4; k++)
+            for (int i = 0; i < stages; i++)
+                if (rd32(r + 0x14 + 4 * k) == name[i]) mask |= 1u << i;
+        if (!mask) continue;
+        CdBarrier b = { rdf(r), rdf(r + 4), rdf(r + 8), rdf(r + 12), mask };
+        if (!finite_f(b.x0) || !finite_f(b.y0) || !finite_f(b.x1) || !finite_f(b.y1)) continue;
+        cd->barrier[cd->nbarrier++] = b;
+    }
+    return cd->nbarrier;
 }
 
 /* 0x34146: 8-byte filler then 48-byte records [+8 hash, +12 slot, +16 xyz, +32 u16 heading in 1/65536 turn].
@@ -986,7 +1017,9 @@ int cd_load(CareerData *cd, const char *dataroot) {
     ok = cd_parse_globalb(cd, b, len); free(b);
     if (!ok) return 0;
     if (!(b = read_file(dataroot, F[1], &len))) return cd_fail(cd, "cannot read PathsFreeRoam.bin");
-    ok = cd_parse_zones(cd, b, len); free(b);
+    ok = cd_parse_zones(cd, b, len);
+    if (ok) cd_parse_barriers(cd, b, len);
+    free(b);
     if (!ok) return 0;
     if ((b = read_file(dataroot, F[2], &len))) {   /* markers are optional for the load result */
         cd_parse_markers(cd, b, len); free(b);

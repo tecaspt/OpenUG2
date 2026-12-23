@@ -5,7 +5,8 @@
 #include "race_rules.h"
 enum { N2_RACE_UNKNOWN, N2_RACE_CIRCUIT, N2_RACE_SPRINT, N2_RACE_DRAG,
        N2_RACE_DRIFT, N2_RACE_STREETX, N2_RACE_URL };
-typedef struct { char name[64]; uint32_t flags; int length, kind, downhill, allows_reverse, area; } N2EventInfo;
+typedef struct { char name[64]; uint32_t flags; int length, kind, downhill, allows_reverse, area;
+    int intro_type; /* GLOBALB record +0xf6, race-intro selector */ } N2EventInfo;
 static inline const char *n2_race_name(int kind) {
     static const char *names[]={"Unknown", "Circuit", "Sprint", "Drag", "Drift", "Street X", "URL"};
     return kind>=0 && kind<=N2_RACE_URL ? names[kind] : names[0];

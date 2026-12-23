@@ -44,4 +44,7 @@ static void vectors(void){
 #undef EX
  }jfree(root);
 }
-int main(int argc,char**argv){g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/stage4/test-vectors";vectors();printf("Stage4: %d checks, %d failures\n",checks,g_fail);return !!g_fail;}
+int main(int argc,char**argv){
+ { float a[4]; const struct { unsigned u; float l,r; } g[]={{5461,.52357f,.40364f},{8192,.78540f,.54327f},{57344,-.54327f,-.78540f}};
+  for(int k=0;k<3;k++){lat_geometry((uint16_t)g[k].u,2.661f,1.51f,a);if(fabsf(a[0]-g[k].l)>2e-4f||fabsf(a[1]-g[k].r)>2e-4f){printf("FAIL inner wheel %u: %g %g\n",g[k].u,a[0],a[1]);return 1;}} }
+g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/stage4/test-vectors";vectors();printf("Stage4: %d checks, %d failures\n",checks,g_fail);return !!g_fail;}

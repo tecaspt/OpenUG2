@@ -57,7 +57,7 @@ static int in_race_course(World *w, const char *troot, int ev, N2Path *course, f
                                 .race_source = NULL, .race_source_choice = -1, .race_difficulty = 1};
         AiCar cars[N_RACE_AI+1] = {0}; AiRace drivers[N_RACE_AI+1] = {0};
         for (int k = 0; k < N_RACE_AI; k++) cars[k] = (AiCar){.half_length = 2, .half_width = .85f, .height = 1.5f, .mass = 1.4f};
-        spawned = ai_race_prepare(troot, e, race, &world, course, cars, drivers, &player);
+        spawned = ai_race_prepare(troot, e, race, &world, course, cars, drivers, &player,NULL);
     }
     int wanted = e->info.kind == N2_RACE_URL ? 5 : 3;   /* main.c's acceptance rule */
     int ok = course->n >= 2 && (e->info.downhill || spawned == wanted);

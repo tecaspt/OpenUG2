@@ -25,7 +25,7 @@ int main(void) {
     CHECK(rhi_read_pixels(32, 24, 1, 1, RHI_READ_RGBA8, p, 0) == RHI_OK);
     CHECK(p[0] >= 63 && p[0] <= 65 && p[1] >= 127 && p[1] <= 129 && p[2] >= 190 && p[2] <= 192);
     CHECK(rhi_frame_end() == RHI_OK);
-    const float tint[7] = {0}; render_target_set_tint(&rt, tint);
+    const float tint[7] = {189,62,113,0.88f,0,0,0.091f}; render_target_set_tint(&rt, tint);
     unsigned char dark[4];
     for (int i = 0; i < 3; ++i) {
         float c[4] = {i == 1 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, 1};
@@ -35,7 +35,7 @@ int main(void) {
         render_target_present(&rt);
         CHECK(rt.post.history_valid);
         CHECK(rhi_read_pixels(32, 24, 1, 1, RHI_READ_RGBA8, p, 0) == RHI_OK);
-        if (i == 0) { memcpy(dark, p, 4); CHECK(p[0] >= 15 && p[0] <= 19 && p[1] >= 12 && p[1] <= 16); }
+        if (i == 0) { memcpy(dark, p, 4); CHECK(p[0] >= 12 && p[0] <= 18 && p[1] >= 2 && p[1] <= 8); }
         if (i == 1) CHECK(p[0] > 200 && p[1] > 200 && p[2] > 200);
         if (i == 2) CHECK(p[0] > dark[0] && p[1] > dark[1]);
         CHECK(rhi_frame_end() == RHI_OK);

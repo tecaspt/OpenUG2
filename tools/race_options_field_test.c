@@ -38,7 +38,7 @@ int main(void) {
         AiCar player={.pos={reverse?180:20,0,0},.head=race.grid_heading,.half_length=2,.half_width=.85f,.height=1.5f};
         AiCar cars[N_RACE_AI];AiRace drivers[N_RACE_AI];N2Path path={0};
         for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-        int got=ai_race_prepare(root,&e,&race,&world,&path,cars,drivers,&player);
+        int got=ai_race_prepare(root,&e,&race,&world,&path,cars,drivers,&player,NULL);
         assert(got==count&&path.n>=2);
         assert(reverse?path.xy[0]>path.xy[2*path.n-2]:path.xy[0]<path.xy[2*path.n-2]);
         for(int k=0;k<got;k++)assert(drivers[k].entrant_id==k+1&&!drivers[k].eliminated&&cars[k].ride.contact_mask==15);
@@ -50,7 +50,7 @@ int main(void) {
         RrOptions o=rr_options_default();o.opponents=1;o.reverse=1;
         AiTrafficWorld world={.scene=&scene,.race_options=&o};
         WRace race={.active=1,.ngate=3,.ngrid=8};AiCar player={0},cars[N_RACE_AI]={0};AiRace drivers[N_RACE_AI];N2Path path={0};
-        assert(ai_race_prepare(root,&e,&race,&world,&path,cars,drivers,&player)==0&&path.n==0);
+        assert(ai_race_prepare(root,&e,&race,&world,&path,cars,drivers,&player,NULL)==0&&path.n==0);
     }
     const char *names[]={"Paths1.bin","Routes1F.bin","Routes1B.bin"};
     for(int k=0;k<3;k++){snprintf(file,sizeof file,"%s/%s",dir,names[k]);assert(!unlink(file));}

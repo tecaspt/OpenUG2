@@ -153,14 +153,13 @@ typedef struct {
     float tex_detail;
     float light_halo, light_gain;  /* district flare sprite size / emission scale */
     float flare_range;             /* district flares fade out by this distance, metres */
-    float tail_glow;               /* red tail-light pool on the road at night; 0 = off */
     float fog_r, fog_g, fog_b;  /* fog + sky-clear colour (kept identical) */
 
     /* --- car appearance --- */
     int   vehicle_quality;       /* 0 Low, 1 Medium, 2 High: paint and glass response */
     int   car_reflection_rate;   /* 0 no scene capture; 1..3 refresh a face every 3rd/2nd/frame */
     int   car_reflection_detail; /* 0 64 px capture faces, 1 128 px */
-    int   car_shadow_quality;    /* 0 square footprint, 1 projected body and wheel shadows */
+    int   car_shadow_quality;    /* 0 square footprint, 1 textured ground shadow */
     int   paint_shine;           /* authored streetlight highlights on painted panels */
     int   paint_override;        /* 1 = use paint[] below instead of the per-car hash */
     float paint[3];

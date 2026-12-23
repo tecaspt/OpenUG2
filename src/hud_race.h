@@ -22,6 +22,18 @@ void hud_race_clock_step(HudRaceClock *clock, int event, int phase, double dt);
 int hud_race_time(double seconds, char out[64]);
 int hud_race_leaderboard_names(double seconds);
 uint32_t hud_race_leaderboard_script(int player);
+/* Host fallback: recent course-position samples, at 10 Hz plus the live sample.
+ * These are crossing times, not the retail geometry/surface timing profile. */
+enum { HUD_GAP_SAMPLES = 2048 };
+typedef struct { double time; float progress[6]; } HudGapSample;
+typedef struct {
+    HudGapSample sample[HUD_GAP_SAMPLES], live;
+    int begin, count, event, cars, phase;
+} HudRaceGaps;
+void hud_race_gaps_step(HudRaceGaps *gaps,const HudState *state);
+int hud_race_gap(const HudRaceGaps *gaps,int car,double *seconds);
+int hud_race_gap_format(double seconds,char out[64]);
+void hud_race_leaderboard_text(const HudRaceGaps *gaps,const HudState *state,int car,char out[64]);
 /* Retail track-time profile: each rate covers 1/256 of a lap. */
 typedef struct { float lap_time, rate[256], elapsed[256]; } HudTrackTime;
 int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds);

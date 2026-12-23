@@ -7,13 +7,13 @@ int main(void) {
     const int path[]={0,1,2,3,4};
     GpsRouteState s={0}; GpsRouteSample p;
     assert(gps_route_sample(&s,xy,5,path,5,30,4,&p));
-    assert(fabsf(p.x-80)<.01f && fabsf(p.y)<.01f && fabsf(p.distance-4)<.01f);
+    assert(fabsf(p.x-100)<.01f && fabsf(p.y-30)<.01f && fabsf(p.distance-4)<.01f);
     assert(gps_route_sample(&s,xy,5,path,5,100,30,&p));
-    assert(p.segment==2 && fabsf(p.x-100)<.01f && fabsf(p.y-80)<.01f);
+    assert(p.segment==2 && fabsf(p.x-70)<.01f && fabsf(p.y-100)<.01f);
     assert(gps_route_sample(&s,xy,5,path,5,20,0,&p));
     assert(p.segment>=2 && fabsf(p.distance)<.01f);
     assert(gps_route_sample(&s,xy,5,path,5,100,95,&p));
-    assert(fabsf(p.x-55)<.01f && fabsf(p.y-100)<.01f);
+    assert(fabsf(p.x-5)<.01f && fabsf(p.y-100)<.01f);
     GpsRouteState b={0};
     assert(fabsf(gps_route_bearing(&b,3.1f,.1f)-3.1f)<.001f);
     /* A reroute resets route progress, but retains the previous bearing. */

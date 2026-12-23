@@ -217,6 +217,15 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
+    if (kind == GD_FE_QUIT) {                     /* [data] key 0x9DE6B485 in English.bin */
+        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+        out->message_key = 0x9de6b485u; out->message = "Are you sure you want to quit?";
+        out->label_key[0] = 0xf770u; out->label[0] = "Yes";
+        out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
+        out->back_msg = MSG_DEFAULTS_NO;
+        gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
     if (kind == GD_NEW_PROFILE) {                 /* retail boot dialog over the title: the LARGE sheet, header "Save/Load" */
         out->package = "GenericDialog_LARGE.fng"; out->package_key = 0x375B415Fu;
         out->title_key = 0xb19f8b41u; out->title = "Save/Load";
@@ -404,7 +413,7 @@ void gd_button_extent(GdKind kind, int button, float e[4]) {
         e[3] = 153.f;
         return;
     }
-    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS || kind == GD_NEW_PROFILE ? 150.0f : 151.0f;        /* button centres, 6 */
+    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS || kind == GD_NEW_PROFILE || kind == GD_FE_QUIT ? 150.0f : 151.0f;        /* button centres, 6 */
     cx = button ? cx : -cx;
     e[0] = cx - 149.0f;                                      /* 128 + 21 */
     e[2] = cx + 149.0f;

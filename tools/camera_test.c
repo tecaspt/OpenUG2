@@ -857,12 +857,28 @@ static void test_mouse_look(void) {
     }
 }
 
+/* Shake surface comes from the contact id of each wheel, not from the mesh class. */
+static void test_wheel_surfaces(void) {
+    CamShakeParams p; int surf[4]; const float v = 20/3.6f;
+    const int road[4] = {1,1,1,1}, grass[4] = {15,15,15,15}, mixed[4] = {1,1,16,16}, id[4] = {15,1,16,1};
+    cam_wheel_surfaces(road, 15u, surf); cam_shake_params(v, 100, surf, 0, 0, 0, &p);
+    CHECK(fabsf(p.amp1[2]-.00311f) < 1e-4f && fabsf(p.amp1[3]-.00222f) < 1e-4f && p.amp2[2] == 0 && p.amp2[3] == 0,
+          "road %g %g %g %g", p.amp1[2], p.amp1[3], p.amp2[2], p.amp2[3]);
+    cam_wheel_surfaces(grass, 15u, surf); cam_shake_params(v, 100, surf, 0, 0, 0, &p);
+    CHECK(fabsf(p.amp2[2]-.03333f) < 1e-4f && fabsf(p.amp2[3]-.04444f) < 1e-4f, "grass %g %g", p.amp2[2], p.amp2[3]);
+    cam_wheel_surfaces(mixed, 15u, surf); cam_shake_params(v, 100, surf, 0, 0, 0, &p);
+    CHECK(fabsf(p.amp2[2]-.01f) < 1e-4f && fabsf(p.amp2[3]-.01333f) < 1e-4f, "mixed %g %g", p.amp2[2], p.amp2[3]);
+    cam_wheel_surfaces(id, 13u, surf);
+    CHECK(surf[0] == 15 && surf[1] == 0 && surf[2] == 16 && surf[3] == 1, "mask %d %d %d %d", surf[0], surf[1], surf[2], surf[3]);
+}
+
 int main(int argc, char **argv) {
     const char *dir = argc > 1 && *argv[1] ? argv[1] : "docs/cleanroom-camera/test-vectors";
     const char *data = argc > 2 && *argv[2] ? argv[2] : NULL;
     const char *full_path = argc > 3 && *argv[3] ? argv[3] : NULL;
     load_rows(&g_tv01, dir, "tv01_car_camera_entries.csv");
     CHECK(g_nrows == 36, "tv01 rows %d", g_nrows);
+    test_wheel_surfaces();
     RowSet full = {NULL, 0};
     if (full_path) {   /* optional local full per-car table: any readable path, same columns as tv01 */
         char dirbuf[1024], base[1024]; const char *sl = strrchr(full_path, '/');

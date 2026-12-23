@@ -71,23 +71,27 @@ static void format_time(char out[64],double seconds) {
     unsigned c=(unsigned)floor(fmin(seconds,359999)*100+1e-6);
     snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
 }
+/* [data] the post-race screens' words in the exe's screen table (help-bar buttons and layout). The
+ * post-race world map is not in it, so that page keeps the touch box. */
+static unsigned bar_mask(const PostRace *p) {
+    switch(p->phase) {
+    case PR_SCREEN_RESULTS: case PR_SCREEN_TOURN_RESULTS: return 0x80010004u;
+    case PR_SCREEN_TOURN_STANDINGS: return 0x4u;
+    case PR_SCREEN_REWARD: return 0x404u;
+    case PR_SCREEN_STATS: return 0x10400u;
+    default: return 0;
+    }
+}
 static int footer_open(PostRace *p,int reward) {
     gv_screen_free(&p->help);
     if(!gv_screen_load(&p->help,&p->assets,"UI_PC_Help_Bar.fng"))return 0;
     p->bank[0]=0;
     if(reward && p->info.have_bank)snprintf(p->bank,sizeof p->bank,"%lld",(long long)p->info.bank);
-    gv_helpbar(&p->help,NULL,NULL,
-        gv_text(&p->assets,reward?0x1c0787e6u:0x9f1b2c7au,reward?"Back":"Continue"),
-        reward?gv_text(&p->assets,0x9f1b2c7au,"Continue"):NULL,NULL,p->bank[0]?p->bank:NULL);
+    unsigned mask=bar_mask(p);
+    gv_helpbar_mask(&p->help,&p->assets,mask,GV_BAR_CONTINUE|GV_BAR_BACK,NULL,p->bank[0]?p->bank:NULL);
     p->help.scene.hide_hint_text=0;
     int panel=ug_scene_find_name(&p->help.scene,0x3b949cd0u);
     if(panel>=0 && !p->bank[0])p->help.scene.nodes[panel].app_hidden=1;
-    if(!reward) {
-        const uint32_t ids[]={0x62376d19u,0xb8a7c6cdu};
-        for(int i=0;i<2;i++) {int node=ug_scene_find_name(&p->help.scene,ids[i]);
-            if(node>=0){ug_scene_app_set_world_pos(&p->help.scene,node,216,i?169:171);
-                if(!i)ug_scene_app_set_size(&p->help.scene,node,144,18);}}
-    }
     ug_scene_relayout(&p->help.scene);return 1;
 }
 static int family_load(PostRace *p,const char *name) {
@@ -110,7 +114,7 @@ static void family_open(PostRace *p) {
         "UI_PostRaceWorldMap.fng"};
     /* Flow state remains testable when assets/renderer are unavailable. */
     if(!p->gl)return;
-    if(p->phase==PR_SCREEN_RESULTS){p->visual=p->result.loaded;if(p->visual && p->info.career && !p->info.have_url_standings)footer_open(p,0);return;}
+    if(p->phase==PR_SCREEN_RESULTS){p->visual=p->result.loaded;if(p->visual)footer_open(p,0);return;}
     if(!family_load(p,names[p->phase]))return;
     p->visual=1;p->status[0]=0;
     GvScreen *s=&p->family;PostRaceInfo *info=&p->info;
@@ -202,12 +206,15 @@ static void family_open(PostRace *p) {
      * The stats package has only Back; its reused caption denotes forward flow. */
     uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
     int at=ug_scene_find_name(&s->scene,next);
-    if(at>=0 && p->phase!=PR_SCREEN_REWARD){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
+    if(at>=0 && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
             s->pkg.obj[j].flags&=~(UG_OF_CONSOLE|UG_OF_INVISIBLE|4u);
         hash_text(s,next,p->phase==PR_SCREEN_WORLD_MAP?"Accept":"Next");
         ug_scene_app_set_world_pos(&s->scene,at,200,180);
     }
     s->scene.hide_hint_text=0;
+    if(p->phase!=PR_SCREEN_REWARD && bar_mask(p) && !footer_open(p,0)) {
+        p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);
+    }
 }
 
 PostRace *pr_create(const char *root) {
@@ -304,7 +311,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
         if(o->guid==0xe5c74 || o->guid==0xe5c0b || o->guid==0xdeb62)o->flags&=~(UG_OF_CONSOLE|4u);
     }
     p->visual=1;p->status[0]=0;
-    if(info->career && !info->have_url_standings && !footer_open(p,0)) {
+    if(p->phase==PR_SCREEN_RESULTS && !footer_open(p,0)) {
         p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);return;
     }
     if(p->phase==PR_SCREEN_TOURN_RESULTS)family_open(p);
@@ -325,8 +332,9 @@ static int pointer_hit(const PostRace *p,float x,float y) {
         if(y>=385 && y<=472)action=x<220?(p->flow_at>0?-1:PR_ACT_QUIT_MAIN):x>=400?PR_ACT_CONTINUE:0;
         if(p->phase==PR_SCREEN_REWARD)action=x>=465?(y>=425&&y<457?-1:y>=457?PR_ACT_CONTINUE:0):0;
     }
-    if(p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings)
-        action=(y>=395 && y<=425 && x>=450)?PR_ACT_CONTINUE:0;
+    if(p->phase==PR_SCREEN_RESULTS)      /* the one pill, Continue (219,174); quick results keep the Restart caption */
+        action=(y>=402 && y<=426 && x>=467 && x<=611)?PR_ACT_CONTINUE:
+            action==PR_ACT_RESTART && !(p->info.career && !p->info.have_url_standings)?PR_ACT_RESTART:0;
     /* The action menu owns the whole screen: the authored results labels below the
      * carousel must not stay live there (they used to fire Continue under the pointer). */
     if(p->phase==PR_SCREEN_MENU) {
@@ -545,7 +553,7 @@ int pr_update(PostRace *p,float seconds) {
         gv_screen_update(&p->family,seconds>0?seconds*1000:0);
         uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
         int at=ug_scene_find_name(&p->family.scene,next);
-        if(at>=0 && p->phase!=PR_SCREEN_REWARD){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
+        if(at>=0 && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
             ug_scene_app_write(&p->family.scene,at,UG_P_COLOR+3,1,&alpha);}
         ug_scene_relayout(&p->family.scene);
         if(p->phase==PR_SCREEN_REWARD)gv_screen_update(&p->help,seconds>0?seconds*1000:0);
@@ -561,13 +569,13 @@ int pr_update(PostRace *p,float seconds) {
             p->result.scene.nodes[i].app_hidden=0;
             float alpha=255;ug_scene_app_write(&p->result.scene,i,UG_P_COLOR+3,1,&alpha);
         }
-        const char *names[]={"restart","next"};
-        for(int k=0;k<2;k++) {
-            int i=ug_scene_find_name(&p->result.scene,ug_hash_upper(names[k]));
-            if(i>=0){UgNode *n=&p->result.scene.nodes[i];n->app_hidden=0;
-                float alpha=255;ug_scene_app_write(&p->result.scene,i,UG_P_COLOR+3,1,&alpha);
-                ug_scene_app_set_world_pos(&p->result.scene,i,k?147:-256,180);}
-        }
+        /* Restart stays a tap target; the way on is retail's Continue pill, so no "Next" caption. */
+        int restart=ug_scene_find_name(&p->result.scene,ug_hash_upper("restart"));
+        if(restart>=0){p->result.scene.nodes[restart].app_hidden=0;
+            float alpha=255;ug_scene_app_write(&p->result.scene,restart,UG_P_COLOR+3,1,&alpha);
+            ug_scene_app_set_world_pos(&p->result.scene,restart,-256,180);}
+        int next=ug_scene_find_name(&p->result.scene,ug_hash_upper("next"));
+        if(next>=0)p->result.scene.nodes[next].app_hidden=1;
         ug_scene_relayout(&p->result.scene);
         if(p->info.career && !p->info.have_url_standings) {
             const uint32_t hidden[]={0x62e6b564u,0x0019de3eu,0x97b71ddeu};
@@ -589,18 +597,17 @@ void pr_draw(PostRace *p,int w,int h) {
     }
     GvScreen *screen=p->phase==PR_SCREEN_MENU?&p->menu:p->phase==PR_SCREEN_RESULTS?&p->result:&p->family;
     if(!gv_screen_draw(screen,&p->ui,&p->canvas)){p->visual=0;snprintf(p->status,sizeof p->status,"%s",screen->status);}
-    if(p->visual && (p->phase==PR_SCREEN_MENU || p->phase==PR_SCREEN_REWARD ||
-       (p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings)) && !gv_screen_draw(&p->help,&p->ui,&p->canvas)) {
-        p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);
-    }
     if(p->visual && p->phase==PR_SCREEN_WORLD_MAP) {
         if(!gv_screen_draw(&p->mapbase,&p->ui,&p->canvas) || !fwm_draw(&p->map,&p->mapbase,&p->canvas)) {
             p->visual=0;snprintf(p->status,sizeof p->status,"postrace: map draw failed");
         }
     }
+    int footer=p->phase==PR_SCREEN_MENU || bar_mask(p);
+    if(p->visual && footer && !gv_screen_draw(&p->help,&p->ui,&p->canvas)) {
+        p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);
+    }
     if(p->visual) {
-        if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_REWARD &&
-           !(p->phase==PR_SCREEN_RESULTS && p->info.career && !p->info.have_url_standings))gv_touch_back(&p->canvas,&p->assets);
+        if(!footer)gv_touch_back(&p->canvas,&p->assets);
         ug_text_set_face(ug_assets_main_face(&p->assets));
         ug_gl_render_overlay(p->gl,&p->canvas,w,h);
     }

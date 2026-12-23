@@ -40,6 +40,9 @@
 #include "ugui/ugui_ui.h"
 
 enum { FEM_IN_CUSTOMIZE = 7, FEM_IN_QUIT };
+#define SMS_CONTINUE_X (-217.0f)
+#define SMS_BACK_X 220.0f
+#define SMS_PILL_Y 203.0f
 
 #define FE_EXIT_TIMEOUT_MS 700.0f     /* safety: a package whose exit script never reports completion */
 #define FE_M1_MAIN_ENABLED ((1u << FE_MAIN_CUSTOMIZE)|(1u << FE_MAIN_QUICK_RACE)|(1u << FE_MAIN_OPTIONS)|(1u << FE_MAIN_PROFILE))   /* Options joins in M2 */
@@ -84,6 +87,8 @@ struct FeMenu {
     float gauge_limiter, gauge_redline;
     GvScreen help;               /* Shared UI_PC_Help_Bar.fng */
     int help_tried, accept_pressed, boot_fade;
+    GvScreen help_sms; int help_sms_tried;     /* the same bar over the in-game resources */
+    int bar_n, bar_down; unsigned bar_bit[6]; float bar_x[6], bar_y[6];   /* pills of the last draw */
     int boot_prompt;             /* boot Save/Load dialog: 1 = pending/open (holds boot_fade), set once per run */
     int boot_want_create;        /* Yes answered on the title: the Create flow starts once Main is up */
     int boot_prompt_done;
@@ -126,6 +131,8 @@ struct FeMenu {
     const CareerData *sms_cd;
     int (*sms_read)(void *,uint32_t); void *sms_user;
     char sms_body[2048], sms_subject[192], sms_sender[128];
+    char sms_from_line[160], sms_subject_line[224];
+    int sms_scroll, sms_lines;   /* first body line shown, and how many the opened body wraps to */
     FeLot lot;                   /* M6 Car Lot state (fe_lot.h) */
     FeSponsor sponsor;
     FePaint paint;
@@ -304,6 +311,7 @@ static void award_text(GvScreen *scr, uint32_t key, const char *text)
 static void build_screen(FeMenu *m) {
     fe_trace("build screen=%s", screen_name(m->screen));
     drop_view(m);
+    m->bar_n = m->bar_down = 0;
     m->status[0] = 0;
     m->icon_warned = 0;
     /* A dialog question survives a rebuild: the page behind it is re-shown with
@@ -577,6 +585,69 @@ static void entries_to_view(FeMenu *m, GvEntry out[GC_MAX]) {
     }
 }
 
+/* The opened message's From/Subject nodes carry "From: %s" / "Subject: %s" as their label. */
+static const char *sms_labelled(FeMenu *m,const UgNode *n,const char *fallback,const char *value,char *out,size_t cap) {
+    const char *fmt=n->obj->has_label_hash?gv_text(&m->sms_assets,n->obj->label_hash,fallback):fallback;
+    const char *at=strstr(fmt,"%s");
+    if(!at)fmt=fallback,at=strstr(fmt,"%s");
+    snprintf(out,cap,"%.*s%s%s",(int)(at-fmt),fmt,value,at+2);
+    return out;
+}
+
+/* [data] Body of UI_EngageMessageDialog.fng: ten rows authored as text nodes, 0xde075b61..69 and
+ * 0x9ef2c7b1 from the top (package y -58, -35, -11, 12, 36, 60, 83, 107, 131, 154), all TT21i 0.7.
+ * The retail frame ref-retail-sms-instructions.png puts its lines on exactly these rows (pitch 23.55),
+ * wrapped between 506 and 519 virtual units (its line breaks), in grey 180/217 of the From line. */
+#define SMS_WRAP 512.0f
+#define SMS_VISIBLE 10
+static void sms_draw_body(FeMenu *m,UgCanvas *cv) {
+    float row[SMS_VISIBLE];
+    const UgNode *n=NULL;
+    for(int k=SMS_VISIBLE-1;k>=0;k--) {
+        int at=ug_scene_find_name(&m->scr.scene,k<9?0xde075b61u+(uint32_t)k:0x9ef2c7b1u);
+        if(at<0){cv->visual_status=UG_VIS_UNAVAILABLE;return;}
+        n=&m->scr.scene.nodes[at];row[k]=n->wf;
+    }
+    if(!n->face){cv->visual_status=UG_VIS_UNAVAILABLE;return;}
+    float scale=n->props.w[UG_P_SIZE], x=n->we, y=row[0];
+    ug_text_set_face(n->face);
+    UgTextLayout layout;
+    ug_text_layout(&layout,m->sms_body,SMS_WRAP/scale,(float)n->obj->leading,UG_GLYPHS_MOUSE);
+    float pitch=layout.pitch*scale;
+    m->sms_lines=layout.nlines;
+    ug_text_layout_free(&layout);
+    if(m->sms_scroll>m->sms_lines-SMS_VISIBLE)m->sms_scroll=m->sms_lines-SMS_VISIBLE;
+    if(m->sms_scroll<0)m->sms_scroll=0;
+    int first=cv->n, keep=cv->n;
+    ug_text_draw(cv,m->sms_body,x,y,scale,(UgColor){190,190,190,255},0,
+                 SMS_WRAP/scale,(float)n->obj->leading,UG_GLYPHS_MOUSE);
+    for(int q=first;q+6<=cv->n;q+=6) {       /* move each line of the window onto its authored row */
+        int line=(int)floorf((0.5f*(cv->v[q].y+cv->v[q+2].y)-y)/pitch), k=line-m->sms_scroll;
+        if(k<0 || k>=SMS_VISIBLE)continue;
+        float shift=row[k]-(y+(float)line*pitch);
+        memmove(&cv->v[keep],&cv->v[q],6*sizeof cv->v[0]);
+        for(int v=0;v<6;v++)cv->v[keep+v].y+=shift;
+        keep+=6;
+    }
+    cv->n=keep;
+}
+
+/* [data] Retail draws two PC pills at the foot of this dialog, "Continue" left and "Back" right:
+ * 144 units wide, centres 640x480 (103,443) and (540,443) (same frame). */
+static void sms_draw_buttons(FeMenu *m,UgCanvas *cv) {
+    int pill=ug_assets_texture_by_name(&m->sms_assets,"UI_PC_Generic_Button");
+    const UgFace *face=ug_assets_main_face(&m->sms_assets);
+    if(pill<0 || !face){cv->visual_status=UG_VIS_UNAVAILABLE;return;}
+    ug_text_set_face(face);
+    for(int i=0;i<2;i++) {
+        float cx=i?SMS_BACK_X:SMS_CONTINUE_X;
+        ug_cv_image(cv,cx-72,SMS_PILL_Y-12,cx+72,SMS_PILL_Y+12,0,0,1,1,pill+1,UG_RGBA(255,255,255,150));
+        ug_text_draw(cv,gv_text(&m->sms_assets,i?0x1c0787e6u:0x9f1b2c7au,i?"Back":"Continue"),cx,SMS_PILL_Y-2,
+                     .45f,UG_WHITE,UG_J_CENTER|UG_J_VCENTER,0,0,UG_GLYPHS_MOUSE);
+    }
+}
+static int sms_message_open(const FeMenu *m) { return m->screen==FEM_SCR_SMS && m->visual && fe_sms_showing(&m->sms); }
+
 static void views_update(FeMenu *m, float ms) {
     if (!m->visual || !m->scr.loaded) return;
     gv_screen_update(&m->scr, ms);
@@ -588,9 +659,19 @@ static void views_update(FeMenu *m, float ms) {
                 UgNode *n=&m->scr.scene.nodes[i]; uint32_t hash=n->obj->name_hash;
                 if(n->obj->type!=UG_OBJ_TEXT)continue;
                 if(hash==0x42adb44cu)n->text_override=gv_text(&m->assets,ug_hash_upper("SMS_HEADER"),"");
-                else if(hash==0x2c167533u)n->text_override=m->sms_subject;
-                else if(hash==0xfeced617u)n->text_override=m->sms_sender;
+                else if(hash==0x2c167533u)n->text_override=sms_labelled(m,n,"Subject: %s",m->sms_subject,m->sms_subject_line,sizeof m->sms_subject_line);
+                else if(hash==0xfeced617u)n->text_override=sms_labelled(m,n,"From: %s",m->sms_sender,m->sms_from_line,sizeof m->sms_from_line);
                 else if(hash!=0x00169268u && hash!=0xe202f7c4u)n->app_hidden=1;
+            }
+            /* [data] Scroll tab 0xf31e8ed3: retail shows it at 640x480 y=162 at the top of the body
+             * (reports/parity/retail-emu/ref-retail-sms-instructions.png); the travel mirrors that
+             * about the track node's centre (package y=32) [inferred]. */
+            int tab=ug_scene_find_name(&m->scr.scene,0xf31e8ed3u);
+            if(tab>=0) {
+                int most=m->sms_lines-SMS_VISIBLE;
+                float t=most>0?(float)m->sms_scroll/(float)most:0;
+                float pos[3]={271,-77.6f+t*219.2f,1};
+                ug_scene_app_write(&m->scr.scene,tab,UG_P_POS,3,pos);
             }
             ug_scene_relayout(&m->scr.scene);
         }
@@ -725,6 +806,7 @@ void fem_destroy(FeMenu *m) {
     if (!m) return;
     drop_view(m);
     gv_screen_free(&m->gauges);
+    gv_screen_free(&m->help_sms);
     if (m->help.loaded) gv_screen_free(&m->help);
     ug_gl_destroy(m->sms_gl);
     ug_gl_destroy(m->gl);
@@ -859,6 +941,12 @@ int fem_uses_showroom(const FeMenu *m) {
            screen == FEM_SCR_OPTIONS || screen == FEM_SCR_PROFILE ||
            (choice && choice->key);
 }
+int fem_in_career_shop(const FeMenu *m) {
+    FemScreen s = fem_screen(m);
+    return s == FEM_SCR_CAREER_PAINT || s == FEM_SCR_CAREER_VINYL ||
+           s == FEM_SCR_CAREER_PERF || s == FEM_SCR_CRIB || s == FEM_SCR_CRIB_REWARDS ||
+           (s == FEM_SCR_GARAGE && m->career_garage);
+}
 /* The title/loading picture is a backdrop only where no scene is shown. */
 int fem_wants_picture(const FeMenu *m) {
     FemScreen s = fem_screen(m);
@@ -962,7 +1050,16 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
         return FES_IN_ACCEPT;
     }
     if(m->screen==FEM_SCR_SMS) {
-        if(fe_sms_showing(&m->sms))return x<320?FES_IN_BACK:FES_IN_ACCEPT;
+        if(fe_sms_showing(&m->sms)) {
+            if(fabsf(y-240-SMS_PILL_Y)<=13) {
+                if(fabsf(x-320-SMS_CONTINUE_X)<=72)return FES_IN_ACCEPT;
+                if(fabsf(x-320-SMS_BACK_X)<=72)return FES_IN_BACK;
+            }
+            /* [data] the package's arrow nodes at (271,-106) and (271,169) */
+            if(fabsf(x-591)<=20 && fabsf(y-134)<=20)return 5;
+            if(fabsf(x-591)<=20 && fabsf(y-409)<=20)return 6;
+            return 0;
+        }
         for(int i=0;i<m->scr.scene.n;i++) {
             const UgNode *node=&m->scr.scene.nodes[i];
             if(node->app_hidden || !node->text_override ||
@@ -991,6 +1088,60 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
 /* [inferred] The authored Select Event caption is a touch Accept target. */
 /* Main menu: the retail PC help-bar pills replace the touch Back (package centres x 223, y 203/226,
  * 144x24; +320/+240 into 640x480). Continue = Accept, Quit Game = Back (the main-menu quit flow). */
+static void fem_ask_quit(FeMenu *m);
+/* [data] Button words of the exe's screen table (name, factory, id, mask; 0x7f8638 region), read by the
+ * screen base constructor 0x551de0 and shown by 0x54e6e0. A screen whose word is 0 leaves the bar
+ * as it is (0x551f43), hence the status pages and the magazine view carry their parent's. */
+static unsigned bar_mask(const FeMenu *m) {
+    static const struct { const char *package; unsigned mask; } table[]={
+        {"UI_SMS_Mailbox.fng",0x1a500}, {"UI_CareerWorldMap.fng",0x8401}, {"UI_InGame_WorldMap.fng",0x18400}, {"UI_ProfileManager.fng",0x405},
+        {"UI_OptionsMain.fng",0x405}, {"UI_Options.fng",0x401}, {"UI_PC_Customize_Options.fng",0x401},
+        {"UI_Options_PC_Controller.fng",0xc01}, {"UI_CareerCrib.fng",0x405}, {"UI_CribRewardOptionsMain.fng",0x405},
+        {"UI_Status_Master.fng",0x18400}, {"UI_Status_Career.fng",0x18400}, {"UI_Status_Region.fng",0x18400},
+        {"UI_Status_DVD.fng",0x18400}, {"UI_MagazineSelect.fng",0x405}, {"UI_MagazineView.fng",0x405},
+        {"UI_RewardsSponsor.fng",0x401}, {"UI_SponsorPopup.fng",0x400}, {"UI_Sponsorship_new.fng",0x400},
+        {"UI_ChooseCustomizeCategory.fng",0x405}, {"UI_ChoosePaintCategory.fng",0x605}, {"UI_Paint.fng",0x405},
+        {"UI_ChoosePerformanceCategory.fng",0x405}, {"UI_ChoosePerformancePackage.fng",0x441},
+        {"UI_BuyPerformanceParts.fng",0x409}, {"UI_ChooseVinylLayer.fng",0x405}, {"UI_GenericParts_Browser.fng",0x405},
+        {"UI_DecalMain.fng",0x405}, {"UI_ChooseCustomHUD.fng",0x405}, {"UI_ChooseRimBrand.fng",0x405},
+        {"UI_Rims_Browser.fng",0x405}, {"UI_ChooseSpinner.fng",0x405}, {"UI_ChooseUniquePart.fng",0x409},
+        {"UI_CustomNeonMain.fng",0x405}, {"UI_ICEMAIN.fng",0x405},
+    };
+    if(!m->visual || !m->scr.loaded || (m->screen==FEM_SCR_PROFILE && m->editing) || m->screen==FEM_SCR_AWARD)return 0;
+    for(size_t i=0;i<sizeof table/sizeof *table;i++)if(!strcmp(m->scr.name,table[i].package))return table[i].mask;
+    return 0;
+}
+/* Draws the current screen's bar and records its pills for the pointer. */
+static int bar_draw(FeMenu *m,UgCanvas *cv,const UgAssets *assets) {
+    unsigned mask=bar_mask(m);
+    if(!mask)return 0;
+    int ingame=assets==&m->sms_assets;
+    GvScreen *bar=ingame?&m->help_sms:&m->help;
+    int *tried=ingame?&m->help_sms_tried:&m->help_tried;
+    if(!*tried) {
+        *tried=1;
+        if(!gv_screen_load(bar,assets,"UI_PC_Help_Bar.fng"))fprintf(stderr,"fem: help bar: %s\n",bar->status);
+        else bar->scene.hide_hint_text=0;
+    }
+    if(!bar->loaded)return 0;
+    /* Only what the menu can act on: no delete, cancel-changes or reset-keys pill. */
+    unsigned shown=GV_BAR_CONTINUE|GV_BAR_PART|GV_BAR_PACKAGE|GV_BAR_READ|GV_BAR_BACK|(m->allow_quit?GV_BAR_QUIT:0u);
+    const char *name=NULL;
+    if(!(mask&GV_BAR_NO_PANEL))
+        name=(m->profile && m->profile->valid && m->profile->current>=0 && m->profile->current<m->profile->count)?
+            m->profile->names[m->profile->current]:gv_text(assets,0xcf4f80c2u,"No Profile");
+    gv_helpbar_mask(bar,assets,mask,shown,name,NULL);
+    gv_screen_update(bar,0);
+    if(!gv_screen_draw(bar,&m->ui,cv))return 0;
+    m->bar_n=gv_helpbar_pills(bar,mask,shown,m->bar_bit,m->bar_x,m->bar_y);
+    return m->bar_n>0;
+}
+/* The pill under (x,y) in 640x480, as its button bit; 0 for none. */
+static int bar_at(const FeMenu *m,float x,float y) {
+    for(int i=0;i<m->bar_n;i++)
+        if(fabsf(x-320-m->bar_x[i])<=72 && fabsf(y-240-m->bar_y[i])<=11.5f)return (int)m->bar_bit[i];
+    return 0;
+}
 static int main_continue_hit(float x,float y){ return x>=471 && x<=615 && y>=431 && y<=455; }
 static int main_quit_hit(float x,float y){ return x>=471 && x<=615 && y>=454 && y<=478; }
 static int pc_back_hit(float x,float y){ return x>=324 && x<=468 && y>=431 && y<=455; }
@@ -998,11 +1149,14 @@ static int uses_helpbar(const FeMenu *m){ return (m->screen==FEM_SCR_MAIN || m->
 static int screen_back_hit(const FeMenu *m,float x,float y) {
     if(m->screen==FEM_SCR_MAIN && m->help.loaded)return m->allow_quit && main_quit_hit(x,y);
     if((m->screen==FEM_SCR_CAREER || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_QR_MODE) && m->help.loaded)return pc_back_hit(x,y);
-    if(qr_has_bar(m))return 0;
+    if(qr_has_bar(m) || m->bar_n)return 0;
+    if(m->screen==FEM_SCR_SMS && m->visual && fe_sms_showing(&m->sms))return 0;
     return back_hit(x,y);
 }
 static int map_accept_hit(float x,float y) { return x>=180 && x<=430 && y>=430 && y<=472; }
 static void pointer_press(FeMenu *m, float x, float y) {
+    m->bar_down = m->locked ? 0 : bar_at(m,x,y);
+    if (m->bar_down) { m->quit_pressed = m->back_pressed = m->accept_pressed = 0; m->pressed = 0; return; }
     m->quit_pressed = !m->locked && m->allow_quit &&
                       (m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_CAREER_LOT || m->screen == FEM_SCR_QR_MODE) &&
                       m->help.loaded && main_quit_hit(x,y) && !main_continue_hit(x,y);
@@ -1023,6 +1177,14 @@ static void pointer_press(FeMenu *m, float x, float y) {
     fes_pointer_press(&m->fes, x - 320, y - 240);
 }
 static void pointer_release(FeMenu *m, float x, float y) {
+    if (m->bar_down) {
+        int bit = m->bar_down;
+        m->bar_down = 0;
+        if (m->locked || bar_at(m,x,y) != bit) return;
+        if (bit == GV_BAR_QUIT) { if (!fem_lot_confirming(m)) fem_ask_quit(m); }
+        else menu_input(m, bit == GV_BAR_BACK ? FES_IN_BACK : FES_IN_ACCEPT);
+        return;
+    }
     if (m->quit_pressed) {
         m->quit_pressed = 0;
         if (!m->locked && main_quit_hit(x,y) && !main_continue_hit(x,y)) m->pending_input = FEM_IN_QUIT;
@@ -1175,10 +1337,19 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
     else if(win && (e->type==SDL_MOUSEBUTTONDOWN || e->type==SDL_MOUSEBUTTONUP) && e->button.button==SDL_BUTTON_LEFT) {
         int w,h;float x,y;SDL_GetWindowSize(win,&w,&h);if(w<=0 || h<=0)return;
         pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);
-        if(e->type==SDL_MOUSEBUTTONDOWN){m->back_pressed=back_hit(x,y);m->pressed=1;return;}
+        if(e->type==SDL_MOUSEBUTTONDOWN){
+            m->bar_down=m->options.dialog.open?0:bar_at(m,x,y);
+            m->back_pressed=!m->bar_n && back_hit(x,y);m->pressed=1;return;
+        }
         if(!m->pressed)return;
         m->pressed=0;
-        if(m->back_pressed && back_hit(x,y))input=OM_IN_BACK;
+        if(m->bar_down) {
+            int bit=m->bar_down;m->bar_down=0;
+            if(bar_at(m,x,y)!=bit)return;
+            if(bit==GV_BAR_QUIT){fem_ask_quit(m);return;}
+            input=bit==GV_BAR_BACK?OM_IN_BACK:OM_IN_ACCEPT;
+        }
+        else if(m->back_pressed && !m->bar_n && back_hit(x,y))input=OM_IN_BACK;
         else if(!m->back_pressed) {
             x-=320;y-=240;
             if(edit) {
@@ -1667,6 +1838,12 @@ static void dyno_page(FeMenu *m, int page) {
 }
 /* Frontend input repeat: 0x54dc74-0x54dd60 and 0x558cf0-0x558d7c.
  * One event is produced per update; the elapsed excess is retained. */
+/* Retail asks before Quit Game. */
+static void fem_ask_quit(FeMenu *m) {
+    GdSpec spec; gd_spec(&spec,GD_FE_QUIT,NULL);
+    m->back_pressed = m->accept_pressed = m->quit_pressed = m->pressed = 0;
+    gd_open(&m->map_confirm,&spec);
+}
 static int dyno_repeat(FeMenu *m, float seconds, int pending) {
     if (m->screen != FEM_SCR_DYNO || m->dyno.page != 3 || m->locked) return pending;
     unsigned delta = 0;
@@ -1856,10 +2033,13 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     if (m->map_confirm.open || m->map_confirm.closing) {
         gd_update(&m->map_confirm,seconds);
         if (!m->map_confirm.open && !m->map_confirm.closing) {
-            int boot=m->map_confirm.spec.kind==GD_NEW_PROFILE;
+            int boot=m->map_confirm.spec.kind==GD_NEW_PROFILE, quit=m->map_confirm.spec.kind==GD_FE_QUIT;
             GdResult answer=gd_poll(&m->map_confirm);
             gv_dialog_close(&m->map_confirm_v);
-            if(boot) {
+            if(quit) {
+                if(answer==GD_RES_FIRST) { req.kind=FEM_REQ_QUIT; m->locked=1; }
+                else if(m->screen==FEM_SCR_MAIN) fem_open(m,FEM_SCR_MAIN);   /* its carousel took the Back */
+            } else if(boot) {
                 m->boot_prompt=0;
                 if(answer==GD_RES_FIRST) {   /* Yes: the profile Create flow, then back to Main */
                     if(m->screen==FEM_SCR_TITLE)m->boot_want_create=1;   /* the showroom loads first */
@@ -1892,7 +2072,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             else if(m->sms.n && m->visual) {
                 const FeSmsItem *it=fe_sms_text(&m->sms);
                 if(m->sms_read && m->sms_read(m->sms_user,cd_hash(it->name))) {
-                    fe_sms_open(&m->sms);
+                    fe_sms_open(&m->sms);m->sms_scroll=0;
                     char key[64];snprintf(key,sizeof key,"%s_BODY",it->name);
                     snprintf(m->sms_body,sizeof m->sms_body,"%s",gv_text(&m->assets,ug_hash_upper(key),it->body));
                     snprintf(m->sms_subject,sizeof m->sms_subject,"%s",it->subject);
@@ -1902,6 +2082,10 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                 } else snprintf(m->status,sizeof m->status,"SMS read could not be saved");
             }
         } else if(!fe_sms_showing(&m->sms))fe_sms_select(&m->sms,in==FES_IN_LEFT || in==5?-1:1);
+        else {
+            int next=m->sms_scroll+(in==FES_IN_LEFT || in==5?-1:1);
+            if(next>=0 && next<=m->sms_lines-SMS_VISIBLE)m->sms_scroll=next;
+        }
     }
     if(m->screen==FEM_SCR_WORLD_MAP && in && !m->locked) {
         int event=(m->visual || in==FES_IN_BACK)?fwm_input(&m->world_map,in,&req.destination):FWM_EV_NONE;
@@ -1968,8 +2152,8 @@ FemRequest fem_update(FeMenu *m, float seconds) {
 
     if ((m->screen == FEM_SCR_CAREER || m->screen == FEM_SCR_QR_CAR || m->screen == FEM_SCR_QR_MODE || m->screen == FEM_SCR_QR_TRACK || m->screen == FEM_SCR_QR_OPTIONS || m->screen == FEM_SCR_CAREER_LOT) &&
         in == FEM_IN_QUIT && m->allow_quit && !m->locked && !fem_lot_confirming(m)) {
-        req.kind = FEM_REQ_QUIT;
-        m->locked = 1;
+        fem_ask_quit(m);
+        in = 0;
     }
     if (m->screen == FEM_SCR_QR_CAR && !m->choice.owned_filter && !m->locked) {
         if (in) m->qr_customize_pending = in == FEM_IN_CUSTOMIZE && m->visual;
@@ -2146,7 +2330,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         } else if (ev == FES_EV_BACK) {
             if (m->screen == FEM_SCR_CRIB_REWARDS) fem_open_crib(m); /* shared back handler 0x543d30–0x54411d */
             else if (m->screen == FEM_SCR_QR_MODE || m->screen==FEM_SCR_PROFILE || m->screen==FEM_SCR_CAREER) fem_open(m, FEM_SCR_MAIN);
-            else if (m->allow_quit) { req.kind = FEM_REQ_QUIT; m->locked = 1; }
+            else if (m->allow_quit) fem_ask_quit(m);
             else fem_open(m, FEM_SCR_MAIN);
         }
     }
@@ -2303,11 +2487,12 @@ void fem_boot_splash_close(FeMenu *m) { if (m && m->scr.loaded) gv_screen_free(&
 
 void fem_draw(FeMenu *m, int w, int h) {
     if (!fem_is_open(m) || w <= 0 || h <= 0) return;
-    if (!m->showroom_drawn && m->screen != FEM_SCR_AWARD && m->screen != FEM_SCR_GARAGE && m->screen != FEM_SCR_CAREER_LOT && m->screen != FEM_SCR_CAREER_PAINT && m->screen != FEM_SCR_CAREER_PERF && m->screen != FEM_SCR_CAREER_VINYL) {   /* 3D car behind */
+    if (!m->showroom_drawn && m->screen != FEM_SCR_AWARD && m->screen != FEM_SCR_GARAGE && m->screen != FEM_SCR_CAREER_LOT && m->screen != FEM_SCR_CAREER_PAINT && m->screen != FEM_SCR_CAREER_PERF && m->screen != FEM_SCR_CAREER_VINYL && m->screen != FEM_SCR_SMS) {   /* 3D car (or, under the SMS panel, the paused world) behind */
         static const float black[4] = { 0, 0, 0, 1 };
         rhi_cmd_clear_main(black, 1.0f);
     }
     if (!m->gl || !m->compatible) return;
+    m->bar_n = 0;
     const UgFace *face = ug_text_face();
     const UgSkin *old = ug_kit_skin();
     UgSkin saved;
@@ -2431,20 +2616,14 @@ void fem_draw(FeMenu *m, int w, int h) {
     }
     if(m->screen==FEM_SCR_SPONSOR && m->visual)fsp_draw(&m->sponsor,&m->scr,cv);
     if(m->screen==FEM_SCR_MAGAZINE && m->visual)fmag_draw(&m->magazine,&m->scr,cv);
-    if(m->screen==FEM_SCR_SMS && m->visual && fe_sms_showing(&m->sms)) {
-        /* Host text uses the retail dialog's body area and retail font. */
-        float width=0,height=0,scale=.7f;
-        ug_text_measure(m->sms_body,scale,550/scale,0,UG_GLYPHS_MOUSE,&width,&height);
-        if(height>230)scale*=230/height;
-        ug_text_draw(cv,m->sms_body,-277,-55,scale,(UgColor){230,230,230,255},0,550/scale,0,UG_GLYPHS_MOUSE);
-    }
+    if(sms_message_open(m))sms_draw_body(m,cv);
     if(m->screen==FEM_SCR_WORLD_MAP && m->visual && !fwm_draw(&m->world_map,&m->scr,cv)) {
         m->visual=0;
         snprintf(m->status,sizeof m->status,"%s",m->world_map.status);
         ug_cv_clear(cv);       /* fail closed, retaining only the reachable Back adaptation below */
     }
     if(m->screen==FEM_SCR_OPTIONS && m->opt_dialog.open)gv_screen_draw(&m->opt_dialog.scr,&m->ui,cv);
-    if(m->map_confirm_v.open)gv_screen_draw(&m->map_confirm_v.scr,&m->ui,cv);
+    if(m->map_confirm_v.open && m->map_confirm.spec.kind!=GD_FE_QUIT)gv_screen_draw(&m->map_confirm_v.scr,&m->ui,cv);
     if(m->prof_del_v.open)gv_screen_draw(&m->prof_del_v.scr,&m->ui,cv);
     if(m->crib_save_open && m->crib_save_v.show)
         gv_screen_draw(&m->crib_save_v.scr,&m->ui,cv);
@@ -2489,7 +2668,12 @@ void fem_draw(FeMenu *m, int w, int h) {
                             m->profile->names[m->profile->current]:gv_text(&m->assets,0xcf4f80c2u,"No Profile"),NULL);
         gv_screen_update(&m->help,0);   /* visibility and text are resolved in the update pass */
         gv_screen_draw(&m->help,&m->ui,cv);
+    } else if(sms_message_open(m)) {
+        sms_draw_buttons(m,cv);
+    } else if(bar_draw(m,cv,draw_assets)) {
     } else if(m->screen!=FEM_SCR_LOADING && m->screen!=FEM_SCR_TITLE)gv_touch_back(cv,draw_assets);
+    /* The quit question lies over the help bar that raised it. */
+    if(m->map_confirm_v.open && m->map_confirm.spec.kind==GD_FE_QUIT)gv_screen_draw(&m->map_confirm_v.scr,&m->ui,cv);
     ug_text_set_face(ug_assets_main_face(draw_assets));
     if (ug_cv_visual_status(cv) == UG_VIS_OK) ug_gl_render_overlay((m->screen==FEM_SCR_SMS || award_ingame(m) || (m->screen==FEM_SCR_SPONSOR && m->sponsor.page!=2))?m->sms_gl:m->gl, cv, w, h);
     ug_text_set_face(face);
@@ -2814,7 +2998,7 @@ int fem_open_sms_message(FeMenu *m,const CareerData *cd,const CareerState *st,
         if (cd_hash(it->name)!=hash) continue;
         if (!read(user,hash)) return 0;
         m->sms.sel=i;
-        fe_sms_open(&m->sms);
+        fe_sms_open(&m->sms);m->sms_scroll=0;
         char key[64]; snprintf(key,sizeof key,"%s_BODY",it->name);
         snprintf(m->sms_body,sizeof m->sms_body,"%s",gv_text(&m->assets,ug_hash_upper(key),it->body));
         snprintf(m->sms_subject,sizeof m->sms_subject,"%s",it->subject);

@@ -140,6 +140,13 @@ static void wet_patch_test(const RProg *r,GpuMesh *quad) {
     r->p->uRainIntensity = 1;r->p->uWeatherTime = 0;r->p->uWetness = 0;
 }
 
+static int flat_ground(void *ctx,float x,float y,float *z) {
+    (void)x;(void)y;*z=*(const float *)ctx;return 1;
+}
+static int no_ground(void *ctx,float x,float y,float *z) {
+    (void)ctx;(void)x;(void)y;(void)z;return 0;
+}
+
 static void car_render_test(const RProg *r) {
     float eye[]={3,4,5},move[]={1,1,0},look[3];
     render_free_camera(eye,0,0,move,2,look);
@@ -149,37 +156,67 @@ static void car_render_test(const RProg *r) {
     render_free_camera(eye,1,.5f,move,3,look);assert(eye[2]==2);
     /* Free flight has no player anchor or ground-height clamp. */
     render_free_camera(eye,1,.5f,move,10,look);assert(eye[2]==-8);
-    float gp[]={5,-8,2},normal[]={-.2f,0,.9797959f},projection[16];
-    mat_ground_shadow(gp,normal,projection);
-    float point[]={6,-9,6},hit[3];
-    for(int a=0;a<3;a++)hit[a]=projection[a]*point[0]+projection[4+a]*point[1]+projection[8+a]*point[2]+projection[12+a];
-    float distance=0;for(int a=0;a<3;a++)distance+=(hit[a]-gp[a])*normal[a];
-    assert(fabsf(distance-.025f)<1e-5f);
-    float triangle[]={.15f,.15f,0,0,0, .85f,.15f,0,1,0, .15f,.85f,0,0,1};
-    uint16_t twice[]={0,1,2,0,1,2};
-    N2Mesh mesh={0};mesh.verts=triangle;mesh.idx=twice;mesh.nverts=3;mesh.nidx=6;
-    N2Scene scene={0};scene.meshes=&mesh;scene.count=1;
-    GpuMesh *gpu=upload_scene(&scene);CarShadow shadow={0};
-    float identity[16],clip[16]={2,0,0,0,0,2,0,0,0,0,1,0,-1,-1,0,1};
-    mat_trans(0,0,0,identity);float wheels[4][16];for(int w=0;w<4;w++)memcpy(wheels[w],identity,sizeof identity);
-    float ground[]={0,0,0},up[]={0,0,1};
-    glViewport(0,0,64,64);glClearColor(1,1,1,1);glStencilMask(0xff);glClearStencil(0);
-    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);glDisable(GL_DEPTH_TEST);
-    assert(!render_car_shadow(r,&shadow,&scene,gpu,-1,NULL,NULL,identity,wheels,clip,ground,up,0));
-    assert(render_car_shadow(r,&shadow,&scene,gpu,-1,NULL,NULL,identity,wheels,clip,ground,up,1)==1);
-    unsigned char inside[4],outside[4];
-    glReadPixels(20,20,1,1,GL_RGBA,GL_UNSIGNED_BYTE,inside);
-    glReadPixels(48,48,1,1,GL_RGBA,GL_UNSIGNED_BYTE,outside);
-    assert(inside[0]>=130 && inside[0]<=135 && outside[0]==255); /* single darkening, true triangle silhouette */
-    assert(!glIsEnabled(GL_STENCIL_TEST) && !glIsEnabled(GL_BLEND));
-    GLuint caster=rhi_gl_buffer_name(shadow.body);
-    mesh.nidx=3;GpuMesh *replacement=upload_scene(&scene);
-    glClear(GL_COLOR_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
-    assert(render_car_shadow(r,&shadow,&scene,replacement,-1,NULL,NULL,identity,wheels,clip,ground,up,2)==1);
-    assert(shadow.body_key==replacement[0].vbo.id && shadow.body_count==3);
-    caster=rhi_gl_buffer_name(shadow.body);free_car_shadow(&shadow);assert(!glIsBuffer(caster));
-    free_scene_gpu(replacement,1);free_scene_gpu(gpu,1);
+    /* Retail frame 1480: parked 350Z, inferred box, vertex alpha 216, scale
+       1.0915, road 23.777, outer z 23.8173, inner 23.8973 and these corners. */
+    float box[4]={-2.4263f,2.1413f,-1.0697f,1.0697f},car[16];
+    float at[]={1695.194f,-883.631f,23.777f},up[]={0,0,1};
+    mat_car(at,atan2f(-.949f,4.895f),up,CAR_SHADOW_ORIGIN_HEIGHT,car);
+    float grid[16][3],road=23.777f;
+    float alpha=car_shadow_quad(car,box,0,flat_ground,&road,road,grid);
+    assert((int)(alpha*255+.5f)==216);
+    static const int corner[4]={0,12,3,15}; /* rear right, rear left, front right, front left */
+    static const float expect[4][2]={{1692.372f,-884.274f},{1692.816f,-881.981f},
+                                     {1697.267f,-885.223f},{1697.711f,-882.930f}};
+    for(int c=0;c<4;c++) {
+        for(int a=0;a<2;a++)assert(fabsf(grid[corner[c]][a]-expect[c][a])<.02f);
+        assert(fabsf(grid[corner[c]][2]-23.8173f)<.001f);
+    }
+    assert(fabsf(grid[5][2]-23.8973f)<.001f && fabsf(grid[10][2]-23.8973f)<.001f);
+    /* a ground miss falls back to the height under the car */
+    car_shadow_quad(car,box,0,no_ground,NULL,road,grid);
+    assert(fabsf(grid[0][2]-23.8173f)<.001f);
+    /* moving frame 2004: alpha 219 (player), 212 and 210 (traffic): the fade
+       covers them over a few centimetres of origin height */
+    static const int moving[3]={219,212,210};
+    for(int m=0;m<3;m++) {
+        float lift=(1-(moving[m]+.5f)/228)*3-CAR_SHADOW_ORIGIN_HEIGHT;
+        assert((int)(car_shadow_quad(car,box,lift,flat_ground,&road,road,grid)*255+.5f)==moving[m]);
+    }
+    /* tilt fades with |up.z|; three metres up is gone */
+    car[10]=.5f;assert((int)(car_shadow_quad(car,box,0,flat_ground,&road,road,grid)*255+.5f)==108);
+    car[10]=1;assert(car_shadow_quad(car,box,3,flat_ground,&road,road,grid)==0);
 
+    /* Offscreen: the textured quad and the footprint fallback are soft, black,
+       symmetric about the car and leave the state alone. */
+    float identity[16],clip[16]={.3f,0,0,0, 0,.3f,0,0, 0,0,.3f,0, 0,0,0,1};
+    mat_trans(0,0,0,identity);
+    float unit[4]={-2,2,-1,1},bb[6]={-2,-1,0,2,1,1},zero=0;
+    unsigned char sheet[32*16*3]={0},soft[32*16];
+    for(int y=0;y<16;y++)for(int x=0;x<32;x++) {
+        float dx=(x-15.5f)/16,dy=(y-7.5f)/8,d=sqrtf(dx*dx+dy*dy);
+        soft[y*32+x]=(unsigned char)(255*(d<1?1-d:0));
+    }
+    N2Tex tex={.w=32,.h=16,.rgb=sheet,.alpha=soft};
+    for(int textured=1;textured>=0;textured--) {
+        CarShadow shadow={0};memcpy(shadow.box,unit,sizeof unit);
+        if(textured){shadow.tex=upload_tex(&tex);render_texture_clamp(shadow.tex);}
+        glViewport(0,0,64,64);glClearColor(1,1,1,1);glDisable(GL_DEPTH_TEST);
+        glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+        assert(!render_car_shadow(r,&shadow,bb,identity,clip,0,flat_ground,&zero,zero,0));
+        assert(render_car_shadow(r,&shadow,bb,identity,clip,0,flat_ground,&zero,zero,1)==1);
+        unsigned char px[64*64*4];glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,px);
+        int mid=px[(32*64+32)*4],partial=0;
+        for(int y=0;y<64;y++)for(int x=0;x<64;x++) {
+            int v=px[(y*64+x)*4];
+            assert(abs(v-px[(y*64+63-x)*4])<=3 && abs(v-px[((63-y)*64+x)*4])<=3);
+            partial+=v>mid+10 && v<245;
+        }
+        assert(mid<170 && partial>100 && px[0]==255);
+        assert(!glIsEnabled(GL_BLEND) && glGetError()==GL_NO_ERROR);
+        GLuint name=rhi_gl_buffer_name(shadow.vbo);
+        free_car_shadow(&shadow);assert(!glIsBuffer(name));
+    }
+    N2Scene scene={0};GpuMesh *gpu=NULL;
     /* Six colored enclosing walls prove actual scene capture, all cube faces,
        complete publication, resizing, moving origin and Low disabling it. */
     N2Batch *batches=NULL;int count=0;N2Mesh walls[6]={{0}};
@@ -196,7 +233,7 @@ static void car_render_test(const RProg *r) {
         N2Tex tex={.w=1,.h=1,.rgb=rgb};textures[face]=upload_tex(&tex);
         bounds[face][0]=bounds[face][1]=-3;bounds[face][2]=bounds[face][3]=3;
     }
-    scene.meshes=walls;scene.count=6;
+    scene.meshes=walls;scene.count=6;(void)gpu;
     count=upload_world_batches(&scene,bounds,textures,(RhiTexture){0},&batches,NULL,NULL,NULL);
     CarEnvironment env={0};float origin[]={0,0,0};
     r->p->uAmbient = 1;r->p->uDiffuse = 0;r->p->uFogDensity = 0;
@@ -214,7 +251,7 @@ static void car_render_test(const RProg *r) {
     glActiveTexture(GL_TEXTURE0);GpuMesh panel=make_quad();
     ug2_copy(r->p->uMVP, clip, 16);render_model(r,NULL);
     ug2_vec3(r->p->uCamPos, .5f, .5f, 3);ug2_vec3(r->p->uColor, 0, 0, 0);
-    r->p->uEnv = 1;r->p->uSpec = 0;r->p->uUseTex = 0;
+    r->p->uEnv = 1;r->p->uSpec = 0;r->p->uUseTex = 0;r->p->uUnlit = 0;r->p->uAlpha = 1;
     glDisable(GL_DEPTH_TEST);glClear(GL_COLOR_BUFFER_BIT);draw_gpumesh(&panel);
     unsigned char reflected[4],fallback[4];glReadPixels(32,32,1,1,GL_RGBA,GL_UNSIGNED_BYTE,reflected);
     r->p->uEnvReady = 0;glClear(GL_COLOR_BUFFER_BIT);draw_gpumesh(&panel);
@@ -239,7 +276,7 @@ static void car_render_test(const RProg *r) {
     glActiveTexture(GL_TEXTURE0);r->p->uEnvReady = 0;
     ug2_copy(r->p->uMVP, clip, 16);r->p->uAmbient = .5f;r->p->uDiffuse = .5f;
     glClearColor(0,0,0,0);assert(glGetError()==GL_NO_ERROR);
-    puts("car rendering: free flight, sloped mesh shadow/stencil and six-face scene reflection PASS");
+    puts("car rendering: free flight, textured ground shadow (retail fixtures, soft, symmetric) and six-face scene reflection PASS");
 }
 
 static void reflection_test(const RProg *r) {
@@ -397,6 +434,37 @@ static void environment_recreation_test(const RProg *r) {
     free_car_environment(&env);assert(glGetError()==GL_NO_ERROR);
 }
 
+/* Mode-2 emission belongs to reflection A, after blur, with no main-target
+   pixels changed. Synthetic coordinates and colours avoid asset dependence. */
+static void road_lamp_target_test(const RProg *r) {
+    const float identity[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const unsigned char white[4]={255,255,255,255};
+    RhiTexture tex=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,
+        1,1,RHI_TEXTURE_SAMPLED});
+    assert(tex.id && rhi_texture_upload(tex,0,0,white,sizeof white)==RHI_OK);
+    GpuMesh quad=make_quad();
+    RoadReflectionTarget road={0};
+    CarLampQuad lamp={{-.5f,-.5f,0},{1,0,0},{0,1,0},{.25f,0,0},1};
+    assert(!render_road_reflection_lamps(&road,&lamp,1,tex,&quad,identity));
+    glViewport(0,0,64,64);glClearColor(0,0,0,1);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);
+    assert(render_road_reflection_target(r,&road,NULL,0,NULL,0,identity,0,3,NULL,NULL)==2);
+    assert(render_road_reflection_lamps(&road,&lamp,1,tex,&quad,identity)==1);
+    unsigned char px[4];
+    glReadPixels(32,32,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
+    assert(px[0]==0 && px[1]==0 && px[2]==0);
+    /* Read A, preserving the caller's framebuffer and viewport. */
+    RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
+    assert(rhi_cmd_begin_pass(&(RhiPassDesc){{road.color[0],0},{{0},0},RHI_LOAD_KEEP,
+        RHI_LOAD_KEEP,{0,0,0,1},1})==RHI_OK);
+    glReadPixels(160,120,1,1,GL_RGBA,GL_UNSIGNED_BYTE,px);
+    assert(px[0]>=62 && px[0]<=65 && px[1]==0 && px[2]==0);
+    rhi_cmd_end_pass();rhi_cmd_restore_state(&saved);
+    assert(glGetError()==GL_NO_ERROR);
+    free_road_reflection_target(&road);rhi_texture_destroy(tex);
+    rhi_buffer_destroy(quad.vbo);rhi_buffer_destroy(quad.nbo);rhi_buffer_destroy(quad.ibo);
+}
+
 int main(void) {
     geometry();
     assert(SDL_Init(SDL_INIT_VIDEO)==0);
@@ -480,6 +548,7 @@ int main(void) {
     car_render_test(&r);
     collision_wall_render_test(&r);
     environment_recreation_test(&r);
+    road_lamp_target_test(&r);
     rhi_shader_destroy(r.shader);SDL_GL_DeleteContext(ctx);SDL_DestroyWindow(win);SDL_Quit();
     puts("weather: screen droplets/aspect, camera cover, conservative culling, wet materials/reflections and GL state passed");
     return 0;

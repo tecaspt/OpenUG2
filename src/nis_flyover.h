@@ -25,6 +25,9 @@ int nis_flyover_load(NisFlyoverTrack *track, const unsigned char *camera, size_t
  * (h = h*33 + c, seed ~0) and the scene record of that name in the NIS bundle. Accepts space 1 or 3. */
 int nis_scene_camera_load(NisFlyoverTrack *track, const char *scene_name, const unsigned char *camera, size_t camera_size,
                           const unsigned char *scene, size_t scene_size);
+/* The same for "Track <track>" (0..9). */
+int nis_scene_camera_load_track(NisFlyoverTrack *track, const char *scene_name, const unsigned char *camera,
+                                size_t camera_size, const unsigned char *scene, size_t scene_size, int track_no);
 /* Samples a track; space-3 keys are rotated by anchor->yaw and offset by anchor->pos (anchor may be NULL for space 1). */
 void nis_scene_camera_sample(const NisFlyoverTrack *track, int tick, const NisAnchor *anchor, NisFlyoverPose *out);
 int nis_flyover_ticks(const NisFlyoverTrack *track);

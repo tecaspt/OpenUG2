@@ -191,6 +191,9 @@ double cam_lattice(int32_t i);
 double cam_noise(double x);
 double cam_fbm(double x);
 
+/* Shake surface per wheel: the contact surface id (same 0..28 order), NONE for a wheel in the air. */
+void cam_wheel_surfaces(const int id[4],unsigned contact_mask,int surf[4]);
+
 typedef struct { float freq1[4], amp1[4], freq2[4], amp2[4]; } CamShakeParams;
 /* `stopped`: car effectively stopped (speed below ~2.2 m/s). */
 void cam_shake_params(float speed, float vmax, const int surf[4], int drag_event,

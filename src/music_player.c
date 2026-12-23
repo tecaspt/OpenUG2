@@ -5,6 +5,8 @@
 #include "music_trax.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -16,6 +18,7 @@ struct MusicPlayer {
     int rate, out_rate, channels;
     MusicTrax trax;
     int context;
+    double born;                        /* for the song log */
     int song;
     int ambient;                        /* 1: stream 0 loops instead of the playlist */
     unsigned serial;
@@ -28,6 +31,13 @@ struct MusicPlayer {
     atomic_int flush;                   /* consumer drops buffered audio when set */
 };
 
+static double now_seconds(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (double)t.tv_sec + 1e-9 * (double)t.tv_nsec;
+}
+
 MusicPlayer *music_player_create(const char *dataroot, int device_rate)
 {
     MusicPlayer *p = calloc(1, sizeof *p);
@@ -35,7 +45,7 @@ MusicPlayer *music_player_create(const char *dataroot, int device_rate)
     if (!music_open(&p->file, dataroot) || p->file.nsongs <= 0) { music_close(&p->file); free(p); return NULL; }
     p->out_rate = device_rate > 0 ? device_rate : 44100;
     p->song = -1;
-
+    p->born = now_seconds();
     return p;
 }
 
@@ -47,7 +57,7 @@ void music_player_destroy(MusicPlayer *p)
     free(p);
 }
 
-static void start_next(MusicPlayer *p)
+static void start_next(MusicPlayer *p, const char *reason)
 {
     fe_trace("music stop song=%d ambient=%d", p->song, p->ambient);
     music_stream_close(p->stream);
@@ -65,6 +75,8 @@ static void start_next(MusicPlayer *p)
         p->serial++;
         fe_trace("music start song=%d serial=%u context=%d ambient=%d", song, p->serial, p->context, p->ambient);
         p->phase = 0; p->in_prev = p->in_cur = 0;
+        printf("music: t=%.2f start song=%d list=%s reason=%s\n", now_seconds() - p->born, song,
+               p->context ? "world" : "front", reason);
         return;
     }
 }
@@ -73,33 +85,54 @@ void music_player_configure(MusicPlayer *p, const StProfile *profile)
 {
     if (!p || !profile || !music_trax_configure(&p->trax, profile)) return;
     atomic_store(&p->flush, 1);
-    if (!atomic_load(&p->held)) start_next(p);
+    if (!atomic_load(&p->held)) start_next(p, "trax settings");
 }
 
-void music_player_context(MusicPlayer *p, int in_game)
+/* Retail changes song only when one ends, on explicit play (title, front end entry 0x5800ce, EA Trax
+ * options 0x56b279) and on world load (0x60a680 stops; 0x47b196 picks once PC_Loading is gone). */
+void music_player_mode(MusicPlayer *p, MusicMode mode)
 {
-    if (!p || p->context == !!in_game) return;
-    p->context = !!in_game;
-    /* Owner observation from retail play (2026-12-17): each switch starts the next
-     * song in the new context; both lists retain their own selection position. */
+    if (!p) return;
+    if (mode == MUSIC_SILENT) {
+        if (atomic_load(&p->held)) return;
+        atomic_store(&p->held, 1);
+        atomic_store(&p->flush, 1);
+        fe_trace("music stop song=%d ambient=%d", p->song, p->ambient);
+        printf("music: t=%.2f stop song=%d\n", now_seconds() - p->born, p->song);
+        music_stream_close(p->stream);
+        p->stream = NULL;
+        p->song = -1;
+        return;
+    }
+    int held = atomic_load(&p->held);
+    if (!held && p->context == (int)mode) return;
+    p->context = (int)mode;
+    if (held) {
+        p->ambient = 0;
+        atomic_store(&p->paused, 0);    /* quitting from the pause menu left the world song frozen */
+    }
     atomic_store(&p->flush, 1);
-    if (!atomic_load(&p->held)) start_next(p);
+    start_next(p, mode == MUSIC_WORLD ? "world entered" : "front end entered");
+    atomic_store(&p->held, 0);
+}
+
+void music_player_race_start(MusicPlayer *p)
+{
+    if (!p || atomic_load(&p->held)) return;
+    p->ambient = 0;
+    atomic_store(&p->flush, 1);
+    start_next(p, "race start");
 }
 
 void music_player_hold(MusicPlayer *p, int hold)
 {
-    if (p) atomic_store(&p->held, !!hold);
+    if (hold) music_player_mode(p, MUSIC_SILENT);
 }
 
 void music_player_menu_ready(MusicPlayer *p)
 {
     if (!p || !atomic_load(&p->held)) return;
-    p->context = 0;
-    p->ambient = 0;
-    atomic_store(&p->paused, 0);        /* quitting from the pause menu left the race song frozen */
-    atomic_store(&p->flush, 1);
-    start_next(p);
-    atomic_store(&p->held, 0);
+    music_player_mode(p, MUSIC_FRONT);
     fe_trace("music return-ready");
 }
 
@@ -118,7 +151,7 @@ void music_player_pump(MusicPlayer *p)
             continue;
         }
         if (got <= 0) {                             /* song ended: next playlist entry */
-            start_next(p);
+            start_next(p, "song ended");
             continue;
         }
         double step = (double)p->rate / p->out_rate;
@@ -167,7 +200,7 @@ void music_player_ambient(MusicPlayer *p, int on)
         p->song = -1;
         p->phase = 0; p->in_prev = p->in_cur = 0;
     } else {
-        start_next(p);                          /* back to the playlist with the next song */
+        start_next(p, "after results");         /* back to the playlist with the next song */
     }
 }
 

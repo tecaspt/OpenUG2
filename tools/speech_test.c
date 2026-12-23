@@ -572,6 +572,41 @@ static void test_cue_mapping(void)
           offset == 0x100700, "The flyover voice uses the speech bank's 256-byte units");
 }
 
+static void test_intro_mapping(void)
+{
+    unsigned char idx[0x90] = {
+        [0] = 1, [4] = 2, [0x5c] = 0x20,
+        [0x60] = 0x70, [0x65] = 0xee, [0x66] = 2, [0x67] = 1,
+        [0x70] = 0x23, 0x40, 0xff, 0xff, 3, 3,
+        [0x7c] = 0x11, 0x99, 7, 13, 0,
+                 0x12, 0xa7, 7, 0, 0,
+                 0x13, 0xb5, 7, 0, 2,
+    };
+    uint32_t off = 123;
+    CHECK(speech_intro_offset(8, 0, 0, idx, sizeof idx, &off) && off == 0x18fb600,
+          "Intro camera zero uses bit 13 and 2048-byte offsets");
+    CHECK(speech_intro_offset(8, 1, 0, idx, sizeof idx, &off) && off == 0x1982600,
+          "Intro camera one uses bit zero");
+    CHECK(speech_intro_offset(8, 1, 1, idx, sizeof idx, &off) && off == 0x1a09600,
+          "Race mode three uses bit two");
+    CHECK(!speech_intro_offset(8, 2, 0, idx, sizeof idx, &off), "No invented camera fallback");
+    CHECK(!speech_intro_offset(0, 1, 0, idx, sizeof idx, &off), "Scene zero rejected");
+    CHECK(!speech_intro_offset(29, 1, 0, idx, sizeof idx, &off), "Scene beyond shipped range rejected");
+    CHECK(!speech_intro_offset(8, 14, 0, idx, sizeof idx, &off), "Unsupported camera rejected");
+    CHECK(!speech_intro_offset(8, 1, 0, idx, sizeof idx - 1, &off), "Truncated intro index rejected");
+    const char *root = getenv("OPENUG2_DATA");
+    if (root) {
+        for (int mode = 0; mode < 2; ++mode) {
+            Speech *clip = speech_load_intro(root, 8, 1, mode);
+            CHECK(clip && speech_rate(clip) == 32000 && speech_samples(clip) > 0,
+                  "Selected retail intro decodes");
+            speech_play(clip, 0.5f); speech_stop(clip);
+            CHECK(!speech_voice(clip), "Intro stop clears its voice");
+            speech_destroy(clip);
+        }
+    }
+}
+
 static void test_retail_cues(void)
 {
     const char *root = getenv("OPENUG2_DATA");
@@ -626,6 +661,7 @@ int main(void)
     printf("speech_test: synthetic archive at %s\n", root);
     test_pt_shape();
     test_cue_mapping();
+    test_intro_mapping();
     /* The synthetic positive cases are behind SPEECH_TEST_SYNTH and stay open: the fixture's
      * packets now have retail framing and split cleanly, but the decoder's arithmetic on filler
      * bytes is not retail bitstream, so the fixture cannot be a positive decode case. Its

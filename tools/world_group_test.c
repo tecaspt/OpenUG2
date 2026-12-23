@@ -95,11 +95,22 @@ int main(void) {
         assert(wg_selection_visible(&sel_probe,17,3)); /* active/shared */
         assert(!wg_selection_visible(&sel_probe,18,7)); /* non-race closure only */
         free(sel_probe.items);
+        /* career free roam: only that stage's closure stands */
+        for(int k=0;k<2;k++) {
+            assert(wg_selection_open(&t,k?-6:-2,&sel_probe));
+            /* (17,3) is shared with race 1, (18,7) is the closure's alone */
+            assert(!!wg_selection_visible(&sel_probe,17,3)==(closure==k));
+            assert(!!wg_selection_visible(&sel_probe,18,7)==(closure==k));
+            free(sel_probe.items);
+        }
+        assert(!wg_selection_open(&t,-7,&sel_probe));
         assert(wg_selection_open(&t,-1,&sel_probe));
         /* free roam: race 1's barrier and the closure are both inactive */
         assert(!wg_selection_visible(&sel_probe,17,3) && !wg_selection_visible(&sel_probe,18,7));
         free(sel_probe.items);memset(&sel_probe,0,sizeof sel_probe);
     }
+    assert(wg_career_stage("BARRIERS_CAREER0")==0 && wg_career_stage("BARRIERS_CAREER4")==4);
+    assert(wg_career_stage("BARRIERS_CAREER")<0 && wg_career_stage("BARRIERS_4001")<0);
     assert(!wg_isolated_closure("BARRIERS_CAREER") && !wg_isolated_closure("BARRIERS_CAREER4X"));
     assert(wg_isolated_closure("BARRIERS_CAREER0") && !wg_isolated_closure("BARRIERS_CAREER65536"));
     assert(wg_isolated_closure("BARRIERS_DEMO") && !wg_isolated_closure("BARRIERS_DEMO_X"));

@@ -44,6 +44,60 @@ static void timing(void) {
     assert(!hud_race_time(NAN,out)&&!out[0]);assert(!hud_race_time(-1,out));
     assert(!hud_race_time(1e30,out));
 }
+static void gaps(void) {
+    HudRaceGaps g={0};
+    HudState s={.leaderboard_count=3,.leaderboard_event=4011,.race_phase=HUD_RACE_RUNNING,
+        .leaderboard_progress={.206f,.412f,0},
+        .leaderboard_name={"No Profile","Rival A","Rival B"}};
+    char out[64];double seconds;
+    hud_race_gaps_step(&g,&s);
+    hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"+0.00"));
+    s.elapsed_seconds=4;
+    s.leaderboard_progress[0]=.606f;s.leaderboard_progress[1]=.812f;s.leaderboard_progress[2]=.4f;
+    hud_race_gaps_step(&g,&s);
+    assert(hud_race_gap(&g,1,&seconds)&&fabs(seconds+2.06)<1e-5);
+    assert(hud_race_gap(&g,2,&seconds)&&fabs(seconds-2.06)<1e-5);
+    hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"-2.06"));
+    hud_race_leaderboard_text(&g,&s,0,out);assert(!strcmp(out,"No Profile"));
+    s.leaderboard_name[0]="Test Profile";
+    hud_race_leaderboard_text(&g,&s,0,out);assert(!strcmp(out,"Test Profile"));
+    s.leaderboard_finished[1]=1;s.leaderboard_finished_text="Finished";
+    hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"Finished"));
+    s.elapsed_seconds=10;
+    hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"Rival A"));
+    assert(hud_race_gap_format(-1.77,out)&&!strcmp(out,"-1.77"));
+    assert(hud_race_gap_format(0,out)&&!strcmp(out,"+0.00"));
+    assert(hud_race_gap_format(62.349,out)&&!strcmp(out,"+1:02.34"));
+    assert(hud_race_gap_format(3602.349,out)&&!strcmp(out,"+1:00:02.34"));
+    assert(!hud_race_gap_format(NAN,out)&&!out[0]);
+    assert(!hud_race_gap_format(360000,out));
+    /* Restart, missing samples, same-event countdown reset and event change. */
+    s.elapsed_seconds=0;memset(s.leaderboard_progress,0,sizeof s.leaderboard_progress);
+    hud_race_gaps_step(&g,&s);assert(g.count==1&&g.live.time==0);
+    assert(hud_race_gap(&g,1,&seconds)&&seconds==0);
+    s.elapsed_seconds=1;s.leaderboard_progress[0]=2;s.leaderboard_progress[1]=4;
+    hud_race_gaps_step(&g,&s);
+    assert(hud_race_gap(&g,1,&seconds)&&fabs(seconds+.5)<1e-9); /* skipped gates */
+    s.elapsed_seconds=1.05;s.leaderboard_progress[0]=2.1f;s.leaderboard_progress[1]=4.2f;
+    hud_race_gaps_step(&g,&s);assert(g.count==2); /* live sample between stored samples */
+    assert(hud_race_gap(&g,1,&seconds)&&fabs(seconds+.525)<1e-6);
+    s.race_phase=HUD_RACE_COUNTDOWN;hud_race_gaps_step(&g,&s);assert(g.count==1);
+    s.leaderboard_event++;hud_race_gaps_step(&g,&s);assert(g.count==1);
+    s.elapsed_seconds=NAN;hud_race_gaps_step(&g,&s);assert(isfinite(g.live.time));
+    /* More than 512 course gates; circular history and a continuously changing gap. */
+    memset(&g,0,sizeof g);s.elapsed_seconds=0;s.race_phase=HUD_RACE_RUNNING;
+    s.leaderboard_progress[0]=0;s.leaderboard_progress[1]=0;
+    hud_race_gaps_step(&g,&s);
+    for(int i=1;i<3000;i++) {
+        s.elapsed_seconds=i*.125;
+        s.leaderboard_progress[0]=(float)i;s.leaderboard_progress[1]=(float)(i*2);
+        hud_race_gaps_step(&g,&s);
+    }
+    assert(g.count==HUD_GAP_SAMPLES&&g.begin>0);
+    assert(hud_race_gap(&g,1,&seconds)&&fabs(seconds+187.4375)<1e-9);
+    s.leaderboard_progress[0]=NAN;hud_race_gaps_step(&g,&s);
+    assert(isfinite(g.live.progress[0]));
+}
 static void fields(void) {
     assert(!strcmp(hud_race_package(N2_RACE_CIRCUIT),"HUD_SingleRace.fng"));
     assert(!strcmp(hud_race_package(N2_RACE_SPRINT),"HUD_SingleRace.fng"));
@@ -259,4 +313,4 @@ static void nearmiss(void) {
  assert(!hud_popup_phase(1500,600,900,&t));
  assert(!hud_popup_phase(-1,600,900,&t));
 }
-int main(void) { powerslide();nearmiss();timing();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }
+int main(void) { powerslide();nearmiss();timing();gaps();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }

@@ -366,12 +366,12 @@ extern "C" void dbgui_frame(void) {
             int vehicle_quality=g_dbg.vehicle_quality;
             if(ImGui::Combo("Vehicle detail", &vehicle_quality, quality, 3))
                 dbg_set_vehicle_quality(&g_dbg,vehicle_quality);
-            ImGui::TextDisabled("Low: square shadow. Medium/High: mesh shadows and local city reflections.");
+            ImGui::TextDisabled("Low: square shadow. Medium/High: textured shadows and local city reflections.");
             ImGui::TextDisabled("Controls paint, clear coat and glass reflections for every car.");
             ImGui::Combo("Reflection updates", &g_dbg.car_reflection_rate,
                          "Off\0Every third frame\0Every other frame\0Every frame\0");
             ImGui::Combo("Reflection detail", &g_dbg.car_reflection_detail, "64 px\0128 px\0");
-            ImGui::Combo("Car shadows", &g_dbg.car_shadow_quality, "Square\0Projected\0");
+            ImGui::Combo("Car shadows", &g_dbg.car_shadow_quality, "Square\0Textured\0");
             /* body paint -> u_PaintColor (uColor) when override is on; the draw
                loop reads g_dbg.paint for BODY/MISC meshes, so this repaints live. */
             ImGui::Checkbox("custom paint (override per-car colour)", (bool *)&g_dbg.paint_override);
@@ -625,7 +625,6 @@ extern "C" void dbgui_frame(void) {
             ImGui::SliderFloat("flare size", &g_dbg.light_halo, 0.2f, 3.0f, "%.2fx");
             ImGui::SliderFloat("flare brightness", &g_dbg.light_gain, 0.0f, 3.0f, "%.2fx");
             ImGui::SliderFloat("flare range", &g_dbg.flare_range, 50.0f, 1000.0f, "%.0f m");
-            ImGui::SliderFloat("tail-light road glow", &g_dbg.tail_glow, 0.0f, 1.5f, "%.2f");
             ImGui::TextDisabled("authored street/district lamps; Night Mode must be on");
         }
         if (ImGui::CollapsingHeader("Lighting / Fog", ImGuiTreeNodeFlags_DefaultOpen)) {

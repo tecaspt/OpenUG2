@@ -141,11 +141,11 @@ static void street_turn_course_test(void) {
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
     WRace unnamed=seed;unnamed.grid_named=0;unnamed.ngrid=3;
     const float oldgrid[][3]={{8,-3,0},{8,3,0},{2,0,0}};memcpy(unnamed.grid,oldgrid,sizeof oldgrid);
-    assert(ai_race_prepare(root,&event,&unnamed,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&unnamed,&world,&path,cars,drivers,&player,NULL)==3);
     for(int k=0;k<3;k++)assert(!drivers[k].drive.failed); /* the exact grid-entry bound still applies */
     race=seed;player=(AiCar){.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);
     float nearest=INFINITY;
     for(int i=0;i<path.n;i++)nearest=fminf(nearest,hypotf(path.xy[2*i]-100,path.xy[2*i+1]));
     fprintf(stderr,"Street X sharp corner replaced: nearest source apex %.3f m\n",nearest);
@@ -165,7 +165,7 @@ static void street_turn_course_test(void) {
     world.obst=obs;world.obstz=oz;world.obstsrc=sources;phys_wall_index_build(obs,oz,world.nobst);
     race=seed;player=(AiCar){.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);
     for(int i=0;i+1<path.n;i++) {
         float dx=path.xy[2*i+2]-path.xy[2*i],dy=path.xy[2*i+3]-path.xy[2*i+1],h=atan2f(dy,dx);
         int steps=(int)ceilf(hypotf(dx,dy)*2);
@@ -187,7 +187,7 @@ static void street_turn_course_test(void) {
     for(int i=0;i<race.ngrid;i++){race.grid[i][1]=-race.grid[i][1];race.grid[i][2]=5;}
     player=(AiCar){.pos={20,0,5},.half_length=2,.half_width=.85f,.height=1.5f};
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-    assert(ai_race_prepare(root,&mirrored,&race,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&mirrored,&race,&world,&path,cars,drivers,&player,NULL)==3);
     nearest=INFINITY;for(int i=0;i<path.n;i++)nearest=fminf(nearest,hypotf(path.xy[2*i]-100,path.xy[2*i+1]));
     assert(nearest>.05f);done=0;
     for(int tick=0;tick<18000 && done<3;tick++) {
@@ -201,7 +201,7 @@ static void street_turn_course_test(void) {
     tight_street_file(root,0,0,2);race=seed;
     player=(AiCar){.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);
     nearest=INFINITY;for(int i=0;i<path.n;i++)nearest=fminf(nearest,hypotf(path.xy[2*i]-100,path.xy[2*i+1]));
     assert(nearest<.05f);
     /* Slightly separated concentric records must remain ambiguous in every
@@ -224,7 +224,7 @@ static void street_turn_course_test(void) {
         WEvent fallback=event;fallback.info.length=10000; /* exercise the source-topology course */
         race=seed;player=(AiCar){.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
         for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
-        assert(ai_race_prepare(root,&fallback,&race,&world,&path,cars,drivers,&player)==3);
+        assert(ai_race_prepare(root,&fallback,&race,&world,&path,cars,drivers,&player,NULL)==3);
         nearest=INFINITY;for(int q=0;q<path.n;q++)nearest=fminf(nearest,hypotf(path.xy[2*q]-100,path.xy[2*q+1]));
         fprintf(stderr,"Street X ambiguous order%d%d%d%d apex %.6f\n",order[0],order[1],order[2],order[3],nearest);
         assert(nearest<.05f);permutations++;
@@ -259,7 +259,7 @@ static void street_turn_pace_test(void) {
         for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2.2f,.half_width=.95f,.height=1.4f,.mass=1.4f,.vehicle=profiles[variant]};
         AiCar player={.pos={20,0,0},.half_length=2.2f,.half_width=.95f,.height=1.4f};
         AiTrafficWorld world={.scene=&scene,.race_pace=paces[pace]};WRace race=seed;
-        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);
+        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);
         int done=0,failed=0,tick;
         for(tick=0;tick<18000 && done<3 && !failed;tick++) {
             done=0;AiCar *contacts[3];
@@ -552,7 +552,7 @@ static void fallback_chicane_test(const char *root) {
         AiRace drivers[N_RACE_AI]={0};N2Path path={0};WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{shift,0},{320+shift,0}},.info={.kind=N2_RACE_SPRINT}};
         WRace race={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.dx=1,.half=25},{.x=160,.dx=1,.half=25},{.x=320,.dx=1,.half=25}},.grid={{-10,0,0},{-4,0,0},{2,0,0}}};
         if(narrow==1){player.pos[0]=20;player.pos[1]=4;float slots[][3]={{20,-4,0},{26,4,0},{32,4,0}};memcpy(race.grid,slots,sizeof slots);}
-        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);int done=0,failed=0;
+        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);int done=0,failed=0;
         if(narrow){assert(path.n==(narrow==1?9:10));assert(fabsf(path.xy[1])<.01f);for(int k=0;k<3;k++)assert(!drivers[k].drive.failed);free(path.xy);phys_wall_index_build(NULL,NULL,0);world_ground_grid_activate(NULL);world_ground_grid_free(&grid);continue;}
         for(int tick=0;tick<18000 && done<3 && !failed;tick++){done=failed=0;AiCar*contacts[3];for(int k=0;k<3;k++){ai_race_step(cars,drivers,k,3,0,&world,NULL);done+=drivers[k].progress.finished;failed+=!drivers[k].progress.finished && drivers[k].drive.failed;contacts[k]=cars+k;}ai_car_contacts(contacts,3,&world,NULL);}
         fprintf(stderr,"fallback chicane mirror%d complete%d failed%d\n",mirror,done,failed);assert(done==3 && !failed);
@@ -584,7 +584,7 @@ static void rising_deck_course_test(const char *root) {
     AiCar player={.pos={-30,0,0},.half_length=2,.half_width=.85f,.height=1.5f},cars[N_RACE_AI]={0};for(int k=0;k<N_RACE_AI;k++)cars[k]=player;
     AiRace drivers[N_RACE_AI]={0};N2Path path={0};WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-20,0},{60,0}},.info={.kind=N2_RACE_SPRINT}};
     WRace race={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.x=-20,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=60,.dx=1,.half=25}},.grid={{-10,0,0},{-4,0,0},{2,0,.24f}}};
-    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==3);
     for(int i=0;i<path.n;i++)if(path.xy[2*i]>25 && path.xy[2*i]<55)assert(fabsf(path.xy[2*i+1])<1);
     for(int tick=0;tick<6000;tick++){int done=0;AiCar*contacts[N_RACE_AI];for(int k=0;k<3;k++){ai_race_step(cars,drivers,k,3,0,&world,NULL);assert(!drivers[k].drive.failed);contacts[k]=cars+k;done+=drivers[k].progress.finished;}ai_car_contacts(contacts,3,&world,NULL);if(done==3)break;}
     for(int k=0;k<3;k++)assert(drivers[k].progress.finished && cars[k].pos[2]>5);
@@ -613,7 +613,7 @@ static void authored_layer_test(const char *root) {
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,
         .gate={{.x=-20,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=60,.y=20,.dx=1,.half=25}},
         .grid={{-10,0,base},{-4,0,base},{2,0,base}}};
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player)==3);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL)==3);
     assert(fabsf(path.xy[1]-20)<.01f);
     for(int tick=0;tick<3000;tick++) {
         AiCar *contacts[N_RACE_AI];int done=0;
@@ -659,7 +659,7 @@ static void progress_outlier_course_test(const char *root,int reverse) {
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,
         .gate={{.x=-20,.y=20,.dx=1,.half=25},{.x=60,.y=20,.dx=1,.half=25},{.x=140,.y=20,.dx=1,.half=25}},
         .grid={{-10,20,0},{-4,20,0},{2,20,0}}};
-    N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player)==3);
+    N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL)==3);
     for(int j=0;j<path.n;j++)assert(fabsf(path.xy[2*j+1]-20)<.01f);
     for(int tick=0;tick<2400;tick++){
         int done=0;AiCar *contacts[N_RACE_AI];
@@ -776,7 +776,7 @@ static void source_ai_test(const char *root){
         AiCar cars[N_RACE_AI]={0},pl={.pos={-30,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
         AiRace drivers[N_RACE_AI]={0};for(int j=0;j<3;j++)cars[j]=pl;
         w.race_difficulty=difficulty;N2Path path={0};
-        assert(ai_race_prepare(root,&event,&seed,&w,&path,cars,drivers,&pl)==3);
+        assert(ai_race_prepare(root,&event,&seed,&w,&path,cars,drivers,&pl,NULL)==3);
         for(int j=0;j<3;j++){
             if(difficulty==3)assert(!drivers[j].source);
             else {assert(drivers[j].source==&source && drivers[j].source_skill==profile->driver[j].skill[difficulty]);
@@ -792,7 +792,7 @@ static void source_ai_test(const char *root){
         AiRace drivers[N_RACE_AI]={0};for(int j=0;j<3;j++)cars[j]=pl;
         w.race_difficulty=2;w.race_source_exact=1;
         w.race_source_key=missing?race_ai_source_hash("MISSING"):source.event[1].key;
-        N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&w,&path,cars,drivers,&pl)==3);
+        N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&w,&path,cars,drivers,&pl,NULL)==3);
         for(int j=0;j<3;j++){
             if(missing)assert(!drivers[j].source);
             else assert(drivers[j].source==&source && drivers[j].source_skill==2);
@@ -828,7 +828,7 @@ static void narrow_course_test(const char *root,int terrain) {
         player.pos[2]=.06f*player.pos[0];
         for(int k=0;k<seed.ngrid;k++)seed.grid[k][2]=.06f*seed.grid[k][0];
     }
-    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     assert(count==3);
     assert(fabsf(path.xy[1])<.01f);
     for(int t=0;t<2400;t++) {
@@ -863,7 +863,7 @@ static void branch_terrain_test(const char *root) {
     AiCar player={.pos={-30,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
     WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-20,0},{60,0}},.info={.kind=N2_RACE_SPRINT}};
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.x=-20,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=60,.y=20,.dx=1,.half=25}},.grid={{-10,20,0},{-4,20,0},{2,20,0}}};
-    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     assert(count==3 && fabsf(path.xy[1]-20)<.01f);
     for(int tick=0;tick<3000;tick++) {
         AiCar *contacts[N_RACE_AI];int done=0;
@@ -906,7 +906,7 @@ static void sidestep_course_test(const char *root) {
         WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-40,0},{85,10}},.info={.kind=N2_RACE_SPRINT}};
         WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.x=-30,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=80,.y=10,.dx=1,.half=25}},
             .grid={{-30,-2,0},{-24,1,0},{-18,-2,0}}};
-        N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+        N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
         assert(count==3);
         float sharpest=0;
         for(int j=1;j+1<path.n;j++) {
@@ -946,7 +946,7 @@ static void gore_entrance_test(const char *root) {
     AiCar player={.pos={-16,20,0},.half_length=2,.half_width=.85f,.height=1.5f};
     WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-20,0},{60,0}},.info={.kind=N2_RACE_SPRINT}};
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.x=-20,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=60,.dx=1,.half=25}},.grid={{-10,16,0},{-10,24,0},{-4,20,0}}};
-    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     fprintf(stderr,"gore entrance count%d course y%.2f\n",count,path.n?path.xy[1]:NAN);
     assert(count==3 && fabsf(path.xy[1]-20)<.01f);
     for(int tick=0;tick<3000;tick++) {
@@ -981,7 +981,7 @@ static void connection_layer_test(const char *root,int wide_gap) {
     AiCar player={.pos={-30,0,10},.half_length=2,.half_width=.85f,.height=1.5f};
     WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-20,0},{60,0}},.info={.kind=N2_RACE_SPRINT}};
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=3,.gate={{.x=-20,.dx=1,.half=25},{.x=20,.dx=1,.half=25},{.x=60,.y=20,.dx=1,.half=25}},.grid={{-10,0,10},{-4,0,10},{2,0,10}}};
-    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     assert(count==3 && fabsf(path.xy[1]-20)<.01f);
     for(int tick=0;tick<3000;tick++) {
         AiCar *contacts[N_RACE_AI];int done=0;
@@ -1016,7 +1016,7 @@ static void route_height_test(const char *root) {
     AiCar player={.pos={-30,0,-3},.half_length=2,.half_width=.85f,.height=1.5f};
     WEvent event={.id=1,.reg="TEST",.npoly=2,.poly={{-20,0},{60,0}},.info={.kind=N2_RACE_SPRINT}};
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=4,.gate={{.x=-20,.dx=1,.half=10},{.x=20,.dx=1,.half=10},{.x=60,.dx=1,.half=10}},.grid={{-10,0,3},{-4,0,4.8f},{2,0,6.6f},{8,0,8.4f}}};
-    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    N2Path path={0};int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     assert(count==3);
     assert(fabsf(path.xy[2*path.n-1])<.01f);
     for(int t=0;t<3000;t++) {
@@ -1051,7 +1051,7 @@ static void grid_layer_loop_test(const char *root) {
     AiCar cars[N_RACE_AI]={0};AiRace drivers[N_RACE_AI]={0};
     for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
     AiCar player={.pos={61,-8,18.3f},.half_length=2,.half_width=.85f,.height=1.5f};
-    N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player)==1);
+    N2Path path={0};assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL)==1);
     int detoured=0;
     for(int j=0;j<path.n;j++)if(path.xy[2*j]>100 && fabsf(path.xy[2*j+1])<4) {
         assert(path.xy[2*j]>143);detoured=1;
@@ -1577,7 +1577,7 @@ static void starting_grid_test(const char *root) {
         AiCar cars[N_RACE_AI],player={.pos={22.75f,0,0},.half_length=2,.half_width=1,.height=1.5f};
         for(int k=0;k<N_RACE_AI;k++)cars[k]=player;
         AiRace drivers[N_RACE_AI];N2Path course={0};int wanted=layout==3?5:3;
-        assert(ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player)==wanted);
+        assert(ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player,NULL)==wanted);
         int player_slot=layout==2?4:wanted;
         assert(!memcmp(player.pos,slots[player_slot],sizeof player.pos));
         assert(fabsf(player.head-(layout==4?1.5707963f:0))<.0001f);
@@ -1593,13 +1593,13 @@ static void starting_grid_test(const char *root) {
             /* The outer columns have no pavement: choose the middle 2x2,
                never leave just the player or part of the field unsupported. */
             floor[1]=floor[6]=-4;floor[11]=floor[16]=4;
-            assert(ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player)==3);
+            assert(ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player,NULL)==3);
             assert(!memcmp(player.pos,slots[6],sizeof player.pos));
             const int chosen[]={1,2,5};
             for(int k=0;k<3;k++)assert(!memcmp(cars[k].pos,slots[chosen[k]],sizeof cars[k].pos));
             AiCar before=player,saved[N_RACE_AI];memcpy(saved,cars,sizeof saved);
             floor[1]=floor[6]=-.5f;floor[11]=floor[16]=.5f;
-            assert(!ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player));
+            assert(!ai_race_prepare(root,&w.city.ev[0],&w.city.race,&world,&course,cars,drivers,&player,NULL));
             assert(!memcmp(&before,&player,sizeof player) && !memcmp(saved,cars,sizeof saved));
             floor[1]=floor[6]=-100;floor[11]=floor[16]=300;
         }
@@ -2238,7 +2238,7 @@ int main(void) {
     for(int k=0;k<4;k++)floor[k*5+2]=2*floor[k*5];
     oldgrid[2]=40;assert(!world_race_grid_ground(&scene,&event,oldgrid,&repaired));
     for(int k=0;k<4;k++)floor[k*5+2]=0;
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player)==4);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL)==4);
     for(int k=0;k<4;k++)assert(cars[k].ride.contact_mask==15 && !drivers[k].drive.failed);
     for(int tick=0;tick<4000;tick++) {
         int done=0;AiCar *contacts[4];
@@ -2251,7 +2251,7 @@ int main(void) {
                   -100,100,0,0,0, 55,100,0,0,0, 60,100,0,0,0, 65,100,1,0,0, 300,100,48,0,0};
     uint16_t rampidx[]={0,1,6,0,6,5,1,2,7,1,7,6,2,3,8,2,8,7,3,4,9,3,9,8};
     N2Mesh saved=meshes[0];meshes[0].verts=ramp;meshes[0].nverts=10;meshes[0].idx=rampidx;meshes[0].nidx=24;
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player)==4);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL)==4);
     for(int tick=0;tick<4000;tick++) {
         int done=0;AiCar *contacts[4];
         for(int k=0;k<4;k++){ai_race_step(cars,drivers,k,4,0,&world,NULL);contacts[k]=cars+k;done+=drivers[k].progress.finished;}
@@ -2266,7 +2266,7 @@ int main(void) {
     assert(ai_race_course(root,&segmented,&distant));
     assert(!ai_drive_join(&entrance,&distant,player.pos,ai_course_heading(&distant,player.pos),8));
     free(distant.xy);
-    assert(ai_race_prepare(root,&segmented,&seed,&world,&path,cars,drivers,&player)==4);
+    assert(ai_race_prepare(root,&segmented,&seed,&world,&path,cars,drivers,&player,NULL)==4);
     assert(path.n==9 && path.xy[1]==0);
     for(int tick=0;tick<2400;tick++) {
         int done=0;AiCar *contacts[4];
@@ -2278,10 +2278,10 @@ int main(void) {
     }
     for(int k=0;k<4;k++)assert(drivers[k].progress.finished && !drivers[k].drive.failed);
     segmented_file(root,7); /* disconnected links cannot force a grid join */
-    assert(!ai_race_prepare(root,&segmented,&seed,&world,&path,cars,drivers,&player));
+    assert(!ai_race_prepare(root,&segmented,&seed,&world,&path,cars,drivers,&player,NULL));
     route_file(root,0);
     snprintf(dir,sizeof dir,"%s/ROUTESTEST/Routes1F.bin",root);assert(!unlink(dir));
-    int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player);
+    int count=ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL);
     assert(count==4 && path.n==5);
     for(int k=0;k<count;k++) {
         assert(!cars[k].spd && cars[k].ride.contact_mask==15 && !drivers[k].drive.failed);
@@ -2310,7 +2310,7 @@ int main(void) {
         .gate={{.x=200,.dx=-1,.half=10},{.x=100,.dx=-1,.half=10},{.dx=-1,.half=10}},
         .grid={{180,-5,0}}};
     assert(ai_race_prepare(root,&reversed,&reverse_seed,&world,&path,cars,drivers,
-        &(AiCar){.pos={180,5,0},.half_length=2,.half_width=1,.height=1.5f})==1);
+        &(AiCar){.pos={180,5,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==1);
     assert(path.xy[0]==200 && path.xy[2*path.n-2]<0 && drivers[0].drive.direction==1);
     for(int tick=0;tick<3000 && !drivers[0].progress.finished;tick++)
         ai_race_step(cars,drivers,0,1,0,&world,NULL);
@@ -2318,7 +2318,7 @@ int main(void) {
     N2Path invalid={0};reversed.poly[1][0]=NAN;
     assert(!ai_race_course(root,&reversed,&invalid) && !invalid.xy);
 
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
     /* After touching a verge, improve partial support back onto the road.
        Requiring four supported corners at the first approach sample deadlocks. */
     cars[0].pos[1]=1.5f;cars[0].head=0;cars[0].ride_ready=0;
@@ -2328,7 +2328,7 @@ int main(void) {
     assert(drivers[0].progress.finished && !drivers[0].drive.failed);
     assert(fabsf(cars[0].pos[1])<.5f);
     floor[1]=floor[6]=-100;floor[11]=floor[16]=100;
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
     world_ground_grid_free(&grid);scene.count=2;
     assert(world_ground_grid_build(&grid,&scene,bounds));world_ground_grid_activate(&grid);
     float obs[2][4],oz[2][2];int src[2];world.nobst=phys_collect_walls(&scene,obs,src,oz,2);
@@ -2348,7 +2348,7 @@ int main(void) {
     scene.count=1;world.nobst=0;phys_wall_index_build(NULL,NULL,0);
     event.info.kind=N2_RACE_DRIFT;event.info.downhill=1;WRace solo=seed;solo.kind=N2_RACE_DRIFT;
     AiCar solo_player={.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f};
-    assert(ai_race_prepare(root,&event,&solo,&world,&path,cars,drivers,&solo_player)==0);
+    assert(ai_race_prepare(root,&event,&solo,&world,&path,cars,drivers,&solo_player,NULL)==0);
     assert(path.n==5 && drivers[0].drive.path==&path && !drivers[0].drive.failed);
     cars[0]=solo_player;
     for(int tick=0;tick<1800 && !drivers[0].progress.finished;tick++)
@@ -2360,7 +2360,7 @@ int main(void) {
     world_ground_grid_free(&grid);assert(world_ground_grid_build(&grid,&scene,bounds));
     world_ground_grid_activate(&grid);
     world.nobst=phys_collect_walls(&scene,obs,src,oz,2);phys_wall_index_build(obs,oz,world.nobst);
-    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+    assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
     for(int tick=0;tick<2400;tick++)ai_race_step(cars,drivers,0,1,0,&world,NULL);
     assert(drivers[0].progress.finished && !drivers[0].drive.failed);
     /* A wider search must not replace a clear conservative line with a
@@ -2421,7 +2421,7 @@ int main(void) {
     for(int reverse=0;reverse<2;reverse++) {
         lane_file(root,reverse?4:0);
         assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,
-            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
         assert(path.n>5);int curved=0;
         for(int k=0;k<path.n;k++)if(path.xy[2*k]<80 && path.xy[2*k+1]<-8)curved=1;
         assert(curved);
@@ -2435,12 +2435,12 @@ int main(void) {
     for(int broken=1;broken<=3;broken++) {
         lane_file(root,broken);
         assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,
-            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
         assert(path.n==5); /* reject the malformed lanes without changing the spine */
     }
     lane_file(root,5);
     assert(ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,
-        &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+        &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
     assert(path.n==5); /* a valid but unreachable lane must not strand the grid */
     snprintf(dir,sizeof dir,"%s/ROUTESTEST/Routes1F.bin",root);assert(!unlink(dir));
     /* Ending on the finish plane must not stop the field before it crosses,
@@ -2455,7 +2455,7 @@ int main(void) {
         }
         finish=seed;finish.gate[2].x=200+50*(projected!=0);
         assert(ai_race_prepare(root,&event,&finish,&world,&path,cars,drivers,
-            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f})==4);
+            &(AiCar){.pos={20,0,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==4);
         assert(fabsf(finish.gate[2].x-200)<.01f);
         assert(path.n==6);
         printf("finish run-out case%d source%.1f bound%.1f end%.3f\n",projected,projected?250.f:200.f,finish.gate[2].x,path.xy[2*path.n-2]);fflush(stdout);
@@ -2485,10 +2485,10 @@ int main(void) {
         assert(cars[0].ride.contact_mask==15);
     }
     meshes[0].cat=N2_ROAD;for(int v=0;v<4;v++)floor[5*v+2]=0;
-    route_file(root,1);assert(!ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player));
+    route_file(root,1);assert(!ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL));
     assert(!path.n && !path.xy);
     route_file(root,0);event.circuit=1;
-    assert(!ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player));
+    assert(!ai_race_prepare(root,&event,&seed,&world,&path,cars,drivers,&player,NULL));
     /* A wrapped source distance produces a closed, physics-driven course.
        Completing a lap must re-arm gates and continue driving across the seam. */
     loop_file(root,1);event.info.length=251;
@@ -2508,7 +2508,7 @@ int main(void) {
                {.x=60,.dy=-1,.half=12},{.x=100,.y=-40,.dx=1,.half=12}},
         .grid={{139,-8,0}}};
     assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,
-        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f})==1);
+        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==1);
     assert(drivers[0].drive.error_limit==21);
     /* Standalone drivers retain their conservative default; event callers may
        supply the corridor measured from the source, never a pose correction. */
@@ -2535,7 +2535,7 @@ int main(void) {
     world_ground_grid_activate(NULL);
     WRace hillseed=loopseed;hillseed.grid[0][2]=139*.12f;
     assert(ai_race_prepare(root,&event,&hillseed,&hillworld,&path,cars,drivers,
-        &(AiCar){.pos={139,8,139*.12f},.half_length=2,.half_width=1,.height=1.5f})==1);
+        &(AiCar){.pos={139,8,139*.12f},.half_length=2,.half_width=1,.height=1.5f},NULL)==1);
     float radius=0;for(int k=0;k<path.n;k++)radius=fmaxf(radius,hypotf(path.xy[2*k]-100,path.xy[2*k+1]));
     assert(radius<40.1f);
     world_ground_grid_activate(&grid);
@@ -2548,7 +2548,7 @@ int main(void) {
     world_ground_grid_activate(&grid);
     world.nobst=phys_collect_walls(&scene,obs,src,oz,2);phys_wall_index_build(obs,oz,world.nobst);
     assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,
-        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f})==1);
+        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==1);
     int detoured=0;
     for(int k=0;k<path.n;k++)if(fabsf(path.xy[2*k+1])<4 && path.xy[2*k]<100) {
         assert(path.xy[2*k]<57);detoured=1;
@@ -2573,7 +2573,7 @@ int main(void) {
         assert(!collide_body_walls(pose,vel,heading,bb,obs,oz,world.nobst,.05f,1.5f,&scene,src,NULL,0));
     }
     assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,
-        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f})==1);
+        &(AiCar){.pos={139,8,0},.half_length=2,.half_width=1,.height=1.5f},NULL)==1);
     for(int j=0;j<path.n-1;j++) {
         float pose[]={(path.xy[2*j]+path.xy[2*j+2])/2,(path.xy[2*j+1]+path.xy[2*j+3])/2,0};
         float h=atan2f(path.xy[2*j+3]-path.xy[2*j+1],path.xy[2*j+2]-path.xy[2*j]);
@@ -2588,7 +2588,7 @@ int main(void) {
     N2Path cheaper={0};assert(ai_race_course(root,&event,&cheaper));
     assert(!ai_drive_join(&wide,&cheaper,outside_grid.pos,1.5707963f,20));free(cheaper.xy);
     loopseed.grid[0][0]=161;
-    assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,&outside_grid)==1);
+    assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,&outside_grid,NULL)==1);
     assert(ai_drive_join(&wide,&path,outside_grid.pos,ai_course_heading(&path,outside_grid.pos),20));
     /* Both source loops fit the width, but only the outer start lane can be
        reached from this grid without crossing the solid divider. */
@@ -2598,7 +2598,7 @@ int main(void) {
     world_ground_grid_activate(&grid);
     world.nobst=phys_collect_walls(&scene,obs,src,oz,2);phys_wall_index_build(obs,oz,world.nobst);
     outside_grid.pos[0]=151;loopseed.grid[0][0]=151;
-    assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,&outside_grid)==1);
+    assert(ai_race_prepare(root,&event,&loopseed,&world,&path,cars,drivers,&outside_grid,NULL)==1);
     assert(path.xy[0]>149); /* not the shorter disconnected start lane at 140 */
     /* Closing a lap must retain the validated endpoint, not snap another
        lane across the divider to the start point. */

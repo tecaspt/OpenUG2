@@ -148,6 +148,7 @@ typedef struct {
 int audio_engine_record_index(const char *carname, int level);
 /* Reads record `index` from <dataroot>/speed2.exe. Returns 0 when it cannot. */
 int audio_engine_record(const char *dataroot, int index, EngineRecord *out);
+int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *out);   /* without the exe table */
 /* One 60 Hz update of the retail layer mix (0x4701a0 / 0x470540). throttle 0..1, delta = |mean rpm
  * change per update| in sound rpm, rpm = mapped record rpm, state = slewed mix (starts at 0).
  * out = {bank, accel recording, decel recording} gains before master and pan. */
@@ -199,11 +200,17 @@ extern volatile long g_audio_sink_peak;
  * bookkeeping a movie host paces its last frames against). */
 Sint64 audio_produced_frames(void);
 
-/* Game-thread NIS engine controls for event 13 patterns 3 and 4.
+/* Game-thread NIS engine controls for event 13 patterns 3-8 and 10-12.
  * Pass the number of audio updates since the cue (zero on its first update).
  * Call after normal drivetrain controls while the scene owns the engine.
  * Returns zero for unsupported patterns and leaves controls alone. */
 int audio_nis_engine_step(unsigned pattern, unsigned update);
+/* Pure controls sampler; unsupported patterns leave outputs untouched. */
+int audio_nis_engine_sample(unsigned pattern, unsigned update, float *rpm, float *load);
+
+/* Takes ownership of the race-intro stream and starts it; NULL stops and frees the current one. */
+struct Speech;
+void audio_intro_speech(SDL_AudioDeviceID device, struct Speech *s);
 
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 
