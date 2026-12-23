@@ -277,7 +277,7 @@ static void write_readme(const char *docs) {
 }
 
 int n2_ios_startup(int *pargc, char ***pargv) {
-    static char *new_argv[IOS_MAX_ARGS + 6];
+    static char *new_argv[IOS_MAX_ARGS + 8];
     static char root_buf[IOS_PATH_MAX];
     static char path_opt[] = "--path";
 
@@ -317,7 +317,12 @@ int n2_ios_startup(int *pargc, char ***pargv) {
             if (snprintf(perf_buf, sizeof perf_buf, "%s/OpenUG2-perf.csv", docs) < (int)sizeof perf_buf) {
                 new_argv[k++] = perf_opt; new_argv[k++] = perf_buf;
             }
-            for (int i = 1; i < argc && k < IOS_MAX_ARGS + 5; i++) new_argv[k++] = argv[i];
+            /* Gameplay log for bug reports: Documents/OpenUG2-session.log, previous session kept as .prev. */
+            static char rec_opt[] = "--flight-rec", rec_buf[IOS_PATH_MAX];
+            if (snprintf(rec_buf, sizeof rec_buf, "%s/OpenUG2-session.log", docs) < (int)sizeof rec_buf) {
+                new_argv[k++] = rec_opt; new_argv[k++] = rec_buf;
+            }
+            for (int i = 1; i < argc && k < IOS_MAX_ARGS + 7; i++) new_argv[k++] = argv[i];
             new_argv[k] = NULL;
             *pargc = k; *pargv = new_argv;
             return 0;

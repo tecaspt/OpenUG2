@@ -3930,3 +3930,16 @@ This read alone does not establish the entire retail tire-force formula or
 equivalence of the two vehicle backends. **TODO (`0x5a8280–0x5a86b3`):**
 resolve the remaining runtime factors and force path before claiming that
 equivalence.
+
+## Rest and sleep (stationary car)
+
+- The lateral tyre path has no low-speed logic (`0x5a8280`, `0x59d510`, `0x59d600`); its sign flips each
+  substep near zero speed. Retail stops the car at body level instead: after each substep `0x5b04d0` calls
+  `0x5a5e20`, which classifies the car with `0x5992b0`.
+- Awake: throttle > 0.3 in gear with contacts, |v| > 0.7 m/s or |omega| > 0.7 rad/s, axis z > 0.15 with
+  contacts, or the 2.0 s placement timer (`0x5fbda2`, `0x5fc00e`, `0x7a55c4`).
+- Settle (above 0.25): both momenta and wheel spin × 0.95 per substep. Asleep: all zero, body gravity 0.
+- Port: `body_rest_state`, `body_rest_apply`, `body_rest` in `drive_contact.c`. Not ported: hydraulics, the
+  attached-wheel count, and which placements request the timer (the port always starts it).
+- Host simulation, 60 s at rest: level-2 350Z +22.3 deg of heading before, 0 after; 10 km/h turn and 80 km/h
+  steer step bit-identical.

@@ -217,8 +217,9 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
-    if (kind == GD_NEW_PROFILE) {                 /* retail boot dialog over the first Main; the sheet's authored title is "Save/Load" */
-        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+    if (kind == GD_NEW_PROFILE) {                 /* retail boot dialog over the title: the LARGE sheet, header "Save/Load" */
+        out->package = "GenericDialog_LARGE.fng"; out->package_key = 0x375B415Fu;
+        out->title_key = 0xb19f8b41u; out->title = "Save/Load";
         out->message_key = 0;                     /* [inferred] language key untraced: literal English */
         out->message = "Would you like to create a new profile?";
         out->label_key[0] = 0xf770u; out->label[0] = "Yes";

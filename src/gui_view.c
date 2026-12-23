@@ -875,6 +875,20 @@ void gv_controls_sync(GvControls *v, const ControlsMenu *m, float dt_ms) {
 
 /* ---- dialog ---------------------------------------------------------------------------------------------- */
 
+/* The boot dialog's header, written after every screen update because the sheet's scripts own the
+ * node: they leave it at alpha 0. Retail shows it in the authored colour, starting where the hidden
+ * icon's left edge is (title trace frame 1990: first glyph at x 47.2 of 1024, not the authored 97.6). */
+static void boot_header(GvDialog *v) {
+    UgScene *sc = &v->scr.scene;
+    int icon = find(&v->scr, 0xC26A8D5Cu, NULL);
+    if (v->title < 0 || icon < 0) return;
+    const UgFngObject *title = sc->nodes[v->title].obj, *io = sc->nodes[icon].obj;
+    float rgba[4] = { title->color.r, title->color.g, title->color.b, title->color.a };
+    float pos[3] = { io->pos[0] - io->size[0] * 0.5f, title->pos[1], title->pos[2] };
+    ug_scene_app_write(sc, v->title, UG_P_COLOR, 4, rgba);
+    ug_scene_app_write(sc, v->title, UG_P_POS, 3, pos);
+}
+
 /* Binds one dialog of any retail frame family. The button rows are named BUTTON1/2/3 (verified
  * hashes) and every row carries the authored Highlight/UnHighlight focus responses, so the rows
  * animate as data exactly as the two-button pills always did [data]. A help sheet has no button
@@ -931,6 +945,17 @@ static int dialog_bind(GvDialog *v, const GuiDialog *d) {
         if (v->b1 < 0 || v->b2 < 0 || v->lbl1 < 0 || v->lbl2 < 0 || (three && (v->b3 < 0 || v->lbl3 < 0))) {
             snprintf(s->status, sizeof s->status, "%s: authored dialog binding unavailable (message, buttons or labels missing)", s->name);
             return 0;
+        }
+        if (d->spec.kind == GD_NEW_PROFILE && v->title >= 0) {
+            /* The header node is console-flagged in the sheet; the boot dialog shows it, without the icon. */
+            settext(sc, v->title, gv_text(s->assets, d->spec.title_key, d->spec.title));
+            sc->nodes[v->title].app_hidden = 0;
+            for (int i = 0; i < s->pkg.nobj; i++)
+                if (s->pkg.obj[i].guid == sc->nodes[v->title].obj->guid)
+                    s->pkg.obj[i].flags &= ~(UG_OF_CONSOLE | UG_OF_INVISIBLE | 4u);
+            int icon = find(s, 0xC26A8D5Cu, NULL);
+            hide(sc, icon, 1);
+            boot_header(v);
         }
         if (d->spec.kind == GD_LOT_PURCHASE) {
             hide(sc, v->title, 1);
@@ -997,6 +1022,7 @@ void gv_dialog_sync(GvDialog *v, const GuiDialog *d, float dt_ms) {
         ug_scene_post(sc, UG_MSG_FOCUS_LOST, sc->nodes[other].obj->guid);
     }
     if (d->closing && !v->exit_sent) { v->exit_sent = 1; gv_screen_exit(&v->scr); }
+    if (d->spec.kind == GD_NEW_PROFILE) boot_header(v);
     ug_scene_relayout(&v->scr.scene);
 }
 

@@ -74,6 +74,8 @@ typedef struct {
     Ginsu20State gin;               /* native Gnsu20 sweeps (preferred) */
     int sample_mode;                /* 1 = .abk loops loaded, 0 = synth fallback */
     volatile float master_volume;   /* main thread writes */
+    volatile float rpm_idle, rpm_redline;   /* main thread writes: maps rpm to the sound rpm 1000..10000 */
+    int hybrid;                     /* 1 = retail layers: accel .gin + decel .gin + .abk bank */
 } EngineSynthState;
 
 extern EngineSynthState g_engine;
@@ -128,6 +130,33 @@ int audio_load_engine_bank(const char *dataroot, int carbank);
  * variant (decel; falls back to the accel sweep if absent). Call BEFORE
  * audio_init. Returns sweeps loaded (1-2), 0 = none (use the .abk bank). */
 int audio_load_ginsu_sweeps(const char *dataroot, const char *carname);
+
+/* One retail engine record with its decel record (tables at 0x7f0de0 and 0x7f1aa8). Mix pairs
+ * are {bank, recording}; volumes are on the retail 0..32767 scale. */
+typedef struct {
+    int bank;                       /* CAR_nn bank */
+    char gin[48], dgin[48];
+    int has_decel;
+    float rpm_max, rpm_min;         /* sound rpm 10000 and 1000 map here */
+    int aems_vol, gin_vol, cutoff;  /* cutoff: off-throttle filter, records without decel only */
+    float span, hi[2], lo[2], steady[2];
+    int dec_aems, dec_gin, fade_lo, fade_hi;
+    float fade_top, fade_bottom, dec_span, dec_hi[2], dec_lo[2];
+} EngineRecord;
+
+/* Record numbers per car and engine level 0..3; -1 for a car without one. */
+int audio_engine_record_index(const char *carname, int level);
+/* Reads record `index` from <dataroot>/speed2.exe. Returns 0 when it cannot. */
+int audio_engine_record(const char *dataroot, int index, EngineRecord *out);
+/* One 60 Hz update of the retail layer mix (0x4701a0 / 0x470540). throttle 0..1, delta = |mean rpm
+ * change per update| in sound rpm, rpm = mapped record rpm, state = slewed mix (starts at 0).
+ * out = {bank, accel recording, decel recording} gains before master and pan. */
+void audio_engine_mix(const EngineRecord *r, float throttle, float delta, float rpm,
+                      float state[2], float out[3]);
+/* Load the sound of a car at an installed engine level, replacing the current one (safe while the
+ * device runs). No-op when unchanged. Returns 2 = retail layers, 1 = one of the older fallbacks
+ * (missing files or unknown car), 0 = synth. */
+int audio_engine_select(SDL_AudioDeviceID adev, const char *dataroot, const char *carname, int level);
 
 /* Open + start the synth device. Returns 0 if unavailable (engine runs silent). */
 SDL_AudioDeviceID audio_init(void);

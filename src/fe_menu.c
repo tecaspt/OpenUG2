@@ -85,6 +85,7 @@ struct FeMenu {
     GvScreen help;               /* Shared UI_PC_Help_Bar.fng */
     int help_tried, accept_pressed, boot_fade;
     int boot_prompt;             /* boot Save/Load dialog: 1 = pending/open (holds boot_fade), set once per run */
+    int boot_want_create;        /* Yes answered on the title: the Create flow starts once Main is up */
     int boot_prompt_done;
     int boot_create_return;      /* the Create flow came from the boot dialog: commit returns to Main */
     GvCarousel car_v;
@@ -193,6 +194,7 @@ static const char *screen_name(FemScreen s) {
     case FEM_SCR_CAREER_PERF: return "CAREER_PERF";
     case FEM_SCR_CAREER_VINYL: return "CAREER_VINYL";
     case FEM_SCR_LOADING: return "LOADING";
+    case FEM_SCR_TITLE: return "TITLE";
     default: return "NONE";
     }
 }
@@ -860,7 +862,7 @@ int fem_uses_showroom(const FeMenu *m) {
 /* The title/loading picture is a backdrop only where no scene is shown. */
 int fem_wants_picture(const FeMenu *m) {
     FemScreen s = fem_screen(m);
-    if (s == FEM_SCR_NONE) return 0;
+    if (s == FEM_SCR_NONE || s == FEM_SCR_TITLE) return 0;   /* the title package is its own picture */
     if (s == FEM_SCR_LOADING) return 1;
     if (fem_uses_showroom(m) || s == FEM_SCR_QR_CAR || s == FEM_SCR_CAREER || s == FEM_SCR_GARAGE ||
         s == FEM_SCR_CAREER_LOT || s == FEM_SCR_CAREER_PAINT || s == FEM_SCR_CAREER_PERF ||
@@ -868,7 +870,11 @@ int fem_wants_picture(const FeMenu *m) {
     return 1;
 }
 int fem_showroom_car_ready(const FeMenu *m, const char *car) {
-    return fem_screen(m) != FEM_SCR_QR_CAR ||
+    FemScreen s = fem_screen(m);
+    /* Retail with no profile: an empty turntable on every front-end screen but Car Select. */
+    if ((s == FEM_SCR_MAIN || s == FEM_SCR_QR_MODE || s == FEM_SCR_QR_TRACK || s == FEM_SCR_QR_OPTIONS ||
+         s == FEM_SCR_OPTIONS || s == FEM_SCR_PROFILE) && m->profile && !m->profile->valid) return 0;
+    return s != FEM_SCR_QR_CAR ||
         (m->choice.ncars && !strcmp(m->choice.cat->car[m->choice.car_index].name, car));
 }
 void fem_set_showroom(FeMenu *m, int drawn) { if (m) m->showroom_drawn = drawn; }
@@ -1797,6 +1803,19 @@ static void dyno_input(FeMenu *m, int in) {
     }
 }
 
+static void boot_create(FeMenu *m) {
+    fem_open(m,FEM_SCR_PROFILE);
+    m->profile_action=0;m->editing=1;m->delete_confirm=0;m->edit_name[0]=0;
+    m->boot_create_return=1;
+    build_screen(m);
+    if(!m->visual){m->editing=0;m->profile_action=-1;m->boot_create_return=0;fem_open(m,FEM_SCR_MAIN);}
+    else {
+#ifndef N2_IOS
+        SDL_StartTextInput();
+#endif
+    }
+}
+
 FemRequest fem_update(FeMenu *m, float seconds) {
     FemRequest req;
     memset(&req, 0, sizeof req);
@@ -1843,16 +1862,8 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             if(boot) {
                 m->boot_prompt=0;
                 if(answer==GD_RES_FIRST) {   /* Yes: the profile Create flow, then back to Main */
-                    fem_open(m,FEM_SCR_PROFILE);
-                    m->profile_action=0;m->editing=1;m->delete_confirm=0;m->edit_name[0]=0;
-                    m->boot_create_return=1;
-                    build_screen(m);
-                    if(!m->visual){m->editing=0;m->profile_action=-1;m->boot_create_return=0;fem_open(m,FEM_SCR_MAIN);}
-                    else {
-#ifndef N2_IOS
-                        SDL_StartTextInput();
-#endif
-                    }
+                    if(m->screen==FEM_SCR_TITLE)m->boot_want_create=1;   /* the showroom loads first */
+                    else boot_create(m);
                 }
             } else if(answer==GD_RES_FIRST) { req.kind=FEM_REQ_SET_DESTINATION; req.destination=m->map_pending; }
         } else if(m->map_confirm_v.open) gv_dialog_sync(&m->map_confirm_v,&m->map_confirm,ms);
@@ -2478,7 +2489,7 @@ void fem_draw(FeMenu *m, int w, int h) {
                             m->profile->names[m->profile->current]:gv_text(&m->assets,0xcf4f80c2u,"No Profile"),NULL);
         gv_screen_update(&m->help,0);   /* visibility and text are resolved in the update pass */
         gv_screen_draw(&m->help,&m->ui,cv);
-    } else if(m->screen!=FEM_SCR_LOADING)gv_touch_back(cv,draw_assets);
+    } else if(m->screen!=FEM_SCR_LOADING && m->screen!=FEM_SCR_TITLE)gv_touch_back(cv,draw_assets);
     ug_text_set_face(ug_assets_main_face(draw_assets));
     if (ug_cv_visual_status(cv) == UG_VIS_OK) ug_gl_render_overlay((m->screen==FEM_SCR_SMS || award_ingame(m) || (m->screen==FEM_SCR_SPONSOR && m->sponsor.page!=2))?m->sms_gl:m->gl, cv, w, h);
     ug_text_set_face(face);
@@ -2557,6 +2568,24 @@ int fem_boot_profile_prompt(FeMenu *m) {
     gd_open(&m->map_confirm, &spec);
     m->boot_prompt = 1;
     return 1;
+}
+int fem_boot_title_prompt(FeMenu *m) {
+    if (!fem_boot_profile_prompt(m)) return 0;
+    /* The boot splash stays in m->scr: it is the backdrop, the dialog draws over it. */
+    m->screen = FEM_SCR_TITLE;
+    m->open = 1;
+    m->visual = m->scr.loaded;
+    /* Retail draws only the picture under this dialog: no prompt, shade bars or copyright. */
+    for (int i = 0; m->visual && i < m->scr.scene.n; i++)
+        m->scr.scene.nodes[i].app_hidden = m->scr.scene.nodes[i].obj->name_hash != 0x70eb2ccbu;
+    fprintf(stderr, "fem: screen %s\n", screen_name(m->screen));
+    views_update(m, 0);
+    return 1;
+}
+void fem_boot_profile_resume(FeMenu *m) {
+    if (!m || !m->boot_want_create) return;
+    m->boot_want_create = 0;
+    boot_create(m);
 }
 const char *fem_profile_root(const FeMenu *m){return m && m->profile?m->profile->root:NULL;}
 int fem_persist_profile(FeMenu *m){if(!m || !m->profile || !m->profile->valid)return ST_E_ARG;return fep_persist(m->profile);}

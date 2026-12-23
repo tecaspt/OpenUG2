@@ -501,3 +501,84 @@ Reproducing: `make sfx-fe-test` (unit tests; SKIPs without `OPENUG2_DATA`),
 Host wiring (create/destroy at FE start/quit, per-frame volume, hook install,
 BACK emission) lives in `main.c` and is listed in the task log. No WAV files
 are committed.
+
+## Engine level and final mix
+
+The engine level does not depend on road speed: `master_volume` is the profile
+master times the engine slider. The earlier 0.16 + speed ramp was invented.
+Native sweeps play at 0.554 on throttle and 0.303 off throttle (.783 and .428,
+each times .707 for a centred pan), the sample bank at 0.33 and the synthesized
+fallback at 0.20, all against a full scale of 32767. Turbo, blow-off and overrun
+pops sit on a separate bus, so their level is unchanged, as are road, skid,
+impact and scrape. Engine, effects, music and speech are summed in floats and
+clamped once. Statements above that the engine bus gain is unchanged describe
+the state before this change.
+
+Production callback RMS with every option at 1.0 (s16 units):
+
+| Car | idle | 7000 rpm, full |
+|---|---:|---:|
+| 240SX | 1087 | 8025 |
+| GOLF | 5541 | 9271 |
+| SUPRA (bank) | 6888 | 5964 |
+
+## Retail player-engine layers (SFXCTL_HybridMotor)
+
+Replaces the per-car `GIN_*` table and the name-hash bank above; those remain
+only as the fallback for missing files or unknown cars.
+
+[retail code] Every car layers its accel `.gin`, its decel `.gin` and its
+`CAR_nn` AEMS bank. Engine records are at 0x7f0de0 (stride 0x4c), decel records
+at 0x7f1aa8 (stride 0x34). The car group (0x459240) and installed engine level
+(0x4594b2) select the record through table 0x7f2230; `ENG_CARS` in `audio.c`
+lists the result. Records are read from the user's `speed2.exe`. Where that
+executable protects its data section on disk, the two tables come from the optional file `engine_records.bin`
+in the data folder (`tools/engine_records_extract.py`, from the user's own unprotected executable). Without it the
+port uses the approximate engine sound and says so once. The table itself is never part of the repository.
+
+The update is 0x470540. Sound rpm 1000..10000 is idle..redline of the host
+drivetrain and maps linearly to the record's min..max rpm (0x47c40c-0x47c44b).
+`t` is the absolute 4-update mean of the sound rpm change per update over the
+record's span. The accel record's mix pairs apply above 30 % throttle, the
+decel record's below. `fade` is a trapezoid over the record rpm: 0 below the
+decel range, rising over its bottom fraction, falling over its top fraction
+(curve built at 0x45cf90). With `g = T + (1-T) * fade`:
+
+- bank = lerp(decel bank volume, accel bank volume, T) * (mixA * g + 1 - g)
+- accel recording = accel volume * T * mixG * g
+- decel recording = decel volume * (1 - T) * mixG * g
+
+each over 32767, then 0.707 for the centred pan. Mix values move by at most 0.2
+per update.
+
+Records without a decel recording (SKYLINE level 0, HUMMER level 0) follow
+0x4701a0: no throttle or fade factors, the record's steady pair below 5 %
+throttle, and a low-pass on the accel recording that closes from 24000 Hz
+towards the record's +0x48 value off throttle.
+
+Unproven or inferred:
+
+- the bank's internal rpm crossfade is the host's (idle loop plus three band
+  pairs at invented centres), fed the mapped record rpm;
+- the update rate behind `t` is taken as 60 Hz;
+- idle..redline as the ends of the sound rpm range;
+- that the 0x4701a0 filter value applies to the accel recording, as a one-pole;
+- the special vehicle states that force the accel mix in 0x470540 are not modelled.
+
+### Levels and clipping
+
+All buses carry one trim of 0.84: without it engine plus music at full throttle
+clipped 0.36-0.60 % of samples (limit 0.1 %). Callback RMS, options at 1.0,
+level 0, host idle 1000 and redline 8000, including the trim:
+
+| Car | idle | 3500 rpm, half | 7000 rpm, full |
+|---|---:|---:|---:|
+| 240SX | 2776 | 3530 | 3544 |
+| GOLF | 2238 | 3696 | 4544 |
+| SUPRA | 3274 | 3972 | 4676 |
+| 350Z | 3274 | 3965 | 4281 |
+| HUMMER | 4210 | 3103 | 5139 |
+
+With the trim, engine plus one menu-to-game song clipped at most 0.084 % of
+samples over 30 s. A throttle sweep through the 30 % switch showed no larger
+sample steps than steady running and no silent window.

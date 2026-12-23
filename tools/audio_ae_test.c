@@ -1,4 +1,12 @@
 /* Synthetic audio regression checks; includes the private callback for offline rendering. */
+#include <SDL.h>
+#include <assert.h>
+static int test_locked, test_locks, test_loads;
+static void test_lock(SDL_AudioDeviceID device) { (void)device; assert(!test_locked); test_locked=1; test_locks++; }
+static void test_unlock(SDL_AudioDeviceID device) { (void)device; assert(test_locked); test_locked=0; }
+#define SDL_LockAudioDevice test_lock
+#define SDL_UnlockAudioDevice test_unlock
+#define AUDIO_LOAD_PROBE() (assert(!test_locked), test_loads++)
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
 #include <sys/stat.h>
@@ -18,7 +26,7 @@ static void mock_gin(const char *dir,const char *name,unsigned rate) {
     assert(!fclose(f));
 }
 static void test_selection(void) {
-    char root[]="/tmp/audio-ae-XXXXXX",dir[128],path[1024];assert(mkdtemp(root));
+    char root[]="build/scratch/audio-ae-XXXXXX",dir[128],path[1024];assert(mkdtemp(root));
     snprintf(dir,sizeof dir,"%s/SOUND",root);assert(!mkdir(dir,0700));
     snprintf(dir,sizeof dir,"%s/SOUND/ENGINE",root);assert(!mkdir(dir,0700));
     const char *names[]={"GIN_GTi_Pull_01b_shrt.gin","GIN_GTi_01b_DCL.gin","GIN_VW_Drag_GTi.gin"};
@@ -30,6 +38,45 @@ static void test_selection(void) {
     assert(!rmdir(dir));snprintf(dir,sizeof dir,"%s/SOUND",root);assert(!rmdir(dir));assert(!rmdir(root));
     free_sweep(&g_engine.gin.accel_sweep);free_sweep(&g_engine.gin.decel_sweep);
     memset(&g_engine.gin,0,sizeof g_engine.gin);
+}
+static void test_swap(void) {
+    char root[]="build/scratch/audio-swap-XXXXXX", dir[128], path[1024];
+    assert(mkdtemp(root));
+    snprintf(dir,sizeof dir,"%s/SOUND",root); assert(!mkdir(dir,0700));
+    snprintf(dir,sizeof dir,"%s/SOUND/ENGINE",root); assert(!mkdir(dir,0700));
+    const char *names[]={"GIN_GTi_Pull_01b_shrt.gin","GIN_GTi_01b_DCL.gin"};
+    for(int i=0;i<2;i++) mock_gin(dir,names[i],32000);
+    test_locks=test_loads=0;
+    assert(audio_engine_select(1,root,"GOLF",0)==1);
+    assert(test_locks==1 && test_loads>0 && !test_locked);
+    int loads=test_loads;
+    assert(audio_engine_select(1,root,"GOLF",0)==1);
+    assert(test_locks==1 && test_loads==loads);
+    g_engine.current_rpm=g_engine.target_rpm=3000;
+    g_engine.current_load=g_engine.load=1; g_engine.master_volume=1;
+    for(unsigned i=0;i<g_engine.gin.accel_sweep.total_samples;i++)
+        g_engine.gin.accel_sweep.samples[i]=10000;
+    int16_t out[1024]; audio_cb(NULL,(Uint8 *)out,sizeof out);
+    int before=out[1023];
+    assert(audio_engine_select(1,root,"GOLF",1)==1);
+    assert(test_locks==2 && !test_locked);
+    audio_cb(NULL,(Uint8 *)out,sizeof out);
+    assert(isfinite(engine_last));
+    assert(abs(out[0]-before)<100);
+    for(int i=1;i<1024;i++) assert(abs(out[i]-out[i-1])<100);
+    int16_t *old=g_engine.gin.accel_sweep.samples;
+    for(unsigned i=0;i<g_engine.gin.accel_sweep.total_samples;i++) old[i]=10000;
+    for(int i=0;i<2;i++){snprintf(path,sizeof path,"%s/%s",dir,names[i]);assert(!unlink(path));}
+    assert(!audio_engine_select(1,root,"GOLF",2));
+    assert(test_locks==2 && g_engine.gin.accel_sweep.samples==old);
+    loads=test_loads;
+    assert(!audio_engine_select(1,root,"GOLF",2));
+    assert(test_loads==loads && test_locks==2);
+    audio_cb(NULL,(Uint8 *)out,sizeof out);
+    assert(abs(out[1023])>100);
+    assert(!rmdir(dir)); snprintf(dir,sizeof dir,"%s/SOUND",root); assert(!rmdir(dir)); assert(!rmdir(root));
+    free_engine_sound(&g_engine); engine_fade=1; engine_last=0;
+    puts("engine swap: staged load, continuity and failure preservation: PASS");
 }
 static void test_rpm_endpoints(void) {
     uint32_t ascending[3]={100,500,1000},descending[3]={1000,500,100};
@@ -68,7 +115,7 @@ static void test_sine(float rpm,float load,float hz,unsigned rate) {
         double phase=6.283185307179586*hz*i/44100;
         re+=out[i]*cos(phase);im+=out[i]*sin(phase);
     }
-    double amp=2*hypot(re,im)/44100,bus=10000*.55*11000/32768;
+    double amp=2*hypot(re,im)/44100,bus=10000*(load?.554:.303)*MIX_TRIM*32767/32768;
     double x=3.141592653589793*hz/rate,sinc=sin(x)/x;
     double expected=bus*sinc*sinc; /* first-order-hold frequency response */
     printf("%s sine: rate %u, %.0f Hz in/out, amplitude %.3f, linear-SRC expected %.3f, bus %.3f, loss %.3f dB\n",
@@ -148,8 +195,41 @@ static void test_nis_engine(void) {
     puts("NIS engine: cue, interpolation, final span and idle decay: PASS");
 }
 
+static void settle(const EngineRecord *r,float T,float delta,float rpm,float out[3]) {
+    float state[2]={0,0};
+    for(int i=0;i<20;i++)audio_engine_mix(r,T,delta,rpm,state,out);
+}
+#define NEAR(a,b) assert(fabsf((a)-(b))<(fabsf(b)>100?.01f:2e-4f))
+/* 240SX level 0: record 18 with decel record 5, gains before the 0.707 pan. */
+static void test_hybrid_mix(void) {
+    const EngineRecord r={.bank=18,.has_decel=1,.rpm_max=7037,.rpm_min=1526,.aems_vol=18000,.gin_vol=28500,
+        .span=150,.hi={.15f,.9f},.lo={.85f,.15f},.steady={.75f,.15f},.dec_aems=14000,.dec_gin=16500,
+        .fade_lo=1120,.fade_hi=7012,.fade_top=.02f,.fade_bottom=.25f,.dec_span=150,
+        .dec_hi={.2f,.85f},.dec_lo={.75f,.2f},.cutoff=300};
+    float o[3];
+    settle(&r,1,150,4000,o);NEAR(o[0],.0824f);NEAR(o[1],.7828f);assert(o[2]==0);
+    settle(&r,1,75,4000,o);NEAR(o[0],.2747f);NEAR(o[1],.4566f);
+    settle(&r,0,150,4000,o);NEAR(o[0],.0855f);assert(o[1]==0);NEAR(o[2],.4280f);
+    settle(&r,0,0,1000,o);NEAR(o[0],.4273f);assert(o[1]==0 && o[2]==0);   /* below the fade */
+    EngineRecord n=r;n.has_decel=0;          /* the steady pair belongs to records without decel */
+    settle(&n,0,150,4000,o);NEAR(o[0],.4120f);NEAR(o[1],.1305f);assert(o[2]==0);
+    assert(audio_engine_record_index("240SX",0)==18 && audio_engine_record_index("240sx",3)==20);
+    assert(audio_engine_record_index("GOLF",0)==29 && audio_engine_record_index("A3",1)==21);
+    assert(audio_engine_record_index("MUSTANGGT",3)==35 && audio_engine_record_index("RX",0)==-1);
+    g_engine.rpm_idle=1000;g_engine.rpm_redline=10000;
+    float keep=g_engine.current_rpm;
+    const float in[3]={1000,5500,10000},want[3]={1526,4281.5f,7037};
+    for(int i=0;i<3;i++) {
+        g_engine.current_rpm=in[i];
+        NEAR(r.rpm_min+(eng_sound_rpm(&g_engine)-1000)/9000*(r.rpm_max-r.rpm_min),want[i]);
+    }
+    g_engine.current_rpm=keep;g_engine.rpm_idle=ENG_IDLE_RPM;g_engine.rpm_redline=ENG_REDLINE_RPM;
+    puts("layered engine: record 18 mix fixtures, car records, rpm remap: PASS");
+}
+
 int main(void) {
-    test_selection();test_rpm_endpoints();
+    test_hybrid_mix();
+    test_selection();test_swap();test_rpm_endpoints();
     float hz[4]={1000,2000,6000,10000};
     for(int i=0;i<4;i++){test_sine(3000,1,hz[i],32000);test_sine(3000,1,hz[i],24000);}
     test_sine(1000,0,1000,32000);

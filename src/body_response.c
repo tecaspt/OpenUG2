@@ -32,3 +32,24 @@ void body_repair(ResBasis*b){double len=magnitude(b->forward);for(int k=0;k<3;k+
 void body_point_force(ResBody*b,const float force[3],const float arm[3]){res_point_force(b,force,arm,NULL);}
 void body_impulse(BodyMotion*m,ResBody*b,const float impulse[3],const float arm[3],float scale){float j[3],angular[3];memcpy(j,impulse,sizeof j);cap(j,1000);cross(arm,j,angular);cap(angular,10);for(int k=0;k<3;k++){b->momentum[k]+=j[k];m->angular_momentum[k]=(float)(m->angular_momentum[k]+(double)scale*angular[k]);}}
 void body_opposing(ResBody*b,const BodyMotion*m,int state,int contact_count){float w=(float)magnitude(m->omega);if(state==1||state==2||contact_count>=2||!(w<.5f))return;double H=w<=.4f?0:20*(w-(double).4f)/(2-(double).4f);float scale=(float)(-b->mass*H);for(int k=0;k<3;k++)b->moment[k]=(float)(b->moment[k]+(double)scale*m->omega[k]);}
+
+/* Rest classifier 0x5992b0, applied by 0x5a5e20 after every substep (0x5b04d0): awake above 0.7 m/s or
+ * rad/s (0x7a1a60/64), on a slope whose axis z exceeds 0.15 (0x7a1a68), with throttle above 0.3 in gear
+ * (0x78758c) or while the placement timer runs (0x5ebfa0); below that it settles by 0.95 per substep
+ * (0x7a1a5c) and sleeps under 0.25 (0x7a1a70/74). Not ported: hydraulics and the attached-wheel count. */
+BodyRest body_rest_state(const float v[3],const float w[3],const ResBasis*b,int contacts,float throttle,int neutral,int held_awake,BodyRest previous){
+ double speed=magnitude(v),spin=magnitude(w);
+ if(throttle>.3f&&!neutral&&contacts>0)return BODY_AWAKE;
+ if(speed>.7f||spin>.7f)return BODY_AWAKE;
+ if((fabsf(b->forward[2])>.15f||fabsf(b->lateral[2])>.15f)&&contacts>0)return BODY_AWAKE;
+ if(held_awake)return BODY_AWAKE;
+ if(contacts<=0&&previous!=BODY_ASLEEP)return BODY_AWAKE;
+ return speed>.25f||spin>.25f?BODY_SETTLE:BODY_ASLEEP;
+}
+/* 0x5a5f4a-0x5a5ff8 settle, 0x5a5e5c-0x5a5e9b sleep. */
+int body_rest_apply(BodyRest rest,BodyMotion*m,ResBody*b){
+ if(rest==BODY_AWAKE)return 0;
+ float k=rest==BODY_ASLEEP?0:.95f;
+ for(int i=0;i<3;i++){b->momentum[i]*=k;m->angular_momentum[i]*=k;}
+ return 1;
+}

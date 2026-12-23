@@ -7,6 +7,12 @@ int main(int argc,char **argv){
     const char *root=argc>1?argv[1]:(getenv("OPENUG2_DATA")?getenv("OPENUG2_DATA"):".");UgAssets a;char msg[256];MusicChyron c;
     assert(ug_assets_open_ingame(&a,root,0,msg,sizeof msg));assert(chyron_init(&c,&a,root));
     for(int k=0;k<2;k++)for(int j=0;j<3;j++)assert(c.nodes[k][j]>=0 && c.scene[k].nodes[c.nodes[k][j]].obj->is_text);
+    {   /* Retail draw order at equal depth (title trace frame 1340): end, mid, tail, logo, ring. */
+        static const unsigned want[5]={0xece956c5u,0xece97828u,0x8a1c32b8u,0x5ed3f261u,0x0444e6d0u};
+        UgScene *s=&c.scene[1];int next=0;ug_scene_update(s,0);
+        for(int i=0;i<s->n && next<5;i++)if(s->nodes[s->order[i]].obj->name_hash==want[next])next++;
+        assert(next==5);
+    }
     assert(chyron_length_class("12345678901234567","","")==0);
     assert(chyron_length_class("","123456789012345678","")==1);
     assert(chyron_length_class("","","12345678901234567890123456789012345")==1);

@@ -213,9 +213,11 @@ static void layout(UgScene *s) {
     for (int i = 0; i < s->n; i++) s->order[cnt++] = i;
     for (int i = 1; i < cnt; i++) {      /* stable insertion sort */
         int v = s->order[i], j = i - 1;
-        /* equal depth: file order (earlier = behind) when UG_TUNE_TIE_LIST_ORDER, else reverse */
+        /* equal depth: file order (earlier = behind) when UG_TUNE_TIE_LIST_ORDER, else reverse;
+         * a scene's tie_reverse flips it */
+        int list_order = UG_TUNE_TIE_LIST_ORDER && !s->tie_reverse;
         while (j >= 0 && (s->nodes[s->order[j]].wz < s->nodes[v].wz ||
-                          (!UG_TUNE_TIE_LIST_ORDER && s->nodes[s->order[j]].wz == s->nodes[v].wz))) { s->order[j + 1] = s->order[j]; j--; }
+                          (!list_order && s->nodes[s->order[j]].wz == s->nodes[v].wz))) { s->order[j + 1] = s->order[j]; j--; }
         s->order[j + 1] = v;
     }
 }

@@ -48,6 +48,7 @@ struct UgScene {
     int depth;
     int *order;                  /* draw order (back to front) */
     const UgAssets *assets;      /* original textures / fonts, or NULL when unavailable */
+    int tie_reverse;             /* 1: at equal depth the later object is behind (retail's chyron draw order) */
     int hide_hint_text;          /* hide text with object flag 0x4 (SPEC 3.4.2, 7.1) */
     int console_strip;           /* show console-only non-text objects (the strip background pieces, 7.1)
                                     while their text (controller-glyph hints) stays hidden on PC */

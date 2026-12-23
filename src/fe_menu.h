@@ -45,7 +45,7 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
-typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO } FemScreen;
+typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO, FEM_SCR_TITLE } FemScreen;
 typedef struct FeMenu FeMenu;
 void fem_open_award(FeMenu *, const CrAwardFlow *, const CareerState *, const CareerData *);
 void fem_award_back_draw(FeMenu *, const CrAwardFlow *, const CareerData *, int width, int height);
@@ -88,10 +88,15 @@ FemRequest fem_update(FeMenu *m, float seconds);
 void fem_draw(FeMenu *m, int w, int h);
 /* Display the authored boot splash when its resources are available. */
 int fem_boot_splash_open(FeMenu *m);
-/* Retail boot Save/Load dialog over the first Main: opens "Would you like to create a new profile?"
- * (Yes -> Create flow then Main, No -> Main without a profile) when no profile exists on disk.
- * Returns 1 when shown. Call once after the first fem_open(FEM_SCR_MAIN) of a normal boot only. */
+/* Retail boot Save/Load dialog: opens "Would you like to create a new profile?" (Yes -> Create
+ * flow then Main, No -> Main without a profile) when no profile exists on disk. Returns 1 when
+ * shown; once per run, normal boots only. */
 int fem_boot_profile_prompt(FeMenu *m);
+/* The same prompt over the title picture, as retail shows it (screen FEM_SCR_TITLE; keeps the
+ * loaded boot splash behind). Returns 1 when shown: run events/update/draw until
+ * !fem_boot_prompt_open, then open Main and call fem_boot_profile_resume. */
+int fem_boot_title_prompt(FeMenu *m);
+void fem_boot_profile_resume(FeMenu *m);     /* after Yes on the title: enter the Create flow */
 int fem_boot_prompt_open(const FeMenu *m);   /* the boot dialog is up (or exiting) */
 void fem_boot_splash_draw(FeMenu *m, int w, int h, float dt_ms);
 void fem_boot_splash_close(FeMenu *m);

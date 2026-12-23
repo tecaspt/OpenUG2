@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include "fe_menu.h"
 #include "fe_entries.h"
 #include "postrace.h"
@@ -363,6 +365,38 @@ int main(int argc, char **argv) {
             rhi_frame_end();
         }
         fem_boot_splash_close(m);
+    }
+    {   /* No profile: the Save/Load question sits over the title picture, before Main. */
+        char home[600],cfg[700];const char *old=getenv("HOME");char *keep=old?strdup(old):NULL;
+        snprintf(home,sizeof home,"%s/no-profile-%d",dir,(int)getpid());mkdir(home,0700);
+        snprintf(cfg,sizeof cfg,"%s/.config",home);mkdir(cfg,0700);
+        snprintf(cfg,sizeof cfg,"%s/.local",home);mkdir(cfg,0700);
+        snprintf(cfg,sizeof cfg,"%s/.local/share",home);mkdir(cfg,0700);
+        setenv("HOME",home,1);unsetenv("XDG_CONFIG_HOME");unsetenv("XDG_DATA_HOME");
+        FeMenu *fresh=fem_create(argv[1],&cat,0);assert(fresh);
+        assert(fem_boot_splash_open(fresh));
+        assert(fem_boot_title_prompt(fresh));
+        assert(fem_screen(fresh)==FEM_SCR_TITLE && !fem_uses_showroom(fresh) && !fem_wants_picture(fresh));
+        frames(fresh,600,"title-prompt.png");   /* long enough for every header script */report(fresh,"title-prompt");assert(fem_visual_available(fresh));
+        rhi_frame_begin(NULL);fem_draw(fresh,W,H);
+        {
+            unsigned char *px=malloc((size_t)W*H*3);
+            assert(rhi_read_pixels(0,0,W,H,RHI_READ_RGB8,px,0)==RHI_OK);
+            int header=0,copyright=0;
+            for(int y=56;y<94;y++)for(int x=40;x<90;x++){size_t at=((size_t)y*W+x)*3;
+                if(px[at+1]>170 && px[at+1]>px[at+2]+40)header++;}
+            for(int y=630;y<672;y++)for(int x=225;x<740;x++){size_t at=((size_t)y*W+x)*3;
+                if(px[at]>215&&px[at+1]>215&&px[at+2]>215)copyright++;}
+            fprintf(stderr,"title prompt: header=%d copyright=%d pixels\n",header,copyright);
+            assert(header>50 && copyright==0);free(px);
+        }
+        rhi_frame_end();
+        key(fresh,SDLK_RETURN);frames(fresh,30,NULL);   /* No is the default */
+        assert(!fem_boot_prompt_open(fresh));
+        fem_boot_profile_resume(fresh);assert(fem_screen(fresh)==FEM_SCR_TITLE);
+        fem_open(fresh,FEM_SCR_MAIN);assert(!fem_showroom_car_ready(fresh,"MIATA"));
+        fem_destroy(fresh);
+        if(keep){setenv("HOME",keep,1);free(keep);}
     }
     {   /* The title starts the menu song once (main.c splash loop); Main's own configure/context calls with the
          * same profile must not start another. */

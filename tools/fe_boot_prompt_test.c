@@ -45,7 +45,33 @@ int main(void) {
     CK(!fem_boot_prompt_open(m));
     CK(fem_screen(m) == FEM_SCR_MAIN);
     CK(pf->count == 0 && !pf->valid);
+    /* No profile: empty turntable on the front end, the car on Car Select. */
+    CK(!fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_QR_MODE);  CK(!fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_QR_TRACK); CK(!fem_showroom_car_ready(m, "MIATA"));
     CK(fem_boot_profile_prompt(m) == 0);  /* once per run */
+    fem_destroy(m);
+
+    /* The same question over the title: No stays on the title until the host opens Main. */
+    m = fem_create("/missing", NULL, 0);
+    CK(m != NULL); if (!m) return 1;
+    CK(fem_boot_title_prompt(m) == 1);
+    CK(fem_screen(m) == FEM_SCR_TITLE && !fem_uses_showroom(m));
+    key(m, SDLK_RETURN); pump(m, 30);
+    CK(!fem_boot_prompt_open(m) && fem_screen(m) == FEM_SCR_TITLE);
+    fem_boot_profile_resume(m);
+    CK(fem_screen(m) == FEM_SCR_TITLE);
+    fem_destroy(m);
+
+    /* Yes on the title: the Create flow waits for the resume (no visuals here, so it lands on Main). */
+    m = fem_create("/missing", NULL, 0);
+    CK(m != NULL); if (!m) return 1;
+    CK(fem_boot_title_prompt(m) == 1);
+    key(m, SDLK_LEFT); key(m, SDLK_RETURN); pump(m, 30);
+    CK(!fem_boot_prompt_open(m) && fem_screen(m) == FEM_SCR_TITLE);
+    fem_open(m, FEM_SCR_MAIN);
+    fem_boot_profile_resume(m);
+    CK(fem_screen(m) == FEM_SCR_MAIN);
     fem_destroy(m);
 
     /* Profile present: no dialog (existing behaviour kept). */
@@ -61,6 +87,7 @@ int main(void) {
     fem_open(m, FEM_SCR_MAIN);
     CK(fem_boot_profile_prompt(m) == 0);
     CK(!fem_boot_prompt_open(m));
+    CK(fem_showroom_car_ready(m, "MIATA"));
     fem_destroy(m);
 
     printf("fe_boot_prompt_test: %d checks, %d failures\n", checks, fails);

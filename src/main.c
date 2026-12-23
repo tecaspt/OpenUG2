@@ -54,6 +54,7 @@
 #include "audio.h"
 #include "music_player.h"
 #include "music_chyron.h"
+#include "flight_rec.h"
 #include "movie_screen.h"   /* task BL: --boot-movie plays one retail .vp6 before the front end */
 #include "sfx_game.h"   /* M8 retail effects */
 #include "sfx_fe.h"     /* task AQ front-end menu sounds */
@@ -2275,6 +2276,7 @@ static int car_look_saved(FeMenu *fem, const char *car, GarageConfig *saved) {
             return ST_OK;
         }
     }
+    if (fem && !fem_current_profile(fem)) return ST_E_NOTFOUND;   /* no profile: the stock car */
     return fem ? fem_garage_saved(fem, car, saved) : ST_E_ARG;
 }
 /* Career performance parts of the active owned car -> drivetrain upgrade (docs/parity/PERF-PAINT.md). Stock (0) for
@@ -3678,6 +3680,7 @@ static void stage5_export_ride(const Stage1Drive*s,const float origin[3],PhysRid
 static void stage1_presentation(const Stage1Drive *s,int *gear,int *changing) {
     const Drivetrain *d=&s->drivetrain;
     *gear=stage1_drive_gear(s);g_engine.target_rpm=stage1_drive_rpm(s);
+    g_engine.rpm_idle=d->car.idle_rpm;g_engine.rpm_redline=d->car.shift_rpm;
     g_engine.load=d->throttle*d->throttle_mult;
     *changing=d->gear!=d->target_gear || d->mode==DRV_CLUTCH_DISENGAGING || d->mode==DRV_CLUTCH_OPEN;
 }
@@ -3770,7 +3773,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--retail-car-fx", "--no-retail-car-fx", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--flight-rec", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--retail-car-fx", "--no-retail-car-fx", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -4787,6 +4790,7 @@ int main(int argc, char **argv) {
             }
         }
         else if (!strcmp(argv[i], "--perf-csv") && i+1 < argc) perf_csv = argv[++i];
+        else if (!strcmp(argv[i], "--flight-rec") && i+1 < argc) fr_open(argv[++i]);
         else if (!strcmp(argv[i], "--render-scale")) {
             if(i+1>=argc || !render_target_parse_scale(argv[++i],&render_scale)) {
                 fprintf(stderr,"--render-scale expects a finite number in [0.5,1.0]\n");return 2;
@@ -6157,16 +6161,8 @@ int main(int argc, char **argv) {
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
 
-    /* engine sound, most to least authentic: the car's own Gnsu20 sweep
-       recordings (matched by name), else an .abk sample bank (name-hash
-       pick), else the procedural synth. */
-    int nsweep = audio_load_ginsu_sweeps(dataroot, carname);
-    int engbank = -1, nloops = 0;
-    if (!nsweep) {
-        engbank = audio_bank_for_car(carname);
-        nloops = audio_load_engine_bank(dataroot, engbank);
-        if (!nloops && engbank != 0) { engbank = 0; nloops = audio_load_engine_bank(dataroot, 0); }
-    }
+    /* engine sound: retail record layers for the car, else the older selections, else the synth */
+    int engsound = audio_engine_select(0, dataroot, carname, 0);
     SDL_AudioDeviceID adev = audio_init();
     /* Music follows the active profile; OPENUG2_NO_MUSIC=1 disables. */
     MusicPlayer *music = adev && !getenv("OPENUG2_NO_MUSIC") ? music_player_create(dataroot, 44100) : NULL;
@@ -6180,12 +6176,9 @@ int main(int argc, char **argv) {
                gr & SFG_HAS_SKID ? " skid" : "", gr & SFG_HAS_ROAD ? " road" : "", gr & SFG_HAS_SHIFT ? " shift" : "");
         SDL_LockAudioDevice(adev); g_sfx_game = sg; SDL_UnlockAudioDevice(adev);
     }
-    printf("engine audio: %s (%s)\n", adev ? "on" : "unavailable",
-           nsweep ? "Gnsu20 sweeps" : nloops ? "game sample bank" : "procedural synth");
-    if (nsweep) printf("engine sweeps: %d for %s (%.0f-%.0f rpm)\n", nsweep, carname,
-                       g_engine.gin.accel_sweep.rpm_min, g_engine.gin.accel_sweep.rpm_max);
-    else if (nloops) printf("engine bank: CAR_%02d for %s (%d loops incl idle)\n",
-                            engbank, carname, nloops);
+    printf("engine audio: %s (%s, %s)\n", adev ? "on" : "unavailable",
+           engsound == 2 ? "recordings + bank layers" : engsound ? "fallback recordings" : "procedural synth",
+           carname);
     if (rhi_prepare_window(RHI_BACKEND_DEFAULT) != RHI_OK) {
         fprintf(stderr, "render backend: not available in this build\n"); return 1;
     }
@@ -8870,11 +8863,26 @@ int main(int argc, char **argv) {
         if (traced_boot && fem && fem_boot_splash_open(fem)) {
             Uint64 start = SDL_GetPerformanceCounter(), last = start;
             double freq = (double)SDL_GetPerformanceFrequency();
-            int splash_pressed = 0;
-            while (!boot_quit && !splash_pressed && !boot_splash_timeout((SDL_GetPerformanceCounter() - start) / freq)) {
+            int splash_pressed = 0, prompting = 0, movie_played = 0;
+            while (!boot_quit) {
+                if (!prompting && (splash_pressed || boot_splash_timeout((SDL_GetPerformanceCounter() - start) / freq))) {
+                    if (!splash_pressed) {   /* idle: FMVOpening, then the title picture returns for the prompt */
+                        fem_boot_splash_close(fem);
+                        if (play_movie_blocking(win, adev, dataroot, "FMVOpening", 0, 0, &boot_quit, NULL) < 0)
+                            fprintf(stderr, "boot movie: FMVOpening not playable from %s\n", dataroot);
+                        movie_played = 1;
+                        if (boot_quit || !fem_boot_splash_open(fem)) break;
+                        last = SDL_GetPerformanceCounter();
+                    }
+                    /* Retail asks for the new profile over the title, before Main ever appears. */
+                    if (!fem_boot_title_prompt(fem)) break;
+                    prompting = 1;
+                }
+                if (prompting && !fem_boot_prompt_open(fem)) break;
                 SDL_Event e;
                 while (SDL_PollEvent(&e)) {
                     if (e.type == SDL_QUIT) boot_quit = 1;
+                    else if (prompting) fem_event(fem, &e, win);
                     /* Title screen: any press continues to Main; only the idle timeout plays FMVOpening. */
                     else if (e.type == SDL_KEYDOWN || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_FINGERDOWN ||
                              e.type == SDL_CONTROLLERBUTTONDOWN || e.type == SDL_JOYBUTTONDOWN) splash_pressed = 1;
@@ -8888,7 +8896,10 @@ int main(int argc, char **argv) {
                 }
                 RhiFrameInfo frame;
                 if (rhi_frame_begin(&frame) == RHI_OK) {
-                    fem_boot_splash_draw(fem, frame.width, frame.height, (float)((now - last) * 1000.0 / freq));
+                    if (prompting) {
+                        fem_update(fem, (float)((now - last) / freq));
+                        fem_draw(fem, frame.width, frame.height);
+                    } else fem_boot_splash_draw(fem, frame.width, frame.height, (float)((now - last) * 1000.0 / freq));
                     if (chyron_gl) {
                         unsigned serial = 0;
                         int song = music_player_song(music, &serial);
@@ -8907,9 +8918,7 @@ int main(int argc, char **argv) {
                 last = now;
                 SDL_Delay(10);
             }
-            fem_boot_splash_close(fem);
-            if (!boot_quit && !splash_pressed && play_movie_blocking(win, adev, dataroot, "FMVOpening", 0, 0, &boot_quit, NULL) < 0)
-                fprintf(stderr, "boot movie: FMVOpening not playable from %s\n", dataroot);
+            if (!prompting && !movie_played) fem_boot_splash_close(fem);   /* after the prompt, LOADING replaces the view */
             if (boot_quit) { fem_destroy(fem); if (adev) SDL_CloseAudioDevice(adev); SDL_DestroyWindow(win); SDL_Quit(); return 0; }
         }
         if (traced_boot && !boot_quit) {
@@ -8923,7 +8932,10 @@ int main(int argc, char **argv) {
             }
         }
             fem_open(fem, FEM_SCR_MAIN);
-            if (traced_boot) fem_boot_profile_prompt(fem);   /* retail boot Save/Load dialog; scripted/gate launches skip it */
+            if (traced_boot) {   /* scripted/gate launches skip the boot dialog */
+                fem_boot_profile_prompt(fem);   /* only if no title was shown to ask over */
+                fem_boot_profile_resume(fem);   /* Yes on the title: the Create flow */
+            }
             /* Task AS (--career-status-open, auto mode): keep the Main screen open (the retail
              * boot screen). The per-frame career-status step drives Main -> Career -> Continue
              * with pushed keys exactly like a player, so the host's ordinary FEM_REQ_CAREER
@@ -9148,6 +9160,18 @@ int main(int argc, char **argv) {
     float fe_master_gain = 1.0f, fe_engine_gain = 1.0f, fe_tire_gain = 1.0f;   /* M2 profile audio */
     StGraphics opt_gfx;StGfxCaps opt_caps;StRegStore opt_store;int opt_store_open=0;
     while (running) { N2_IOS_FRAME_GATE();
+        if(fr_on()) {   /* flight recorder: pose once a second, screen and race changes */
+            static int fr_screen=-1,fr_race=-1,fr_pause=-1;
+            int fs=fem && fem_is_open(fem)?(int)fem_screen(fem):0,fr_ev=world.city.race.active?world.city.race.ev:-1,fp=pause_menu_is_open(pause_menu);
+            fr_frame(SDL_GetTicks()*0.001);
+            if(fs!=fr_screen || fr_ev!=fr_race || fp!=fr_pause) {
+                fr_line('E',"state\tscreen=%d\trace=%d\tpause=%d\ttrack=%s\tcar=%s",fs,fr_ev,fp,trackname,carname);
+                fr_screen=fs;fr_race=fr_ev;fr_pause=fp; if(fp)fr_flush();
+            }
+            if(!fs && fr_every_second(0))
+                fr_line('P',"%.1f\t%.1f\t%.1f\thead=%.3f\tspd=%.1f\tthr=%.2f\trs=%d",carpos[0],carpos[1],carpos[2],heading,
+                        hypotf(vel[0],vel[1])*PHYS_TICKRATE,throttle,race_state);
+        }
         pf_mark(PF_FRAME_TOP);
         uint32_t resident_frame_begin = SDL_GetTicks();
         Uint64 resident_frame_counter = SDL_GetPerformanceCounter();
@@ -10899,7 +10923,8 @@ int main(int argc, char **argv) {
             default: break;
             }
         }
-        if (garage_reload_pending && fem && fem_current_profile(fem) && pending_car < 0)
+        /* Without a profile the car is the stock one: retail starts Quick Race with "No Profile". */
+        if (garage_reload_pending && fem && pending_car < 0 && !fem_boot_prompt_open(fem))
             pending_car = selcar;
         if (g_stage1_requested && g_stage1.ready && !garage_reload_pending && !garage_load_failed &&
             pending_car < 0 && ch_tuning_slot(&g_career) != applied_tuning_slot) {
@@ -12698,12 +12723,17 @@ int main(int argc, char **argv) {
               stage1_presentation(&g_stage1,&gear,&gear_changing);
           } else if(drag_active && g_vehicle_source_valid) {
               gear=drag_gear.gear;g_engine.target_rpm=drag_gear.rpm;
+              g_engine.rpm_idle=g_vehicle_source.idle_rpm;g_engine.rpm_redline=g_vehicle_source.redline_rpm;
               g_engine.load=(drag_gear.shift>0 || drag_gear.failed || drag_gear.rpm>=g_vehicle_source.limiter_rpm)
                   ?0.0f:fmaxf(0,throttle);   /* M7 P1: torque cuts stay audible */
               gear_changing = drag_gear.shift > 0.0f;   /* drivetrain's 0.15 s shift-cut */
           } else { eng_gearbox_step(sp, throttle, 1.0f/60.0f, &gear, &shift_t);
+              g_engine.rpm_idle=ENG_IDLE_RPM;g_engine.rpm_redline=ENG_REDLINE_RPM;
               gear_changing = shift_t > 0.0f; }          /* ENG_SHIFT_S clutch window */
-          g_engine.master_volume = (race_state==0 ? 0.16f : 0.16f + sp*0.5f) * fe_master_gain * fe_engine_gain;
+          g_engine.master_volume = fe_master_gain * fe_engine_gain;   /* level does not follow road speed */
+          {   /* follows garage car switches and engine package installs */
+              DrvUpgrade snd_up; career_drv_upgrade(carname,&snd_up);
+              audio_engine_select(adev,dataroot,carname,drv_upgrade_level(snd_up.engine)); }
           g_sfx_master = fe_master_gain;
           g_road_vol = sp*sp*0.35f * fe_master_gain * fe_tire_gain; }   /* tyre/wind roar rises with speed */
         float fwd[3] = { nf[0], nf[1], 0 };
@@ -14203,6 +14233,20 @@ int main(int argc, char **argv) {
         render_target_begin(&scene_target,W,H,render_scale);
         if(frame.frame_index==0)printf("render scale: requested=%.3f effective=%.3f drawable=%dx%d scene=%dx%d\n",
             render_scale,scene_target.effective_scale,W,H,scene_target.scene_w,scene_target.scene_h);
+        if(fr_on()) {
+            static FrWatch fr_light, fr_quality;
+            float lv[]={fog_color[0],fog_color[1],fog_color[2],fog_density<0?rp.p->uTrackFogStart:0,fog_density<0?rp.p->uTrackFogFloor:0,
+                        fog_density,(float)sky_profile,g_dbg.world_gain,g_dbg.rain_intensity};
+            float qv[]={scene_target.effective_scale,(float)g_dbg.weather_quality,(float)g_dbg.road_reflection_level,(float)g_dbg.car_reflection_detail,
+                        (float)lighting.headlight,(float)lighting.glow,(float)g_dbg.night_mode,(float)g_dbg.show_lights,(float)nbatch,(float)world.neighborhood.nlights};
+            int second=race_state!=3 && fr_every_second(1);
+            if(fr_changed(&fr_light,lv,9,.12f,.02f) || second)
+                fr_line('L',"rgb=%.3f,%.3f,%.3f\tstart=%.0f\tfloor=%.2f\tdens=%.4f\tday=%.2f\tsky=%d\tgain=%.2f\train=%.2f\tcam=%.1f,%.1f,%.1f",
+                        lv[0],lv[1],lv[2],lv[3],lv[4],lv[5],factor,sky_profile,lv[7],lv[8],view_cam[0],view_cam[1],view_cam[2]);
+            if(fr_changed(&fr_quality,qv,10,.02f,.001f))
+                fr_line('Q',"scale=%.2f\tweather=%.0f\troadrefl=%.0f\tcarrefl=%.0f\theadlight=%.0f\tglow=%.0f\tnight=%.0f\tlights=%.0f\tbatches=%.0f\tworldlights=%.0f",
+                        qv[0],qv[1],qv[2],qv[3],qv[4],qv[5],qv[6],qv[7],qv[8],qv[9]);
+        }
         /* the sky is cleared to the fog colour: distant geometry dissolves
            into exactly what the horizon shows */
         rhi_cmd_clear_main((const float[4]){fog_color[0], fog_color[1], fog_color[2], 1}, 1.0f);
@@ -16175,6 +16219,9 @@ int main(int argc, char **argv) {
                 gps_route_state.off_seconds=0;
                 gps_route_state.solve_x=carpos[0]; gps_route_state.solve_y=carpos[1];
                 printf("GPS route: %d nodes, %.0f m, %d ms\n", gn, gd, g_dbg.gps_ms);
+                fr_line('G',"solve\tnodes=%d\tlen=%.0f\tsolver=%s\tpos=%.1f,%.1f,%.1f\thead=%.3f\tgoal=%.1f,%.1f",gn,gd,
+                        gps_xy==gps_retail_xy?"retail":"graph",carpos[0],carpos[1],carpos[2],heading,
+                        gn>0?gps_xy[2*gps_path[gn-1]]:0.0f,gn>0?gps_xy[2*gps_path[gn-1]+1]:0.0f);
             }
         }
         if (wm_destination_valid) {
@@ -16469,6 +16516,18 @@ int main(int argc, char **argv) {
                     hs.nav_target_x=wm_destination_valid?wm_destination.x:gps_xy[last*2];
                     hs.nav_target_y=wm_destination_valid?wm_destination.y:gps_xy[last*2+1];
                     hs.nav_dist_m=sample.remaining;
+                    if(fr_on()) {   /* flight recorder: bearing flips and off-route state */
+                        static float fr_bearing; static double fr_logged; static int fr_off;
+                        float turn=fabsf(remainderf(hs.nav_bearing-fr_bearing,2*(float)M_PI));
+                        double fr_now=SDL_GetTicks()*0.001; int off=sample.distance>GPS_OFF_ROUTE_M;
+                        if((turn>0.785f && fr_now-fr_logged>0.25) || off!=fr_off) {
+                            fr_line('G',"%s\tfrom=%.2f\tto=%.2f\tcar=%.1f,%.1f\thead=%.3f\tseg=%d/%d\toff=%.1f\ttarget=%.1f,%.1f\tleft=%.0f",
+                                    off!=fr_off?(off?"left-route":"back-on-route"):"turn",fr_bearing,hs.nav_bearing,carpos[0],carpos[1],
+                                    heading,sample.segment,g_dbg.gps_n,sample.distance,sample.x,sample.y,sample.remaining);
+                            fr_logged=fr_now; fr_off=off;
+                        }
+                        fr_bearing=hs.nav_bearing;
+                    }
                     /* A solve can start far from the road graph. Require movement since
                        that solve before retrying, avoiding repeated stationary solves. */
                     float mx=carpos[0]-gps_route_state.solve_x,my=carpos[1]-gps_route_state.solve_y;
@@ -17695,6 +17754,7 @@ int main(int argc, char **argv) {
             unsigned serial = 0;
             int song = music_player_song(music, &serial);
             chyron_update(chyron, song, serial, fem && fem_is_open(fem), ui_frame_seconds);
+            { static unsigned fr_serial; if(serial!=fr_serial) { fr_serial=serial; fr_line('E',"song\t%d",song); } }
             ug_cv_clear(&chyron_canvas);
             const UgFace *saved_face = ug_text_face();
             ug_text_set_face(ug_assets_main_face(chyron_assets));

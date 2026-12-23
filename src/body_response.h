@@ -11,6 +11,10 @@ typedef struct {
 } BodyMotion;
 typedef struct { int curve,stabilize;float torque_limit; } BodyMode;
 typedef struct { float position[3],angular_momentum[3];ResBasis axes;ResDerivative linear; } BodyDerivative;
+typedef enum { BODY_AWAKE, BODY_SETTLE, BODY_ASLEEP } BodyRest;
+BodyRest body_rest_state(const float velocity[3],const float omega[3],const ResBasis *axes,
+    int contacts,float throttle,int neutral,int held_awake,BodyRest previous);
+int body_rest_apply(BodyRest rest,BodyMotion *motion,ResBody *body);
 int body_selection(int state,unsigned selector);
 void body_select(BodyMotion *motion,const BodyCar *car,int adjusted);
 /* BC-1: selected local inverse yaw inertia for reduced planar coupling. */

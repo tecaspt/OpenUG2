@@ -36,7 +36,7 @@ typedef struct Stage1Drive {
     NitroFlameState flame; /* renderer can observe count and last_value */
     int flame_mode; /* 0 uninitialized, 1 automatic, 2 manual drag */
     int dynamic_body,dynamic_initialized;BodyCar body_car;BodyMotion motion;BodyMode body_mode;
-    unsigned inertia_selector;int body_race,impulses_suppressed;float body_gravity;
+    unsigned inertia_selector;int body_race,impulses_suppressed;float body_gravity;int body_rest;float body_awake_s;
     DriveSession session; /* body_race retains the resolved lifecycle status, not event family. */
     StageBodyObserve body_observe;void *body_observe_user;
     int contact_ready;CtState contacts;CtQuery contact_query;void *contact_user;

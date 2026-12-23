@@ -78,6 +78,9 @@ int chyron_init(MusicChyron *c,const UgAssets *a,const char *root) {
         if(!ap || !ug_fng_parse(ap->data,ap->len,&c->package[k],err,sizeof err))continue;
         if(!ug_scene_init(&c->scene[k],&c->package[k],&a->strings)){ug_fng_free(&c->package[k]);continue;}
         c->loaded[k]=1;ug_scene_set_assets(&c->scene[k],a);c->scene[k].pc_build=1;
+        /* Retail draws the equal-depth parts end, mid, tail, logo, ring: the reverse of file order
+         * (title trace cap-title-track.trace frame 1340). */
+        c->scene[k].tie_reverse=1;
         c->handler[k]=ug_scene_find_name(&c->scene[k],0x47ff4e7c);
         for(int j=0;j<3;j++)c->nodes[k][j]=ug_scene_find_name(&c->scene[k],hashes[j]);
         if(c->handler[k]<0 || c->nodes[k][0]<0 || c->nodes[k][1]<0 || c->nodes[k][2]<0){ug_scene_free(&c->scene[k]);ug_fng_free(&c->package[k]);c->loaded[k]=0;}
@@ -95,7 +98,7 @@ static int reset_scene(MusicChyron *c,int mode) {
     UgScene *scene=&c->scene[mode]; const UgAssets *assets=scene->assets;
     ug_scene_free(scene);
     if(!ug_scene_init(scene,&c->package[mode],&assets->strings))return 0;
-    ug_scene_set_assets(scene,assets);scene->pc_build=1;ug_scene_update(scene,0);
+    ug_scene_set_assets(scene,assets);scene->pc_build=1;scene->tie_reverse=1;ug_scene_update(scene,0);
     return 1;
 }
 void chyron_update(MusicChyron *c,int song,unsigned serial,int frontend,float seconds){

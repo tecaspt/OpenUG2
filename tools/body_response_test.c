@@ -1,4 +1,5 @@
 /* Every approved synthetic BR vector, entered at its declared boundary. */
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include "body_response.h"
@@ -12,7 +13,27 @@ static void basis(const J*j,ResBasis*b){if(j){vector(j->kid[0],b->forward);vecto
 static void cv(const J*j,const char*k,const float a[3]){J*v=jget(j,k);if(v)for(int i=0;i<3;i++)check(a[i],v->kid[i]->num,k);}
 static void cb(const J*j,const char*k,const ResBasis*b){J*v=jget(j,k);if(v){const float *a[3]={b->forward,b->lateral,b->up};for(int i=0;i<3;i++)for(int q=0;q<3;q++)check(a[i][q],v->kid[i]->kid[q]->num,k);}}
 static void state(const J*e,const BodyMotion*m,const ResBody*b){cv(e,"X",m->position);cv(e,"P",b->momentum);cv(e,"V",b->velocity);cv(e,"L",m->angular_momentum);cv(e,"Omega",m->omega);cv(e,"F",b->force);cv(e,"T",b->moment);cb(e,"B_columns",&m->axes);}
-int main(int argc,char**argv){g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/body-response/test-vectors";J*root=jload("body-response.json");J*vs=jget(root,"vectors");if(!vs)return 1;int count=0;
+static void rest_rule(void){
+ ResBasis level=res_basis_level(0),slope=level;slope.forward[2]=.2f;
+#define ST(vx,wz,b,n,thr,neu,held,prev) body_rest_state((const float[3]){vx,0,0},(const float[3]){0,0,wz},&(b),n,thr,neu,held,prev)
+ assert(ST(.1f,.1f,level,4,0,0,0,BODY_AWAKE)==BODY_ASLEEP);
+ assert(ST(.3f,.1f,level,4,0,0,0,BODY_AWAKE)==BODY_SETTLE);
+ assert(ST(.1f,.3f,level,4,0,0,0,BODY_AWAKE)==BODY_SETTLE);
+ assert(ST(.8f,0,level,4,0,0,0,BODY_AWAKE)==BODY_AWAKE);
+ assert(ST(0,0,level,4,.31f,0,0,BODY_ASLEEP)==BODY_AWAKE);
+ assert(ST(0,0,level,4,.30f,0,0,BODY_ASLEEP)==BODY_ASLEEP);
+ assert(ST(0,0,level,4,1,1,0,BODY_ASLEEP)==BODY_ASLEEP);
+ assert(ST(0,0,slope,4,0,0,0,BODY_ASLEEP)==BODY_AWAKE);
+ assert(ST(0,0,level,4,0,0,1,BODY_ASLEEP)==BODY_AWAKE);
+ assert(ST(0,0,level,0,0,0,0,BODY_AWAKE)==BODY_AWAKE);
+ assert(ST(0,0,level,0,0,0,0,BODY_ASLEEP)==BODY_ASLEEP);
+#undef ST
+ BodyMotion m={0};ResBody b={0};b.momentum[0]=2;m.angular_momentum[2]=4;
+ assert(!body_rest_apply(BODY_AWAKE,&m,&b)&&b.momentum[0]==2);
+ assert(body_rest_apply(BODY_SETTLE,&m,&b)&&fabsf(b.momentum[0]-1.9f)<1e-6f&&fabsf(m.angular_momentum[2]-3.8f)<1e-6f);
+ assert(body_rest_apply(BODY_ASLEEP,&m,&b)&&b.momentum[0]==0&&m.angular_momentum[2]==0);
+}
+int main(int argc,char**argv){rest_rule();g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/body-response/test-vectors";J*root=jload("body-response.json");J*vs=jget(root,"vectors");if(!vs)return 1;int count=0;
  for(int n=0;n<vs->n;n++){J*v=vs->kid[n],*i=jget(v,"inputs"),*e=jget(v,"expected");case_id=jstrv(v,"id");const char*op=jstrv(v,"operation");
   ResBody b={.mass=(float)jnum(i,"M",1),.z=(float)jnum(i,"z",0)};BodyMotion m={.axes={{1,0,0},{0,1,0},{0,0,1}},.adjusted=(int)jnum(i,"s",0)};BodyCar c={.inertia={1,1,1},.yaw_scale=(float)jnum(i,"kI",1)};
   getv(i,"P",b.momentum);getv(i,"V",b.velocity);getv(i,"F",b.force);getv(i,"T",b.moment);getv(i,"L",m.angular_momentum);getv(i,"Omega",m.omega);getv(i,"X",m.position);getv(i,"I_selected",c.inertia);basis(jget(i,"B_columns"),&m.axes);

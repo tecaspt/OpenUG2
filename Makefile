@@ -96,7 +96,7 @@ SRC += src/movie_screen.c src/movie_player.c src/vp6.c src/ea_adpcm.c src/ea_mov
 HDRS += src/movie_screen.h src/movie_player.h src/vp6.h src/ea_adpcm.h src/ea_movie.h
 # Task CL: retail MicroTalk speech. bigf/mtalk are the container and codec the sfx tools already
 # use from tools/; the game needs them now that main.c plays a line through the mixer.
-SRC += src/bigf.c src/mtalk.c src/speech.c src/music.c src/music_player.c src/music_trax.c src/music_chyron.c
+SRC += src/bigf.c src/mtalk.c src/speech.c src/music.c src/music_player.c src/music_trax.c src/music_chyron.c src/flight_rec.c
 HDRS += src/bigf.h src/mtalk.h src/speech.h
 HDRS += src/hud_race.h src/dir_scan.h src/data_path.h
 HDRS += src/hud_neighbourhood.h
@@ -1034,6 +1034,7 @@ body-feedback-test: tools/body_feedback_test.c tools/drive_stage5_test.c tools/d
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/body_feedback_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c -o build/body_feedback_test -lm
 	./build/body_feedback_test
+tests: body-response-test
 .PHONY: body-response-test body-feedback-test
 
 body-opposing-gate-test: tools/body_opposing_gate_test.c src/body_response.c src/resistance.c src/body_response.h
@@ -1569,9 +1570,11 @@ career-shop-dialog-test: tools/career_shop_dialog_test.c src/gui_dialog.c src/gu
 
 # Deterministic synthetic audio checks and dummy callback evidence capture.
 audio-ae-test: tools/audio_ae_test.c src/audio.c src/audio.h src/sfx_game.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c
-	@mkdir -p build
+	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/audio_ae_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/audio_ae_test $(SDL_LIBS) -lm
 	./build/audio_ae_test
+
+tests: audio-ae-test
 
 audio-ae-capture: tools/audio_ae_capture.c src/audio.c src/audio.h src/sfx_game.c src/sfx_play.c src/sfx_bank.c
 	@mkdir -p build
@@ -2100,3 +2103,20 @@ track-icon-test: tools/track_icon_test.c src/game_catalog.h src/race.h
 	./build/track_icon_test
 
 tests: track-icon-test
+
+# Offline lot-drive baseline against local RoutesAll data; no game process.
+gps-lot-drive-test: tools/gps_lot_drive.c src/gps_retail.c src/road_sectors.c src/gps_retail.h src/road_sectors.h src/gps_marker.h
+	@mkdir -p build/scratch
+	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function -Isrc tools/gps_lot_drive.c src/gps_retail.c src/road_sectors.c -o build/scratch/gps_lot_drive -lm
+	build/scratch/gps_lot_drive "$(OPENUG2_DATA)/TRACKS/ROUTESL4RA/RoutesAll.bin"
+
+.PHONY: gps-lot-drive-test
+tests: gps-lot-drive-test
+
+.PHONY: flight-rec-test
+flight-rec-test: tools/flight_rec_test.c src/flight_rec.c src/flight_rec.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/flight_rec_test.c src/flight_rec.c -o build/scratch/flight_rec_test -lm
+	./build/scratch/flight_rec_test
+
+tests: flight-rec-test
