@@ -351,6 +351,10 @@ int main(void) {
     CHECK(showroom_open_panels(36)==1u<<CAR_TRUNK);
     CHECK(showroom_open_panels(160)==((1u<<CAR_DOOR_LEFT)|(1u<<CAR_DOOR_RIGHT)));
     CHECK(showroom_open_panels(CD_VISUAL_SLOTS)==0);
+    CHECK(showroom_open_panels(CR_VIS_LEGACY+N2_PART_HOOD)==0);
+    CHECK(showroom_open_panels(9)!=0);
+    CHECK(showroom_open_panels(68)==showroom_open_panels(9));
+    CHECK(showroom_open_panels(94)==0 && showroom_open_panels(96)==0);
     CHECK(showroom_audio_empty(2,1)==cd_hash("AUDIO_COMP_EMPTY_MEDIUM_PAINT_A"));
     CarPanelClip clip={.frames=2,.pivot={2,0,0},.q={{0,0,0,1},{0,0,1,0}}};
     float elapsed=0, matrix[16];

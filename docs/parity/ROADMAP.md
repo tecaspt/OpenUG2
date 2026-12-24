@@ -6,10 +6,15 @@ or agent) resuming the work should read it first, then [CHANGELOG.md](CHANGELOG.
 plan ([M1-PLAN.md](M1-PLAN.md)).
 
 ## Ground rules
-- Clean room. Parse the retail **data** files; never read, copy or translate the retail executable or any
-  decompiled/recompiled code derived from it. External reverse-engineering notes may inform behaviour and must be
-  tagged `[external-doc]`. Code may be reused only from licence-compatible (MIT/BSD/Apache/zlib), non-decompiled
-  projects, with attribution.
+- How facts are obtained. Most come from parsing the retail **data** files. Many behavioural facts (rules, timings,
+  formulas, table layouts) come from reading and disassembling the player's own copy of the retail executable, and
+  from traces of the running game; the documents and source comments cite the addresses. Earlier versions of this file
+  said the executable was never read. That was wrong. The people who read the executable also wrote the engine code,
+  so this is not a two-team clean-room process.
+- Never commit disassembly, decompiler output, copied or translated game code, or retail tables: describe the behaviour,
+  write original code, and read tables from the player's own files at run time. Code may be reused only from
+  licence-compatible (MIT/BSD/Apache/zlib), non-decompiled projects, with attribution. External reverse-engineering
+  notes are tagged `[external-doc]`.
 - Every behavioural claim in specs is tagged `[data]` (read from the files), `[observed]` (seen in the retail game or
   a run), `[external-doc]`, or `[inferred]`.
 - No retail bytes in the repository: tests use synthetic vectors; checks that need retail data read it at run time

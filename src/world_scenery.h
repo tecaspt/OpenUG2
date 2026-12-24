@@ -11,7 +11,9 @@ typedef struct {
     unsigned char membership, checked;
 } WGSelected;
 typedef struct { WGSelected *items; size_t count; } WGSelection;
-enum { WG_EVENT=1, WG_OTHER=2, WG_ACTIVE=4, WG_KNOCKDOWN=8 };
+enum { WG_EVENT=1, WG_OTHER=2, WG_ACTIVE=4, WG_KNOCKDOWN=8, WG_MARKER=16 };
+/* Free-roam shop marker group (0x578200-0x57823a): retail activates at most one of the three. */
+enum { WG_MARKERS_NONE, WG_MARKERS_FREE_ROAM, WG_MARKERS_STAGE0, WG_MARKERS_STAGE0A, WG_MARKERS_COUNT };
 
 /* Runtime policy remains deliberately narrower than retail semantics. Normal
  * free roam hides only placements proven exclusive to numeric event groups.
@@ -61,6 +63,19 @@ static int wg_career_stage(const char *name) {
     int n=wg_numeric_id(name+15);
     return n?n:-1;
 }
+static const char *const wg_marker_names[WG_MARKERS_COUNT]={"","FREE_ROAM","FREE_ROAM_STAGE0","FREE_ROAM_STAGE0A"};
+/* Marker group of a scenery group name, else WG_MARKERS_NONE. */
+static inline int wg_marker_group(const char *name) {
+    for(int i=1;i<WG_MARKERS_COUNT;i++)if(!strcmp(name,wg_marker_names[i]))return i;
+    return WG_MARKERS_NONE;
+}
+/* The group's hash, which the marker particles name it by (shop_markers.h); 0 for none. */
+static inline uint32_t wg_marker_hash(int group) {
+    if(group<=WG_MARKERS_NONE || group>=WG_MARKERS_COUNT)return 0;
+    uint32_t h=0xffffffffu;
+    for(const char *c=wg_marker_names[group];*c;c++)h=h*33u+(unsigned char)*c;
+    return h;
+}
 /* Selection event: -1 open, -2-stage career free roam in stage 0-4 (that
  * stage's closures stand, 0x5782b0), positive race event, 0 unchanged. */
 /* Does this bundle author a group for the requested event? Free roam (-1) and
@@ -83,9 +98,9 @@ static int wg_selected_cmp(const void *aa,const void *bb) {
     if(a->section!=b->section)return a->section<b->section?-1:1;
     return (a->row>b->row)-(a->row<b->row);
 }
-static int wg_selection_open(const WGTable *table,int event,WGSelection *out) {
+static int wg_selection_open(const WGTable *table,int event,int markers,WGSelection *out) {
     memset(out,0,sizeof *out);
-    if(event < -6 || event > 65535)return 0;
+    if(event < -6 || event > 65535 || markers<0 || markers>=WG_MARKERS_COUNT)return 0;
     size_t n=table->override_count;
     WGSelected *items=n?calloc(n,sizeof *items):NULL;
     if(n&&!items)return 0;
@@ -97,6 +112,8 @@ static int wg_selection_open(const WGTable *table,int event,WGSelection *out) {
         const unsigned char *g=table->groups+p;
         int id=wg_event_id((const char *)g+8);
         unsigned bits=event && (id || wg_isolated_closure((const char *)g+8))?WG_EVENT:WG_OTHER;
+        const int marker=wg_marker_group((const char *)g+8);
+        if(marker)bits=WG_MARKER|(marker==markers?WG_ACTIVE:0);
         if(!strcmp((const char *)g+8,"SMOKEABLE"))bits|=WG_KNOCKDOWN;
         if(id>0&&id==event)bits|=WG_ACTIVE;
         if(event<=-2 && wg_career_stage((const char *)g+8)==-2-event)bits|=WG_ACTIVE;
@@ -115,6 +132,6 @@ static const WGSelected *wg_selection_find(const WGSelection *s,unsigned section
 }
 static int wg_selection_visible(const WGSelection *s,unsigned section,unsigned row) {
     const WGSelected *i=wg_selection_find(s,section,row);
-    return !i || !(i->membership&WG_EVENT) || (i->membership&(WG_OTHER|WG_ACTIVE));
+    return !i || !(i->membership&(WG_EVENT|WG_MARKER)) || (i->membership&(WG_OTHER|WG_ACTIVE));
 }
 #endif

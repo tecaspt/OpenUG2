@@ -300,7 +300,7 @@ static int bundle_open(Bundle *b, const char *troot, const char *reg) {
         winst_parse_regions(companion, clen, &b->regions, &b->nregions);
         WGTable table;
         if (wg_open_file(companion, (size_t)clen, &table) &&
-            wg_selection_open(&table, -1, &b->free_sel)) {
+            wg_selection_open(&table, -1, WG_MARKERS_NONE, &b->free_sel)) {
             int valid = winst_check_scenery(b->data, 0, b->len, 0, &b->free_sel);
             for (size_t i = 0; i < b->free_sel.count; i++)
                 if (!b->free_sel.items[i].checked) valid = 0;

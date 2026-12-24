@@ -129,6 +129,8 @@ void world_resident_resources_free(WorldResidentResources *resources) {
     free(resources->mesh_textures);
     free(resources->mesh_modes);
     free(resources->mesh_batch);
+    free(resources->glow_batch);
+    scenery_batches_free(&resources->scenery);
     free(resources->debug_batches);
     free(resources->vista_mesh);
     free(resources->obstacles);
@@ -175,6 +177,65 @@ static int resident_vista_batches(WorldResidentResources *resources,
     return 1;
 }
 
+static N2Batch *resident_scenery_batch(WorldResidentResources *v, int i) {
+    if (i < v->ordinary_count) return v->ordinary + i;
+    i -= v->ordinary_count;
+    return i < v->glow_count ? v->glow + i : v->vista + (i - v->glow_count);
+}
+
+static int resident_scenery_batches(WorldResidentResources *v, const WorldNeighborhood *w) {
+    int nmesh = w->scene.count, n = nmesh + v->vista_count, ok = 0;
+    int *list = (int *)malloc((size_t)n * sizeof *list), *batch = (int *)malloc((size_t)n * sizeof *batch);
+    int *nidx = (int *)malloc((size_t)n * sizeof *nidx);
+    if (list && batch && nidx) {
+        for (int i = 0; i < nmesh; i++) {
+            list[i] = w->scene.meshes[i].scenery_node;
+            nidx[i] = w->scene.meshes[i].nidx;
+            batch[i] = v->mesh_batch[i] >= 0 ? v->mesh_batch[i]
+                     : v->glow_batch[i] >= 0 ? v->ordinary_count + v->glow_batch[i] : -1;
+        }
+        for (int k = 0; k < v->vista_count; k++) {   /* a skyline batch holds one mesh or a part of it */
+            list[nmesh+k] = w->vista.meshes[v->vista_mesh[k]].scenery_node;
+            nidx[nmesh+k] = v->vista[k].index_count;
+            batch[nmesh+k] = v->ordinary_count + v->glow_count + k;
+        }
+        ok = scenery_batches_build(&v->scenery, &w->scenery, list, batch, nidx, n,
+                                   v->ordinary_count + v->glow_count + v->vista_count);
+    }
+    for (int i = 0; ok && i < v->scenery.nbatch; i++) {
+        N2Batch *b = resident_scenery_batch(v, i);
+        b->scenery = v->scenery.range + v->scenery.start[i];
+        b->nscenery = v->scenery.start[i+1] - v->scenery.start[i];
+    }
+    free(list); free(batch); free(nidx);
+    return ok;
+}
+
+int world_resident_scenery(WorldResident *resident, int eye, const float pos[3], unsigned allowed) {
+    if (!resident) return 0;
+    WorldResidentResources *v = &resident->resources;
+    Uint64 begin = SDL_GetPerformanceCounter();
+    unsigned views = scenery_eye_views(eye), keep = (v->scenery_allowed & ~views) | (allowed & views);
+    int changed = scenery_batches_update(&v->scenery, &resident->world.scenery, eye, pos[0], pos[1],
+                                         allowed & views ? 1 | (allowed & SCV_KEEP_BODIES) : 0);
+    if (!changed && keep == v->scenery_allowed) return 0;
+    v->scenery_allowed = (unsigned char)keep;
+    for (int i = 0; i < v->scenery.nbatch; i++) {
+        N2Batch *b = resident_scenery_batch(v, i);
+        b->scenery_hidden = v->scenery.hidden[i] & v->scenery_allowed;
+        b->scenery_partial = v->scenery.partial[i] & v->scenery_allowed;
+    }
+    v->scenery_us = (float)((double)(SDL_GetPerformanceCounter() - begin) * 1e6 /
+                            (double)SDL_GetPerformanceFrequency());
+    v->scenery_updates++;
+    return 1;
+}
+
+int world_resident_main_rule(const WorldResident *resident) {
+    return resident && resident->resources.scenery.nbatch > 0 &&
+           (resident->resources.scenery_allowed & SCV_MAIN) && resident->resources.scenery.eye[SCE_MAIN].zone >= 0;
+}
+
 /* Loading telemetry needs a monotonic clock, not POSIX thread emulation. */
 static void wrb_now(struct timespec *out) {
 #ifdef _WIN32
@@ -214,6 +275,9 @@ static int resident_resources_step(WorldResidentResources *resources,
             (size_t)mesh_count, sizeof *resources->mesh_modes);
         resources->mesh_batch = (int *)malloc(
             (size_t)mesh_count * sizeof *resources->mesh_batch);
+        resources->glow_batch = (int *)malloc((size_t)mesh_count * sizeof *resources->glow_batch);
+        if (!resources->glow_batch) goto fail;
+        for (int i = 0; i < mesh_count; i++) resources->glow_batch[i] = -1;
         if (!resources->texture_keys || !resources->textures ||
             !resources->texture_modes || !resources->mesh_textures ||
             !resources->mesh_modes || !resources->mesh_batch) goto fail;
@@ -264,9 +328,9 @@ static int resident_resources_step(WorldResidentResources *resources,
         resources->sky_count = upload_cat_batches(
             &neighborhood->scene, N2_SKY, resources->mesh_textures,
             &resources->sky, NULL);
-        resources->glow_count = upload_cat_batches(
+        resources->glow_count = upload_cat_batches_map(
             &neighborhood->scene, N2_GLOW, resources->mesh_textures,
-            &resources->glow, NULL);
+            &resources->glow, NULL, resources->glow_batch);
         if (resources->sky_count < 0 || resources->glow_count < 0) goto fail;
         resources->upload = upload_world_batches_begin(
             &neighborhood->scene, (const float (*)[4])neighborhood->mbb,
@@ -289,6 +353,8 @@ static int resident_resources_step(WorldResidentResources *resources,
         }
         if (resources->ordinary_count <= 0 || !resources->ordinary) goto fail;
         if (!resident_vista_batches(resources, neighborhood)) goto fail;
+        if (!resident_scenery_batches(resources, neighborhood))
+            fprintf(stderr, "scenery visibility: out of memory, drawing everything\n");
 
         resources->debug_batches = (WorldMeshBatch *)calloc(
             (size_t)resources->ordinary_count, sizeof *resources->debug_batches);
@@ -402,7 +468,7 @@ int world_resident_prepare(WorldResident *candidate,
 
     WLoadOptions options = {
         1, center_x, center_y, args->policy.resident_radius,
-        args->scenery_event
+        args->scenery_event, args->scenery_markers
     };
     if (!world_neighborhood_load(&candidate->world, args->track_root,
                                  args->trackname, &options)) return 0;

@@ -46,5 +46,20 @@ int main(void) {
     assert(fabsf(pose.eye[0]-100)<0.001f && fabsf(pose.eye[1]-200)<0.001f && fabsf(pose.eye[2]-5)<0.001f);
     nis_scene_camera_sample(&track,0,&an,&pose);           /* local look (0,1,0) -> 90 deg CCW = (-1,0,0) */
     assert(fabsf(pose.look[0]-99)<0.001f && fabsf(pose.look[1]-200)<0.001f);
+    /* drawn scene time: a fixed-step run keeps whole ticks; on a real display every frame advances by its own
+       duration, where whole ticks would repeat some poses and skip others */
+    assert(nis_scene_time(0,0,1)==0 && nis_scene_time(41,0,1)==41);
+    assert(nis_scene_time(0,0,0.4f)==0);
+    {
+        static const double ms[]={16.1,17.2,16.7,15.9,17.6,8.4,8.3,16.6,33.4,16.5};
+        double left=0; float last=0; int tick=0,repeated=0;
+        for(int i=0;i<200;i++) {
+            double ticks=ms[i%10]*0.06; left+=ticks; int steps=(int)left; left-=steps;
+            float t=nis_scene_time(tick,steps,(float)left); tick+=steps; repeated+=steps==0;
+            if(i>1) assert(fabs(t-last-ticks)<0.001);
+            last=t;
+        }
+        assert(repeated>0);
+    }
     puts("flyover_test: PASS (valid, interpolation, projection, bounds, space, shop scenes and fallback)");return 0;
 }

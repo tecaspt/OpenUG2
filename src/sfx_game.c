@@ -19,7 +19,9 @@
 #define SFG_HEAVY_S     0.45f  /* longer than this are heavy crashes */
 #define SFG_HIT_FULL    0.45f  /* game hit value treated as the hardest crash (audio_wall_contact caps at .45) */
 #define SFG_SKID_FULL   0.35f  /* main.c caps g_skid at .35 */
-#define SFG_ROAD_FULL   0.35f  /* g_road_vol = speed^2 * .35 at top speed */
+#define SFG_ROAD_FULL   0.35f  /* g_road_vol = road_noise_level * .35 */
+#define SFG_ROAD_TOP    78.0f  /* m/s (175 mph): the road pitch control is linear up to here (0x4735e0) */
+#define SFG_PAN         0.707f /* centred voice, as for the engine */
 #define SFG_IMPACT_GAP  0.08f  /* seconds between two impact one-shots */
 #define SFG_MAX_IMPACTS 128
 
@@ -122,7 +124,7 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
         float s = clamp01(in->skid / SFG_SKID_FULL);
         if (s > 0.02f) {
             if (!sfx_active(g->mix, g->vskid)) g->vskid = sfx_play(g->mix, &g->skid, 0.0f, 1.0f, 1);
-            sfx_set(g->mix, g->vskid, master * 0.7f * s, 0.9f + 0.2f * s);
+            sfx_set(g->mix, g->vskid, master * in->skid_gain * SFG_PAN * s, 0.9f + 0.2f * s);
             g->skid_quiet = 0;
         } else if (sfx_active(g->mix, g->vskid)) {
             /* release: ramp to silence (SFX_GAIN_RAMP_MS), stop once a whole callback has passed */
@@ -130,11 +132,11 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
             else { sfx_stop(g->mix, g->vskid); g->vskid = 0; g->skid_quiet = 0; }
         }
     }
-    /* road / wind bed: always-on loop, level with speed squared, pitch with speed */
+    /* road noise: always-on loop, level and pitch follow speed */
     if (g->have_road) {
         float r = clamp01(in->road / SFG_ROAD_FULL);
         if (!sfx_active(g->mix, g->vroad)) g->vroad = sfx_play(g->mix, &g->road, 0.0f, 1.0f, 1);
-        sfx_set(g->mix, g->vroad, master * 0.5f * r, 0.75f + 0.5f * sqrtf(r));
+        sfx_set(g->mix, g->vroad, master * in->road_gain * SFG_PAN * r, 0.75f + 0.5f * clamp01(in->speed / SFG_ROAD_TOP));
     }
     /* gear shift between two forward gears */
     if (g->have_shift && in->gear > 0 && g->last_gear > 0 && in->gear != g->last_gear) {

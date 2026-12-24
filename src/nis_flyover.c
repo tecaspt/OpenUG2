@@ -100,6 +100,10 @@ int nis_flyover_load(NisFlyoverTrack *t,const unsigned char *camera,size_t camer
     if(t->local) { memset(t,0,sizeof *t); return 0; }   /* the career flyover is world space */
     return 1;
 }
+float nis_scene_time(int tick,int steps,float alpha) {
+    float t=(float)(tick+steps-1)+(alpha<0?0:alpha>1?1:alpha);
+    return t>0?t:0;
+}
 int nis_flyover_ticks(const NisFlyoverTrack *t) { return t && t->count ? t->ticks : NIS_FLYOVER_TICKS; }
 static float lerp(float a,float b,float t) { return a+(b-a)*t; }
 static float hermite(float a,float b,float ma,float mb,float t) {
@@ -123,19 +127,19 @@ static const NisFlyoverPose keys[] = {
 static float cubic(float a,float b,float c,float d,float t) {
     return b+.5f*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
 }
-void nis_flyover_sample(int tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
+void nis_flyover_sample(float tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
     NisFlyoverPose p[6]; for(int i=0;i<5;i++)p[i]=keys[i]; p[5]=*end;
     if(tick<0)tick=0;
     if(tick>NIS_FLYOVER_TICKS)tick=NIS_FLYOVER_TICKS;
-    float u=(float)tick*5.0f/NIS_FLYOVER_TICKS; int i=(int)u;
+    float u=tick*5.0f/NIS_FLYOVER_TICKS; int i=(int)u;
     if(i>=5){*out=*end;return;}
     float t=u-i; int a=i?i-1:i,d=i+2<6?i+2:5;
     for(int k=0;k<3;k++) {out->eye[k]=cubic(p[a].eye[k],p[i].eye[k],p[i+1].eye[k],p[d].eye[k],t); out->look[k]=cubic(p[a].look[k],p[i].look[k],p[i+1].look[k],p[d].look[k],t);}
     out->fov=0.9f;
 }
-void nis_flyover_sample_track(const NisFlyoverTrack *t,int tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
+void nis_flyover_sample_track(const NisFlyoverTrack *t,float tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
     if(!t || t->count<1 || t->ticks<=0) {nis_flyover_sample(tick,end,out);return;}
-    float x=(float)tick/t->ticks; if(x<0)x=0; if(x>1)x=1;
+    float x=tick/t->ticks; if(x<0)x=0; if(x>1)x=1;
     int i=0; while(i+1<t->count && x>=t->keys[i+1].time)i++;
     const NisFlyoverKey *a=&t->keys[i];
     float finish=i+1<t->count?t->keys[i+1].time:1.0f;
@@ -149,7 +153,7 @@ static void to_world(const NisAnchor *a,const float in[3],float out[3]) {
     float c=cosf(a->yaw),s=sinf(a->yaw);
     out[0]=a->pos[0]+c*in[0]-s*in[1]; out[1]=a->pos[1]+s*in[0]+c*in[1]; out[2]=a->pos[2]+in[2];
 }
-void nis_scene_camera_sample(const NisFlyoverTrack *t,int tick,const NisAnchor *anchor,NisFlyoverPose *out) {
+void nis_scene_camera_sample(const NisFlyoverTrack *t,float tick,const NisAnchor *anchor,NisFlyoverPose *out) {
     NisFlyoverPose end={{0,0,0},{0,1,0},0.9f};
     nis_flyover_sample_track(t,tick,&end,out);
     if(t && t->local && anchor) {

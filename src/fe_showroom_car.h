@@ -241,12 +241,97 @@ static inline int showroom_panel(const char *name,int split) {
     return -1;
 }
 
+/* Body-space box (min xyz, max xyz) of what a retail slot shows, for the plain
+ * part views. Parts in pairs give the one on the car's right, the side the
+ * whole-car view shows. Returns 0 when the slot has no single place on the car. */
+static int fe_showroom_part_box(const N2Scene *car,const unsigned char *data,long len,int slot,
+                                const float wheel[4][16],float radius,float box[6]) {
+    int part=-1,pair=0;
+    const char *name=NULL;
+    switch(slot) {
+    case 1: part=N2_PART_FRONT; break;
+    case 2: part=N2_PART_REAR; break;
+    case 7: case 53: name="ROOF"; break;
+    case 9: case 52: case 13: case 68: case 155: part=N2_PART_HOOD; break;
+    case 11: part=N2_PART_SKIRT; pair=1; break;
+    case 12: case 69: case 34: case 54: case 96: case 157: name="_TRUNK"; break;
+    case 14: case 159: part=N2_PART_HEADLIGHT; pair=1; break;
+    case 15: part=N2_PART_TAILLIGHT; pair=1; break;
+    case 16: case 71: part=N2_PART_REAR; break;
+    case 32: name="_SIDE_"; pair=1; break;
+    case 56: case 95: case 160: name="_DOOR_"; pair=1; break;
+    case 55: name="_DOOR_"; pair=2; break;
+    case 27: case 29: case 70: case 73:
+        if(!wheel || !(radius>0))return 0;
+        for(int i=0;i<3;i++) {
+            box[i]=wheel[1][12+i]-(i==1?.1f:radius);
+            box[i+3]=wheel[1][12+i]+(i==1?.1f:radius);
+        }
+        return 1;
+    case 57: case 58:   /* the rear quarter, round and above its wheel */
+        if(!wheel || !(radius>0))return 0;
+        for(int i=0;i<3;i++) {
+            const float hub=wheel[slot==57?2:3][12+i];
+            box[i]=hub-(i==1?.1f:i==2?radius:1.5f*radius);
+            box[i+3]=hub+(i==1?.1f:i==2?2*radius:1.5f*radius);
+        }
+        return 1;
+    default: return 0;
+    }
+    for(int i=0;i<3;i++){box[i]=1e30f;box[i+3]=-1e30f;}
+    for(int i=0;i<car->count;i++) {
+        const N2Mesh *m=car->meshes+i;
+        if(name) {
+            char source[64];
+            n2_car_source_name(data,len,m,source);
+            if(!strstr(source,name) || strstr(source,"_AUDIO"))continue;
+        } else if(m->car_part!=part+1)continue;
+        for(int j=0;j<m->nidx;j++) {
+            const float *v=m->verts+(size_t)m->idx[j]*5;
+            if((pair==1 && v[1]>0) || (pair==2 && v[1]<0))continue;
+            for(int a=0;a<3;a++) {
+                box[a]=fminf(box[a],v[a]);
+                box[a+3]=fmaxf(box[a+3],v[a]);
+            }
+        }
+    }
+    return box[0]<=box[3];
+}
+
+/* Widens the trunk's box by where its lid stands when open. Returns 0 when the
+ * car has no such movement. */
+static int fe_showroom_open_box(const N2Scene *car,const unsigned char *data,long len,
+                                const CarPanelClip *lid,float box[6]) {
+    float time=0,swing[16];
+    if(!car_panel_step(lid,&time,1,1e6f,swing))return 0;
+    for(int i=0;i<car->count;i++) {
+        const N2Mesh *m=car->meshes+i;
+        char source[64];
+        n2_car_source_name(data,len,m,source);
+        if(showroom_panel(source,0)!=CAR_TRUNK)continue;
+        for(int j=0;j<m->nidx;j++) {
+            const float *v=m->verts+(size_t)m->idx[j]*5;
+            for(int a=0;a<3;a++) {
+                const float at=swing[a]*v[0]+swing[4+a]*v[1]+swing[8+a]*v[2]+swing[12+a];
+                box[a]=fminf(box[a],at);
+                box[a+3]=fmaxf(box[a+3],at);
+            }
+        }
+    }
+    return 1;
+}
+
+/* Panels a slot opens. A part view opens the hood for slot 68 alone (0x4c1f3a);
+ * the neon views open hood and trunk for 155 and 157 (0x50f29d), trunk audio the
+ * trunk (0x559479, 0x55953c), and the specialty screen a split hood or the
+ * doors (0x5693e4-0x56945b). The paint screen opens the hood for its engine
+ * colours as well (0x55ccbe). None of the callers of 0x61f820 is a body shop
+ * list, so its hoods and trunks stay shut. */
 static inline unsigned showroom_open_panels(unsigned slot) {
-    if(slot==9 || slot==155 || slot==CR_VIS_LEGACY+N2_PART_HOOD ||
-       slot==CR_VIS_LEGACY+N2_PART_ENGINE)
+    if(slot==9 || slot==68 || slot==155)
         return (1u<<CAR_HOOD)|(1u<<CAR_HOOD_LEFT)|(1u<<CAR_HOOD_RIGHT);
     if(slot==160)return (1u<<CAR_DOOR_LEFT)|(1u<<CAR_DOOR_RIGHT);
-    if((slot>=34 && slot<=46) || slot==72 || slot==96 || slot==157)
+    if((slot>=34 && slot<=46) || slot==72 || slot==157)
         return 1u<<CAR_TRUNK;
     return 0;
 }

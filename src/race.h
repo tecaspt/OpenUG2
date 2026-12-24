@@ -42,5 +42,12 @@ static inline void race_drift_step_factors(RaceDrift *d,const float velocity[2],
     float si[2]={velocity[0]*RR_LEGACY_TICK_HZ,velocity[1]*RR_LEGACY_TICK_HZ};
     rr_drift_step_factors(d,si,heading,metres,grounded,collision,dt,vehicle_class,factor);
 }
+/* closing in m/s, velocity after the contact and turn in legacy units per tick. */
+static inline void race_drift_wall_hit(RaceDrift *d,float closing,const float velocity[2],
+        float mass,float half_length,float half_width,float heading,float turn,const float normal[2]) {
+    if(!velocity || !normal)return;
+    float slide=(velocity[1]*normal[0]-velocity[0]*normal[1])*RR_LEGACY_TICK_HZ;
+    rr_drift_wall_hit(d,closing,slide,mass,half_length,half_width,heading,turn*RR_LEGACY_TICK_HZ,normal);
+}
 static inline void race_drift_bank(RaceDrift *d) {rr_drift_bank(d);}
 #endif

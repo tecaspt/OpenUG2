@@ -17,6 +17,7 @@
 #include "nfsu2.h"
 #include "street_flares.h"
 #include "car_lamp_flares.h"
+#include "scenery_cull.h"
 
 /* Shader prologues. Desktop: GLSL 1.20, precision qualifiers compile away.
  * GLES: vertex shaders need highp (world coordinates are kilometres, mediump
@@ -30,6 +31,8 @@
 #  define GLSL_VS_HEADER "#version 120\n#define lowp\n#define mediump\n#define highp\n"
 #  define GLSL_FS_HEADER GLSL_VS_HEADER
 #endif
+
+#include "render_sprite.h"
 
 /* per-mesh GPU buffers + computed normals */
 typedef struct {
@@ -83,6 +86,10 @@ typedef struct {
                                  separate, unrelated render treatment. */
     PropBatchRange *props;
     int nprops;
+    unsigned char scenery_hidden;  /* SCV_* views that skip this batch (scenery_cull.h) */
+    unsigned char scenery_partial; /* SCV_* views that draw only some of its ranges */
+    const SceneryRange *scenery;   /* borrowed, nscenery of them */
+    int nscenery;
 } N2Batch;
 
 /* the one shader program + its parameter block (render_params.h) */
@@ -344,6 +351,12 @@ int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order);
  * and fog on exit. Caller binds the program and texture unit zero. */
 int render_world_glows(const RProg *r,const N2Batch *batches,int count,
                         const float mvp[16]);
+/* Particle quads, uploaded once and drawn as one range per batch, in order. Depth tested without writing, no
+ * fog; texel rgb x vertex rgb x 2, alpha x 1 (retail pixel shader e41a79a8). Returns the draws. */
+typedef struct { RhiTexture texture; int first, count, additive; } RenderSpriteBatch;
+enum { RENDER_SPRITES_MAX = 1536 };
+int render_sprites(const RProg *r,const RenderSprite *sprites,const RenderSpriteBatch *batches,int count,
+                   const float mvp[16]);
 int render_street_flares(const RProg *r, GpuMesh *quad, RhiTexture texture,
                          const N2StreetFlare *flares, int nflares,
                          const float cam[3], const float look[3],
@@ -394,6 +407,10 @@ void upload_world_batches_cancel(WorldBatchUpload **job);
  * treatment, so their callers pass mtexmode = NULL (-> N2_DRAW_OPAQUE). */
 int  upload_cat_batches(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batch **out,
                         const unsigned char *mtexmode);
+/* The same, and writes the batch of every mesh of that category into meshbatch
+ * (one entry per scene mesh; other entries are left alone). */
+int  upload_cat_batches_map(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batch **out,
+                            const unsigned char *mtexmode, int *meshbatch);
 void render_batch_array_free(N2Batch **batches, int *count);
 /* Update only struck panels' existing VBO ranges; all passes share those buffers. */
 int render_world_prop_updates(const N2Scene *scene,N2Batch *batches,int count,
@@ -413,6 +430,8 @@ typedef struct {
 void render_world_pipelines(const RProg *r, UG2WorldPipelines *p);
 /* BatchedVertex batch through the bound pipeline (rhi_cmd_bind_pipeline) */
 void render_draw_batch(const N2Batch *b);
+/* Only the index ranges one SCV_* view may see; returns the draw calls made. */
+int render_draw_batch_view(const N2Batch *b, unsigned view);
 /* Pipelines of the car passes (GpuMesh layout). */
 typedef struct {
     RhiPipeline opaque[3],   /* by RhiCullMode: none, back, front; depth write */

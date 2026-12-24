@@ -29,7 +29,8 @@ typedef struct PostRaceInfo {
     RrReward reward; /* optional supplied award; available=0 leaves existing title */
 } PostRaceInfo;
 enum { PR_STAND_FINISHED=0, PR_STAND_RUNNING, PR_STAND_OUT };
-enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS, PR_ACT_SAVE };
+enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS, PR_ACT_SAVE,
+       PR_ACT_NEXT /* the next heat of a career event */ };
 enum { PR_SCREEN_RESULTS, PR_SCREEN_TOURN_RESULTS, PR_SCREEN_TOURN_STANDINGS,
        PR_SCREEN_REWARD, PR_SCREEN_STATS, PR_SCREEN_WORLD_MAP, PR_SCREEN_MENU, PR_SCREEN_SAVE };
 /* Pure flow and copied presentation state, also available without a renderer. */

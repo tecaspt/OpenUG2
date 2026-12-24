@@ -14,6 +14,23 @@ Source: ~/SPEED2.trace, frame 2600 (calls 49980143-49989659), cross-checked on f
 All six faces every frame at max settings (frames 1800, 2597-2602, 3000 each show six RT switches).
 Matches the existing mask row 12 of 0x7feea0 (quality 3).
 
+Below maximum, `0x5c396b-0x5c39d5` picks a row of the face mask table `0x7feea0` from the frame counter and the quality.
+Its columns follow the view array filled at `0x5c33d6-0x5c3426` (views 0x11, 0x13, 0x14, 0x15, 0x10, 0x12), which is
++X, -X, +Y, -Y, +Z, -Z.
+- Quality 1: one face a frame, a full cube every 6 frames.
+- Quality 2: +X and +Z every frame; -X, +Y, -Y and -Z in turn, each every 4th frame.
+- Quality 3: all six every frame.
+
+The faces are in the camera basis while the lookup always uses the current camera, so a face that is not redrawn lags the
+view. At quality 2 these include up (-Y) and behind (-Z), which is what the trunk lid and the tail mirror from the chase
+camera. OpenUG2 had quality 2 as its built-in default on every platform (a phone or tablet without saved graphics settings
+used it too), while its other defaults follow the highest level. The default is now quality 3; a saved level keeps its own
+schedule.
+
+Measured on a Raspberry Pi (V3D, 1280x720, unsynchronised, free roam, two runs each, medians): quality 2 draws 1429 calls,
+33.5-33.7 ms CPU and 74.7-74.9 ms GPU a frame; quality 3 draws 1779 calls, 40.2-40.4 ms CPU and 76.0-76.2 ms GPU. The cost is
+thus about 6.7 ms CPU (20%) and 1.3 ms GPU (2%) there. It has not been measured on a phone or tablet.
+
 ## Per-face pass (proven)
 - `Clear(TARGET|ZBUFFER, 0xff000000, Z=1)` (e.g. 49980145): opaque black, not the fog colour.
 - Viewport 128x128.
@@ -53,5 +70,6 @@ Matches the existing mask row 12 of 0x7feea0 (quality 3).
 - Additive glow sprites (0x205260/0x206b80) are not drawn into our cube.
 - Our depth compare stays LESS (retail LESSEQUAL).
 - The 0.93 vs 0.95 height difference is attributed to car render vs physics origin (not proven).
-- Paint EnvmapMin/Range from our material table not compared numerically for the paint (needs a cardraw
-  log from the lead's render).
+- The loan 350Z's paint, trunk and widebody constants (c18-c23, EnvmapMin/Range) in a cardraw log equal the free-roam
+  capture's, so the reflection strength per panel matches. The lower rear panels still mirror the road more visibly than in
+  the reference video, whose graphics settings are unknown; this is open.

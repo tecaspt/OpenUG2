@@ -179,6 +179,15 @@ static void offscreen(SDL_Window *win, int half) {
         double edge = difference(sharp, out, w, 0, 0, w/8, h/8);
         printf("half=%d %dx%d forward: centre %.1f corner %.1f\n", half, w, h, centre, edge);
         assert(edge > 20 && centre < (half ? edge/2 : edge/3));   /* half size also softens */
+        /* The scene copy and the handed-over scene give the same picture. */
+        SpeedBlur c = {0}; c.half = half; c.copy = 1;
+        unsigned char *copied = malloc((size_t)w*h*4); assert(copied);
+        assert(frame(&rt, &c, &fwd, w, h, 0, copied, NULL));
+        int most = 0, bias = 0;
+        for (int i = 0; i < w*h*4; i++) { int d = out[i] - copied[i]; bias += d; if (abs(d) > most) most = abs(d); }
+        printf("half=%d %dx%d copy against hand-over: at most %d levels, mean %.3f\n", half, w, h, most, (double)bias/(w*h*4));
+        assert(most <= 2 && abs(bias) < w*h*4/2);   /* rounding of the blend unit against the shader's mix */
+        speed_blur_destroy(&c); free(copied);
         /* Moving up, a horizontal line trails towards the top of the screen. */
         int top = h - (h/2 + h/4 + 4);   /* the line's first row, read top down */
         frame(&rt, &b, &up, w, h, 1, out, NULL);
@@ -190,8 +199,8 @@ static void offscreen(SDL_Window *win, int half) {
 }
 
 /* The blur's cost at the iPad's scene size. */
-static void bench(SDL_Window *win, int half) {
-    RenderTarget rt = {0}; SpeedBlur b = {0}; b.half = half;
+static void bench(SDL_Window *win, int half, int copy) {
+    RenderTarget rt = {0}; SpeedBlur b = {0}; b.half = half; b.copy = copy;
     rt.samples = 4;
     SpeedBlurMotion m = {{0}, {0, 0, -100}, 0, 1};
     const int w = 1298, h = 906;
@@ -203,7 +212,7 @@ static void bench(SDL_Window *win, int half) {
             frame(&rt, &b, on ? &m : NULL, w, h, 0, NULL, &ms);
             if (i >= 10) total[on] += ms;
         }
-    printf("cost %dx%d half=%d: %.2f ms (%s)\n", w, h, half, (total[1]-total[0])/60,
+    printf("cost %dx%d half=%d copy=%d: %.2f ms (%s)\n", w, h, half, copy, (total[1]-total[0])/60,
            renderer());
     speed_blur_destroy(&b); render_target_destroy(&rt);
 }
@@ -226,7 +235,8 @@ int main(int argc, char **argv) {
     setup();
     offscreen(win, 0);
     offscreen(win, 1);
-    if (argc > 1 && !strcmp(argv[1], "bench")) { bench(win, 0); bench(win, 1); }
+    if (argc > 1 && !strcmp(argv[1], "bench")) 
+        for (int i = 0; i < 4; i++) bench(win, i & 1, i >> 1);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit();
     puts("speed_blur: OK");
     return 0;

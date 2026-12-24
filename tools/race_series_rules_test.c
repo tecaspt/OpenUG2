@@ -58,6 +58,11 @@ int main(void) {
     url.points[0]=0;
     url.points[1]=url.points[2]=0;assert(rr_url_winner(&url)==-1);
     assert(rr_url_winner_ordered(&url,order_a)==-1);
+    {   /* rows: by total, a tied player last, tied opponents in order; the winner still prefers the player */
+        RrUrl rows={.count=4,.races=1,.completed=1,.points={8,8,3,8},.finishes={1,1,1,1}};
+        assert(rr_url_row(&rows,1)==1 && rr_url_row(&rows,3)==2 && rr_url_row(&rows,0)==3 && rr_url_row(&rows,2)==4);
+        assert(rr_url_winner(&rows)==0 && !rr_url_row(&rows,4));
+    }
     /* Career wins require a resolved series winner and all player finishes. */
     CrResult result={0};career_url_result(&result,&url);
     assert(result.place==1 && result.failed);

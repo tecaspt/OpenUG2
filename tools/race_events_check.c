@@ -7,7 +7,7 @@
 #include "contact_audit.h"
 
 /* --contact-audit: attribute every returned world contact (read-only). */
-static int contact_audit,free_roam_collision,escape_audit;
+static int contact_audit,free_roam_collision,escape_audit,reverse;
 /* --escape-audit: report the first point where a racer leaves the course (owner report: a car went through a
    barrier at speed and fell under the map). Off by default so reference outputs stay unchanged. */
 #ifndef ESC_LATERAL_M
@@ -35,12 +35,12 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
     w.neighborhood.nreg=1;snprintf(w.neighborhood.rgn[0].name,64,"%s",region);
     if(!world_city_load(&w.city,&w.neighborhood,root,region)){world_city_free(&w.city);return 0;}
     int ev=-1;for(int k=0;k<w.city.nev;k++)if(w.city.ev[k].id==e->id)ev=k;
-    if(!world_race_start(&w,root,ev,laps)){world_city_free(&w.city);return 0;}
+    if(!world_race_start_direction(&w,root,ev,laps,reverse,NULL,0)){world_city_free(&w.city);return 0;}
     WorldNeighborhood nb={0};
     /* --free-roam-collision keeps the race course but loads the free-roam
        scenery/collision selection, so its contacts are free-roam statics. */
     WLoadOptions opt={1,w.city.race.grid[0][0],w.city.race.grid[0][1],6000,
-                      free_roam_collision?-1:e->id};
+                      free_roam_collision?-1:e->id,WG_MARKERS_NONE};
     if(!world_neighborhood_load(&nb,root,region,&opt)) {
         world_neighborhood_free(&nb);world_city_free(&w.city);return 0;
     }
@@ -62,6 +62,8 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
         phys_wall_index_build(walls,heights,n);
         AiTrafficWorld world={.scene=&nb.scene,.obst=walls,.obstz=heights,.obstsrc=sources,.nobst=n,
             .race_source=source,.race_source_choice=-1,.race_difficulty=difficulty,.race_pace=pace};
+        RrOptions options={-1,-1,-1,reverse,0};
+        if(reverse)world.race_options=&options;
         /* Five URL rivals still need a separate moving player reference. */
         AiCar cars[N_RACE_AI+1]={0};AiRace drivers[N_RACE_AI+1]={0};
         if(contact_audit) {
@@ -124,12 +126,14 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
             for(int k=0;k<driven;k++)applied+=drivers[k].source!=NULL;
             printf("EVENT-MODE %d kind=%s laps=%d source-drivers=%d/%d\n",
                 e->id,n2_race_name(e->info.kind),w.city.race.maxlaps,applied,driven);
-            if(reference>=0)printf("EVENT-REFERENCE %d finished=%d failed=%d lap=%d gate=%d error=%.2f\n",
+            if(reference>=0)printf("EVENT-REFERENCE %d finished=%d failed=%d lap=%d gate=%d error=%.2f pos=(%.2f %.2f %.2f) km/h=%.0f\n",
                 e->id,drivers[reference].progress.finished,drivers[reference].drive.failed,
-                drivers[reference].progress.lap,drivers[reference].progress.next,drivers[reference].drive.error);
+                drivers[reference].progress.lap,drivers[reference].progress.next,drivers[reference].drive.error,
+                cars[reference].pos[0],cars[reference].pos[1],cars[reference].pos[2],cars[reference].spd*PHYS_KMH(1));
             if(e->info.kind==N2_RACE_DRIFT)for(int k=0;k<driven;k++)
-                printf("EVENT-DRIFT %d car=%d bank=%.2f chain=%.2f finished=%d\n",
+                printf("EVENT-DRIFT %d car=%d bank=%.2f chain=%.2f banked=%u lost=%u finished=%d\n",
                     e->id,k,drivers[k].progress.drift.bank,drivers[k].progress.drift.chain,
+                    drivers[k].progress.drift.banked_chains,drivers[k].progress.drift.cancelled_chains,
                     drivers[k].progress.finished);
             if(source && drivers[0].source)for(int k=0;k<driven;k++)printf("SOURCE-DRIVER car=%d skill=%d scale=%.4f catchup=%d intent-range=%.2f..%.2f km/h\n",
                 k,drivers[k].source_skill,drivers[k].source_scale,drivers[k].source_catch_up,low[k],high[k]);
@@ -170,7 +174,8 @@ int main(int argc,char **argv) {
             }
         }else if(!strcmp(argv[j],"--free-roam-collision"))free_roam_collision=1;
         else if(!strcmp(argv[j],"--escape-audit"))escape_audit=1;
-        else {fprintf(stderr,"Usage: race_events_check TRACKS [--drive [event] [--source-ai] [--difficulty 0..2] [--pace km/h] [--laps 1..99] [--contact-audit [TSV]] [--free-roam-collision]]\n");return 2;}
+        else if(!strcmp(argv[j],"--reverse"))reverse=1;   /* events with a reverse direction, driven that way */
+        else {fprintf(stderr,"Usage: race_events_check TRACKS [--drive [event] [--source-ai] [--difficulty 0..2] [--pace km/h] [--laps 1..99] [--contact-audit [TSV]] [--free-roam-collision] [--reverse]]\n");return 2;}
     }
     RaceAiSource *source=NULL;
     if(use_source){
@@ -187,7 +192,7 @@ int main(int argc,char **argv) {
     world_load_events(&catalog,root);
     int count=0,decoded=0,completed=0,nomode=0;
     for(int k=0;k<catalog.city.nev;k++) {
-        WEvent *e=catalog.city.ev+k;if(only && e->id!=only)continue;
+        WEvent *e=catalog.city.ev+k;if((only && e->id!=only) || (reverse && !e->info.allows_reverse))continue;
         N2Path p={0};int route=ai_race_course(root,e,&p),spawned=0,finished=0,ok=0;
         /* No GLOBALB 0x34201 track row and no classified route twin: the data
            defines no mode, field or finish rule, so there is no race to drive.

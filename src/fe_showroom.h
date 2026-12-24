@@ -4,6 +4,7 @@
 #include "career_data.h"
 #include <math.h>
 #include "nis_anim.h"
+#include "shop_view.h"
 
 typedef struct FeShowroom FeShowroom;
 
@@ -54,6 +55,8 @@ typedef struct {
     float step_clock_remainder;
     unsigned idle_row;
     int initialized, suv, lot, idle_armed, wheel_active;
+    int shop, part;   /* in a shop room or the garage; key of the part view, 0 for the whole car */
+    float arrival;    /* seconds since the car came into the shop */
 } FeShowroomCamera;
 
 /* GarageMain uses half the mouse delta (0x4a5e16), integrates at 60
@@ -73,26 +76,53 @@ static inline float fe_showroom_vector_distance(const float a[3], const float b[
     return sqrtf(x*x + y*y + z*z);
 }
 
+/* Mover +0x150: 0x4532cb caps the move into a part view (0x787118), 0x45332f
+ * and 0x44cd72 every other one (0x787114). */
+#define FE_SHOWROOM_PART_CAP .3f
+#define FE_SHOWROOM_MOVE_CAP 2.5f
+
 /* 0x44d190 takes the max of the requested time and the travel terms.
  * The two unused scalar channels have the same rate as FOV. */
 static inline float fe_showroom_duration(float requested, float angular_delta,
-                                         float eye_distance, float target_distance, float frame_seconds) {
+                                         float eye_distance, float target_distance, float frame_seconds,
+                                         float cap) {
     float move = fabsf(requested);
     /* 0x44d1e0 divides nonzero scalar travel by the frame delta, while
      * 0x4455f4 rejects vector travel at zero speed. The scalar infinity
      * is capped at 0x44d361–0x44d374. */
-    if (frame_seconds == 0 && angular_delta != 0) return 2.5f;
+    if (frame_seconds == 0 && angular_delta != 0) return cap;
     if (frame_seconds > 0) {
         move = fmaxf(move, fabsf(angular_delta) / (50.0f * frame_seconds));
         move = fmaxf(move, fmaxf(eye_distance, target_distance) / (2.2f * frame_seconds));
     }
-    return fminf(2.5f, .0055f * move);
+    return fminf(cap, .0055f * move);
 }
 
 static inline float fe_showroom_ease(float elapsed, float duration) {
     if (duration <= 0 || elapsed >= duration) return 1;
     if (elapsed <= 0) return 0;
     return .5f * (1.0f - cosf(3.14159265358979323846f * elapsed / duration));
+}
+
+/* The short way round, the decreasing one when both are equal (0x4a5c76-0x4a5d3a,
+ * 0x4c1de6-0x4c1ea4). */
+static inline float fe_showroom_yaw_arc(float from, float to) {
+    return to - from - 360.0f * floorf((to - from + 180.0f) / 360.0f);
+}
+
+/* Offset of an arriving car from the turntable. GarageMain keeps three places
+ * 120 degrees apart round the room's origin (0x7f45ac) and turns them by 120
+ * degrees (0x78af80) in half a second at a steady rate (0x4d861f, 0x4d85c2), so
+ * the car swings in from the right. Its own yaw does not take part. */
+#define FE_SHOWROOM_ARRIVAL .5f
+static inline float fe_showroom_arrival_left(float seconds) {
+    return seconds >= FE_SHOWROOM_ARRIVAL ? 0 :
+           (1.0f - seconds / FE_SHOWROOM_ARRIVAL) * (2.0f * 3.14159265358979323846f / 3.0f);
+}
+static inline void fe_showroom_arrival(float seconds, float radius, float offset[2]) {
+    const float left = fe_showroom_arrival_left(seconds);
+    offset[0] = radius * sinf(left);
+    offset[1] = radius * (cosf(left) - 1.0f);
 }
 
 typedef struct {
@@ -116,6 +146,13 @@ static inline void fe_showroom_camera_update(FeShowroomCamera *camera, int suv, 
                                              FeShowroomLotInput input) {
     fe_showroom_camera_update_sim(camera, suv, lot, frame_seconds, frame_seconds, input);
 }
+/* The same camera in a shop room or the garage. `part` names the open part view
+ * and `view` is its framing, read only when `part` changes; 0 is the whole car.
+ * `steer` is the whole-car record's front steer. */
+void fe_showroom_camera_update_shop(FeShowroomCamera *camera, int suv, float steer, int part,
+                                    const ShopView *view, float frame_seconds, FeShowroomLotInput input);
+/* The whole-car view of a class as a shop view, stock yaw and steer included. */
+ShopView fe_showroom_whole_view(int suv);
 int fe_showroom_camera_class(const unsigned char *data, long length, const char *car);
 
 /* Retail keys a room's light set by its file name without extension, upper
@@ -127,10 +164,10 @@ static inline void fe_showroom_light_name(const char *file, char *out, size_t ca
     out[i] = 0;
 }
 
-/* The parked car's yaw in degrees: the lot spins it, every other room holds
- * the stock angle. */
-static inline float fe_showroom_car_yaw(int lot, float lot_yaw) {
-    return lot ? lot_yaw : 305.772888f;
+/* The parked car's yaw in degrees: the lot and the shops turn it, every other
+ * room holds the stock angle. */
+static inline float fe_showroom_car_yaw(int turns, float yaw) {
+    return turns ? yaw : 305.772888f;
 }
 
 /* DISC01 turns with the car about its own centre (0x4a74ef-0x4a7520). */
@@ -143,7 +180,20 @@ static inline void fe_showroom_disc_matrix(const float center[3], float yaw_degr
     mat_mul(turned, from, out);
 }
 
+/* The turntable of place 0, 1 or 2 during an arrival: `disc` turned about the
+ * room's origin with its place (0x4a75a1, 0x8363f0). */
+static inline void fe_showroom_place_matrix(float seconds, int place, const float disc[16], float out[16]) {
+    float swing[16];
+    mat_rotz(-fe_showroom_arrival_left(seconds) - place * (2.0f * 3.14159265358979323846f / 3.0f), swing);
+    mat_mul(swing, disc, out);
+}
+
 FeShowroom *fe_showroom_load(const char *root);
+/* The part views in the user's own speed2.exe, or in shop_views.bin beside it
+ * (tools/shop_views_extract.py) where the disc's protection covers them. */
+int fe_showroom_load_views(const char *root, ShopViews *out);
+/* Height of the body origin of the car last drawn. */
+float fe_showroom_car_height(const FeShowroom *room);
 FeShowroom *fe_showroom_load_platform(const char *root, const char *file);
 void fe_showroom_free(FeShowroom *room);
 /* The one shop, crib or lot room: loaded on entry, freed on exit. */
@@ -157,6 +207,7 @@ typedef struct {
     float suspension[2];
     uint8_t bulb_rgb[3];
     int split_hood;
+    int floor_reflections;   /* road reflection level 2 and up */
     const char *car_name;
     unsigned moving_panels;
     float panel[CAR_PANEL_COUNT][16];

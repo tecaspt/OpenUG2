@@ -27,11 +27,11 @@ static int count_member(const WGMember *m, void *ctx) {
     return 1;
 }
 
-static void placements(const WGTable *table) {
+static void placements(const WGTable *table, int group) {
     static const int want[] = {33, 33, 19, 16, 8, 0, 0};
     for (int e = 0; e < 7; e++) {
         WGSelection s;
-        CHECK(wg_selection_open(table, EVENTS[e], &s), "selection %d", EVENTS[e]);
+        CHECK(wg_selection_open(table, EVENTS[e], group, &s), "selection %d", EVENTS[e]);
         static Count c;
         memset(&c, 0, sizeof c);
         c.s = &s;
@@ -47,6 +47,45 @@ static void placements(const WGTable *table) {
             CHECK(!!wg_selection_visible(&s, 904, (unsigned)row) == (stage == 4), "904/%d event %d", row, EVENTS[e]);
         free(s.items);
     }
+}
+
+typedef struct { const WGSelection *s; int rows, shown, other; uint32_t seen[1024]; } Beams;
+static int beam_member(const WGMember *m, void *ctx) {
+    Beams *b = ctx;
+    if (!wg_marker_group(m->group_name)) return 1;
+    uint32_t key = (uint32_t)m->section << 16 | m->instance;
+    for (int i = 0; i < b->rows; i++) if (b->seen[i] == key) return 1;
+    assert(b->rows < 1024);
+    b->seen[b->rows++] = key;
+    b->shown += wg_selection_visible(b->s, m->section, m->instance);
+    b->other += !!(wg_selection_find(b->s, m->section, m->instance)->membership & (WG_OTHER | WG_EVENT));
+    return 1;
+}
+
+/* Shop beams and lamps: one marker group stands in career free roam, none elsewhere; the closures do not move it. */
+static void markers(const WGTable *table) {
+    static const struct { int active, race, stage, owns, group, rows; } want[] = {
+        {0, -1, 0, 0, WG_MARKERS_NONE, 0},      {0, -1, 5, 1, WG_MARKERS_NONE, 0},
+        {1, 7, 0, 1, WG_MARKERS_NONE, 0},       {1, 7, 3, 1, WG_MARKERS_NONE, 0},
+        {1, -1, 0, 0, WG_MARKERS_STAGE0A, 2},   {1, -1, 0, 1, WG_MARKERS_STAGE0, 5},
+        {1, -1, 1, 1, WG_MARKERS_FREE_ROAM, 54}, {1, -1, 4, 1, WG_MARKERS_FREE_ROAM, 54},
+        {1, -1, 5, 1, WG_MARKERS_FREE_ROAM, 54},
+    };
+    for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+        int group = career_marker_group(want[i].active, want[i].race, want[i].stage, want[i].owns);
+        CHECK(group == want[i].group, "state %zu: marker group %d, want %d", i, group, want[i].group);
+        WGSelection s;
+        CHECK(wg_selection_open(table, career_closure_event(want[i].active, want[i].race, want[i].stage), group, &s), "state %zu", i);
+        static Beams b;
+        memset(&b, 0, sizeof b);
+        b.s = &s;
+        CHECK(wg_visit(table, beam_member, &b), "visit");
+        CHECK(b.shown == want[i].rows, "state %zu: %d of %d rows, want %d", i, b.shown, b.rows, want[i].rows);
+        CHECK(!b.other, "state %zu: %d marker rows also in another group", i, b.other);
+        free(s.items);
+    }
+    WGSelection s;
+    CHECK(!wg_selection_open(table, -1, WG_MARKERS_COUNT, &s) && !wg_selection_open(table, -1, -1, &s), "bad marker group");
 }
 
 static void scene_free(N2Scene *s) {
@@ -248,7 +287,8 @@ int main(int argc, char **argv) {
     assert(wg_open_file(companion, (size_t)len, &table));
     assert(ug2_track_groups_read(companion, (size_t)len, &activation));
     assert(ug2_track_collision_read(stream, (size_t)slen, &activation, NULL, &data));
-    placements(&table);
+    for (int group = WG_MARKERS_NONE; group < WG_MARKERS_COUNT; group++) placements(&table, group);
+    markers(&table);
     collision(&data);
     racers();
     assert(cd_load(&cd, argv[1]));

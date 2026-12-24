@@ -48,6 +48,9 @@ void rhi_pipeline_desc_init(RhiPipelineDesc *d) { CALL(); memset(d,0,sizeof(*d))
 RhiPipeline rhi_pipeline_create(const RhiPipelineDesc *d) {
     RhiPipeline p = {next_id++}; CALL(); assert(!d->depth_test && !d->depth_write && !d->blend && !d->stencil_test && d->color_write==15); return p;
 }
+RhiTexture rhi_scene_target_flip(RhiSceneTarget t) { (void)t; return (RhiTexture){0}; }
+RhiResult rhi_scene_target_resume(RhiSceneTarget t,int d) { (void)t;(void)d; return RHI_ERR_UNSUPPORTED; }
+void rhi_gpu_mark(RhiGpuSpan s) { (void)s; }
 void rhi_cmd_discard_main(void) { CALL(); assert(!selected && step==1); }
 void rhi_cmd_save_state(RhiStateSnapshot *s) { CALL(); assert(!selected && step==1); step=2; memset(s,0,sizeof(*s)); }
 void rhi_cmd_restore_state(const RhiStateSnapshot *s) { CALL(); (void)s; assert(step==3); step=4; }

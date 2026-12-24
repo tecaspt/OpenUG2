@@ -3931,6 +3931,41 @@ equivalence of the two vehicle backends. **TODO (`0x5a8280–0x5a86b3`):**
 resolve the remaining runtime factors and force path before claiming that
 equivalence.
 
+## Steering and rear grip after a bump
+
+Rigid-body contact handling (`0x5b5246–0x5b52bb`) stamps the clock on each
+driven car (body type 0, field `+0x140`) when the other body is a vehicle or a
+large loose object: `0x592ed0` accepts types 0–2, and type 3 when bit 1 of its
+record's `+0xa` is set. Walls (type 4) do not count. Every contact restamps it.
+Two readers use the age of that stamp; the clock runs at 4000 ticks per second
+(`0x784268`).
+
+- **Steering limit**, pad and keyboard only (`0x405e8e–0x405f36`, inside
+  `0x405dc0`; `0x41dfc0` sends wheels elsewhere). For one second the limit is
+  multiplied by `c + (1-r)(1-c)`. `c` recovers with age (curve `0x7e9f58`,
+  sampled by `0x576790`), `r = min(1, v / (0.7 * top speed))`. `0x5b5930` is
+  the car's drag-limited top speed with its governor. So the cut is full from
+  70 % of top speed and nothing at rest. The factor comes after the input
+  history curve and before the countersteer and held-limit rules, which can
+  still give a larger limit.
+- **Rear grip in a slide** (`0x5ec790`, called at `0x5a506e`). The value goes to
+  `0x5990c0`, where it scales the second bonus term of the player's car only.
+  Without a recent bump that term is absent. It rises, holds and is gone two
+  seconds after the last contact (curve `0x802570`).
+
+Drift events skip both (`0x89e7d9`, `0x890104`); the port runs drift and drag on
+other physics, so nothing is needed there.
+
+Port: `src/contact_memory.h`, `stage1_contact_touch` and `crat_top_speed`. The
+curves are read from the user's `speed2.exe`. Retail discs keep that section
+protected; simple shapes of this project then stand in. Against a readable
+executable they differ by at most 0.05 (steering) and 0.14 (grip).
+`make contact-memory-test` covers the rule; pass an executable to
+`build/contact_memory_test` to repeat the comparison.
+
+Not modelled: loose objects do not touch the car's physics here, and retail also
+stamps a car when it is created (`0x5aecc3`), which ends before a race starts.
+
 ## Rest and sleep (stationary car)
 
 - The lateral tyre path has no low-speed logic (`0x5a8280`, `0x59d510`, `0x59d600`); its sign flips each

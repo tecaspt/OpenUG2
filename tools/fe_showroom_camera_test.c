@@ -1,5 +1,7 @@
 #include "fe_showroom.h"
+#include "fe_showroom_car.h"
 #include <SDL.h>
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -458,22 +460,267 @@ static void check_orbit_activity(void) {
     check("mouse suppresses orbit restore", c.end.fov, 20);
 }
 
+static void require(const char *name, int ok) {
+    if (ok) return;
+    fprintf(stderr, "%s\n", name);
+    exit(1);
+}
+
+/* World azimuth in degrees of a body direction on a car at this yaw. */
+static float facing(float yaw, float x, float y) {
+    const float a = yaw * 3.14159265f / 180;
+    return atan2f(sinf(a) * x + cosf(a) * y, cosf(a) * x - sinf(a) * y) * 180 / 3.14159265f;
+}
+
+/* The turn convention of upstream's shop camera: the camera is on -y. */
+static void check_view_turns(void) {
+    check("270 shows the front", facing(270, 1, 0), -90);
+    check("90 shows the rear", facing(90, -1, 0), -90);
+    check("0 shows the right side", facing(0, 0, -1), -90);
+    check("180 shows the left side", facing(180, 0, 1), -90);
+}
+
+static void check_view_slots(void) {
+    static const int legacy[][2] = {
+        {N2_PART_FRONT, 1}, {N2_PART_REAR, 2}, {N2_PART_SKIRT, 11}, {N2_PART_HOOD, 9},
+        {N2_PART_SPOILER, 12}, {N2_PART_EXHAUST, 16}, {GARAGE_RIM, 29}, {GARAGE_KIT, 6}
+    };
+    for (unsigned i = 0; i < sizeof legacy / sizeof *legacy; i++)
+        check("part slot", shop_view_slot(CR_VIS_LEGACY + legacy[i][0]), legacy[i][1]);
+    check("category page is the whole car", shop_view_slot(-1), 0);
+    check("submenu is the whole car", shop_view_slot(CR_VIS_NEON), 0);
+    check("first audio slot", shop_view_slot(34), 34);
+    check("last audio slot", shop_view_slot(46), 34);
+    check("hood decals", shop_view_slot(104), 52);
+    check("windshield decal", shop_view_slot(105), 53);
+    check("last quarter decal", shop_view_slot(152), 58);
+    check("paint slot", shop_view_slot(63), 63);
+    check("vinyl hoods", shop_view_vinyl(CR_VINYL_CAT_HOODS), 0);
+    check("vinyl contest", shop_view_vinyl(CR_VINYL_CAT_CONTEST), 6);
+    check("other vinyls", shop_view_vinyl(CR_VINYL_CAT_FLAMES), -1);
+}
+
+/* A made-up table with every field in range: the lookup and its refusals. */
+static void put(unsigned char *p, float value) { memcpy(p, &value, 4); }
+static void check_view_table(void) {
+    static unsigned char bytes[SHOP_VIEW_BYTES];
+    static ShopViews views;
+    static const int slots[] = {1, 13, 34, 64, 68};
+    memset(bytes, 0, sizeof bytes);
+    for (int i = 0; i < 2 * SHOP_VIEW_ROWS + 1 + 2 * SHOP_VIEW_VINYLS + 2; i++) {
+        const int row = i < 99 ? i * 60 : i < 113 ? 0x1738 + (i - 99) * 60 : 0x1a80 + (i - 113) * 48 - 8;
+        put(bytes + row + 12, (float)i);
+        put(bytes + row + 20, 20);
+        put(bytes + row + 28, 3);
+        put(bytes + row + 40, -3);
+        if (i < 98) bytes[row + 8] = (unsigned char)(i % 49 < 5 ? slots[i % 49] : 200);
+    }
+    require("table accepted", shop_view_load(NULL, 0, bytes, sizeof bytes, &views));
+    check("car row", shop_view_find(&views, 1, 0, 0, -1)->yaw, 0);
+    check("SUV row", shop_view_find(&views, 1, 1, 0, -1)->yaw, 49);
+    check("Hummer engine row", shop_view_find(&views, 13, 1, 1, -1)->yaw, 98);
+    check("Hummer engine paint", shop_view_find(&views, 68, 1, 1, -1)->yaw, 98);
+    check("other SUV engine", shop_view_find(&views, 13, 1, 0, -1)->yaw, 50);
+    check("common vinyl row", shop_view_find(&views, 64, 0, 0, -1)->yaw, 3);
+    check("vinyl group row", shop_view_find(&views, 64, 1, 0, 2)->yaw, 108);
+    check("whole SUV", views.whole[1].yaw, 114);
+    require("slot without a row", !shop_view_find(&views, 163, 0, 0, -1) && !shop_view_find(&views, 0, 0, 0, -1));
+    require("short side file refused", !shop_view_load(NULL, 0, bytes, sizeof bytes - 1, &views) && !views.ready);
+    put(bytes + 5 * 60 + 20, 900);
+    require("bad lens refused", !shop_view_load(NULL, 0, bytes, sizeof bytes, &views));
+    require("no view without a table", !shop_view_find(&views, 1, 0, 0, -1));
+}
+
+static void check_shop_moves(void) {
+    const float dt = 1.f / 60.f;
+    FeShowroomCamera c = {0};
+    /* A far view, so that the cap decides. */
+    const ShopView part = {.yaw = 60, .steer = -20, .fov = 20, .target = {.5f, 5, 1}, .eye = {.2f, -4, 3}};
+    FeShowroomLotInput drag = {.middle_held = 1, .middle_dx = 4};
+    fe_showroom_camera_update_shop(&c, 0, 30, 0, NULL, dt, neutral);
+    check("shop starts on the whole car", c.current.fov, 32);
+    check("shop starts at the stock yaw", c.lot_yaw, 305.772888f);
+    check("shop starts steered", c.lot_steer, 30);
+    fe_showroom_camera_update_shop(&c, 0, 30, 0, NULL, dt, drag);
+    check("whole car takes the manual spin", c.lot_yaw, 307.772888f);
+
+    c.lot_yaw = 350;
+    fe_showroom_camera_update_shop(&c, 0, 30, 1, &part, 0, neutral);
+    check("part view cap", c.duration, .3f);
+    check("turn shares the time", c.yaw_duration, .3f);
+    check("turn takes the short way", c.yaw_arc, 70);
+    fe_showroom_camera_update_shop(&c, 0, 30, 1, &part, .075f, drag);
+    check("camera eases", c.current.fov, 32 - 12 * .14644661f);
+    check("yaw is linear", c.lot_yaw, 350 + 17.5f - 360);
+    check("steer is linear", c.lot_steer, 30 - 12.5f);
+    fe_showroom_camera_update_shop(&c, 0, 30, 1, &part, .3f, drag);
+    check("part lens", c.current.fov, 20);
+    check("part yaw", c.lot_yaw, 60);
+    check("part steer", c.lot_steer, -20);
+    fe_showroom_camera_update_shop(&c, 0, 30, 1, &part, dt, drag);
+    check("spin locked in a part view", c.lot_yaw, 60);
+
+    /* the eye's travel is the longest term, and the yaw takes no part */
+    fe_showroom_camera_update_shop(&c, 0, 30, 0, NULL, 0, neutral);
+    check("return time has no part cap", c.duration,
+          .0055f * fe_showroom_vector_distance(part.eye, c.end.eye) / (2.2f / 60));
+    fe_showroom_camera_update_shop(&c, 0, 30, 0, NULL, 3, neutral);
+    check("return lens", c.current.fov, 32);
+    check("yaw kept on return", c.lot_yaw, 60);
+    check("steer kept on return", c.lot_steer, -20);
+    c.current.eye[1] = -60;
+    fe_showroom_camera_update_shop(&c, 1, 30, 0, NULL, 0, neutral);
+    check("return cap", c.duration, 2.5f);
+
+    /* The next view starts from wherever the last one had got to. */
+    fe_showroom_camera_update_shop(&c, 1, 30, 0, NULL, 3, neutral);
+    fe_showroom_camera_update_shop(&c, 1, 30, 1, &part, .1f, neutral);
+    const FeShowroomPose at = c.current;
+    fe_showroom_camera_update_shop(&c, 1, 30, 2, &(ShopView){.yaw = 1, .fov = 30, .target = {0, 5, 1}, .eye = {0, -4, 1}}, 0, neutral);
+    check("next part starts in place", c.current.fov, at.fov);
+
+    c.idle_row = 3;
+    fe_showroom_camera_update(&c, 0, 0, dt, neutral);
+    check("other rooms drop the part view", c.current.fov, 32);
+    check("idle row survives", c.idle_row, 3);
+    check("other rooms leave the shop", c.shop, 0);
+    float offset[2];
+    fe_showroom_arrival(0, 5.4f, offset);
+    require("car arrives from the right, behind the eye", offset[0] > 4.6f && offset[1] < -8);
+    fe_showroom_arrival(.5f, 5.4f, offset);
+    check("car arrived x", offset[0], 0);
+    check("car arrived y", offset[1], 0);
+}
+
+/* Every corner of a box must be in what the menus leave free: below the top
+ * bar (151 of the menu's 480 lines) and above the buttons (430). */
+static int in_free_area(const ShopView *v, const float box[6], float z, float aspect) {
+    const float a = v->yaw * 3.14159265f / 180, forward[3] = {
+        v->target[0] - v->eye[0], v->target[1] - v->eye[1], v->target[2] - v->eye[2]};
+    const float flat = hypotf(forward[0], forward[1]), length = hypotf(flat, forward[2]);
+    /* fe_showroom_draw's lens */
+    const float across = tanf(atanf(1 / 3.1534307f) * v->fov / 32) * aspect * .75f;
+    const float up = tanf(atanf(1 / 3.8433506f) * v->fov / 32);
+    for (int i = 0; i < 8; i++) {
+        float p[3], w[3];
+        for (int k = 0; k < 3; k++) p[k] = box[(i >> k & 1) ? k + 3 : k];
+        w[0] = cosf(a) * p[0] - sinf(a) * p[1] - v->eye[0];
+        w[1] = 5.4f + sinf(a) * p[0] + cosf(a) * p[1] - v->eye[1];
+        w[2] = z + p[2] - v->eye[2];
+        const float depth = (w[0] * forward[0] + w[1] * forward[1] + w[2] * forward[2]) / length;
+        const float x = (w[0] * forward[1] - w[1] * forward[0]) / flat / depth / across;
+        const float y = (w[2] * flat - (w[0] * forward[0] + w[1] * forward[1]) / flat * forward[2]) / length / depth / up;
+        const float line = 240 - 240 * y;
+        if (depth <= 0 || fabsf(x) > 1 || line < 151 || line > 430) return 0;
+    }
+    return 1;
+}
+
+static void check_car_frames(const char *root) {
+    static const int slots[] = {1, 2, 6, 7, 9, 11, 12, 13, 14, 15, 16, 27, 29, 32, 34, 52, 53, 54, 55, 56, 57, 58,
+                                63, 64, 68, 69, 70, 71, 73, 93, 94, 95, 96, 153, 154, 155, 156, 157, 159, 160, 161, 162};
+    static const float aspects[] = {4 / 3.f, 1.43f, 16 / 9.f};   /* 4:3 and wide iPads, 16:9 */
+    int cars = 0, parts = 0, wholes = 0, lids = 0;
+    char path[1024];
+    long glen = 0;
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
+    unsigned char *global = n2_read_file(path, &glen);
+    require("GLOBALB", global != NULL);
+    snprintf(path, sizeof path, "%s/CARS", root);
+    DIR *dir = opendir(path);
+    require("CARS", dir != NULL);
+    for (struct dirent *e; (e = readdir(dir));) {
+        if (e->d_name[0] == '.' || strlen(e->d_name) > 31) continue;
+        const long record = n2_global_car_record(global, glen, e->d_name);
+        if (record < 0) continue;
+        long len = 0;
+        snprintf(path, sizeof path, "%s/CARS/%s/GEOMETRY.BIN", root, e->d_name);
+        unsigned char *data = n2_read_file(path, &len);
+        if (!data) continue;
+        long bytes = 0;
+        snprintf(path, sizeof path, "%s/CARS/%s/PARTS_ANIMATIONS.bin", root, e->d_name);
+        unsigned char *animations = n2_read_file(path, &bytes);
+        static CarPanelAnimation panels;
+        car_panel_load(&panels, animations, animations ? (size_t)bytes : 0, e->d_name, 0, 0, 0, !strcmp(e->d_name, "HUMMER"));
+        free(animations);
+        N2Scene car;
+        n2_load_car(data, len, &car, NULL, 0, NULL);
+        float all[6] = {1e30f, 1e30f, 1e30f, -1e30f, -1e30f, -1e30f}, box[6];
+        int front = 0;
+        for (int i = 0; i < car.count; i++) {
+            front |= car.meshes[i].car_part == N2_PART_FRONT + 1;
+            for (int v = 0; v < car.meshes[i].nverts; v++)
+                for (int a = 0; a < 3; a++) {
+                    all[a] = fminf(all[a], car.meshes[i].verts[v * 5 + a]);
+                    all[a + 3] = fmaxf(all[a + 3], car.meshes[i].verts[v * 5 + a]);
+                }
+        }
+        if (front) {   /* player cars; traffic has no parts */
+            const int suv = fe_showroom_camera_class(global, glen, e->d_name);
+            float wheel[4][16] = {{0}}, radius = 0;
+            for (int k = 0; k < 4; k++) memcpy(wheel[k] + 12, global + record + 0x120 + 0x30 * k, 12);
+            memcpy(&radius, global + record + 0x130 + 0x30, 4);
+            require("right front wheel", wheel[1][12] > 0 && wheel[1][13] < 0 && radius > .2f && radius < .6f);
+            const float z = .15f + radius - wheel[1][14];
+            const ShopView whole = fe_showroom_whole_view(suv);
+            cars++;
+            for (unsigned s = 0; s < sizeof slots / sizeof *slots; s++)
+                for (int vinyl = -1; vinyl < (slots[s] == 64 ? SHOP_VIEW_VINYLS : 0); vinyl++) {
+                    const int boxed = fe_showroom_part_box(&car, data, len, slots[s] == 64 && !vinyl ? 52 : slots[s],
+                                                           (const float (*)[16])wheel, radius, box);
+                    float open[6];
+                    memcpy(open, box, sizeof open);
+                    const int upright = boxed && box[3] - box[0] < .6f * (box[5] - box[2]);
+                    const int opens = boxed && (showroom_open_panels((unsigned)slots[s]) & 1u << CAR_TRUNK) &&
+                        fe_showroom_open_box(&car, data, len, &panels.clip[CAR_TRUNK], open);
+                    const ShopView fit = shop_view_fit(&whole, slots[s], vinyl, boxed ? box : NULL, opens ? open : NULL, all,
+                                                       (const float[2]){0, 5.4f}, z);
+                    float size;
+                    shop_view_side(slots[s], vinyl, &size);
+                    const int close = boxed && size >= 1.5f;
+                    if (opens) {
+                        memcpy(box, open, sizeof box);
+                        lids++;
+                        /* an upright tailgate stands level over the trunk */
+                        require("view under a tailgate", !upright ||
+                                fit.eye[2] - fit.target[2] < .2f * (fit.target[1] - fit.eye[1]));
+                    }
+                    for (int a = 0; a < 3; a++) {
+                        if (in_free_area(&fit, close ? box : all, z, aspects[a])) continue;
+                        fprintf(stderr, "%s slot %d vinyl %d: the %s leaves the free area at %.2f\n",
+                                e->d_name, slots[s], vinyl, close ? "part" : "car", aspects[a]);
+                        exit(1);
+                    }
+                    if (close) parts++;
+                    else wholes++;
+                }
+        }
+        n2_free_scene(&car);
+        free(data);
+    }
+    closedir(dir);
+    free(global);
+    require("cars found", cars > 20);
+    require("trunks open", lids > cars);
+    printf("own views: %d cars, %d with the whole car and %d with the part in the free area\n", cars, wholes, parts);
+}
+
 int main(void) {
     const float dt = 1.0f / 60.0f;
     const float origin[3] = {0}, end[3] = {3, 4, 0}, tiny[3] = {.001f, -.001f, .001f};
     check("vector tolerance", fe_showroom_vector_distance(origin, tiny), 0);
     check("Euclidean travel", fe_showroom_vector_distance(origin, end), 5);
-    check("no travel", fe_showroom_duration(0, 0, 0, 0, dt), 0);
-    check("requested duration", fe_showroom_duration(-10, 0, 0, 0, dt), .055f);
-    check("FOV travel", fe_showroom_duration(0, -5, 0, .1996f, dt), .033f);
-    check("frame delta", fe_showroom_duration(0, -5, 0, .1996f, dt * 2), .0165f);
-    check("target travel", fe_showroom_duration(0, 0, 0, 5, dt), .75f);
-    check("eye travel", fe_showroom_duration(0, 0, 5, 0, dt), .75f);
-    check("duration cap", fe_showroom_duration(0, 0, 20, 0, dt), 2.5f);
+    check("no travel", fe_showroom_duration(0, 0, 0, 0, dt, FE_SHOWROOM_MOVE_CAP), 0);
+    check("requested duration", fe_showroom_duration(-10, 0, 0, 0, dt, FE_SHOWROOM_MOVE_CAP), .055f);
+    check("FOV travel", fe_showroom_duration(0, -5, 0, .1996f, dt, FE_SHOWROOM_MOVE_CAP), .033f);
+    check("frame delta", fe_showroom_duration(0, -5, 0, .1996f, dt * 2, FE_SHOWROOM_MOVE_CAP), .0165f);
+    check("target travel", fe_showroom_duration(0, 0, 0, 5, dt, FE_SHOWROOM_MOVE_CAP), .75f);
+    check("eye travel", fe_showroom_duration(0, 0, 5, 0, dt, FE_SHOWROOM_MOVE_CAP), .75f);
+    check("duration cap", fe_showroom_duration(0, 0, 20, 0, dt, FE_SHOWROOM_MOVE_CAP), 2.5f);
     /* Scalar and vector travel take different zero-delta paths at
      * 0x44d1e0 and 0x4455f4 respectively. */
-    check("zero delta scalar travel caps", fe_showroom_duration(0, 5, 0, 0, 0), 2.5f);
-    check("zero delta vector travel is ignored", fe_showroom_duration(0, 0, 20, 20, 0), 0);
+    check("zero delta scalar travel caps", fe_showroom_duration(0, 5, 0, 0, 0, FE_SHOWROOM_MOVE_CAP), 2.5f);
+    check("zero delta vector travel is ignored", fe_showroom_duration(0, 0, 20, 20, 0, FE_SHOWROOM_MOVE_CAP), 0);
     check("instant move", fe_showroom_ease(0, 0), 1);
     check("before start", fe_showroom_ease(-1, 2), 0);
     check("start", fe_showroom_ease(0, 2), 0);
@@ -511,6 +758,13 @@ int main(void) {
     check_idle_input();
     check_orbit_activity();
     check_vertical_orbit();
+    check_view_turns();
+    check_view_slots();
+    check_view_table();
+    check_shop_moves();
+    const char *root = getenv("OPENUG2_DATA");
+    if (root) check_car_frames(root);
+    else puts("fe_showroom_camera_test: OPENUG2_DATA not set, car frames skipped");
     puts("fe_showroom_camera_test: PASS");
     return 0;
 }

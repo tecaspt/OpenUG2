@@ -15,7 +15,9 @@ typedef struct SfxGame SfxGame;
 typedef struct SfgInput {
     float hit;      /* new collision this callback, game units 0..~0.45 (0 = none) */
     float skid;     /* tyre slide level 0..0.35 (0 = gripping) */
-    float road;     /* road/wind level 0..~0.35 (speed squared) */
+    float road;     /* road noise level 0..0.35 */
+    float speed;    /* road speed, m/s: the pitch of the road noise */
+    float skid_gain, road_gain;   /* bus levels, including the Tire volume option */
     float master;   /* overall effects gain 0..1 */
     int   gear;     /* current gear (>0 forward); a change between two forward gears plays a shift */
 } SfgInput;

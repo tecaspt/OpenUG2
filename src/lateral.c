@@ -21,6 +21,7 @@ LatCommand lat_filter(const LatFilter*i){
  LatCommand o={0};double j=lat_curve(i->analog?"J":"I",i->analog?(float)clamp(i->raw,-1,1):i->raw);
  double response=lat_curve("R",i->vctl),p=1-(i->throttle+1-(i->brake+i->handbrake)*.5)*.5;
  double limit=lat_curve(i->analog?"La":"Lk",i->vctl)*(1+response*p)*lat_curve("H",fabsf(i->history));
+ if(!i->analog)limit*=1-(double)i->contact_cut;
  o.latch=i->latch;if(o.latch){if(fabsf(i->sigma)<5||i->speed<0)o.latch=0;}
  else if(fabsf(i->sigma)>15&&i->speed>=13.410818099975586f)o.latch=1;
  if(j*i->sigma<0&&(o.latch||fabs(i->sigma)>limit))limit=fmin(fabs(i->sigma),45)*(i->analog?1:lat_curve("C",(float)fabs(j)));

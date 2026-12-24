@@ -69,7 +69,16 @@ typedef struct { GLuint fbo, depth; RhiTexture color, spare; int32_t w, h; uint8
 static GLuint scene_draw_fbo(const GlScene *s) { return s->ms_fbo ? s->ms_fbo : s->fbo; }
 static GlScene g_scenes[SCENE_MAX];
 static RhiSceneTarget g_scene_selected;
-static int g_in_pass;
+static int g_in_pass, g_pass_depth;
+static RhiFrameCost g_cost;
+/* The main target has a render pass open / holds something drawn this frame. */
+static int g_main_open, g_main_used;
+static void main_pass_open(void) {
+    if (g_in_pass || g_main_open) return;
+    g_cost.passes++;
+    if (g_main_used) g_cost.reloads++;
+    g_main_open = g_main_used = 1;
+}
 static RhiTexture g_pass_color;
 static void scene_cleanup(void);
 
@@ -305,6 +314,7 @@ const RhiCaps *rhi_caps(void) {
 RhiResult rhi_frame_begin(RhiFrameInfo *out) {
     if (!g_rhi.context) return RHI_ERR_INVALID;
     rhi_drawable_size(&g_rhi.frame_w, &g_rhi.frame_h);
+    g_main_open = g_main_used = 0;
     g_rhi.in_frame = 1;
     if (out) {
         out->width = g_rhi.frame_w;
@@ -320,9 +330,14 @@ RhiResult rhi_frame_end(void) {
         if (g_in_pass) rhi_cmd_end_pass();
         rhi_cmd_unselect_scene_target();
     }
-    /* The drawable's depth is not discarded here: on V3D the world of a frame drawn straight to the
+    /* The drawable's depth is discarded here on iOS only: on V3D the world of a frame drawn straight to the
      * drawable then disappears (gate step inv-l4rb). */
 #ifdef N2_IOS
+    static const GLenum depth_stencil[] = {GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT};
+    if (GLS_MAIN_FRAMEBUFFER) {   /* 0 on the Linux host build */
+        glBindFramebuffer(GL_FRAMEBUFFER, GLS_MAIN_FRAMEBUFFER);
+        discard_attachments(GL_FRAMEBUFFER, 2, depth_stencil);
+    }
     glBindRenderbuffer(GL_RENDERBUFFER, gls_main_renderbuffer());
 #endif
     SDL_GL_SwapWindow(g_rhi.window);
@@ -1020,11 +1035,13 @@ void rhi_gl_flush_params(void) {
     for (uint32_t b = 0; b < g_shaders.block_count[slot]; b++) {
         RhiGlParamBlock *pb = &g_shaders.block[slot][b];
         const RhiParamLayout *l = pb->layout;
+        /* Most draws of a pass change nothing: one compare instead of one per field. */
+        if (!memcmp(pb->data, pb->uploaded, l->size)) continue;
         for (uint32_t i = 0; i < l->field_count; i++) {
             const RhiParamField *f = &l->fields[i];
             size_t off = f->offset, n = (size_t)param_size(f->type) * f->count;
-            if (pb->location[i] < 0 || !memcmp(pb->data + off, pb->uploaded + off, n)) continue;
-            param_upload(f, pb->location[i], pb->data + off);
+            if (!memcmp(pb->data + off, pb->uploaded + off, n)) continue;
+            if (pb->location[i] >= 0) param_upload(f, pb->location[i], pb->data + off);
             memcpy(pb->uploaded + off, pb->data + off, n);
         }
     }
@@ -1328,6 +1345,7 @@ void rhi_cmd_draw_indexed(uint32_t index_count, uint32_t first_index) {
     if (!d) return;
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index->name);
     rhi_gl_flush_params();
+    main_pass_open();
     glDrawElements(gl_primitive(d->primitive), (GLsizei)index_count, GL_UNSIGNED_SHORT,
                    (const void *)((uintptr_t)first_index * 2u));
 }
@@ -1341,6 +1359,7 @@ void rhi_cmd_draw(uint32_t vertex_count, uint32_t first_vertex) {
     const RhiPipelineDesc *d = draw_setup("draw", vertex_count, first_vertex);
     if (!d) return;
     rhi_gl_flush_params();
+    main_pass_open();
     glDrawArrays(gl_primitive(d->primitive), (GLint)first_vertex, (GLsizei)vertex_count);
 }
 
@@ -1469,6 +1488,7 @@ RhiResult rhi_scene_target_set_samples(RhiSceneTarget h, int samples) {
 /* Writes the multisampled image into the texture-backed framebuffer. */
 static void scene_resolve(const GlScene *s, int depth) {
     if (!s->ms_fbo) return;
+    g_cost.resolves++;
     GLint old_fbo;
     gls_get_integerv(GL_FRAMEBUFFER_BINDING, &old_fbo);
     int scissor = glIsEnabled(GL_SCISSOR_TEST);
@@ -1498,19 +1518,37 @@ RhiTexture rhi_scene_target_flip(RhiSceneTarget h) {
         }
         s->spare = t;
     }
+    static const GLenum color0 = GL_COLOR_ATTACHMENT0;
     scene_resolve(s, 0);
+    if (s->ms_fbo && g_discard) {   /* resolved: the samples need no store */
+        glBindFramebuffer(GL_FRAMEBUFFER, s->ms_fbo);
+        discard_attachments(GL_FRAMEBUFFER, 1, &color0);
+    }
+    g_main_open = 0;
     RhiTexture done = s->color;
     s->color = s->spare;
     s->spare = done;
     glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture_find(s->color)->name, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
-    /* A real clear, so a tiled GPU loads no colour; depth and stencil stay. */
-    static const float black[4] = {0.f, 0.f, 0.f, 0.f};
-    set_cap(GL_SCISSOR_TEST, 0);
-    clear_target(GL_COLOR_BUFFER_BIT, black, 1.f);
     return done;
 }
+RhiResult rhi_scene_target_resume(RhiSceneTarget h, int discard) {
+    static const GLenum color0 = GL_COLOR_ATTACHMENT0;
+    static const float black[4] = {0.f, 0.f, 0.f, 0.f};
+    GlScene *s = scene_find(h);
+    if (!s || !g_rhi.in_frame || g_in_pass || g_scene_selected.id != h.id) return RHI_ERR_INVALID;
+    glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
+    glViewport(0, 0, s->w, s->h);
+    set_cap(GL_SCISSOR_TEST, 0);
+    /* Either way a tiled GPU loads no colour; depth and stencil stay. */
+    if (discard && g_discard) discard_attachments(GL_FRAMEBUFFER, 1, &color0);
+    else clear_target(GL_COLOR_BUFFER_BIT, black, 1.f);
+    g_main_open = 0;
+    main_pass_open();   /* counts as a reload: the depth is */
+    return RHI_OK;
+}
+RhiSceneTarget rhi_scene_target_selected(void) { return g_scene_selected; }
 int rhi_scene_target_is_selected(RhiSceneTarget h) {
     return h.id && h.id == g_scene_selected.id && scene_find(h) != NULL;
 }
@@ -1521,6 +1559,7 @@ RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
     GlScene *s = scene_find(h);
     if (!g_rhi.in_frame || g_in_pass || g_scene_selected.id || !s) return RHI_ERR_INVALID;
     g_scene_selected = h;
+    g_main_open = g_main_used = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, scene_draw_fbo(s));
     glViewport(0, 0, s->w, s->h);
     set_cap(GL_SCISSOR_TEST, 0);
@@ -1546,6 +1585,7 @@ RhiResult rhi_cmd_unselect_scene_target(void) {
         }
     }
     g_scene_selected.id = 0;
+    g_main_open = g_main_used = 0;
     glBindFramebuffer(GL_FRAMEBUFFER, GLS_MAIN_FRAMEBUFFER);
     glViewport(0, 0, g_rhi.frame_w, g_rhi.frame_h);
     set_cap(GL_SCISSOR_TEST, 0);
@@ -1679,11 +1719,19 @@ RhiResult rhi_cmd_begin_pass(const RhiPassDesc *desc) {
                  (clear_depth && depth ? GL_DEPTH_BUFFER_BIT : 0),
                  desc->clear_color, desc->clear_depth);
     g_in_pass = 1;
+    g_pass_depth = depth != NULL;
+    g_main_open = 0;
+    g_cost.passes++;
+    if (desc->color_load == RHI_LOAD_KEEP || (depth && desc->depth_load == RHI_LOAD_KEEP)) g_cost.reloads++;
     g_pass_color = desc->color.texture;
     return RHI_OK;
 }
 
-void rhi_cmd_end_pass(void) { g_in_pass = 0; }
+void rhi_cmd_end_pass(void) {
+    static const GLenum depth0 = GL_DEPTH_ATTACHMENT;
+    if (g_in_pass && g_pass_depth) discard_attachments(GL_FRAMEBUFFER, 1, &depth0);
+    g_in_pass = g_pass_depth = 0;
+}
 
 /* ------------------------------------------------------------------------------ */
 /* State snapshots                                                                */
@@ -1816,6 +1864,8 @@ RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     glViewport(0, 0, scene ? scene->w : g_rhi.frame_w, scene ? scene->h : g_rhi.frame_h);
     set_cap(GL_SCISSOR_TEST, 0);
     clear_target(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, color, depth);
+    g_main_used = 0;   /* nothing is read back */
+    main_pass_open();
     return RHI_OK;
 }
 
@@ -1871,6 +1921,8 @@ RhiResult rhi_cmd_copy_main_to_texture(RhiTexture texture, int32_t x, int32_t y,
     } else glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x, y, w, h);
     RhiResult result = glGetError() == GL_NO_ERROR ? RHI_OK : RHI_ERR_UNSUPPORTED;
     work_unit_done(active);
+    g_cost.copies++;
+    g_main_open = 0;
     if (framebuffer != (GLint)main_fbo) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)framebuffer);
     if (result != RHI_OK) return result;
     t->copied_w = w; t->copied_h = h;
@@ -1958,6 +2010,38 @@ int rhi_timer_read(RhiTimer timer, uint64_t *ns) {
     if (!ready) return 0;
     g_timer_gl.get_ui64v(name, RHI_GL_QUERY_RESULT, &elapsed);
     *ns = elapsed;
+    return 1;
+}
+
+RhiFrameCost rhi_frame_cost(void) {
+    RhiFrameCost c = g_cost;
+    memset(&g_cost, 0, sizeof g_cost);
+    return c;
+}
+
+static struct { int on; double ms[RHI_GPU_SPANS]; } g_sample;
+
+static double finish_ms(void) {
+    Uint64 t0 = SDL_GetPerformanceCounter();
+    glFinish();
+    return (double)(SDL_GetPerformanceCounter() - t0) * 1000.0 / (double)SDL_GetPerformanceFrequency();
+}
+
+void rhi_gpu_sample_begin(void) {
+    memset(&g_sample, 0, sizeof g_sample);
+    if (!g_rhi.context) return;
+    g_sample.on = 1;
+    finish_ms();   /* the frame before */
+}
+
+void rhi_gpu_mark(RhiGpuSpan span) {
+    if (g_sample.on && (unsigned)span < RHI_GPU_SPANS) g_sample.ms[span] += finish_ms();
+}
+
+int rhi_gpu_sample_end(double ms[RHI_GPU_SPANS]) {
+    if (!g_sample.on) return 0;
+    g_sample.on = 0;
+    memcpy(ms, g_sample.ms, sizeof g_sample.ms);
     return 1;
 }
 

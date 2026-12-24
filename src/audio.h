@@ -5,6 +5,9 @@
 #define OPENUG2_AUDIO_H
 
 #include "speech.h"
+#include "opponent_sound.h"
+#include "traffic_sound.h"
+#include "mix_levels.h"
 #include <SDL.h>
 #include <stdint.h>
 
@@ -71,15 +74,19 @@ typedef struct {
     AudioSampleBand accel_bands[3]; /* .abk Ginsu loops under load */
     AudioSampleBand decel_bands[3]; /* .abk Ginsu loops on coast */
     AudioSampleBand idle_band;      /* stationary loop, blended out by ~2200rpm */
+    AudioSampleBand redline_band;   /* the bank's last loop: the engine on its limiter */
     Ginsu20State gin;               /* native Gnsu20 sweeps (preferred) */
     int sample_mode;                /* 1 = .abk loops loaded, 0 = synth fallback */
     volatile float master_volume;   /* main thread writes */
     volatile float rpm_idle, rpm_redline;   /* main thread writes: maps rpm to the sound rpm 1000..10000 */
     int hybrid;                     /* 1 = retail layers: accel .gin + decel .gin + .abk bank */
+    volatile int shifting;          /* main thread writes: no limiter sound during a gear change */
 } EngineSynthState;
 
 extern EngineSynthState g_engine;
-extern volatile float g_road_vol;   /* tyre/wind noise, scales with speed */
+extern volatile float g_road_vol;   /* road noise 0..0.35 (road_noise_level), before every volume option */
+extern volatile float g_road_mps;   /* road speed, for the pitch of the road noise */
+extern volatile float g_tire_gain;  /* the Tire volume option: skids and road noise */
 extern volatile float g_hit;        /* collision thud amplitude (main sets, cb decays) */
 extern volatile float g_skid;       /* tyre-screech volume while drifting */
 struct SfxGame;
@@ -148,6 +155,23 @@ typedef struct {
 int audio_engine_record_index(const char *carname, int level);
 /* Reads record `index` from <dataroot>/speed2.exe. Returns 0 when it cannot. */
 int audio_engine_record(const char *dataroot, int index, EngineRecord *out);
+
+/* Opponent engines. select: one voice per car name, up to OPS_VOICES; cheap while the names stay
+ * the same, otherwise loads up to three banks and swaps them in under the device lock. Returns the
+ * voices. set: targets for one voice; revs and load 0..1, pitch 1 = none, cutoff in Hz. Voices
+ * fall silent when set is no longer called. */
+const OpsMix *audio_opponent_mix(const char *dataroot);
+/* Levels of the in-game buses relative to the player's engine, from the user's mix map (mix_levels.h).
+ * Read once; the built-in levels serve until then and when the file is missing. */
+void audio_mix_levels_load(const char *dataroot);
+int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const char *const *cars, int n);
+void audio_opponent_set(int voice, float revs, float load, float gain, float pitch, float cutoff);
+/* Traffic engines (traffic_sound.h). open reads the bank once and returns its curves; loaded = 0 without it.
+ * set: serial names one engine's life and picks its recording, rate 1 = as recorded; volume follows the
+ * road speed and gain the distance. Voices fall silent when set is no longer called. */
+const TrsBank *audio_traffic_open(SDL_AudioDeviceID adev, const char *dataroot);
+const OpsMix *audio_traffic_mix(const char *dataroot);
+void audio_traffic_set(int voice, unsigned serial, float rate, float volume, float gain);
 int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *out);   /* without the exe table */
 /* One 60 Hz update of the retail layer mix (0x4701a0 / 0x470540). throttle 0..1, delta = |mean rpm
  * change per update| in sound rpm, rpm = mapped record rpm, state = slewed mix (starts at 0).

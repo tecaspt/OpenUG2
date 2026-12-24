@@ -38,7 +38,8 @@ int main(int argc, char **argv)
         SfgInput in; memset(&in, 0, sizeof in);
         in.master = 1.0f;
         float sp = t < 2 ? 0.0f : t < 6 ? (float)((t - 2) / 4) : t < 10 ? 1.0f : (float)fmax(0, 1 - (t - 10) / 1.5);
-        in.road = sp * sp * 0.35f;
+        in.skid_gain = .6f; in.road_gain = .4f; in.speed = sp * 78;
+        in.road = sp * 0.35f;
         in.gear = t < 2 ? 1 : t < 6 ? 1 + (int)((t - 2) / 1.0) : t < 10 ? 4 : 1;
         if (b == (int)(6.0 * RATE / BLOCK)) in.hit = 0.45f;
         if (t >= 7 && t < 9) in.skid = 0.30f;

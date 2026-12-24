@@ -21,7 +21,17 @@ int main(int argc, char **argv) {
     int left = data ? n2_car_socket(data, len, &scene, 0xbcf8a18bu, socket) : 0;
     int right = data ? n2_car_socket(data, len, &scene, 0xbd7cf15eu, socket) : 0;
     int exhaust = 0;
-    for (int i = 0; i < scene.count; i++) exhaust += scene.meshes[i].car_part == N2_PART_EXHAUST + 1;
+    /* Retail draws the KITW02 shell without separate bumpers or skirts (frame capture:
+       no 355, 359 or 183 vertex pool among the car draws). */
+    int shell = 0, stock = 0;
+    for (int i = 0; i < scene.count; i++) {
+        int part = scene.meshes[i].car_part - 1;
+        char name[64]; n2_car_source_name(data, len, scene.meshes + i, name);
+        exhaust += part == N2_PART_EXHAUST;
+        stock += part == N2_PART_FRONT || part == N2_PART_REAR || part == N2_PART_SKIRT;
+        shell += strstr(name, "_KITW02_BODY") != NULL;
+    }
+    ok = ok && shell > 0 && !stock;
     ok = ok && left == 1 && right == 1 && exhaust >= 2 && !strcmp(pc.rim_brand, "RACINGHART") && pc.rim_style == 7;
     n2_free_scene(&scene); free(data);
     snprintf(path, sizeof path, "%s/CARS/WHEELS/GEOMETRY_%s.BIN", argv[1], pc.rim_brand);

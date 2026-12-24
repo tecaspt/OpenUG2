@@ -10,7 +10,7 @@ static CtGround query(void*u,const float q[3],int i){(void)u;(void)q;(void)i;CtG
 static CtCar contact_car(void){LatCar l=lateral_car();CtCar c={.mass=1.2f,.dimensions={4,1.8f,1.3f},.yaw_scale=1.2f,.aero_preload=.4f,.bonus={.4f,.2f}};memcpy(c.mount,l.mount,sizeof c.mount);for(int i=0;i<4;i++)c.radius[i]=.32f;for(int i=0;i<2;i++)c.axle[i]=(CtAxle){.stiffness=18,.progression=2,.d_positive=1,.d_nonpositive=1.5f,.antiroll=4,.upper=.2f,.lower=-.2f,.reference=.13f};return c;}
 static void contact_init(Trace*t,float v){ground_found=1;ground_z=0;surface_id=1;normal[0]=normal[1]=0;normal[2]=1;lateral_init(t,v);CtCar c=contact_car();assert(!stage5_drive_contacts(&t->drive,&c,query,NULL));t->drive.disable_stabilize=1;}
 static void tick5(Trace*t,float pedal,float steer,int hb,const PhysRideState*r){stage1_drive_step(&t->drive,t->p,t->v,&t->h,&t->s,pedal,steer,hb,NULL,NULL,r);t->tick++;assert(isfinite(t->h)&&isfinite(t->s)&&isfinite(stage1_drive_rpm(&t->drive)));for(int i=0;i<4;i++)assert(isfinite(t->drive.contacts.wheel[i].load)&&t->drive.contacts.wheel[i].load>=0);}
-static void reconfigure5(void){
+static void reconfigure_nitrous5(void){
  Trace t;contact_init(&t,0);BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
  assert(!stage5_drive_body(&t.drive,&body,1,0,0));
  t.drive.nos_capacity=t.drive.drivetrain.car.nos_capacity=4;t.drive.nos_remaining=2;
@@ -174,8 +174,8 @@ static void direction_handoff5(void){
 static void reconfigure5(void){
  Trace t;contact_init(&t,10);BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
  assert(!stage5_drive_body(&t.drive,&body,1,0,1));
- t.drive.nos_remaining=2;t.drive.body_surface[0]=.4f;t.drive.contact_event=7;t.drive.damage_mask=3;
- DrvCar c=car(1.8f);LatCar l=lateral_car();CtCar ct=contact_car();ct.mass=c.mass;
+ t.drive.nos_capacity=t.drive.drivetrain.car.nos_capacity=4;t.drive.nos_remaining=2;t.drive.body_surface[0]=.4f;t.drive.contact_event=7;t.drive.damage_mask=3;
+ DrvCar c=car(1.8f);c.nos_capacity=3;LatCar l=lateral_car();CtCar ct=contact_car();ct.mass=c.mass;
  Stage1Drive before=t.drive;BrkCar invalid=brakes;invalid.service=-1;
  assert(stage1_drive_reconfigure(&t.drive,&c,&resistance,&invalid,&l,&ct,&body,t.v,t.h)<0);
  assert(!memcmp(&t.drive,&before,sizeof before));
@@ -184,6 +184,28 @@ static void reconfigure5(void){
  assert(t.drive.contact_query==query&&t.drive.contact_event==7&&t.drive.body_surface[0]==.4f);
  assert(t.drive.damage_mask==3&&t.drive.nos_remaining==2&&fabsf(t.drive.exported_forward-10)<1e-5f);
 }
-int main(void){direction_handoff5();components_extra();parser5();integration5();clock5();reconfigure5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
+/* The start-line hold: free revs in neutral, no movement, first gear after the hold. */
+static void start_hold5(void){
+ PhysRideState ride={.contact_mask=15};BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};Trace t;contact_init(&t,0);
+ assert(!stage5_drive_body(&t.drive,&body,1,0,1));
+ const Drivetrain *d=&t.drive.drivetrain;float low=1e9f,top=0;
+ for(int k=0;k<30;k++)tick5(&t,0,0,1,&ride);   /* the scripted camera: automatic gearbox, so first gear is pending */
+ assert(d->gear==DRV_GEAR_N&&d->target_gear==2);
+ for(int k=0;k<30;k++){t.drive.start_hold=1;tick5(&t,0,0,1,&ride);}
+ float x=t.p[0],y=t.p[1],idle=stage1_drive_rpm(&t.drive);
+ assert(d->gear==DRV_GEAR_N&&fabsf(idle-d->car.idle_rpm)<50);
+ for(int k=0;k<600;k++){t.drive.start_hold=1;tick5(&t,1,0,1,&ride);
+  float rpm=stage1_drive_rpm(&t.drive);top=fmaxf(top,rpm);if(k>120)low=fminf(low,rpm);
+  assert(d->gear==DRV_GEAR_N&&d->throttle==1&&d->brake==1);
+  assert(hypotf(t.p[0]-x,t.p[1]-y)<.001f);}
+ assert(top>d->car.max_rpm-100&&low>d->car.max_rpm*.95f);   /* on the limiter */
+ for(int k=0;k<240;k++){t.drive.start_hold=1;tick5(&t,k<180?0:-1,0,1,&ride);}   /* the brake pedal asks for nothing */
+ assert(stage1_drive_rpm(&t.drive)<low&&d->gear==DRV_GEAR_N&&!t.drive.reverse&&d->throttle==0);
+ assert(hypotf(t.p[0]-x,t.p[1]-y)<.001f);
+ t.drive.start_hold=0;for(int k=0;k<120;k++)tick5(&t,1,0,0,&ride);
+ assert(d->gear>DRV_GEAR_N&&t.s>.05f);
+ printf("Stage5 start hold: idle %.0f, limiter %.0f..%.0f, no movement before GO\n",idle,low,top);
+}
+int main(void){direction_handoff5();start_hold5();components_extra();parser5();integration5();clock5();reconfigure_nitrous5();reconfigure5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
 
 #endif

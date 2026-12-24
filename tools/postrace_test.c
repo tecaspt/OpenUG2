@@ -32,20 +32,24 @@ int main(void) {
         info=(PostRaceInfo){.kind=N2_RACE_URL,.career=career,.have_url_standings=1,.url_round=1,.url_rounds=3};
         pr_open(p,&info);
         assert(pr_menu_entries(p)==3+2*career);checked++;
+        info.failed=1;pr_open(p,&info);   /* 0x513fcd: no next heat unless the player finished this one */
+        assert(pr_menu_entries(p)==3+career);checked++;
     }
+    info=(PostRaceInfo){.kind=N2_RACE_URL,.career=1,.have_url_standings=1,.url_round=1,.url_rounds=2};
+    {int flow[7];assert(pr_flow(&info,flow)==3 && flow[2]==PR_SCREEN_MENU);checked++;}   /* no reward between heats */
     /* Independent expected sequences: changes to the flow builder must preserve
      * the screen contract, rather than merely agreeing with its own output. */
     static const int expected[2][2][6]={
         {{PR_SCREEN_RESULTS,PR_SCREEN_STATS,PR_SCREEN_MENU},
          {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_STATS,PR_SCREEN_MENU}},
         {{PR_SCREEN_RESULTS,PR_SCREEN_REWARD,PR_SCREEN_MENU},
-         {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_REWARD,PR_SCREEN_STATS,PR_SCREEN_WORLD_MAP,PR_SCREEN_MENU}}
+         {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_REWARD,PR_SCREEN_MENU}}   /* page list 0x4f3f09-0x4f40ab */
     };
     for(int method=0;method<3;method++)for(int kind=N2_RACE_CIRCUIT;kind<=N2_RACE_URL;kind++)for(int career=0;career<2;career++) {
         info=(PostRaceInfo){.kind=kind,.career=career,.have_url_standings=kind==N2_RACE_URL,
             .reward={.available=1,.cash=1234,.reputation=67},.seconds=72.12,.drift_points=4567};
         int flow[7],n=pr_flow(&info,flow);
-        assert(n==(career && kind!=N2_RACE_URL?3:3+2*career+(kind==N2_RACE_URL)));checked++;
+        assert(n==3+(kind==N2_RACE_URL));checked++;
         assert(!memcmp(flow,expected[career][kind==N2_RACE_URL],(size_t)n*sizeof flow[0]));checked++;
         pr_open(p,&info);info.reward.cash=9999;
         assert(pr_info(p)->reward.cash==1234 && pr_info(p)->seconds==72.12 && pr_info(p)->drift_points==4567);checked++;

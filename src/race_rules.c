@@ -77,6 +77,11 @@ int rr_url_place(const RrUrl *r,int entrant) {
     if(!r || r->count<1 || r->count>RR_MAX_CARS || entrant<0 || entrant>=r->count)return 0;
     int place=1;for(int k=0;k<r->count;k++)if(r->points[k]>r->points[entrant])place++;return place;
 }
+int rr_url_row(const RrUrl *r,int entrant) {
+    int row=rr_url_place(r,entrant);
+    if(row)for(int k=1;k<r->count;k++)if(k!=entrant && r->points[k]==r->points[entrant] && (!entrant || k<entrant))row++;
+    return row;
+}
 int rr_url_next_event(const RrUrl *r){return r && r->completed>=0 && r->completed<r->races && r->races<=RR_MAX_URL_RACES?r->event_id[r->completed]:0;}
 
 int rr_knockout_winner(const RrKnockout *r) {

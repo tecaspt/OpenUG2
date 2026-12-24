@@ -12,8 +12,9 @@ The five new identity sets cover every object (440 total), not only dynamic text
 
 [observed] For a non-tournament career race, flow is results → reward → action
 menu → save confirmation; the HUD finish message precedes it.
-Other flows retain the earlier inferred sequencing. URL tournaments replace results with tournament round
-results → cumulative tournament standings. Next labels are authored on results,
+A career race with several heats shows round results → standings → action menu after each heat, and the
+reward only after the last (`0x4c0050`, `0x4c00c0`, `0x4f3f20`); a URL race with one heat is an ordinary race.
+Quick races retain the earlier inferred sequencing, with a statistics page. Next labels are authored on results,
 reward and standings; stats has Back, and the map has Accept. These captions do
 not establish an executable transition graph: cross-package order and the
 forward stats caption are inferred. Race Stats remains available from the menu.
@@ -86,7 +87,7 @@ The first entry is centred (`0x4d71e5` → `0x538a30`). The retail video (11:16)
 
 "Continue" (`0xde02cf84`) is the **footer** button text, not a carousel entry. `0x4983cd` writes it into the `CAR_STATS` object named at `0x78f864`. The footer flags are 0x30404 (`0x7f8a68`, applied at `0x4d7233`): Button1 Continue (`0x9f1b2c7a`), Button2 Back (`0x1c0787e6`).
 
-OpenUG2 (`postrace.c` `menu_entries`) now follows this order. Next Race uses `url_round < url_rounds`. Race Stats reopens the stats page and returns to the carousel. Return to World Map and Replay are absent because OpenUG2 tracks neither a map-launched race nor replays, so their retail conditions are false.
+OpenUG2 (`postrace.c` `menu_entries`) now follows this order. Next Race needs a career race and `url_round < url_rounds`; only it starts the next heat, and Return to Explore Mode leaves the series. Race Stats reopens the stats page and returns to the carousel. Return to World Map and Replay are absent because OpenUG2 tracks neither a map-launched race nor replays, so their retail conditions are false.
 
 The in-panel PC footer pills use the shared PC help-bar artwork; see
 [POST-RACE.md](POST-RACE.md) for the first-race re-audit and remaining gaps.

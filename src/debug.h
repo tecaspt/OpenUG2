@@ -78,6 +78,7 @@ typedef struct {
                                                  at +24 (M118) */
     int grid_named;                 /* numbered ForwardStartingPosition records */
     float grid_heading;             /* source +32 u16 turn angle, radians */
+    float line[2][3];int has_lines; /* start and finish line markers of a point-to-point event (0x34146) */
     float px, py; int havep;         /* previous car XY: gates are crossed, not touched */
 } WRace;
 
@@ -157,7 +158,7 @@ typedef struct {
 
     /* --- car appearance --- */
     int   vehicle_quality;       /* 0 Low, 1 Medium, 2 High: paint and glass response */
-    int   car_reflection_rate;   /* 0 no scene capture; 1..3 refresh a face every 3rd/2nd/frame */
+    int   car_reflection_rate;   /* 0 no scene capture; 1..3 retail face schedules, 3 = all six every frame */
     int   car_reflection_detail; /* 0 64 px capture faces, 1 128 px */
     int   car_shadow_quality;    /* 0 square footprint, 1 textured ground shadow */
     int   paint_shine;           /* authored streetlight highlights on painted panels */
@@ -311,7 +312,7 @@ typedef struct {
     int   rim_paint;        /* 1 = tint toward rim_color, 0 = raw OEM texture */
     float rim_color[3];     /* rim paint colour */
 
-    int   car_cull;         /* 1 = back-face cull the car shell */
+    int   car_cull;         /* 1 = back-face cull the car shell; retail draws it two-sided (0x5bcd37) */
     float body_clearcoat;   /* tight lacquer highlight over the base coat */
     float body_drop;        /* requested body lowering, metres; tyre contact unchanged */
 

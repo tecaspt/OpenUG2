@@ -65,6 +65,7 @@ static void ai_motion_init(AiCar *car,const AiTrafficWorld *world) {
 static int ai_vehicle_step(AiCar *car,float throttle,float steer,int handbrake,
                              const AiTrafficWorld *world) {
     int collision=0;
+    car->wall_speed=0;
     if(!car->ride_ready)ai_motion_init(car,world);
     float old[3]={car->pos[0],car->pos[1],car->pos[2]},oldh=car->head;
     float vx=car->vel[0],vy=car->vel[1];
@@ -103,7 +104,7 @@ static int ai_vehicle_step(AiCar *car,float throttle,float steer,int handbrake,
         if(observe && (collision || rails))
             observe(car,audit,collision,rail.mesh,rail.tri,rails,0);
         collision|=rails;
-        phys_ride_wall_response(&car->ride,wall_before,car->vel);
+        car->wall_speed=phys_ride_wall_response(&car->ride,wall_before,car->vel);
         if(g_ai_contact_hook)g_ai_contact_hook(contact_before,car->pos,0);
         world_ride_gather(scene,car->pos,car->head,car->vel,oldh,&car->ride,
                           &car->support,NULL,NULL,NULL);
@@ -2837,6 +2838,28 @@ static int race_corridor_course(const char *root,const WEvent *event,const AiTra
     free(xy);free(cells);ai_roads_free(&lanes);free(height);return ok;
 }
 
+/* The lane network can stop short of the authored finish line (event 4179: 75 m). Carry an open course
+   straight on over connected ground to the line and a car's length past it, so the field can cross it. */
+static void race_course_to_finish(const WEvent *event,const WRace *race,N2Scene *scene,N2Path *path) {
+    if(event->circuit || !race->has_lines || !path->xy || path->n<2)return;
+    const float *end=path->xy+2*path->n-2,*line=race->line[1];
+    float hx=end[0]-end[-2],hy=end[1]-end[-1],h=hypotf(hx,hy),dx=line[0]-end[0],dy=line[1]-end[1],d=hypotf(dx,dy),z,at;
+    if(h<.01f || d<1 || d>150 || hx*dx+hy*dy<.9f*h*d || !world_race_grid_ground(scene,event,line,&z))return;
+    dx/=d;dy/=d;at=z;
+    for(float back=1;back<=d;back++)
+        if(race_ground_at(scene,line[0]-dx*back,line[1]-dy*back,at,&at)==WSURF_NONE)return;
+    float past=0;
+    while(past<8 && race_ground_at(scene,line[0]+dx*(past+1),line[1]+dy*(past+1),z,&z)!=WSURF_NONE)past++;
+    int steps=(int)ceilf((d+past)/5);
+    if(path->n+steps>4096)return;
+    float from[2]={end[0],end[1]},*grown=realloc(path->xy,(size_t)(path->n+steps)*2*sizeof *grown);
+    if(!grown)return;
+    path->xy=grown;
+    for(int k=1;k<=steps;k++,path->n++) {
+        grown[2*path->n]=from[0]+dx*(d+past)*k/steps;grown[2*path->n+1]=from[1]+dy*(d+past)*k/steps;
+    }
+}
+
 int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
         const AiTrafficWorld *world,N2Path *path,AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],
         AiCar *player,const int *slot) {
@@ -2888,6 +2911,7 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
     }
     if(event->info.downhill || wanted==0) {
         *path=course;
+        race_course_to_finish(event,race,world->scene,path);
         if(!world_race_bind_course(race,path,fmaxf(22,widest+player->half_width)) ||
            !ai_drive_join(&drivers[0].drive,path,player->pos,ai_course_heading(path,player->pos),widest>0?widest:8)) {
             free(path->xy);*path=(N2Path){0};
@@ -2970,6 +2994,7 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
     if(rawcourse)race_route_refine(root,event,world,&envelope,cars,count,path,&widest);
     if(event->info.kind==N2_RACE_STREETX)
         race_street_course(root,event,world,&envelope,cars,count,player,path,race,widest);
+    race_course_to_finish(event,race,world->scene,path);
     if(!world_race_bind_course(race,path,fmaxf(22,widest+envelope.half_width))) {
         printf("race opponents: no usable checkpoint sequence on the course\n");return 0;
     }
@@ -3635,11 +3660,23 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
                     /* This sweep restarts at the car, not at the approach's
                        downhill endpoint. Keep its layer reference local too. */
                     if(clear && !corridor_state[option+1]) {
-                        z=car->pos[2];
-                        for(float ahead=0;clear && ahead<=corridor;ahead+=2) {
-                            float point[2];race_line_point(&driver->drive,t,ahead,offset,point,&heading);
-                            clear=race_ground_at(world->scene,point[0],point[1],z,&z)!=WSURF_NONE &&
-                                  race_pose_clear(world,car,point[0],point[1],z,heading);
+                        /* A ramp laid over a baked floor is followed only within wheel
+                           reach, and two metres of an ordinary grade rise past that. So
+                           the lane is also open when a one-metre trace climbs the ramp;
+                           a jump ramp ends in a lip and keeps the first, floor trace. */
+                        for(int fine=0;fine<2;fine++) {
+                            z=car->pos[2];clear=1;
+                            for(float ahead=0;clear && ahead<=corridor;ahead+=2) {
+                                float point[2];
+                                if(fine && ahead>0) {
+                                    race_line_point(&driver->drive,t,ahead-1,offset,point,NULL);
+                                    race_ground_at(world->scene,point[0],point[1],z,&z);
+                                }
+                                race_line_point(&driver->drive,t,ahead,offset,point,&heading);
+                                clear=race_ground_at(world->scene,point[0],point[1],z,&z)!=WSURF_NONE &&
+                                      race_pose_clear(world,car,point[0],point[1],z,heading);
+                            }
+                            if(clear)break;
                         }
                         corridor_state[option+1]=clear?1:-1;
                     }
@@ -3752,6 +3789,8 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
         input.throttle=ai_throttle(car->target_speed,car->spd);
     float before[3]={car->pos[0],car->pos[1],car->pos[2]};
     int collision=race_vehicle_step(car,driver,input,world);
+    if(driver->progress.kind==N2_RACE_DRIFT)race_drift_wall_hit(&driver->progress.drift,car->wall_speed,
+        car->vel,car->mass,car->half_length,car->half_width,car->head,car->turn_rate,car->ride.wall_normal);
     if(driver->progress.kind==N2_RACE_DRIFT)race_drift_step_factors(&driver->progress.drift,
         car->vel,car->head,hypotf(car->pos[0]-before[0],car->pos[1]-before[1]),
         car->ride.contact_mask!=0,collision,1/PHYS_TICKRATE,0,

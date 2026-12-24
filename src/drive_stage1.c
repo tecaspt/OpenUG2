@@ -1,5 +1,7 @@
 #include <math.h>
 #include <string.h>
+#include "contact_memory.h"
+#include "data_path.h"
 #include "drive_stage1.h"
 #include "car_rating.h"
 #include "tune_range.h"
@@ -501,7 +503,7 @@ int stage1_drive_init(Stage1Drive *s,const DrvCar *car,const ResCar *resistance,
     for(int k=0;k<4;k++)fresh.body_surface[k]=fresh.rolling_surface[k]=1;
     fresh.body.mass=car->mass;res_post(&fresh.body,0);
     fresh.nos_capacity=fresh.nos_remaining=car->nos_capacity;
-    fresh.ready=1;*s=fresh;return 0;
+    fresh.contact_age=-1;fresh.ready=1;*s=fresh;return 0;
 }
 void stage1_drive_carry(Stage1Drive *s,const float delta[3],float yaw) {
     if(!s || !s->dynamic_initialized)return;
@@ -562,7 +564,9 @@ int stage1_drive_reconfigure(Stage1Drive *s,const DrvCar *car,const ResCar *resi
     fresh.session=s->session;fresh.body_gravity=s->body_gravity;
     fresh.body_observe=s->body_observe;fresh.body_observe_user=s->body_observe_user;
     fresh.contact_event=s->contact_event;fresh.contact_v0=s->contact_v0;fresh.contact_s0=s->contact_s0;
-    fresh.nos_remaining=s->nos_remaining;fresh.nos_on=s->nos_on;fresh.drivetrain.nos_level=s->drivetrain.nos_level;
+    /* A smaller bottle keeps what fits; without a kit nothing burns. */
+    fresh.nos_remaining=fmaxf(0,fminf(s->nos_remaining,fresh.nos_capacity));
+    if(fresh.nos_remaining>0){fresh.nos_on=s->nos_on;fresh.drivetrain.nos_level=s->drivetrain.nos_level;}
     fresh.resistance_input=s->resistance_input;
     memcpy(fresh.body_surface,s->body_surface,sizeof fresh.body_surface);
     memcpy(fresh.rolling_surface,s->rolling_surface,sizeof fresh.rolling_surface);
@@ -662,6 +666,24 @@ static void sample_contacts(Stage1Drive *s,DrvEnv *env,const ResBasis *basis) {
         }else env->wheel[i].vx=forward;
     }
 }
+static ContactCurves contact_curves;
+int stage1_contact_curves(const char *root) {
+    char path[1024];
+    if(!root || snprintf(path,sizeof path,"%s/speed2.exe",root)>=(int)sizeof path)return 0;
+    FILE *f=n2_data_fopen(path,"rb");if(!f)return 0;
+    unsigned char *data=NULL;long n=0;int ok=0;
+    if(!fseek(f,0,SEEK_END) && (n=ftell(f))>0 && n<64*1024*1024 && !fseek(f,0,SEEK_SET) && (data=malloc((size_t)n)))
+        ok=fread(data,1,(size_t)n,f)==(size_t)n && cm_parse(data,(size_t)n,&contact_curves);
+    free(data);fclose(f);return ok;
+}
+void stage1_contact_touch(Stage1Drive *s,float top_speed) {
+    if(!s || !s->ready)return;
+    s->contact_age=0;s->contact_top=top_speed;
+}
+float stage1_contact_event(Stage1Drive *s,float dt) {
+    if(s->contact_age>=0 && s->contact_age<CM_GRIP_S)s->contact_age+=dt;
+    return cm_grip_event(&contact_curves,s->contact_age);
+}
 void stage1_steering_frame(Stage1Drive *s,float raw,const ResBasis *basis) {
     /* Host U4-1/2 choice: fixed 60 Hz box averages, zero input/one rate seeds.
      * These are explicit producers, not asserted original timed histories. */
@@ -675,7 +697,8 @@ void stage1_steering_frame(Stage1Drive *s,float raw,const ResBasis *basis) {
         .sigma=s->contact_ready?lat_body_slip(s->contacts.exported_forward,s->contacts.exported_heading,s->contacts.exported_velocity):lat_body_slip((float)res_dot(s->body.velocity,basis->forward),basis->forward,s->body.velocity),
         .latch=s->steering.latch,.speed=hypotf(s->body.velocity[0],s->body.velocity[1]),
         .throttle=s->drivetrain.throttle,.brake=s->drivetrain.brake,.handbrake=s->contact_ready?s->drivetrain.handbrake:0,
-        .gain=s->lateral_car.gain,.dt=1/PHYS_TICKRATE};
+        .gain=s->lateral_car.gain,.dt=1/PHYS_TICKRATE,
+        .contact_cut=1-cm_steer_share(&contact_curves,s->contact_age,s->exported_forward,s->contact_top)};
     s->steering=lat_filter(&in);s->previous_mapped=mapped;
     s->input_history[s->input_cursor]=mapped;s->input_cursor=(s->input_cursor+1)%33;
     lat_geometry(s->steering.command,s->lateral_car.mount[0][0]-s->lateral_car.mount[3][0],
@@ -714,6 +737,7 @@ float stage1_drive_step(Stage1Drive *s,float pos[3],float vel[2],float *heading,
     DrvInput input={.throttle=braking||handbrake?0:fabsf(pedal),
         .brake=braking?fabsf(pedal):0,.handbrake=handbrake?1:0,
         .gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
+    if(s->start_hold){s->reverse=0;input=stage1_start_hold_input(&s->drivetrain,pedal);}
     unsigned mask=ride?ride->contact_mask:0;
     ResInput *r=&s->resistance_input;
     res_frame_inputs(r,s->state_code,s->alternate_movement,s->disable_stabilize,mask,s->body_surface);

@@ -33,8 +33,6 @@ static void rank_label(GvScreen *s,const char *name,const char *value) {
     UgNode *n=&s->scene.nodes[i];n->text_override=value;
     if(!strcmp(value,"DNF"))ug_scene_app_set_world_pos(&s->scene,i,n->we-PR_DNF_RANK_SHIFT,n->wf);
 }
-/* [inferred] Cross-package order follows Next, with stats Back returning to the
- * preceding page; career map Accept precedes the existing action menu. */
 void pr_info_stats(PostRaceInfo *info,const PrRaceStats *stats) {
     if(!info)return;
     info->have_top_speed=info->have_average_speed=stats && stats->samples>0;
@@ -47,11 +45,11 @@ int pr_flow(const PostRaceInfo *info,int screens[7]) {
     if(!info || !screens)return 0;
     int n=0;
     screens[n++]=info->have_url_standings?PR_SCREEN_TOURN_RESULTS:PR_SCREEN_RESULTS;
-    if(info->career && !info->have_url_standings){if(info->reward.available)screens[n++]=PR_SCREEN_REWARD;screens[n++]=PR_SCREEN_MENU;return n;}
     if(info->have_url_standings)screens[n++]=PR_SCREEN_TOURN_STANDINGS;
-    if(info->career && info->reward.available)screens[n++]=PR_SCREEN_REWARD;
+    /* Career page list, 0x4f3f09-0x4f40ab: results (or round results and standings), the reward of a won
+     * event, the menu. Race Stats is reached from the menu only. */
+    if(info->career){if(info->reward.available)screens[n++]=PR_SCREEN_REWARD;screens[n++]=PR_SCREEN_MENU;return n;}
     if(info->kind>=N2_RACE_CIRCUIT && info->kind<=N2_RACE_URL)screens[n++]=PR_SCREEN_STATS;
-    if(info->career)screens[n++]=PR_SCREEN_WORLD_MAP;
     screens[n++]=PR_SCREEN_MENU;return n;
 }
 int pr_screen(const PostRace *p){return p && p->open?p->phase:-1;}
@@ -344,7 +342,7 @@ static int pointer_hit(const PostRace *p,float x,float y) {
     return action;
 }
 /* Retail post-race carousel (UI_PostRace.fng): builder 0x4bee10 inserts, in order,
- *   Next Race      0x23f359b8/0x12bb5ea2  a following heat exists (0x513fa0), 0x4bee6f
+ *   Next Race      0x23f359b8/0x12bb5ea2  a following heat exists and the player finished this one (0x513fa0)
  *   Explore Mode   0xc3e5bcdc/0x62aa0df6  career ([0x850078]==1, 0x4bee26), 0x4beeb8
  *   World Map      0x5e670a9e/0x3109913c  career + map-launched race ([0x85ba67]), 0x4bef17
  *   Restart        0x80833fc2/0xb295a6b6  0x4bef64
@@ -356,13 +354,13 @@ static int pointer_hit(const PostRace *p,float x,float y) {
 enum { PRE_NEXT, PRE_EXPLORE, PRE_RESTART, PRE_STATS, PRE_QUIT, PRE_COUNT };
 static int menu_entries(const PostRace *p,int kinds[6]) {
     int n=0;
-    if(p->info.career && p->info.have_url_standings && p->info.url_round<p->info.url_rounds)kinds[n++]=PRE_NEXT;
+    if(p->info.career && p->info.have_url_standings && p->info.url_round<p->info.url_rounds && !p->info.failed)kinds[n++]=PRE_NEXT;
     if(p->info.career)kinds[n++]=PRE_EXPLORE;
     kinds[n++]=PRE_RESTART;kinds[n++]=PRE_STATS;kinds[n++]=PRE_QUIT;
     return n;
 }
 static int entry_action(int kind){
-    return kind==PRE_RESTART?PR_ACT_RESTART:kind==PRE_QUIT?PR_ACT_QUIT_MAIN:kind==PRE_STATS?PR_ACT_STATS:PR_ACT_CONTINUE;
+    return kind==PRE_RESTART?PR_ACT_RESTART:kind==PRE_QUIT?PR_ACT_QUIT_MAIN:kind==PRE_STATS?PR_ACT_STATS:kind==PRE_NEXT?PR_ACT_NEXT:PR_ACT_CONTINUE;
 }
 static int menu_actions(const PostRace *p,int actions[6]) {
     int kinds[6],n=menu_entries(p,kinds);
@@ -458,8 +456,7 @@ int pr_update(PostRace *p,float seconds) {
         return 0;
     }
     int action=p->pending;p->pending=0;
-    if(action==PR_ACT_CONTINUE && p->phase==PR_SCREEN_MENU && p->info.save_prompt &&
-       !(p->info.have_url_standings && p->info.url_round<p->info.url_rounds && p->carousel.cur==0)) {
+    if(action==PR_ACT_CONTINUE && p->phase==PR_SCREEN_MENU && p->info.save_prompt) {
         GdSpec spec;gd_spec(&spec,GD_DEFAULTS,NULL);
         spec.package="GenericDialog_LARGE.fng";spec.frame=gd_frame_by_package(spec.package);
         /* Retail formats the localized profile-save prompt with the profile name. */

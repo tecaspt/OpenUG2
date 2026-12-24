@@ -544,3 +544,29 @@ so only order is measured, not duration):
 - After GO the flag girl walks off to the player's right while the opponents leave.
 
 Still open: the count sound, the GO text for types 6 and 7, and the rolling AI start (`0x864fe0` > 0).
+
+## RESOLVED: the player's controls before GO (2026-12-23)
+
+This supersedes the open "hold semantics" notes above.
+
+- **From StartCountdown to GO** the car is held by its controller, not by blocked input. The update
+  (`0x41e2c0`) routes the pedals as usual, throttle included (`0x407aed` to `+0x210`); then, while the lock
+  byte `+0x2b4` is set, it writes gear command 1, neutral (`0x41e38f`), and full service brake
+  (`0x41e399`). So the engine revs freely in neutral and the car stays put. A capture of retail agrees:
+  gear N and brake lights before GO.
+- **GO** (stage 4) clears the lock. `0x407310` then hands the gearbox back: automatic, or first gear for a
+  manual box. The engine keeps the revs it had. No launch bonus was found on this path.
+- **During the scripted camera** (before StartCountdown) the controls are off; `0x43ac3c-0x43ac8e` calls the
+  release `0x409a30` at frame C.
+- **Pedal exclusivity** applies with the full brake: a throttle below one half counts as none.
+- **Sound.** In races with an intro scene the engine *sound* does not follow the pedal before GO:
+  `0x47c542-0x47c57c` keeps the scene's scripted patterns (`CAR_AUDIO_PATTERN`) until stage 4. Drift and drag have
+  no scene, so there the pedal is heard.
+
+Port: `Stage1Drive.start_hold`, set by the host each tick, applies the same three inputs; the step also puts the
+car back on its mark, because locked wheels crept about a centimetre. It also drops a gear
+still pending from the scripted camera, which otherwise went in on the first throttle and left the engine at idle. [deviation] The scripted patterns stop at
+the player's first throttle after StartCountdown, so the revs are heard in every race; nobody touching the
+throttle hears the retail patterns. Drag and drift drive on their own adapters; there the full drivetrain only turns
+the engine before GO, for the sound and the tachometer, and their staging, launch and gear state are untouched. So
+at GO their revs start from the adapter's idle rather than carrying over. Test: `make drive-stage5-test` (ten seconds on the limiter, movement under 1 mm).

@@ -193,7 +193,7 @@ struct Editor {
     }
     bool load_map(const std::string &map, int event = -1) {
         auto next = std::unique_ptr<World>(new World{});
-        WLoadOptions opt{1, camera.x, camera.y, 12000, event};
+        WLoadOptions opt{1, camera.x, camera.y, 12000, event, WG_MARKERS_FREE_ROAM};
         if (world_load_ex(next.get(), root, map.c_str(), &opt) <= 0) {
             world_neighborhood_free(&next->neighborhood);
             world_city_free(&next->city);

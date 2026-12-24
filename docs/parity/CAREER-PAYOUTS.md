@@ -116,8 +116,7 @@ The fallback divides elapsed time by the completed race fraction with a
 0.01 floor (`0x5F7EDD–0x5F7F32`, `0x5F7FC7–0x5F7FDE`). These
 estimated times are separate from the reputation award table. For ordinary
 career results the port now projects unfinished entrants with the fallback
-fraction rule at the results transition; the URL collector retains its inferred
-30-second limit. It uses the existing drift scores for drift. The port retains the existing lifetime
+fraction rule at the results transition, URL heats included. It uses the existing drift scores for drift. The port retains the existing lifetime
 reputation field and sponsor eligibility approximation for save compatibility.
 Bank and reputation already present in saves are preserved. No game runs
 were used for this trace.

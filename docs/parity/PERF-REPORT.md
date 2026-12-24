@@ -32,6 +32,12 @@ and exits with status 2.
    follows scene size; a steep rise with `traffic` means it follows AI count.
 6. **GPU timings**: p50 and p95 of `gpu_total` and its three spans. Devices without a GPU timer (iOS GLES, the Pi)
    leave these columns empty and the tool says "no GPU timings in this file".
+   Newer files also hold, per frame, the render passes, how many of them read earlier contents back into tile memory
+   (`gpu_reloads`), multisample resolves, copies out of the scene and `gpu_wait`, the CPU time spent in the blur and
+   the final passes. Every 600th frame on iOS (`OPENUG2_GPU_SAMPLE=N` elsewhere, 0 = never) is a sampled frame: the
+   CPU waits for the GPU at each change of render target, which gives the GPU time of `mirror`, `cube` (with the
+   headlight shadow maps), `reflection`, `world` and `blur` (only while the speed blur draws), `scene`, `glow` and
+   `screen` (final picture and HUD). That one frame gets longer, so leave it out of hitch counts.
 7. **Verdict**: GPU/vsync-bound (swap share at least 50%), CPU-bound (median over 16.7 ms; names the top two
    non-swap sections), hitch-bound (smooth median but spikes; names the section that causes most of them), or smooth.
    The evidence numbers are printed with the verdict.

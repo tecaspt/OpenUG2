@@ -29,9 +29,13 @@ int nis_scene_camera_load(NisFlyoverTrack *track, const char *scene_name, const 
 int nis_scene_camera_load_track(NisFlyoverTrack *track, const char *scene_name, const unsigned char *camera,
                                 size_t camera_size, const unsigned char *scene, size_t scene_size, int track_no);
 /* Samples a track; space-3 keys are rotated by anchor->yaw and offset by anchor->pos (anchor may be NULL for space 1). */
-void nis_scene_camera_sample(const NisFlyoverTrack *track, int tick, const NisAnchor *anchor, NisFlyoverPose *out);
+void nis_scene_camera_sample(const NisFlyoverTrack *track, float tick, const NisAnchor *anchor, NisFlyoverPose *out);
+/* Scene time to draw, in ticks: the same instant the cars are drawn at, `alpha` of the way between the last two
+ * simulation ticks. `tick` is the scene clock before this frame's `steps` are added. Whole ticks alone repeat or
+ * skip a pose whenever the display and the 60 Hz simulation drift apart. */
+float nis_scene_time(int tick, int steps, float alpha);
 int nis_flyover_ticks(const NisFlyoverTrack *track);
-void nis_flyover_sample_track(const NisFlyoverTrack *track, int tick,
+void nis_flyover_sample_track(const NisFlyoverTrack *track, float tick,
                               const NisFlyoverPose *end, NisFlyoverPose *out);
-void nis_flyover_sample(int tick, const NisFlyoverPose *end, NisFlyoverPose *out);
+void nis_flyover_sample(float tick, const NisFlyoverPose *end, NisFlyoverPose *out);
 #endif

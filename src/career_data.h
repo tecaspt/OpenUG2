@@ -43,6 +43,7 @@ enum { CD_SHOP_CRIB = 0, CD_SHOP_PAINT = 1, CD_SHOP_BODY = 2, CD_SHOP_PERF = 3, 
        CD_SHOP_SPECIALTY = 5, CD_SHOP_UNIQUES = 6 };
 
 typedef struct CdHeat { uint16_t track; uint8_t dir, laps; } CdHeat;          /* track = event id, e.g. 4101 */
+#define CD_MAX_OPPONENTS 5
 typedef struct CdRace {
     char     name[32], locator[24];      /* strings from the 0x34A1D blob (+0 / +6 offsets) */
     uint32_t name_hash, locator_hash;    /* +0x08 / +0x28 (ug_hash of the names) */
@@ -54,6 +55,7 @@ typedef struct CdRace {
     uint8_t  unlock_mode, suv, type, category, stage, nai, hidden, nheat;   /* +0x0C +0x0D +0x0F +0x34 +0x37 +0x7C +0x7F */
     CdHeat   heat[4];                    /* +0x18, 4 bytes each; nheat = entries with track != 0 */
     int      kind;                       /* N2_RACE_* from race.h, mapped from `type` */
+    char     opponent[CD_MAX_OPPONENTS][16]; /* +0x40 + 12k, name offset into the 0x34A1D blob; "" when absent */
     uint8_t  raw[CD_RACE_BYTES];
 } CdRace;
 #define CD_MAX_SPONSORS 20

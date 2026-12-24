@@ -2,7 +2,8 @@
 
 [observed] Baseline is ea2c9c4. Task F owns physics/rule adapters, world/AI race parts and post-race
 presentation. Host, front-end, HUD, game flow and build integration remain with the orchestrator.
-No executable reverse engineering or external implementation code is used.
+Some later rules (drag shift grades, tyre state, series winner) were read from the retail executable; their
+addresses are cited below. No external implementation code is used.
 
 ## Baseline and current status
 

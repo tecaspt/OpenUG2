@@ -270,7 +270,34 @@ static void car_render_test(const RProg *r) {
     assert(!render_car_environment_rate(r,&slow,batches,count,NULL,0,origin,0,1));
     assert(render_car_environment_rate(r,&slow,batches,count,NULL,0,origin,0,1)>0);
     for(int i=0;i<3;i++)assert(render_car_environment_rate(r,&slow,batches,count,NULL,0,origin,1,3)>0);
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=SCV_ALL&~SCV_CUBE;
+    assert(render_car_environment_rate(r,&slow,batches,count,NULL,0,origin,1,3)>0);
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=SCV_CUBE;
+    assert(!render_car_environment_rate(r,&slow,batches,count,NULL,0,origin,1,3));
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=0;
     assert(slow.size==128);free_car_environment(&slow);
+    /* The road reflection target leaves out the batches hidden from it, and only those. */
+    static RoadReflectionTarget target;
+    float down[16];mat_persp(2.6f,1,.1f,60,down);
+    int seen=render_road_reflection_target(r,&target,batches,count,NULL,0,down,0,2,NULL,NULL);
+    assert(seen>0);
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=SCV_ALL&~SCV_REFLECTION;
+    assert(render_road_reflection_target(r,&target,batches,count,NULL,0,down,0,2,NULL,NULL)==seen);
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=SCV_REFLECTION;
+    assert(!render_road_reflection_target(r,&target,batches,count,NULL,0,down,0,2,NULL,NULL) && target.ready);
+    for(int i=0;i<count;i++)batches[i].scenery_hidden=0;
+    /* A partly hidden batch draws the runs of ranges its view may see. */
+    SceneryRange part[2]={{0,3,SCV_CUBE},{3,3,0}};
+    UG2WorldPipelines pipes;render_world_pipelines(r,&pipes);rhi_cmd_bind_pipeline(pipes.opaque);
+    N2Batch cut=batches[0];cut.scenery=part;cut.nscenery=2;
+    assert(render_draw_batch_view(&cut,SCV_CUBE)==1);            /* not marked: drawn whole */
+    cut.scenery_partial=SCV_CUBE;
+    assert(render_draw_batch_view(&cut,SCV_CUBE)==1 && render_draw_batch_view(&cut,SCV_MAIN)==1);
+    part[0].hidden=0;assert(render_draw_batch_view(&cut,SCV_CUBE)==1);   /* neighbours join */
+    part[0].hidden=part[1].hidden=SCV_CUBE;assert(!render_draw_batch_view(&cut,SCV_CUBE));
+    /* Level 1 keeps the target but puts no scenery in it. */
+    assert(!render_road_reflection_target(r,&target,batches,count,batches,1,down,0,1,NULL,NULL) && target.ready);
+    free_road_reflection_target(&target);
     GLuint cube=rhi_gl_texture_name(env.cube[0]);free_car_environment(&env);assert(cube && !glIsTexture(cube));
     render_batch_array_free(&batches,&count);for(int i=0;i<6;i++)rhi_texture_destroy(textures[i]);
     glActiveTexture(GL_TEXTURE0);r->p->uEnvReady = 0;

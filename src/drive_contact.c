@@ -266,6 +266,8 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   * the pedal has earned the gear, `opposite` keeps the throttle out of it. */
  int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
  DrvInput input={.throttle=braking||opposite?0:fabsf(pedal),.brake=braking?fabsf(pedal):0,.handbrake=hb?1:0,.gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
+ const float held[3]={pos[0],pos[1],*heading};
+ if(s->start_hold){s->reverse=0;input=stage1_start_hold_input(&s->drivetrain,pedal);}
  /* Distribution reads the exported frame snapshot. Shaping/exclusivity occurs
   * once inside drv_frame_begin, before hb/grip, and never in each substep. */
  if(s->dynamic_body){
@@ -281,7 +283,8 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
  c->blend=ct_blend(d->handbrake,c->blend,dt);c->blend_refreshes++;
  float sigma=lat_body_slip(c->exported_forward,c->exported_heading,c->exported_velocity)*.01745329238474369f;
  float eta=ct_eta(d->handbrake,d->tune.is_player,c->exported_forward,sigma,ct_mph(c->exported_forward));float etas[4]={0,0,eta,eta};brk_handbrake(&d->brakes.car,etas,d->brakes.handbrake);
- CtGrip grip=ct_grip(d->tune.is_player,eta,sigma,c->exported_speed,fabsf(c->exported_heading[2]),c->blend,c->car.bonus[0],c->car.bonus[1],s->contact_event,d->tune.grip_q,d->tune.grip_loc_x,s->contact_v0,s->contact_s0);c->grip_front=grip.front;c->grip_rear=grip.rear;
+ float touch=stage1_contact_event(s,dt);
+ CtGrip grip=ct_grip(d->tune.is_player,eta,sigma,c->exported_speed,fabsf(c->exported_heading[2]),c->blend,c->car.bonus[0],c->car.bonus[1],fmaxf(s->contact_event,touch),d->tune.grip_q,d->tune.grip_loc_x,s->contact_v0,s->contact_s0);c->grip_front=grip.front;c->grip_rear=grip.rear;
  stage1_steering_frame(s,steer,&s->contact_pose.axes);
  s->body_awake_s=fmaxf(0,s->body_awake_s-dt);
  int rest_neutral=d->gear==DRV_GEAR_N;float rest_throttle=input.throttle;
@@ -305,5 +308,10 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   b->velocity[2]=ride?ride->vz:0;b->momentum[2]=b->mass*b->velocity[2];pose(s,pos,*heading,ride,(step+1)*h);geometry(s,h);sample(s,&env);prepare(s,&env);
  }
  if(s->dynamic_body){dynamic_host_origin(s,pos);*heading=atan2f(s->motion.axes.forward[1],s->motion.axes.forward[0]);}
+ if(s->start_hold&&s->dynamic_body){   /* locked wheels creep about a centimetre as the brakes bite: stay on the grid mark */
+  const float back[3]={held[0]-pos[0],held[1]-pos[1],0};stage1_drive_carry(s,back,held[2]-*heading);
+  for(int k=0;k<2;k++){pos[k]=held[k];b->velocity[k]=b->momentum[k]=0;}
+  *heading=held[2];dynamic_pose(s);
+ }
  ct_export(c,&s->contact_pose);s->exported_forward=c->exported_forward;for(int k=0;k<2;k++)vel[k]=b->velocity[k]/PHYS_TICKRATE;*speed=c->exported_forward/PHYS_TICKRATE;return fabsf(vel[0]*sinf(*heading)-vel[1]*cosf(*heading));
 }

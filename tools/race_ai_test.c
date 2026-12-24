@@ -441,7 +441,8 @@ static void corner_wall_test(void) {
         uint16_t idx[]={0,1,2,0,2,3},flooridx[]={0,1,2,0,2,3,4,5,6,4,6,7};
         N2Mesh meshes[]={{.verts=floor,.nverts=8,.idx=flooridx,.nidx=12,.cat=N2_ROAD},
             {.verts=wall,.nverts=4,.idx=idx,.nidx=6,.cat=N2_OTHER,.scen=N2_SC_WALL}};
-        for(int k=0;k<8;k++)floor[5*k]*=sign;for(int k=0;k<4;k++)wall[5*k]*=sign;
+        for(int k=0;k<8;k++)floor[5*k]*=sign;
+        for(int k=0;k<4;k++)wall[5*k]*=sign;
         N2Scene scene={meshes,2,2};WGroundGrid grid={0};float bounds[][4]={{sign>0?-gap:-100,-10,sign>0?100:gap,100},{-sign*gap,-10,-sign*gap,5}};
         assert(world_ground_grid_build(&grid,&scene,bounds));world_ground_grid_activate(&grid);
         float obs[2][4],oz[2][2];int src[2];int n=phys_collect_walls(&scene,obs,src,oz,2);
@@ -1083,7 +1084,8 @@ static void guardrail_bend_test(void) {
         float obs[2][4],oz[2][2];int src[2],n=phys_collect_walls(&scene,obs,src,oz,2);phys_wall_index_build(obs,oz,n);
         AiTrafficWorld world={.scene=&scene,.obst=obs,.obstz=oz,.obstsrc=src,.nobst=n};
         float xy[]={-80,0,-40,0,0,0,15,0,22,-14,35,-23,100,-32,170,-32};
-        for(int k=0;k<8;k++)xy[2*k+1]*=sign;N2Path path={.xy=xy,.n=8};
+        for(int k=0;k<8;k++)xy[2*k+1]*=sign;
+        N2Path path={.xy=xy,.n=8};
         AiCar cars[N_RACE_AI]={0};AiRace drivers[N_RACE_AI]={0};
         cars[0]=(AiCar){.pos={-40,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
         drivers[0].progress=(WRace){.active=1,.maxlaps=1,.ngate=3,
@@ -1687,7 +1689,8 @@ static void lane_vertex_test(void) {
                 .gate={{.dx=1,.half=10},{.x=75,.dx=1,.half=10}}}};
             assert(ai_drive_init(&drivers[0].drive,&path,cars[0].pos,0));
             ai_race_step(cars,drivers,0,1,0,&world,NULL);
-            if(sample)jump=fmaxf(jump,fabsf(cars[0].steer-previous));previous=cars[0].steer;
+            if(sample)jump=fmaxf(jump,fabsf(cars[0].steer-previous));
+            previous=cars[0].steer;
         }
         fprintf(stderr,"lane vertex side%d steering-step%.5f\n",side,jump);assert(jump<.01f);
     }
@@ -2128,12 +2131,18 @@ int main(void) {
     RaceDrift drift={0};float slip[]={.3f,.12f},straight[]={.3f,0};
     for(int k=0;k<60;k++)race_drift_step(&drift,slip,0,.3f,1,0,1/60.0f);
     assert(drift.chain>0 && drift.bank==0);
-    race_drift_step(&drift,slip,0,.3f,1,1,1/60.0f);assert(drift.chain==0 && drift.bank==0);
+    /* A contact flag alone cancels nothing: retail cancels by severity and age (rr_drift_contact_cancel),
+       which this host does not measure yet. Recovery is the cancel that exists (0x56dfa0). */
+    float chain=drift.chain;race_drift_step(&drift,slip,0,.3f,1,1,1/60.0f);
+    assert(drift.chain>chain && drift.cancelled_chains==0);
+    rr_drift_cancel(&drift);race_drift_step(&drift,straight,0,.3f,1,0,1/60.0f);
+    assert(drift.chain==0 && drift.bank==0 && drift.cancelled_chains==1);
     for(int k=0;k<60;k++)race_drift_step(&drift,slip,0,.3f,1,0,1/60.0f);
     for(int k=0;k<62;k++)race_drift_step(&drift,straight,0,.3f,1,0,1/60.0f);
     assert(drift.bank>0 && drift.chain==0);
-    float banked=drift.bank;race_drift_step(&drift,slip,0,.3f,0,0,1/60.0f);
-    assert(drift.bank==banked && drift.chain==0);
+    /* A new slide starts its own chain and leaves the banked points alone. */
+    float banked=drift.bank;race_drift_step(&drift,slip,0,.3f,1,0,1/60.0f);
+    assert(drift.bank==banked && drift.chain>0 && drift.chain<banked);
     N2PhysicsAttr motor={.idle_rpm=800,.redline_rpm=6500,.limiter_rpm=7000};
     motor.gearbox[0]=(N2GearboxAttr){.final_drive=4,.forward={3,2,1},.gear_count=3};
     for(int k=0;k<9;k++)motor.torque[k]=1;
@@ -2178,6 +2187,20 @@ int main(void) {
     assert(world_race_progress_update(&misplaced,0,60,0));
     assert(world_race_progress_update(&misplaced,0,110,0) && misplaced.finished);
     assert(!world_race_bind_course(&misplaced,&source_course,10)); /* no mid-race reordering */
+    /* Line markers bound a point-to-point race: outline gates before the start and past the finish go. */
+    float long_xy[]={0,0,200,0,400,0};N2Path long_course={long_xy,3};
+    WRace lined={.active=1,.maxlaps=1,.ngate=5,.has_lines=1,.line={{100,8,130},{300,-8,130}},
+        .gate={{.x=10,.half=10},{.x=60,.half=10},{.x=200,.half=10},{.x=350,.half=10},{.x=390,.half=10}}};
+    WRace swapped=lined;
+    assert(world_race_bind_course(&lined,&long_course,10) && lined.ngate==3);
+    assert(lined.gate[0].x==100 && lined.gate[0].y==0 && lined.gate[1].x==200 && lined.gate[2].x==300);
+    world_race_begin(&lined,95,0);
+    assert(world_race_progress_update(&lined,0,210,0) && !lined.finished);
+    assert(world_race_progress_update(&lined,0,301,0) && lined.finished);
+    WRace beyond=swapped;beyond.line[1][0]=420;
+    assert(world_race_bind_course(&beyond,&long_course,10) && beyond.ngate==5); /* finish past the course: not used */
+    memcpy(swapped.line[0],lined.line[1],sizeof swapped.line[0]);memcpy(swapped.line[1],lined.line[0],sizeof swapped.line[1]);
+    assert(world_race_bind_course(&swapped,&long_course,10) && swapped.ngate==5); /* against the course: not used */
 
     char root[256];test_root(root,sizeof root,"openug2-race");
     char dir[512];snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!mkdir(dir,0700));
@@ -2226,7 +2249,10 @@ int main(void) {
     float deck[20];memcpy(deck,floor,sizeof deck);for(int k=0;k<4;k++)deck[k*5+2]=10;
     N2Mesh stacked[]={meshes[0],meshes[0]};stacked[1].verts=deck;
     N2Scene layers={stacked,2,2};
-    assert(!world_race_grid_ground(&layers,&event,oldgrid,&repaired));
+    /* 0x5e734f-0x5e7683: the highest deck at most a metre above the marker, else the highest. */
+    assert(world_race_grid_ground(&layers,&event,oldgrid,&repaired) && repaired==10);
+    oldgrid[2]=8.5f;assert(world_race_grid_ground(&layers,&event,oldgrid,&repaired) && repaired==0);
+    oldgrid[2]=-20;assert(world_race_grid_ground(&layers,&event,oldgrid,&repaired) && repaired==10);
     oldgrid[2]=10;assert(world_race_grid_ground(&layers,&event,oldgrid,&repaired) && repaired==10);
     oldgrid[2]=0;assert(world_race_grid_ground(&layers,&event,oldgrid,&repaired) && repaired==0);
     /* Authored grids can sit on terrain-labelled pavement. Match the shipped
@@ -2337,13 +2363,14 @@ int main(void) {
     for(int tick=0;tick<1500;tick++)ai_race_step(cars,drivers,0,1,0,&world,NULL);
     assert(cars[0].pos[0]+cars[0].half_length<60.001f && !drivers[0].progress.finished);
     assert(isfinite(cars[0].pos[2]) && cars[0].ride.contact_mask==15);
-    /* Seeing a blockage is not a Drift collision. Actual wall contact is. */
+    /* Neither seeing a blockage nor the bare contact flag touches the chain. Retail does cancel on a
+       hard wall hit, by impulse (0x56fb20, 0x56eddb); that input is not ported (DRIFT-SCORING-TRACE.md). */
     drivers[0].progress.kind=N2_RACE_DRIFT;drivers[0].progress.drift=(RaceDrift){.chain=300};
     ai_race_step(cars,drivers,0,1,0,&world,NULL);
     assert(drivers[0].blocked && drivers[0].progress.drift.chain==300);
     cars[0].pos[0]=60;cars[0].ride_ready=0;
     ai_race_step(cars,drivers,0,1,0,&world,NULL);
-    assert(drivers[0].progress.drift.chain==0);
+    assert(fabsf(cars[0].pos[0]-60)>1.99f && drivers[0].progress.drift.chain==300 && drivers[0].progress.drift.bank==0);
     /* Solo downhill keeps a player course/driver, without spawning opponents. */
     scene.count=1;world.nobst=0;phys_wall_index_build(NULL,NULL,0);
     event.info.kind=N2_RACE_DRIFT;event.info.downhill=1;WRace solo=seed;solo.kind=N2_RACE_DRIFT;

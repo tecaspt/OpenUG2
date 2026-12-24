@@ -576,7 +576,32 @@ static void test_noise_rejects_only_mis_decodes(void) {
     assert(!n2_tex_noise(&t));
 }
 
+/* The chunk before the records names the pack. The tail of its path looks like
+   a record name; reading it as one must not cost the first record. */
+static void test_keys_survive_pack_path(void) {
+    unsigned char h[8 + 0x7c + 8 + 2 * 0x7c];
+    memset(h, 0, sizeof h);
+    u32(h, 0x33310001u); u32(h + 4, 0x7c);
+    memcpy(h + 8 + 0x40, "TRACKS\\PACK_0123456789ABCDEF.TPK", 32);
+    unsigned char *rec = h + 8 + 0x7c;
+    u32(rec, 0x33310004u); u32(rec + 4, 2 * 0x7c); rec += 8;
+    for (uint32_t i = 0; i < 2; i++, rec += 0x7c) {
+        memcpy(rec + 0x0c, "WALL", 4);
+        u32(rec + 0x24, KEY + i);
+    }
+    N2TpkBlk block = {0, (long)sizeof h, 0};
+    N2Tpk pack = {&block, 1};
+    uint32_t keys[8];
+    assert(n2_tpk_keys(h, pack, keys, 8) == 2);
+    assert(keys[0] == KEY && keys[1] == KEY + 1);
+    assert(n2_tpk_keys(h, pack, keys, 1) == 1 && keys[0] == KEY);
+    /* A record chunk that claims more than the block holds is not read. */
+    u32(h + 8 + 0x7c + 4, 0x7fffffffu);
+    assert(n2_tpk_keys(h, pack, keys, 8) <= 8);
+}
+
 int main(void) {
+    test_keys_survive_pack_path();
     char root[]="build/world-texture-XXXXXX";assert(mkdtemp(root));
     char tracks[160],global[160],region[192],common[192],master[192];
     snprintf(tracks,sizeof tracks,"%s/TRACKS",root);

@@ -31,6 +31,7 @@ struct AiCar {
     PhysRideState ride;
     PhysRideSupport support;
     int ride_ready;
+    float wall_speed; /* m/s removed by walls in the last step, along ride.wall_normal */
     float wheel_steer[2]; /* actual player front angles for render interpolation */
     int render_visible; /* renderer's last conservative frustum test; never simulation input */
     int traffic; /* free-roam traffic: career closure quads let it through */

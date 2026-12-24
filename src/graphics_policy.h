@@ -27,9 +27,10 @@ static LightingPolicy lighting_policy(const StGraphics *g) {
 
 /* Car Reflection, Car Shadow and Road Reflection Detail. apply is 0 when there is
  * no saved setting, so the built-in defaults stay. Reflection Update Rate 0 skips
- * the scene capture (the preset for Level Of Detail 1 and 2), 1..3 refresh a face
- * every third frame, every other frame or every frame; Car Reflection Detail picks
- * 64 or 128 px faces. Car Shadow 0 draws the square footprint and 1..2 the
+ * the scene capture (the preset for Level Of Detail 1 and 2). 1..3 are retail's
+ * face schedules (0x7feea0): one face a frame, three of six with four of them only
+ * every fourth frame, or all six every frame; the built-in default is all six, as
+ * retail at its highest level. Car Reflection Detail picks 64 or 128 px faces. Car Shadow 0 draws the square footprint and 1..2 the
  * textured ground shadow. Road Reflection Detail 0..1 keeps the
  * surface highlights only; 2 adds the wet-road scene reflections and 3 traces
  * them with twice the steps. */
@@ -38,12 +39,12 @@ typedef struct {
     int car_reflection_rate, car_reflection_detail;
     int car_shadow;
     int road_reflections, road_reflection_quality;
-    int road_reflection_level;   /* retail g_RoadReflectionEnable 0..3 (0x870cd4): 1 world,
-                                    2 adds the models (0x5cab54), 3 the blur (0x5cac3c) */
+    int road_reflection_level;   /* retail g_RoadReflectionEnable 0..3 (0x870cd4): 1 lamps only,
+                                    2 adds scenery and cars (0x5cab54), 3 the blur (0x5cac3c) */
 } DetailPolicy;
 
 static DetailPolicy detail_policy(const StGraphics *g) {
-    DetailPolicy p = { 0, 2, 0, 1, 0, 1, 3 };
+    DetailPolicy p = { 0, 3, 0, 1, 0, 1, 3 };
     int level = g ? g->v[ST_GFX_PERF_LEVEL] : 0;
     if (level <= 0) return p;
     int rate = g->v[ST_GFX_CAR_ENV_MAP], road = g->v[ST_GFX_ROAD_REFLECTION];

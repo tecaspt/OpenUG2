@@ -912,7 +912,7 @@ static void test_detail_policy(void) {
     StGraphics g; StGfxCaps caps;
     st_gfx_defaults(&g);
     DetailPolicy p = detail_policy(&g);
-    CHECK(!p.apply && p.car_reflection_rate == 2 && p.car_shadow && !p.road_reflections,
+    CHECK(!p.apply && p.car_reflection_rate == 3 && p.car_shadow && !p.road_reflections,
           "no saved level keeps the built-in vehicle and road detail");
     CHECK(!detail_policy(NULL).apply, "missing settings change nothing");
     st_gfx_caps_full(&caps, 5);

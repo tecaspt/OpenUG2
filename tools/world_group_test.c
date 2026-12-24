@@ -67,12 +67,12 @@ int main(void) {
         assert(wg_open(bov,sizeof bov,bg,sizeof bg,&bt));
         assert(wg_event_group_present(&bt,4701));
         assert(!wg_event_group_present(&bt,4702));
-        assert(wg_selection_open(&bt,4701,&sel_probe) && sel_probe.count==1);
+        assert(wg_selection_open(&bt,4701,WG_MARKERS_NONE,&sel_probe) && sel_probe.count==1);
         assert(sel_probe.items[0].membership==(WG_EVENT|WG_ACTIVE));
         assert(wg_selection_visible(&sel_probe,0,0));
         free(sel_probe.items);memset(&sel_probe,0,sizeof sel_probe);
         /* Absence of an own group must not activate another race's barriers. */
-        assert(wg_selection_open(&bt,4702,&sel_probe));
+        assert(wg_selection_open(&bt,4702,WG_MARKERS_NONE,&sel_probe));
         assert(sel_probe.items[0].membership==WG_EVENT);
         assert(!wg_selection_visible(&sel_probe,0,0));
         free(sel_probe.items);memset(&sel_probe,0,sizeof sel_probe);
@@ -91,20 +91,20 @@ int main(void) {
             u32(record+40,hash);
         }
         assert(wg_open(ov,sizeof ov,g,sizeof g,&t));
-        assert(wg_selection_open(&t,1,&sel_probe));
+        assert(wg_selection_open(&t,1,WG_MARKERS_NONE,&sel_probe));
         assert(wg_selection_visible(&sel_probe,17,3)); /* active/shared */
         assert(!wg_selection_visible(&sel_probe,18,7)); /* non-race closure only */
         free(sel_probe.items);
         /* career free roam: only that stage's closure stands */
         for(int k=0;k<2;k++) {
-            assert(wg_selection_open(&t,k?-6:-2,&sel_probe));
+            assert(wg_selection_open(&t,k?-6:-2,WG_MARKERS_NONE,&sel_probe));
             /* (17,3) is shared with race 1, (18,7) is the closure's alone */
             assert(!!wg_selection_visible(&sel_probe,17,3)==(closure==k));
             assert(!!wg_selection_visible(&sel_probe,18,7)==(closure==k));
             free(sel_probe.items);
         }
-        assert(!wg_selection_open(&t,-7,&sel_probe));
-        assert(wg_selection_open(&t,-1,&sel_probe));
+        assert(!wg_selection_open(&t,-7,WG_MARKERS_NONE,&sel_probe));
+        assert(wg_selection_open(&t,-1,WG_MARKERS_NONE,&sel_probe));
         /* free roam: race 1's barrier and the closure are both inactive */
         assert(!wg_selection_visible(&sel_probe,17,3) && !wg_selection_visible(&sel_probe,18,7));
         free(sel_probe.items);memset(&sel_probe,0,sizeof sel_probe);

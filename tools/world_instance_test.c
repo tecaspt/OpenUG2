@@ -22,6 +22,8 @@
 #define winst_place_mesh winst_place_mesh_test_copy
 #define world_instance_build world_instance_build_test_copy
 #define world_instance_build_for_event world_instance_build_for_event_test_copy
+#define world_instance_build_records world_instance_build_records_test_copy
+#define winst_parse_zones winst_parse_zones_test_copy
 #define winst_test_collect_placements winst_test_collect_placements_test_copy
 #define winst_test_placement_live_allocations winst_test_placement_live_allocations_test_copy
 #define static
@@ -31,6 +33,8 @@
 #undef winst_test_collect_placements
 #undef world_instance_build
 #undef world_instance_build_for_event
+#undef world_instance_build_records
+#undef winst_parse_zones
 #undef winst_place_mesh
 #undef winst_decode_placement
 #undef winst_select_regions
@@ -760,7 +764,7 @@ static void test_selection_never_hides_ground(void) {
     const struct {int event,count;long hidden;} cases[]={{0,3,0},{7,2,1},{8,2,2}};
     for(int i=0;i<3;i++){
         N2Scene scene={0},vista={0};WInstStats stats;
-        assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,cases[i].event));
+        assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,cases[i].event,WG_MARKERS_NONE));
         assert(scene.count==cases[i].count && vista.count==0);
         assert(stats.scenery_hidden==cases[i].hidden);
         assert(stats.scenery_effective==cases[i].event);
@@ -856,6 +860,97 @@ static void test_ground_prototype_follows_its_instance_transform(void) {
     remove(cp);remove(sp);rmdir(root);
 }
 
+/* The loader must hand each mesh the visibility data of the placement it came
+ * from: zone section list, flags, models present and the row of hidden cells. */
+static void test_visibility_records(void) {
+    const char *root="build/world_instance_visibility_fixture";
+    const char *cp="build/world_instance_visibility_fixture/L4RA.BUN";
+    const char *sp="build/world_instance_visibility_fixture/STREAML4RA.BUN";
+    const char *bp="build/world_instance_visibility_fixture/PrecullerBooBooScript.hoo";
+    assert(mkdir(root,0777)==0 || errno==EEXIST);
+    /* region 17 lists sections 17 and 300; the list chunk follows the polygons */
+    unsigned char companion[1024],zone[4+0xa4];
+    long clen=make_regions(companion,sizeof companion);
+    memset(zone,0,sizeof zone);memset(zone,0x11,4);
+    put_u16(zone+4+8,17);put_u32(zone+4+0x10,2);put_u16(zone+4+0x14,17);put_u16(zone+4+0x16,300);
+    clen=add_leaf(companion,clen,0x00034153ul,zone,sizeof zone);
+    put_u32(companion+4,(unsigned long)(clen-8));
+    assert(write_fixture_file(cp,companion,clen));
+    static const char script[]="BOOBOO: L4RA A1 SET Pos = 40, 0, 0\n";
+    assert(write_fixture_file(bp,(const unsigned char *)script,(long)sizeof script-1));
+
+    unsigned char stream[8192],props[3*64],slabs[2*64],rows[2*SCENERY_ROW];
+    long slen=add_keyed_model(stream,0,"XO_PROP",0xaa,1);
+    slen=add_keyed_model(stream,slen,"XO_PROP",0xcc,1);
+    slen=add_keyed_model(stream,slen,"XB_ROADSLAB",0x11,4);
+    for(int i=0;i<3;i++) {
+        make_instance_record(props+64*i,0,(float)i,0,(float)i+1,1);
+        put_u32(props+64*i+0x1c,(unsigned)(i==1?1:i==2?99:0));   /* the last names no row */
+    }
+    put_u16(props+0x1a,0x60);put_u16(props+64+0x1a,0x42);put_u16(props+128+0x1a,0);
+    make_instance_record(slabs,0,-2,-2,2,2);make_instance_record(slabs+64,0,-2,-2,2,2);
+    memset(rows,0,sizeof rows);rows[SCENERY_ROW]=1;          /* row 1: hidden from cell (0,0) */
+    long at=slen;
+    slen=add_section(stream,slen,17,"XO_PROP",props,3);
+    slen=add_leaf(stream,slen,0x00034106ul,rows,sizeof rows);
+    put_u32(stream+at+4,(unsigned long)(slen-at-8));
+    N2Leaf types[1];int nt=0;
+    n2_find_leaves(stream,at+8,slen,0x34102,types,&nt,1);assert(nt==1);
+    put_u32(stream+types[0].off+0x20,0xaa);put_u32(stream+types[0].off+0x28,0xcc);
+    /* The same road slab from two sections: one mesh, two placements. */
+    for(int sec=300;sec<=301;sec++) {
+        at=slen;slen=add_section(stream,slen,sec,"XB_ROADSLAB",slabs,1);nt=0;
+        n2_find_leaves(stream,at+8,slen,0x34102,types,&nt,1);assert(nt==1);
+        put_u32(stream+types[0].off+0x20,0x11);
+    }
+    /* A piece that can move is never culled. */
+    slen=add_keyed_model(stream,slen,"XO_CrashBarrelA",0x22,1);
+    unsigned char barrel[64];make_instance_record(barrel,0,8,0,9,1);
+    at=slen;slen=add_section(stream,slen,301+1,"XO_CrashBarrelA_1a_00",barrel,1);nt=0;
+    n2_find_leaves(stream,at+8,slen,0x34102,types,&nt,1);assert(nt==1);
+    put_u32(stream+types[0].off+0x20,0x22);
+    assert(write_fixture_file(sp,stream,slen));
+
+    const char *bundles[]={"STREAML4RA"};
+    N2Scene scene={0},vista={0};WInstStats stats;SceneryRecords r={0};
+    assert(world_instance_build_records(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,0,0,&r)==1);
+    assert(r.nzone==1 && r.zone[0].id==17 && scene.count==5);
+    #define LISTED(s) (r.zone[0].sections[(s)>>5]>>((s)&31)&1)
+    assert(LISTED(17) && LISTED(300) && !LISTED(301) && LISTED(2600) && LISTED(2699) && !LISTED(2700));
+    #undef LISTED
+    int cell=scenery_cell(40,0);
+    assert(r.ignore_rows[cell>>3]==1<<(cell&7));
+    int roads=0,seen=0,loose=0;
+    for(int i=0;i<scene.count;i++) {
+        if(scene.meshes[i].prop_id){assert(!scene.meshes[i].scenery_node);loose++;continue;}
+        int n=scene.meshes[i].scenery_node;assert(n);
+        const SceneryPlacement *p=r.place+r.node[n].placement;
+        const unsigned char *row=r.rows+(size_t)r.node[n].placement*SCENERY_ROW;
+        if(scene.meshes[i].cat==N2_ROAD) {
+            const SceneryNode *next=r.node+r.node[n].next;
+            assert(r.node[n].next && !next->next);
+            assert(p->section+r.place[next->placement].section==601);
+            roads++;continue;
+        }
+        int k=(int)(scene.meshes[i].placement_id&0xffff);
+        assert(!r.node[n].next && p->section==17);
+        assert(p->views==(k==0?SCV_ALL:k==1?SCV_REFLECTION|SCV_CUBE:SCV_MAIN));
+        assert(row[0]==(k==1));
+        seen|=1<<k;
+    }
+    assert(roads==1 && seen==7 && loose==1);
+    free_scene(&scene);free_scene(&vista);scenery_records_free(&r);
+
+    /* No zone table means no zones. */
+    clen=make_regions(companion,sizeof companion);
+    assert(write_fixture_file(cp,companion,clen));
+    memset(&r,0,sizeof r);
+    assert(world_instance_build_records(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,0,0,&r)==1);
+    assert(!r.nzone && scenery_find_zone(&r,0,0,-1)==-1);
+    free_scene(&scene);free_scene(&vista);scenery_records_free(&r);
+    remove(cp);remove(sp);remove(bp);rmdir(root);
+}
+
 /* Missing event filtering used to emit every race's props; filtering by model
  * name instead would also remove the identically named ordinary neighbors. */
 static void test_scenery_event_assembly(void) {
@@ -892,7 +987,7 @@ static void test_scenery_event_assembly(void) {
     uint64_t identities[5]={0};
     for(int i=0;i<5;i++){
         N2Scene scene={0},vista={0};WInstStats stats;
-        assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,cases[i].event));
+        assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,cases[i].event,WG_MARKERS_NONE));
         assert(scene.count==cases[i].count && vista.count==0);
         /* Selection reports the requested event, including an absent own group. */
         assert(stats.scenery_effective==cases[i].event);
@@ -923,7 +1018,7 @@ static void test_scenery_event_assembly(void) {
     N2Scene scene={0},vista={0};WInstStats stats;
     /* A race without an own group keeps shared scenery while other events'
      * placements remain inactive, consistently with BUN collision selection. */
-    assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,999));
+    assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,100,NULL,0,&stats,999,WG_MARKERS_NONE));
     assert(scene.count==2 && vista.count==0 && stats.scenery_hidden==3);
     assert(stats.scenery_effective==999);
     {   unsigned seen=0;
@@ -936,9 +1031,9 @@ static void test_scenery_event_assembly(void) {
     free_scene(&scene);free_scene(&vista);
     memset(&scene,0,sizeof scene);memset(&vista,0,sizeof vista);
     /* Out-of-contract ids and corrupt tables still fail closed. */
-    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-2));
+    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-2,WG_MARKERS_NONE));
     assert(!scene.count&&!vista.count);
-    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,65536));
+    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,65536,WG_MARKERS_NONE));
     assert(!scene.count&&!vista.count);
     /* Every override is checked, including row 4 outside this local view.
      * Bad row, missing section, stale flags and duplicate targets fail atomically. */
@@ -952,7 +1047,7 @@ static void test_scenery_event_assembly(void) {
         bad=add_leaf(companion,bad,0x34107,invalid,sizeof invalid);
         bad=add_leaf(companion,bad,0x34108,groups,glen);
         assert(write_fixture_file(cp,companion,bad));
-        assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-1));
+        assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-1,WG_MARKERS_NONE));
         assert(!scene.count&&!vista.count);
     }
     remove(cp);remove(sp);rmdir(root);
@@ -1514,6 +1609,7 @@ int main(void) {
     test_selection_never_hides_ground();
     test_ground_prototype_follows_its_instance_transform();
     test_builder_authored_model_keys();
+    test_visibility_records();
     test_road_sign_family_placements();
     test_positioned_model_name_boundaries();
     test_regions();

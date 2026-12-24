@@ -233,6 +233,7 @@ void world_neighborhood_free(WorldNeighborhood *neighborhood) {
     free(neighborhood->lights);
     free(neighborhood->flares);
     free(neighborhood->mbb);
+    scenery_records_free(&neighborhood->scenery);
     memset(neighborhood, 0, sizeof *neighborhood);
 }
 
@@ -338,6 +339,10 @@ static int world_dedup(World *w) {
     long droptri = 0;
     for (int i = 0; i < nm; ) {
         int j = i + 1; while (j < nm && dd_same(ord[i], ord[j])) j++;
+        N2Mesh *kept = &s->meshes[ord[i]];   /* it stands for every copy's placement */
+        for (int k = i + 1; k < j; k++)
+            kept->scenery_node = scenery_join(&w->neighborhood.scenery, kept->scenery_node,
+                                              s->meshes[ord[k]].scenery_node);
         for (int k = i + 1; k < j; k++) { drop[ord[k]] = 1; droptri += s->meshes[ord[k]].nidx / 3; }
         i = j;
     }
@@ -523,16 +528,20 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     if (instance_world) {
         const char *bundle_names[WORLD_MAXREG];
         for (int r = 0; r < nreg; r++) bundle_names[r] = regs[r];
-        if (!world_instance_build_for_event(&w->neighborhood.scene, &w->neighborhood.vista, troot,
+        if (!world_instance_build_records(&w->neighborhood.scene, &w->neighborhood.vista, troot,
                                   bundle_names, nreg,
                                   options->focus_x, options->focus_y,
                                   options->view_radius,
-                                  w->neighborhood.loc4, w->neighborhood.loc4len, &w->neighborhood.inst_stats, options->scenery_event)) {
+                                  w->neighborhood.loc4, w->neighborhood.loc4len, &w->neighborhood.inst_stats,
+                                  options->scenery_event, options->scenery_markers,
+                                  &w->neighborhood.scenery)) {
             fprintf(stderr, "instance world: no complete home district at "
                             "(%.1f, %.1f)\n",
                     options->focus_x, options->focus_y);
             return 0;
         }
+        printf("scenery visibility: %d placements, %d zones\n",
+               w->neighborhood.scenery.nplace, w->neighborhood.scenery.nzone);
         if (options->scenery_event) {
             /* Missing-own-group requests still select common scenery only. */
             int eff = w->neighborhood.inst_stats.scenery_effective;
@@ -540,6 +549,17 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
                    "[load-time only; shared/unknown groups and direction flags unchanged]\n",
                    eff == -1 ? "free" : eff < -1 ? "career" : eff ? "event" : "unfiltered",
                    options->scenery_event, w->neighborhood.inst_stats.scenery_hidden);
+        }
+        if (options->scenery_markers) {
+            const WRegion *g = w->neighborhood.rgn;
+            char path[1024];
+            snprintf(path, sizeof path, "%s/%s.BUN", troot, !strncmp(g->name, "STREAM", 6) ? g->name + 6 : g->name);
+            long len = 0;
+            unsigned char *companion = n2_read_file(path, &len);
+            shop_markers_read(&w->neighborhood.shop_markers, companion, len, g->data, g->len);
+            free(companion);
+            printf("shop markers: %d placements, %d definitions\n",
+                   w->neighborhood.shop_markers.nplacement, w->neighborhood.shop_markers.ndef);
         }
         for (int r = 0; r < nreg; r++) {
             w->neighborhood.rgn[r].mesh0 = 0;
@@ -1778,8 +1798,8 @@ static int race_load_grid_named(const World *w, const char *troot, int evid,
     return n;
 }
 
-static int wg_unique_road(const N2Scene *scene,float x,float y,float *z);
-int world_race_start_line(const World *w, const char *troot, int evid, int reverse, NisAnchor *out) {
+static int wg_marker_road(const N2Scene *scene,float x,float y,float from,float *z);
+static int race_line_load(const World *w, const char *troot, int evid, int reverse, int line, NisAnchor *out) {
     int found = 0;
     for (int r = 0; w && troot && r < w->neighborhood.nreg && !found; r++) {
         const char *rn = w->neighborhood.rgn[r].name;
@@ -1787,22 +1807,25 @@ int world_race_start_line(const World *w, const char *troot, int evid, int rever
         char p[1024];
         snprintf(p, sizeof p, "%s/ROUTES%s/TrackPosMarkersAll.bin", troot, stem);
         long len = 0; unsigned char *d = n2_read_file(p, &len);
-        if (d && len > 0) found = race_intro_marker(d, (size_t)len, 0, evid, reverse, out);
+        if (d && len > 0) found = race_line_marker(d, (size_t)len, 0, evid, reverse, line, out);
         free(d);
     }
     return found;
 }
+int world_race_start_line(const World *w, const char *troot, int evid, int reverse, NisAnchor *out) {
+    return race_line_load(w, troot, evid, reverse, RACE_LINE_START, out);
+}
 
 /* Match terrain-labelled pavement only at the shipped height on a drivable slope.
-   Some authored markers have obsolete heights. Preserve a matching road layer;
-   otherwise project XY only when the loaded geometry has ONE road layer.
-   Stacked roads remain ambiguous instead of guessing by race id/type. */
+   Some authored markers have obsolete heights. Retail replaces every start marker's
+   height by its ground query (0x5eb7d0-0x5eb7f4): the highest surface no more than a
+   metre above the marker, or the highest of all when none is (0x5e734f-0x5e7683). */
 int world_race_grid_ground(const N2Scene *scene,const WEvent *event,const float grid[3],float *z) {
     if(!scene || !event || !grid || !z || !isfinite(grid[0]) || !isfinite(grid[1]) || !isfinite(grid[2]))return 0;
     float normal[3];int surface=world_ground_pose(scene,grid[0],grid[1],grid[2],z,normal);
     if((surface==WSURF_ROAD || (surface==WSURF_TERRAIN && normal[2]>=.7f)) &&
        fabsf(*z-grid[2])<=(surface==WSURF_TERRAIN?.2f:1))return 1;
-    return wg_unique_road(scene,grid[0],grid[1],z);
+    return wg_marker_road(scene,grid[0],grid[1],grid[2],z);
 }
 
 int world_race_start_direction(World *w,const char *troot,int evidx,int maxlaps,int reverse,char *error,size_t cap) {
@@ -1857,6 +1880,11 @@ int world_race_start_direction(World *w,const char *troot,int evidx,int maxlaps,
         R->grid_named=R->ngrid>0;
         if(!R->grid_named){if(error && cap)snprintf(error,cap,"Backward starting grid unavailable");memset(R,0,sizeof *R);return 0;}
     } else R->ngrid = race_load_grid(w, troot, e->id, R);
+    NisAnchor from,to;
+    if(!e->circuit && race_line_load(w,troot,e->id,reverse,RACE_LINE_START,&from) &&
+       race_line_load(w,troot,e->id,reverse,RACE_LINE_FINISH,&to)) {
+        memcpy(R->line[0],from.pos,sizeof R->line[0]);memcpy(R->line[1],to.pos,sizeof R->line[1]);R->has_lines=1;
+    }
     R->active = R->ngate > 0;
     R->next = 0; R->lap = 0; R->cleared = 0; R->havep = 0;
     printf("race armed: event %d (%s), %d gates from the 0x3414c outline, "
@@ -1882,42 +1910,59 @@ int world_race_bind_course(WRace *race,const N2Path *path,float half) {
         if(j)length+=hypotf(path->xy[2*j]-path->xy[2*j-2],path->xy[2*j+1]-path->xy[2*j-1]);
     }
     if(length<1)return 0;
-    struct { WGate gate;float along; } projected[WORLD_MAXGATE];
-    for(int k=0;k<race->ngate;k++) {
-        if(!isfinite(race->gate[k].x) || !isfinite(race->gate[k].y) || !isfinite(race->gate[k].half))return 0;
-        float best=INFINITY,along=0;projected[k].gate=race->gate[k];projected[k].along=0;
+    int loop=hypotf(path->xy[0]-path->xy[2*path->n-2],path->xy[1]-path->xy[2*path->n-1])<.01f;
+    /* 0x5ee679-0x5ee8a7: a point-to-point race runs between its two line markers. The outline can go
+       on past either of them, so its gates there are dropped. */
+    int count=race->ngate,lines=race->has_lines && !loop;
+    WGate source[WORLD_MAXGATE+2];memcpy(source,race->gate,(size_t)count*sizeof *source);
+    for(int k=0;k<2 && lines;k++)source[count++]=(WGate){.x=race->line[k][0],.y=race->line[k][1],.half=GATE_HALF,.node=-1};
+    struct { WGate gate;float along; } projected[WORLD_MAXGATE+2];
+    for(int k=0;k<count;k++) {
+        if(!isfinite(source[k].x) || !isfinite(source[k].y) || !isfinite(source[k].half))return 0;
+        float best=INFINITY,along=0;projected[k].gate=source[k];projected[k].along=0;
         for(int j=0;j<path->n-1;j++) {
             float x=path->xy[2*j],y=path->xy[2*j+1];
             float dx=path->xy[2*j+2]-x,dy=path->xy[2*j+3]-y,d=hypotf(dx,dy);
             if(d<.01f)continue;
-            float t=fmaxf(0,fminf(1,((race->gate[k].x-x)*dx+(race->gate[k].y-y)*dy)/(d*d)));
-            float error=hypotf(x+t*dx-race->gate[k].x,y+t*dy-race->gate[k].y);
+            float t=fmaxf(0,fminf(1,((source[k].x-x)*dx+(source[k].y-y)*dy)/(d*d)));
+            float error=hypotf(x+t*dx-source[k].x,y+t*dy-source[k].y);
             if(error<best) {
                 best=error;projected[k].along=along+t*d;
                 projected[k].gate=(WGate){.x=x+t*dx,.y=y+t*dy,.dx=dx/d,.dy=dy/d,
-                    .half=fmaxf(race->gate[k].half,half),.node=-1};
+                    .half=fmaxf(source[k].half,half),.node=-1};
             }
             along+=d;
         }
     }
-    int loop=hypotf(path->xy[0]-path->xy[2*path->n-2],path->xy[1]-path->xy[2*path->n-1])<.01f;
+    if(lines) {
+        float start=projected[count-2].along,finish=projected[count-1].along;
+        /* Markers of another layout, or a course that stops short of the finish line: keep the outline. */
+        const float *end=path->xy+2*path->n-2;
+        float past=(race->line[1][0]-end[0])*(end[0]-end[-2])+(race->line[1][1]-end[1])*(end[1]-end[-1]);
+        if(finish-start<1 || past>hypotf(end[0]-end[-2],end[1]-end[-1]))count-=2;
+        else {
+            int kept=0;
+            for(int k=0;k<count;k++)if(projected[k].along>=start && projected[k].along<=finish)projected[kept++]=projected[k];
+            count=kept;
+        }
+    }
     float origin=projected[0].along;
-    if(loop)for(int k=0;k<race->ngate;k++) {
+    if(loop)for(int k=0;k<count;k++) {
         projected[k].along-=origin;if(projected[k].along<0)projected[k].along+=length;
     }
     /* Stable insertion sort; gate zero remains the authored start/finish. */
-    for(int k=1;k<race->ngate;k++) {
+    for(int k=1;k<count;k++) {
         WGate gate=projected[k].gate;float along=projected[k].along;int j=k;
         while(j>0 && projected[j-1].along>along) {projected[j]=projected[j-1];j--;}
         projected[j].gate=gate;projected[j].along=along;
     }
-    int n=0;WGate ordered[WORLD_MAXGATE];
-    for(int k=0;k<race->ngate;k++) {
+    int n=0;WGate ordered[WORLD_MAXGATE+2];
+    for(int k=0;k<count;k++) {
         if(k && projected[k].along-projected[k-1].along<.5f)continue;
         if(loop && k && length-projected[k].along<.5f)continue;
         ordered[n++]=projected[k].gate;
     }
-    if(n<2)return 0;
+    if(n<2 || n>WORLD_MAXGATE)return 0;
     memcpy(race->gate,ordered,(size_t)n*sizeof *ordered);race->ngate=n;return 1;
 }
 
@@ -2290,10 +2335,10 @@ static int wg_pick(const N2Scene *s, const int *srcmap, float x, float y, float 
     return found ? bestcat : WSURF_NONE;
 }
 
-/* Reuse the normal coverage calculation, restricted to roads. Coplanar
-   material slices are one layer; distinct decks cannot repair a stale marker. */
-static int wg_unique_road(const N2Scene *scene,float x,float y,float *z) {
-    float low=INFINITY,high=-INFINITY;int begin=0,end=scene->count,indexed=0;
+/* Reuse the normal coverage calculation, restricted to roads, with the marker
+   rule above: from is the marker's own height. */
+static int wg_marker_road(const N2Scene *scene,float x,float y,float from,float *z) {
+    float below=-INFINITY,high=-INFINITY;int begin=0,end=scene->count,indexed=0;
     if(scene->meshes==g_grid.meshes && g_grid.start) {
         int cx=(int)((x-g_grid.x0)/GCELL),cy=(int)((y-g_grid.y0)/GCELL);
         if(cx<0 || cy<0 || cx>=g_grid.gw || cy>=g_grid.gh)return 0;
@@ -2304,11 +2349,12 @@ static int wg_unique_road(const N2Scene *scene,float x,float y,float *z) {
         if(scene->meshes[id].cat!=N2_ROAD)continue;
         N2Scene one={scene->meshes+id,1,1};float top,bottom;const int *src=indexed?&id:NULL;
         if(!wg_pick(&one,src,x,y,N2_GROUND_HIGHEST,&top,NULL,NULL))continue;
-        if(!wg_pick(&one,src,x,y,-1e6f,&bottom,NULL,NULL))continue;
-        low=fminf(low,bottom);high=fmaxf(high,top);
-        if(high-low>.25f)return 0;
+        high=fmaxf(high,top);
+        if(top>from+1 && (!wg_pick(&one,src,x,y,from+1,&bottom,NULL,NULL) || bottom>from+1))continue;
+        below=fmaxf(below,top>from+1?bottom:top);
     }
-    if(!isfinite(high)){ return 0; }*z=high;return 1;
+    if(!isfinite(high))return 0;
+    *z=isfinite(below)?below:high;return 1;
 }
 
 static int wg_at(const N2Scene *s, float x, float y, float fallback,

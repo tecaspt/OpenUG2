@@ -2,6 +2,7 @@
  * selectors and effective data are explicit. See docs/DRIVETRAIN.md. No IO. */
 #ifndef OPENUG2_DRIVE_STAGE1_H
 #define OPENUG2_DRIVE_STAGE1_H
+#include <math.h>
 #include "drivetrain.h"
 #include "resistance.h"
 #include "lateral.h"
@@ -42,12 +43,17 @@ typedef struct Stage1Drive {
     int contact_ready;CtState contacts;CtQuery contact_query;void *contact_user;
     CtPose contact_pose;float contact_force[4][3],contact_moment[4][3];
     float contact_event,contact_v0,contact_s0; /* explicit U5-3 supplied host channels */
+    float contact_age,contact_top; /* seconds since the last touch (<0: none), top speed then in m/s */
     int ready,reverse,prepared;
     /* TASK-BS seconds the brake pedal has been holding the car genuinely still
      * (see drive_stage1_rest); 0 while the car moves or the pedal is released.
      * Once it passes DRV_REST_REVERSE_S the pedal is allowed to select reverse
      * instead of only braking; the hold itself never expires while held. */
     float rest_hold;
+    /* Start-line hold, set by the host every tick (0x40a280, 0x41e37e-0x41e399): the controller
+     * forces neutral and the full service brake and leaves the throttle alone, so the engine revs
+     * freely. The first tick without it selects first gear through the ordinary automatic. */
+    int start_hold;
     ResCar resistance_car;
     ResInput resistance_input;
     ResBody body;
@@ -132,6 +138,12 @@ int stage5_drive_body(Stage1Drive *state,const BodyCar *car,unsigned selector,in
  * and seed only horizontal P/V; no wheel or angular reset. */
 void stage5_body_host_correction(Stage1Drive *state,const float origin[3],const float velocity[2]);
 int stage5_drive_contacts(Stage1Drive *state,const CtCar *car,CtQuery query,void *user);
+/* The car touched another vehicle this tick. top_speed in m/s, see crat_top_speed. */
+void stage1_contact_touch(Stage1Drive *state,float top_speed);
+/* Advances the time since the last touch and returns the rear grip event it leaves (0..1). */
+float stage1_contact_event(Stage1Drive *state,float dt);
+/* Reads the time curves from <root>/speed2.exe; 0 keeps the built-in shapes. */
+int stage1_contact_curves(const char *root);
 void stage1_steering_frame(Stage1Drive *state,float raw,const ResBasis *basis);
 float stage5_drive_step(Stage1Drive *state,float position[3],float velocity[2],float *heading,float *speed,float pedal,float steer,int handbrake,const PhysRideState *ride);
 int stage4_car_read(const unsigned char *data,long length,const char *name,LatCar *out);
@@ -160,6 +172,13 @@ int stage1_drive_reconfigure(Stage1Drive *state,const DrvCar *car,const ResCar *
 /* Supply the legacy drag adapter with the composed driving parameters. The
  * returned configuration borrows `source`, which the caller must retain. */
 int stage1_drag_config(const Stage1Drive *state,N2PhysicsAttr *source,PhysDragConfig *config);
+/* Pedals of a car held on the start line; see Stage1Drive.start_hold. The service brake alone holds it. */
+static inline DrvInput stage1_start_hold_input(Drivetrain *d,float pedal) {
+    /* A gear still pending from before the hold would go in on the first throttle: the direct command
+     * does not cancel it when the gearbox is in neutral already. */
+    if(d->gear==DRV_GEAR_N)d->target_gear=DRV_GEAR_N;
+    return (DrvInput){.throttle=pedal>0?fminf(pedal,1):0,.brake=1,.handbrake=0,.gear_cmd=DRV_GEAR_N};
+}
 /* One host 60 Hz tick, subdivided per S1-2.2. Pedal: W=+1, S=-1.
  * S brakes forward then selects reverse at rest; W brakes reverse then auto.
  * Stage5 configuration selects geometric loads and handbrake/grip; body

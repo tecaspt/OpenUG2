@@ -226,6 +226,9 @@ int fem_visual_preview(const FeMenu *,unsigned *slot,uint32_t *key);
 int fem_garage_take(FeMenu *,GarageRequest *);
 void fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
 int fem_panel_slot(const FeMenu *);
+/* Slot whose parts or colours are open, for the part view; -1 on the category
+ * pages. `vinyl` receives the design category of the vinyl pages, else -1. */
+int fem_view_slot(const FeMenu *, int *vinyl);
 int fem_garage_page(const FeMenu *);
 /* Whether the front end owns the input this frame: the profile-delete question, or a screen request
  * fem_update has posted and the host has not answered yet. fem_event returns while this is set, so a

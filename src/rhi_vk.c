@@ -1731,6 +1731,13 @@ RhiResult rhi_scene_target_set_samples(RhiSceneTarget h, int samples) { (void)h;
 int rhi_scene_target_is_selected(RhiSceneTarget h) { return h.id && h.id == g_vk.selected_scene.id && scene_find(h); }
 RhiTexture rhi_scene_target_color(RhiSceneTarget h) { VkScene *s = scene_find(h); return s ? s->color : (RhiTexture){0}; }
 RhiTexture rhi_scene_target_flip(RhiSceneTarget h) { (void)h; return (RhiTexture){0}; }
+RhiResult rhi_scene_target_resume(RhiSceneTarget h, int discard) { (void)h; (void)discard; return RHI_ERR_UNSUPPORTED; }
+RhiSceneTarget rhi_scene_target_selected(void) { return g_vk.selected_scene; }
+/* Not counted or sampled here: rhi_timer_* measures. */
+RhiFrameCost rhi_frame_cost(void) { return (RhiFrameCost){0}; }
+void rhi_gpu_sample_begin(void) {}
+void rhi_gpu_mark(RhiGpuSpan span) { (void)span; }
+int rhi_gpu_sample_end(double ms[RHI_GPU_SPANS]) { (void)ms; return 0; }
 RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
     VkScene *s = scene_find(h);
     if (!g_vk.in_frame || g_vk.pass.active || g_vk.selected_scene.id || !s) return RHI_ERR_INVALID;

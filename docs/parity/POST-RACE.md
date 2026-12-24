@@ -61,8 +61,8 @@ for an unfinished entrant. When course progress-to-time data is available,
 `0x5f7edd`–`0x5f7f32` and `0x5f7fc7`–`0x5f7fde` divides elapsed time by
 completed race fraction, floored at 0.01. OpenUG2 uses that fallback at the
 existing three-second results transition; the exact retail transition timing
-and course-time lookup remain unresolved. The URL collector retains its
-existing inferred 30-second grace. Failed entrants remain DNF.
+and course-time lookup remain unresolved. URL heats use the
+same estimate and no longer wait for the field. Failed entrants remain DNF.
 
 Retail's 53 computer-name pointers start at `0x7f6cd0` in the unpacked PC 1.2
 executable. `0x4fe9a2`–`0x4fe9c6` chooses non-repeating entries; career field

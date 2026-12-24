@@ -122,6 +122,7 @@ typedef struct {
     unsigned char prop_broken;
     unsigned char prop_door; /* animated shop-door panel (src/shop_door.c); never a knockdown */
     unsigned char career_closure; /* career road-closure quad; traffic drives through it */
+    int scenery_node; /* placements this mesh stands for (scenery_cull.h); 0 = always drawn */
 } N2Mesh;
 
 static int n2_world_body_disabled(const N2Mesh *m) {
@@ -2740,6 +2741,31 @@ static void n2_car_attach_spoiler(const unsigned char *d,long len,N2Scene *s) {
             n2_car_transform(s->meshes+i,t,0);
 }
 
+/* A widebody is a complete lower shell: with slot 6 fitted retail draws no front
+ * bumper, rear bumper or skirt of its own (slots 1, 2 and 11), and takes their
+ * attachment points from the slot 6 model (0x635790-0x6357e5). The SUVs' KITW
+ * bodies carry no bumpers and end above them, so a part the shell does not reach
+ * down to stays. Runs before the exhaust and spoiler look for their sockets. */
+static void n2_car_widebody_shell(const unsigned char *d,long len,N2Scene *s,const N2CarConfig *cfg) {
+    float low=1e30f;
+    if(cfg->widebody<=0)return;
+    for(int i=0;i<s->count;i++) {
+        char name[64];n2_car_source_name(d,len,s->meshes+i,name);
+        if(!strstr(name,"_KITW") || !strstr(name,"_BODY"))continue;
+        float bb[6];n2_mesh_bbox(s->meshes+i,bb);low=fminf(low,bb[4]);
+    }
+    int w=0;
+    for(int i=0;i<s->count;i++) {
+        N2Mesh *m=s->meshes+i;int part=m->car_part-1,drop=0;
+        if(part==N2_PART_FRONT || part==N2_PART_REAR || part==N2_PART_SKIRT) {
+            float bb[6];n2_mesh_bbox(m,bb);drop=low<(bb[4]+bb[5])*.5f;
+        }
+        if(drop){free(m->verts);free(m->idx);free(m->vcol);}
+        else {if(w!=i)s->meshes[w]=*m;w++;}
+    }
+    s->count=w;
+}
+
 static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
                        const uint32_t *keys, int nkeys, const N2CarConfig *cfg,
                        int prelight) {
@@ -2750,6 +2776,7 @@ static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
     n2_car_apply_config(scene, cfg);   /* aftermarket parts shadow stock ones */
     n2_car_dedupe_lod(scene);          /* collapse each LOD family to its best tier */
     n2_car_select_roof(d,len,scene);
+    n2_car_widebody_shell(d,len,scene,cfg);
     n2_car_attach_spoiler(d,len,scene);
     if(n2_car_attach_exhaust(d,len,scene)<0)
         fprintf(stderr,"car exhaust: unresolved attachment; keeping source geometry\n");
@@ -4148,11 +4175,29 @@ static N2Tpk n2_tpk_open(const unsigned char *d, long len) {
     }
     return t;
 }
-/* Collect every record hash (@+0x18) across all blocks. Returns the count. */
+/* Collect every record hash across all blocks. Returns the count.
+ * The records are the 0x33310004 chunk of the header block: 0x7c bytes each,
+ * name at +0x0c, hash at +0x24. The chunk before it holds the pack's own name
+ * and path; a byte scan for name-like text matched the tail of that path and
+ * its 0x7c step then jumped over the first record, so nearly every pack lost
+ * one texture. The scan stays only for blocks without a record chunk. */
 static int n2_tpk_keys(const unsigned char *d, N2Tpk t, uint32_t *keys, int maxk) {
     int n = 0;
     for (int b = 0; b < t.nblk && n < maxk; b++) {
         long hbeg = t.blk[b].hbeg, hend = hbeg + t.blk[b].hsize;
+        int found = 0;
+        for (long c = hbeg; hend - c >= 8;) {
+            uint32_t magic = n2_u32(d + c), size = n2_u32(d + c + 4);
+            c += 8;
+            if ((uint64_t)size > (uint64_t)(hend - c)) break;
+            if (magic == 0x33310004u && size >= 0x7c) {
+                found = 1;
+                for (uint32_t r = 0; size - r >= 0x7c && n < maxk; r += 0x7c)
+                    keys[n++] = n2_u32(d + c + r + 0x24);
+            }
+            c += (long)size;
+        }
+        if (found) continue;
         for (long i = hbeg; i + 0x40 < hend && n < maxk; i++) {
             if (!((d[i] >= 'A' && d[i] <= 'Z') ||
                   (d[i] >= '0' && d[i] <= '9'))) continue;

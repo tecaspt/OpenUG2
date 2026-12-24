@@ -77,3 +77,57 @@ it cannot safely be assigned to blur, flame, camera FOV, or audio. The
 screen-effect constants remain unresolved.
 The separate [flame trace](NITROUS-FLAME.md) documents the resource's texture,
 size and colour curves without identifying them as this reader's output.
+
+## The purge
+
+Smoke from nozzles in the hood and at the front wheels while nitrous is
+released without driving on it. Port: `src/nos_purge.h` (rules),
+`src/nos_purge_draw.h` (data, texture, one call per frame), the particles of
+`src/shop_fx.h`. `make nos-purge-test` checks the rules and, with game data,
+every purge part.
+
+**When.** `0x5f5efb`-`0x5f5ff2`: with the bottle burning, effect 13 is sent when
+the throttle is at most 0.001 or the car is slower than 5 mph; otherwise effect
+10 (the flame) is. Effect 13 also runs effect 14 (`0x6162c1`-`0x6162ce`).
+`0x5f6088`-`0x5f60b0` sends effect 13 as well for the values 0 to 3 of the word
+at `[0x890118]`; its meaning is not traced and it is not ported.
+
+**What.** The generic effect list skips type 13 (`0x639962`). `0x635e29`-`0x636751`
+builds it and the nozzle lists from the attributes of the fitted Nitrous Purge
+part (installed slot 162, parts-table type 59, car record `+0x818`):
+
+| attribute | meaning |
+|---|---|
+| `HOODEMITTER`, `WHEELEMITTER` | name hash of the effect, `CARFX_NOSBO_<A,B,C>_<HOOD,WHEEL>` |
+| `HOODLEFT`, `HOODRIGHT`, `WHEELLEFT`, `WHEELRIGHT` | which nozzles exist |
+| `HOODHUE/SAT/LUM`, `TIREHUE/SAT/LUM` | added to the colour keys in HSL (`0x48b920`), then new cubics are laid through the four keys (`0x487940`) |
+
+A car without the part has no purge: the default for the slot is empty.
+
+**Where.** Hood nozzles stand at the markers `0xe3de69db` (left) and `0x601a6cce`
+(right) of the fitted hood; all 31 cars that were checked have both. Wheel nozzles
+stand at the centres of the front wheels, moved forward by the wheel record's
+value at `+0x10`. Each emitter has its own axes (chunk `0x35020`, `+0x40`); for
+the hood's right side and the wheels' left side the car's y column is negated
+(low bit of the stored y, `0x615eb2`). The third type has two emitters per
+nozzle; on the hood the second one blows across the car.
+
+**How much.** One call hands every emitter one second of emitter time
+(`0x615de0`, `0x491fa1`), so the stored rate is a number of particles per call,
+not per second. Start speed, cone, drag, lift, life, atlas frame, size and colour
+follow the definition record as for the shop markers (SHOP-MARKERS.md). With
+`+0x1e` = 0 a particle starts with the car's velocity times `+0x54`.
+
+Choices of the port, and what is not proven:
+
+- The "Particle System" option hides the purge as it hides the other smoke; the
+  low graphics presets have it off.
+- One call per simulation tick (60 a second). How often retail calls the routine
+  has not been traced; at a different rate the smoke is thinner or denser.
+- The wheel value at `+0x10` is read as the wheel's radius [inferred].
+- The car's velocity is taken in the ground plane.
+- At most 1024 live particles.
+- Only the player's car. Opponents carry no purge part in the port.
+- The intro scripts' `SEQ_CAR_NITRO` events still do nothing: the parser gives
+  them kind 7 (`0x430bbb`) and no branch for kind 7 was found in the event
+  executor `0x4392e0`.

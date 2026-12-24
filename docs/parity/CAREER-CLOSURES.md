@@ -49,12 +49,10 @@ drive-through segments for the player and for traffic, the racer choice, the
 old-save check, and that no open shop or current-stage event of stages 0-4
 loses a route it has without closures.
 
+The shop beams follow their own rule: `SHOP-MARKERS.md`.
+
 ## Open
 
-- Shop beams: the port shows the `FREE_ROAM`, `FREE_ROAM_STAGE0` and `STAGE0A`
-  beams together. Retail picks one in career: `STAGE0A` or `STAGE0` at stage 0
-  (byte `0x86347d`, zero = `STAGE0A`), `FREE_ROAM` later
-  (`0x578212`-`0x57823a`), none in races. Not changed here.
 - Whether the barrier mesh's texture matches retail's on screen was not compared
   with a retail capture.
 - The 200 m sheets of stages 0-3 would also block a deck above or below; this

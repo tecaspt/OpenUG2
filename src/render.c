@@ -43,7 +43,7 @@ int render_world_glows(const RProg *r,const N2Batch *batches,int count,
     float saved_vcolor=r->p->uVColor;
     for(int i=0;i<count;i++) {
         const N2Batch *b=&batches[i];
-        if(b->unresolved)continue; /* no texture-backed flare mask available */
+        if(b->unresolved || b->scenery_hidden&SCV_MAIN)continue; /* no texture-backed flare mask available */
         r->p->uUnlit = b->tex.id?0:1;
         r->p->uUseTex = b->tex.id?1:0;
         r->p->uEmissiveTex = b->tex.id?1:0;
@@ -61,7 +61,7 @@ int render_world_glows(const RProg *r,const N2Batch *batches,int count,
             }
         }
         rhi_cmd_bind_texture(0,b->tex);
-        render_draw_batch(b);draws++;
+        draws+=render_draw_batch_view(b,SCV_MAIN);
         if(keep.id)rhi_texture_set_sampler(b->tex,keep);
     }
     ug2_copy(r->p->uFogColor, fog, 3);
@@ -99,6 +99,40 @@ static int flare_mesh_reserve(int count) {
     free(index); free(normal);
     g_flare_cap = g_flares.vbo.id && g_flares.cbo.id && g_flares.nbo.id && g_flares.ibo.id ? cap : 0;
     return g_flare_cap >= count;
+}
+
+/* After upstream OpenUG2's render_sprites (93a1aa2a); shares the flares' streamed quads. */
+int render_sprites(const RProg *r,const RenderSprite *s,const RenderSpriteBatch *batches,int count,
+                   const float mvp[16]) {
+    static float vertex[RENDER_SPRITES_MAX*20];
+    static unsigned char colour[RENDER_SPRITES_MAX*16];
+    int n = 0, draws = 0;
+    for (int b = 0; b < count; b++) if (batches[b].first + batches[b].count > n) n = batches[b].first + batches[b].count;
+    if (n <= 0 || n > RENDER_SPRITES_MAX || !flare_mesh_reserve(n)) return 0;
+    for (int i = 0; i < n; i++) render_sprite_quad(&s[i], vertex + i * 20, colour + i * 16);
+    rhi_buffer_replace(g_flares.vbo, (size_t)n * 20 * sizeof(float), vertex);
+    rhi_buffer_replace(g_flares.cbo, (size_t)n * 16, colour);
+    UG2Params saved = *r->p;
+    RhiStateSnapshot state; rhi_cmd_save_state(&state);
+    render_model(r, NULL);
+    ug2_copy(r->p->uMVP, mvp, 16);
+    r->p->uUnlit = 0; r->p->uUseTex = 1; r->p->uSoft = 0; r->p->uVista = 0; r->p->uAlphaTest = 0;
+    r->p->uEmissiveTex = 3; r->p->uVColor = 0; r->p->uAlpha = 1; r->p->uFogDensity = 0;
+    ug2_vec3(r->p->uColor, 1, 1, 1);
+    for (int b = 0; b < count; b++) {
+        if (!batches[b].texture.id || batches[b].count <= 0) continue;
+        rhi_cmd_bind_pipeline(batches[b].additive ? pipelines_of(r)->car.halo : pipelines_of(r)->car.glass);
+        rhi_cmd_bind_texture(0, batches[b].texture);
+        rhi_cmd_bind_vertex_buffer(0, g_flares.vbo, 0);
+        rhi_cmd_bind_vertex_buffer(1, g_flares.nbo, 0);
+        rhi_cmd_bind_vertex_buffer(2, g_flares.cbo, 0);
+        rhi_cmd_bind_index_buffer(g_flares.ibo);
+        rhi_cmd_draw_indexed((uint32_t)batches[b].count * 6, (uint32_t)batches[b].first * 6);
+        draws++;
+    }
+    *r->p = saved;
+    rhi_cmd_restore_state(&state);
+    return draws;
 }
 
 int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
@@ -566,14 +600,16 @@ int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
            the world z column negated (frames 2005/2200/2600/3000, VS c10..c13 of the car). */
         const float mirror[16]={1,0,0,0, 0,1,0,0, 0,0,-1,0, 0,0,2*plane_z,1};
         float matrix[16];mat_mul(mvp,mirror,matrix);
-        /* level > 1 (0x5cab54): the car is drawn into the view first (frame 2600 calls
-           49975332.., 11 draws), then the world. */
+        /* level > 1 (0x5cab54): the scenery and the car are drawn into the view (frame 2600
+           calls 49975332.., 11 draws of the car); at level 1 only lamps reach it. */
         if(level>1 && models){int n=models(models_ctx,mirror);if(n>0){draws+=n;s->n_car=n;}}
         ug2_copy(cr->p->uMVP,matrix,16);render_model(cr,NULL);
         /* PS e41a79a8 in the target: 2 x texture x vertex colour, alpha texture x vertex
            alpha, FOGENABLE FALSE. The UG2 shader's uEmissiveTex 3 path is that equation. */
         cr->p->uEmissiveTex=3;cr->p->uVColor=0;cr->p->uAlpha=1;cr->p->uFogDensity=0;
         ug2_vec3(cr->p->uColor,1,1,1);cr->p->uUseTex=1;cr->p->uRoadReflection=0;
+        /* The scenery is queued only above level 1 (0x5cab54, 0x5cab60). */
+        if(level<2)count=nsky=0;
         for(int i=0;i<nsky;i++)if(sky[i].tex.id) {
             rhi_cmd_bind_pipeline(s->add);rhi_cmd_bind_texture(0,sky[i].tex);
             render_draw_batch(sky+i);draws++;s->n_sky++;
@@ -582,11 +618,11 @@ int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
             const N2Batch *b=world+i;
             /* The road is not drawn into the target: no adbbd645/a4393c19 texture occurs
                among the target's draws (frames 2600, 3000). */
-            if(b->unresolved || b->wettable || !b->tex.id)continue;
+            if(b->unresolved || b->wettable || !b->tex.id || b->scenery_hidden&SCV_REFLECTION)continue;
             int blended=b->drawmode==N2_DRAW_BLEND || b->drawmode==N2_DRAW_ADD;
             if(blended!=pass || !render_batch_in_view(b,matrix))continue;
             rhi_cmd_bind_pipeline(b->drawmode==N2_DRAW_ADD?s->add:b->drawmode==N2_DRAW_BLEND?s->blend:s->opaque);
-            rhi_cmd_bind_texture(0,b->tex);render_draw_batch(b);draws++;s->n_world++;
+            rhi_cmd_bind_texture(0,b->tex);draws+=render_draw_batch_view(b,SCV_REFLECTION);s->n_world++;
         }
         if(level<3)road_reflection_readback(s);
         rhi_cmd_end_pass();
@@ -598,8 +634,8 @@ int render_road_reflection_target(const RProg *r,RoadReflectionTarget *s,
             ug2_copy(cr->p->uMVP,identity,16);
             cr->p->uEmissiveTex=0;cr->p->uRoadReflection=3;
             for(int p=0;p<2;p++) {
-                if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->color[1-p],0},{{0},0},RHI_LOAD_KEEP,
-                                                     RHI_LOAD_KEEP,{0,0,0,1},1.0f})!=RHI_OK) {
+                if(rhi_cmd_begin_pass(&(RhiPassDesc){{s->color[1-p],0},{{0},0},RHI_LOAD_DISCARD,
+                                                     RHI_LOAD_DISCARD,{0,0,0,1},1.0f})!=RHI_OK) {
                     free_road_reflection_target(s);s->failed=1;draws=-1;goto restore;
                 }
                 ug2_vec4(cr->p->uReflectionParams,step[p][0],step[p][1],0,0);
@@ -687,10 +723,11 @@ int render_road_reflection_apply(const RProg *r,RoadReflectionTarget *s,
     for(int i=0;i<count;i++) {
         const N2Batch *b=&batches[i];
         if(b->wettable){road++;if(render_batch_in_view(b,mvp))road_view++;}
-        if(!b->wettable || b->unresolved || b->drawmode>N2_DRAW_CUTOUT || !render_batch_in_view(b,mvp))continue;
+        if(!b->wettable || b->unresolved || b->drawmode>N2_DRAW_CUTOUT || b->scenery_hidden&SCV_MAIN ||
+           !render_batch_in_view(b,mvp))continue;
         rhi_cmd_bind_texture(0,b->tex);
         r->p->uAlphaTest=b->drawmode==N2_DRAW_CUTOUT?1:0;
-        render_draw_batch(b);draws++;
+        draws+=render_draw_batch_view(b,SCV_MAIN);
     }
     if(road_reflection_log_frame(s)) {
         fprintf(stderr,"roadrefl: frame %d target sky=%d world=%d car=%d | road batches %d, in view %d, "
@@ -934,12 +971,12 @@ int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *
     ug2_copy(cr->p->uMVP, matrix, 16);
     for(int i=0;i<count;i++) {
         const N2Batch *b=world+i;
-        if(b->unresolved || b->drawmode==N2_DRAW_BLEND || !render_batch_in_view(b,matrix))continue;
+        if(b->unresolved || b->drawmode==N2_DRAW_BLEND || b->scenery_hidden&SCV_CUBE || !render_batch_in_view(b,matrix))continue;
         cr->p->uUseTex = b->tex.id?1:0;ug2_vec3(cr->p->uColor, .28f, .29f, .31f);
         cr->p->uAlphaTest = b->drawmode==N2_DRAW_CUTOUT?1:0;
         cr->p->uTextureAlpha = b->drawmode==N2_DRAW_ADD?1:0;
         rhi_cmd_bind_pipeline(b->drawmode==N2_DRAW_ADD?s->add:s->opaque);
-        rhi_cmd_bind_texture(0,b->tex);render_draw_batch(b);draws++;
+        rhi_cmd_bind_texture(0,b->tex);draws+=render_draw_batch_view(b,SCV_CUBE);
     }
     if (s->flares && s->nflares && s->flare_quad && s->flare_texture.id) {
         float down[3]={-vertical[0],-vertical[1],-vertical[2]};
@@ -1639,7 +1676,8 @@ typedef struct { uint64_t key; int idx; unsigned char group; RhiTexture tex; } B
 static int bsort_cmp(const void *a, const void *b) {
     const BSortEnt *aa = (const BSortEnt *)a, *bb = (const BSortEnt *)b;
     if (aa->key != bb->key) return aa->key < bb->key ? -1 : 1;
-    return aa->group < bb->group ? -1 : aa->group > bb->group ? 1 : 0;
+    if (aa->group != bb->group) return aa->group < bb->group ? -1 : 1;
+    return aa->idx < bb->idx ? -1 : aa->idx > bb->idx;   /* scenery ranges count on this order */
 }
 static int btex_cmp(const void *a, const void *b) {   /* final texture order */
     /* native ids, not handles: keeps the order (and so the image) unchanged. */
@@ -2002,6 +2040,11 @@ int upload_world_batches(const N2Scene *s, const float (*mbb)[4],
  * thousands, so there's nothing for a cell split to buy here). */
 int upload_cat_batches(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batch **out,
                        const unsigned char *mtexmode) {
+    return upload_cat_batches_map(s, cat, mtex, out, mtexmode, NULL);
+}
+
+int upload_cat_batches_map(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batch **out,
+                           const unsigned char *mtexmode, int *meshbatch) {
     int n = s->count;
     BSortEnt *ent = (BSortEnt *)malloc((size_t)(n ? n : 1) * sizeof *ent);
     if (!ent) return -1;
@@ -2032,6 +2075,7 @@ int upload_cat_batches(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batc
             }
             if (!batch_emit(s, ent, i0, i, ent[i0].tex,
                             &bat[nb], nb, NULL, mtexmode)) goto fail;
+            for (int k = i0; meshbatch && k < i; k++) meshbatch[ent[k].idx] = nb;
             nb++;
             i0 = i; verts = 0;
         }
@@ -2266,6 +2310,20 @@ void render_draw_batch(const N2Batch *b) {
     rhi_cmd_bind_vertex_buffer(0, b->vbo, 0);
     rhi_cmd_bind_index_buffer(b->ibo);
     rhi_cmd_draw_indexed((uint32_t)b->index_count, 0);
+}
+
+int render_draw_batch_view(const N2Batch *b, unsigned view) {
+    if (!(b->scenery_partial & view)) { render_draw_batch(b); return 1; }
+    int draws = 0;
+    rhi_cmd_bind_vertex_buffer(0, b->vbo, 0);
+    rhi_cmd_bind_index_buffer(b->ibo);
+    for (int i = 0; i < b->nscenery;) {
+        if (b->scenery[i].hidden & view) { i++; continue; }
+        int first = b->scenery[i].first, end = first;
+        for (; i < b->nscenery && !(b->scenery[i].hidden & view); i++) end = b->scenery[i].first + b->scenery[i].count;
+        rhi_cmd_draw_indexed((uint32_t)(end - first), (uint32_t)first); draws++;
+    }
+    return draws;
 }
 
 /* Build a clean procedural wheel (short cylinder, axle along Y, disc in X-Z) —

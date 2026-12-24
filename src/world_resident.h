@@ -49,6 +49,11 @@ typedef struct {
     WTextureBind texture_binding;
     uint64_t texture_ticks;
     uint64_t batch_ticks;      /* aggregate across sliced GL-thread work */
+    int *glow_batch;           /* per mesh, -1 = not a glow */
+    SceneryBatches scenery;    /* ordinary, glow, then vista batches */
+    unsigned long scenery_updates;   /* recomputed cells since the build */
+    float scenery_us;          /* cost of the last one */
+    unsigned char scenery_allowed;   /* SCV_* views the batches may be hidden from */
 } WorldResidentResources;
 
 /* Optional build timing output (M151). Pass NULL to skip. */
@@ -60,6 +65,15 @@ typedef struct {
     uint32_t collision_ms;     /* phys_collect_walls */
     uint32_t total_ms;
 } WResidentBuildTiming;
+
+/* Brings the scenery visibility of one eye (SCE_*) up to date for a camera at
+ * pos and copies it to the batches. Only the SCV_* views in `allowed` can hide
+ * a batch, so 0 shows everything. Cheap while the camera stays in its cell.
+ * Returns 1 when the batches changed. */
+int world_resident_scenery(WorldResident *resident, int eye, const float pos[3], unsigned allowed);
+/* 1 while the zone lists decide what the main view draws. The skyline pieces
+ * (the vista batches) are then ordinary scenery, as they are in retail. */
+int world_resident_main_rule(const WorldResident *resident);
 
 int world_resident_resources_build(WorldResidentResources *resources,
                                    WorldNeighborhood *neighborhood,
@@ -80,6 +94,7 @@ typedef struct {
     int scenery_event;
     int sky_profile;
     WResidentPolicy policy;
+    int scenery_markers; /* WG_MARKERS_* */
 } WResidentBuildArgs;
 
 int world_resident_validate_cpu(const WorldResident *resident,

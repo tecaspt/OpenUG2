@@ -98,7 +98,7 @@ int main(void) {
     assert(rhi_cmd_begin_pass(&pass)==RHI_ERR_INVALID); /* No nesting. */
     GLint before,after;glGetIntegerv(GL_FRAMEBUFFER_BINDING,&before);assert(before);rhi_cmd_end_pass();
     rhi_texture_destroy(a);glGetIntegerv(GL_FRAMEBUFFER_BINDING,&after);assert(after==before);
-    pass.color_load=(RhiLoadOp)2;assert(rhi_cmd_begin_pass(&pass)==RHI_ERR_INVALID);
+    pass.color_load=(RhiLoadOp)3;assert(rhi_cmd_begin_pass(&pass)==RHI_ERR_INVALID);
     pass.color_load=RHI_LOAD_KEEP;pass.depth.face=1;assert(rhi_cmd_begin_pass(&pass)==RHI_ERR_INVALID);
     rhi_texture_destroy(b);rhi_texture_destroy(color);
     RhiTexture sampled=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,4,4,RHI_TEXTURE_SAMPLED});assert(sampled.id);

@@ -214,6 +214,8 @@ static RhiTexture draw_streaks(RenderTarget *rt, RhiTexture *layer)
     RhiStateSnapshot state;
     RhiTexture scene = rhi_scene_target_flip(rt->target);
     if (!scene.id) return scene;
+    rhi_gpu_mark(RHI_GPU_SCENE);
+    rhi_scene_target_resume(rt->target, 0);
     rhi_cmd_save_state(&state);
     rt->streaks(rt->streaks_user);
     rhi_cmd_restore_state(&state);
@@ -230,6 +232,7 @@ void render_target_present(RenderTarget *rt)
     if (rt->streaks && render_target_streaks(rt)) scene = draw_streaks(rt, &layer);
     rt->streaks = NULL;
     if (rhi_cmd_unselect_scene_target() == RHI_OK) {
+        rhi_gpu_mark(scene.id ? RHI_GPU_GLOW : RHI_GPU_SCENE);
         /* Every path below covers the drawable, so nothing of it is loaded. */
         rhi_cmd_discard_main();
         rhi_cmd_save_state(&state);

@@ -225,7 +225,7 @@ static int parse_token(InputScript *s, char *tok, char *err, size_t en) {
         } else if (strcmp(p, "wait") == 0) {
             int si = screen_index(val);
             if (si < 0) { set_err(err, en, "unknown screen name '%s' (wait= expects one of the SCRIPT screen= names)", val); return 0; }
-            if (s->n >= IS_GATE_MAX) { set_err(err, en, "too many commands for a wait= gate (max %d)", "32"); return 0; }
+            if (s->n >= IS_GATE_MAX) { set_err(err, en, "too many commands for a wait= gate (max %s)", "32"); return 0; }
             it->kind = IS_WAIT;
             it->a = si;
             

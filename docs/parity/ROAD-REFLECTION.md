@@ -14,11 +14,18 @@ speed2.nocd12.exe. Call numbers are frame 2600 unless noted.
 3. Render loop 0x5cab15: if level != 0 the reflection view (view 4, 0x48b1e0(4))
    is bound by 0x5ba3c0 (target A, clear). Frame 2600 call 49975097 clears colour to
    0xff000000 (opaque black) and depth to 1.
-   - level > 1 (0x5cab54): models (car) are drawn into the view (calls 49975332..,
-     VS 216c74b1 / PS c9c0ae44, 11 draws).
-   - always: world (0x615490): sky VS ba242e68 drawn SRCALPHA/ONE without z write,
-     world VS 6f08f45c / PS e41a79a8 (= 2 x texture x vertex colour, alpha texture x
-     vertex alpha), FOGENABLE FALSE, CULL_NONE (115 draws).
+   - level > 1 (0x5cab54, `jle` past 0x5cabc9): the scenery is queued (0x5d6ad0 with
+     argument 8, 0x5cab60) and the cars are drawn (0x566400, 0x631250; calls 49975332..,
+     VS 216c74b1 / PS c9c0ae44, 11 draws). World VS 6f08f45c / PS e41a79a8 (= 2 x texture x
+     vertex colour, alpha texture x vertex alpha), FOGENABLE FALSE, CULL_NONE (115 draws).
+   - always: 0x615490, which walks the list of cars (0x890080), then the queue is flushed
+     (0x5cf420). So at level 1 there is no scenery in the target. An earlier version of
+     this page had the two swapped.
+   - The VS ba242e68 draws, SRCALPHA/ONE without z write, are lamp quads
+     (DrawPrimitiveUP with one lamp texture in every sampled frame of idx5), not the sky:
+     neither sky texture is bound in the target there, and the sky dome's placement has
+     flags 0, which the off-screen views reject (SCENERY-CULLING.md). OpenUG2 still adds
+     its sky at level 2 and 3.
    - The road is NOT drawn into the target: no texture of a road draw (PS
      adbbd645/a4393c19) occurs among the target's draws (frames 2600 and 3000).
    - level 3 and game mode 6 (0x5cac33): blur 0x5c7e40.

@@ -1,3 +1,35 @@
+# Render passes of a frame
+
+A tile-based GPU (iPad, Raspberry Pi) draws a render target in tile memory. Leaving the scene target halfway stores
+all of it (with 4x multisampling 32 bytes a pixel) and reads it back afterwards, and a copy out of it can make the CPU
+wait for the GPU. So the frame runs in this order:
+
+| Pass | Target | Starts with |
+| --- | --- | --- |
+| Rear mirror | own target | clear |
+| Car cube faces, headlight shadow maps | cube, maps | clear; depth not stored |
+| Road reflection with the player's car, its two blur passes, then the lamps | 320x240 | clear, then every pixel written |
+| Scene up to the speed blur | scene, multisampled | clear |
+| Speed blur, two half-size passes (only above 90 km/h or with nitrous) | half size | every pixel written |
+| Rest of the scene: cars, effects, road reflection added to the road | scene | blurred picture written over all pixels; depth read back |
+| Light streaks (when lamps are in view) | scene, second colour | clear; depth read back |
+| Glow | half size | every pixel written |
+| Final picture and HUD | drawable | every pixel written; depth not stored (iOS) |
+
+- The speed blur takes the finished scene picture over (`rhi_scene_target_flip`) instead of copying it, and the scene
+  goes on in a second colour texture (`rhi_scene_target_resume`). The mix that the blend unit did per sample is now
+  done in the shader on resolved pixels: at most 2 of 255 levels apart in `make speed-blur-test`, on average 0.02.
+  Vulkan, and a frame without a scene target, still copy.
+- Nothing off screen may be drawn once the scene has begun. New lamps or cars for the road reflection are collected
+  before the clear, next to `car_lamp_reflections` in `src/main.c`.
+- The perf CSV counts passes, reloads, resolves and copies in every frame (PERF-REPORT.md, section 6).
+
+Measured on the Pi 5 (1280x720, scale 0.75, 4x multisampling): no copies are left, one or two reloads a frame, and no
+measurable change in frame time; medians differ by less than the spread between runs. The aim is the wait of about 20 ms
+seen in the iPad log around the blur's copy, which is not yet measured on a device. Pictures: identical without blur;
+with it 99.5 % of pixels are at most 1 of 255 levels apart and the largest difference is 10, on desktop and on the iOS
+host build. Rain pictures cannot be compared: two runs of one version already differ.
+
 # Rendering performance — Task L
 
 ## Status and measurement scope

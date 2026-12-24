@@ -231,7 +231,7 @@ static int sweep(const char *troot, float corridor) {
                 verdict = "common";
                 note = "no own group; shared/unknown memberships retained";
             }
-            if (!wg_selection_open(&t, event, &sel)) {
+            if (!wg_selection_open(&t, event, WG_MARKERS_NONE, &sel)) {
                 tot_fail++;
                 verdict = "FAIL";
                 note = "selection rejected the requested event";
@@ -457,7 +457,7 @@ int main(int argc, char **argv) {
     if (!wg_open_file(c, (size_t)clen, &t) || !index_sections(d, 0, len, 0, &idx)) goto done;
     if (!route_load(&route, troot, reg, event)) goto done;
     /* Production selection semantics for this exact event id. */
-    if (!wg_selection_open(&t, event, &sel)) goto done;
+    if (!wg_selection_open(&t, event, WG_MARKERS_NONE, &sel)) goto done;
 
     if (near_mode) {
         /* Every authored placement, grouped or not, whose world AABB reaches

@@ -12,7 +12,7 @@ must confirm. Clean room: only data files, never the executable.
 |---|---|---|
 | Collisions (cars, walls) | synthesized noise burst | a retail impact one-shot, light / medium / heavy by strength |
 | Tyre slide | synthesized hiss + 920 Hz square | a retail pavement skid loop, level and pitch follow the slide |
-| Road / wind bed | low-passed white noise | a retail road-noise loop, level with speed², pitch with speed |
+| Road / wind bed | low-passed white noise | a retail road-noise loop, level and pitch follow speed (see "Levels") |
 | Gear shift | none | a retail shift one-shot (up / down) |
 | Wall scrape, engine | unchanged | unchanged (engine keeps its Gnsu20 / bank path) |
 
@@ -37,8 +37,33 @@ closes, before `sfg_destroy`.
 | road | `IG_GLOBAL/ROADNOISE_00_MB.abk` | sample 4, looped | the quietest steady loop; 7..13 are bumps |
 | shift | `SHIFTING/GEAR_MED_Base.abk` | 0 = up, 1 = down | two one-shots per bank; medium engine class for every car |
 
-Levels: impact 0.25 + 0.55 × strength, skid 0.7 × slide, road 0.5 × speed², shift 0.45, all × master.
+Levels: impact 0.25 + 0.55 × strength, shift 0.45, both × master; skid and road as below.
 Impacts are at least 80 ms apart; the skid loop is ramped to silence and stopped one callback later (no click).
+
+### Levels of the tyre and road noise
+
+Both buses take their level from the user's `SOUND/MIXMAPS/MAPOUTPUT.mxb` (format in `AUDIO.md`, "Mix map"),
+relative to the player's engine, and follow the Tire volume option.
+
+- **Tyre noise.** [retail code] A sliding wheel reports its slip and side speeds; a gripping one reports no slip and
+  its side speed (`0x5a85f0`, `0x5a8691`, published at `0x5a587d`). `SFXCTL_Wheel` (`0x46ea60`) adds them per side of
+  the car, and `SFXCTL_Skid` (`0x46dfe0`) makes three sounds of them:
+  - wheelspin, from a positive slip sum;
+  - side speed, only while the slip sum of that side is negative (`0x46e4c8`), so a gripping bend adds nothing;
+  - a tyre near its limit: grip use (`0x59d72f`, the same value the tyre marks use) above a threshold and held for a
+    moment (`0x46e2ca`), weighted by how far the acceleration points sideways and by the body slip angle, or, with a
+    pedal down, by how far it points backwards. Both rise slowly (`0x46e40c`, `0x46e6a7`).
+
+  `tyre_noise_step` follows this with round limits of its own. [inferred] The vector at car `+0x80` is the
+  acceleration. The three controls go to the bank separately in retail; the port plays the loudest on one loop, and
+  the bank's own loudness curves are not decoded.
+
+  Measured on the production drivetrain with the installed GOLF, 350Z and SUPRA on flat asphalt, noise 0..1: 0 when
+  cruising and in bends up to 0.6 g; at most 0.08 at 1.3-1.6 g; 0.3 at full lock (2.2 g); 0.65 under full braking;
+  0.58 in a handbrake turn.
+- **Road noise.** [retail code] `0x4735e0`: a curve over mph, loudest near 100 mph, times a surface factor; the pitch
+  control is linear in speed. The old speed² law was about 11 dB too quiet at 50 km/h. The port uses round
+  values and one asphalt factor.
 
 ## Checks
 

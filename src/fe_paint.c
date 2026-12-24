@@ -79,6 +79,17 @@ FptEvent fpt_input(FePaint *p,int in) {
 int fpt_visual_target(const FePaint *p) {
  return p->page==PAINT_ROOT?-1:p->cats[p->cat_sel]-VISUAL_TARGET;
 }
+int fpt_view_slot(const FePaint *p) {
+ if(!p || p->page!=PAINT_SWATCHES || !p->ncats)return -1;
+ switch(p->cats[p->cat_sel]) {
+ case CD_PAINT_GLOSS: case CD_PAINT_METAL: case CD_PAINT_PEARL:return 63;
+ case CD_PAINT_RIM:return 73;
+ case CD_PAINT_CALIPER:return 70;
+ case CD_PAINT_MUFFLER:return 71;
+ case CD_PAINT_HOSE:return 68;
+ }
+ return -1;
+}
 const char *fpt_package(const FePaint *p) { return p && p->page==PAINT_SWATCHES ? "UI_Paint.fng" : "UI_ChoosePaintCategory.fng"; }
 static int node(GvScreen *s,uint32_t hash) {
  for(int i=0;i<s->scene.n;i++)if(s->scene.nodes[i].obj->name_hash==hash)return i;

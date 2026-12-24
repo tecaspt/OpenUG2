@@ -10,6 +10,7 @@ typedef struct {
  int analog,latch;
  float raw,vctl,history,rate_history,old_degrees,previous_limit,sigma,speed;
  float throttle,brake,handbrake,gain,dt;
+ float contact_cut; /* share of the limit lost to a recent bump, contact_memory.h */
 } LatFilter;
 typedef struct {
  uint16_t command;int latch;float mapped,limit,degrees,previous_limit;

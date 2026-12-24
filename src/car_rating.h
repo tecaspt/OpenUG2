@@ -7,6 +7,8 @@
 typedef struct CratData CratData;
 struct DrvCar;
 float crat_shift_score(const struct DrvCar *car, float drag);
+/* Drag-limited top speed in m/s with the car's governor applied (0x5b5930). */
+float crat_top_speed(const struct DrvCar *car, float drag, float governor_mph);
 /* Stock raw performance score normalized to the comparison's 0–1 scale. */
 int crat_stock_opponent_score(const CratData *d, const char *name, float *out);
 /* Reads root/GLOBAL/GLOBALB.BUN. Returns 1 on success. */

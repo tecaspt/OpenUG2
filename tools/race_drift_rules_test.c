@@ -646,7 +646,52 @@ int main(void) {
     assert(rr_drift_contact_cancel(&contact,.1f,1,0,1));
     RrDrift host={0};const float velocity[2]={20,15};
     rr_drift_step(&host,velocity,0,1,1,1,.1f);
-    assert(host.chain>0 && host.cancelled_chains==0); /* contact input is provisional */
+    assert(host.chain>0 && host.cancelled_chains==0); /* a contact boolean has no strength */
+    /* Wall contact: impulse of 0x5af0e0, then event, record and latch. */
+    const float out[2]={-1,0},side[2]={0,1};const float tick=1.0f/60;
+    float square=rr_drift_wall_impulse(2,0,2,2.2f,1,0,0,out,1);
+    assert(near(square,1.05f*2*2));                       /* flat nose: whole mass */
+    assert(near(rr_drift_wall_impulse(2,0,1.4f,2.2f,1,0,0,out,1),1.05f*2*1.85f));
+    assert(near(rr_drift_wall_impulse(.01f,0,2,2.2f,1,0,0,out,1),.6f));  /* minimum */
+    assert(rr_drift_wall_impulse(.01f,0,2,2.2f,1,0,0,out,0)<.03f);
+    assert(rr_drift_wall_impulse(2,5,2,2.2f,1,0,0,out,1)>square);        /* friction */
+    float corner=rr_drift_wall_impulse(2,0,2,2.2f,1,-.3f,0,side,1);
+    assert(corner>0 && corner<square*.8f);                /* off centre: part of it turns the car */
+    assert(near(corner,rr_drift_wall_impulse(2,0,2,2.2f,1,3.14159265f-.3f,0,side,1))); /* same slope, tail first */
+    /* Turning away from the wall lowers the speed of the corner, turning in raises it. */
+    assert(rr_drift_wall_impulse(2,0,2,2.2f,1,-.3f,.5f,side,1)<corner);
+    assert(rr_drift_wall_impulse(2,0,2,2.2f,1,-.3f,-.5f,side,1)>corner);
+    assert(rr_drift_wall_impulse(2,0,2,2.2f,1,-.3f,5,side,1)==0);
+    assert(rr_drift_wall_impulse(-1,0,2,2.2f,1,0,0,out,1)==0 && rr_drift_wall_impulse(NAN,0,2,2.2f,1,0,0,out,1)==0);
+    RrDriftWall wall={0};
+    assert(!rr_drift_wall_step(&wall,2.99f,tick));
+    assert(rr_drift_wall_step(&wall,.02f,tick));          /* one touch, summed: 3.01 */
+    assert(!rr_drift_wall_step(&wall,9,tick));            /* consumed */
+    wall=(RrDriftWall){0};rr_drift_wall_step(&wall,1,tick);
+    for(int k=0;k<8;k++)assert(!rr_drift_wall_step(&wall,.1f,tick));
+    for(int k=0;k<60;k++)assert(!rr_drift_wall_step(&wall,5,tick)); /* scraping on: event too old */
+    for(int k=0;k<20;k++)assert(!rr_drift_wall_step(&wall,0,tick));
+    assert(rr_drift_wall_step(&wall,5,tick));             /* a new touch after 0.3 s */
+    for(int k=0;k<20;k++)assert(!rr_drift_wall_step(&wall,0,tick));
+    assert(!rr_drift_wall_step(&wall,5,tick));            /* new event, but within 0.5 s of the last record */
+    for(int k=0;k<31;k++)assert(!rr_drift_wall_step(&wall,0,tick));
+    assert(rr_drift_wall_step(&wall,5,tick));
+    /* The whole path, from a host contact to the lost chain; the bank stays. */
+    for(int hard=0;hard<2;hard++) {
+        RrDrift car={0};
+        for(int k=0;k<60;k++)rr_drift_step(&car,velocity,0,.4f,1,0,tick);
+        assert(car.state==RR_DRIFT_ACTIVE && car.chain>0);car.bank=75;
+        rr_drift_wall_hit(&car,hard?6:.5f,10,1.4f,2.2f,1,.3f,0,side);
+        rr_drift_step(&car,velocity,0,.4f,1,1,tick);
+        assert(car.bank==75 && car.cancelled_chains==(unsigned)hard && (car.state==RR_DRIFT_CANCELLED)==hard);
+        assert(car.wall.pending==0);
+    }
+    RrDrift downhill={0};
+    for(int k=0;k<60;k++)rr_drift_step(&downhill,velocity,0,.4f,1,0,tick);
+    rr_drift_traffic_hit(&downhill,2.9f);rr_drift_step(&downhill,velocity,0,.4f,1,1,tick);
+    assert(downhill.cancelled_chains==0);
+    rr_drift_traffic_hit(&downhill,2.9f);rr_drift_step(&downhill,velocity,0,.4f,1,1,tick);
+    assert(downhill.cancelled_chains==1);
     RrDrift slow0={0},slow3={0};const float slow[2]={8,4};
     rr_drift_step_class(&slow0,slow,0,0,1,0,.1f,0);
     rr_drift_step_class(&slow3,slow,0,0,1,0,.1f,3);

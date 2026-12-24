@@ -13,6 +13,7 @@ COUNTERS = ["traffic", "racers", "target", "ai_visible", "draws", "contact_passe
             "spawn_attempts", "spawn_checks"]
 GPU_SECTIONS = ["gpu_scene", "gpu_ai_cars", "gpu_rest"]
 SMOOTH_MS = 33.3
+SPANS = ["mirror", "cube", "reflection", "world", "blur", "scene", "glow", "screen"]
 
 
 class ReportError(Exception):
@@ -155,6 +156,32 @@ def bucket_by(rows, key, nb, label):
         out("    -> top bucket costs %.2fx the bottom bucket" % (ms[-1] / ms[0]))
 
 
+def passes_report(rows):
+    """Render passes per frame and the sampled GPU time per group of passes (newer CSVs)."""
+    if not any(r.get("gpu_passes") for r in rows):
+        return
+    out("  per frame (p50 / p95):")
+    for s in ("gpu_passes", "gpu_reloads", "gpu_resolves", "gpu_copies", "gpu_wait"):
+        v = sorted(r[s] for r in rows if r.get(s) is not None)
+        if v:
+            out("  %-14s %s %s%s" % (s, fmt(pct(v, 50), 8), fmt(pct(v, 95), 8),
+                                     "  <- ms the CPU waited at blur and final passes" if s == "gpu_wait" else ""))
+    # A frame with the speed blur splits the scene in two, so the kinds are kept apart.
+    sampled = [r for r in rows if r.get("sample_screen") is not None and r.get("traffic") is not None]
+    for name, group in (("no blur", [r for r in sampled if not r.get("sample_blur")]),
+                        ("speed blur", [r for r in sampled if r.get("sample_blur")])):
+        if not group:
+            continue
+        sums = sorted(sum(r.get("sample_" + s) or 0.0 for s in SPANS) for r in group)
+        out("  sampled GPU time, %s: %d frames, whole frame p50 %.2f p95 %.2f ms" %
+            (name, len(group), pct(sums, 50), pct(sums, 95)))
+        for s in SPANS:
+            v = sorted(r.get("sample_" + s) or 0.0 for r in group)
+            if v[-1] > 0:
+                out("    %-12s %s %s" % (s, fmt(pct(v, 50), 8), fmt(pct(v, 95), 8)))
+    out()
+
+
 def report(path, fps):
     rows, skipped, reason, cpu_secs, idx = load(path)
     n = len(rows)
@@ -248,6 +275,7 @@ def report(path, fps):
         gpu_med = pct(gpu_total, 50)
     out()
 
+    passes_report(rows)
     out("== 7. Verdict ==")
     swap = next((d for d in st if d["name"] == "cpu_swap"), None)
     swap_share = swap["share"] if swap else 0.0

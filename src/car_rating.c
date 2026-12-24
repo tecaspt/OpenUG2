@@ -485,13 +485,18 @@ static float shift_score(const Phys *p) {
     return score;
 }
 
-float crat_shift_score(const DrvCar *car,float drag) {
+static Phys driven_phys(const DrvCar *car,float drag) {
     Phys p = {.m=car->mass,.rd=car->rear_share,.cd=drag,
               .rF=car->wheel_radius[0],.rR=car->wheel_radius[2],
               .fdF=car->final_front,.fdR=car->final_rear,
               .idle=car->idle_rpm,.red=car->shift_rpm,.lim=car->max_rpm,.cnt=car->gear_count};
     memcpy(p.tq,car->torque,sizeof p.tq);
     for(int i=0;i<8;i++)p.ratio[i]=car->ratio[i];
+    return p;
+}
+
+float crat_shift_score(const DrvCar *car,float drag) {
+    Phys p=driven_phys(car,drag);
     return shift_score(&p);
 }
 
@@ -527,6 +532,14 @@ static float top_raw(const Phys *p, const Curve *c) {
         if (l < v) return l;
     }
     return v;
+}
+
+float crat_top_speed(const DrvCar *car,float drag,float governor_mph) {
+    Phys p=driven_phys(car,drag);
+    p.vlim=governor_mph;
+    float table[64],end=accel_curve(&p,table);
+    Curve curve={64,0,end,63/end,table};
+    return top_raw(&p,&curve);
 }
 
 static double nrm(const CratData *d, double x, int k) {

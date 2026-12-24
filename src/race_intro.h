@@ -49,14 +49,17 @@ int race_intro_cinematic(const RaceIntro *ri);
 /* World position and heading of path car `car` (0-based) at the current tick; z is the anchor's. */
 int race_intro_car_pose(const RaceIntro *ri, int car, float pos[3], float *heading);
 
-/* StartLine record of one event in a TrackPosMarkers file (chunk 0x34146, 8 filler bytes then 48-byte
+/* StartLine or FinishLine record of one event in a TrackPosMarkers file (chunk 0x34146, 8 filler bytes then 48-byte
  * records: +8 name hash, +16 xyz, +32 u16 heading, +36 event id). Header-only so world.c needs no new object. */
 static inline uint32_t race_intro_u32(const uint8_t *p) {
     return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
 }
-static inline int race_intro_marker(const uint8_t *d, size_t n, int depth, int event_id, int reverse,
-                                    NisAnchor *out) {
-    uint32_t want = reverse ? 0xeec70374u : 0x6a56b90au;   /* Backward/ForwardStartLine */
+enum { RACE_LINE_START, RACE_LINE_FINISH };
+/* line: RACE_LINE_START or, only in point-to-point events, RACE_LINE_FINISH. */
+static inline int race_line_marker(const uint8_t *d, size_t n, int depth, int event_id, int reverse, int line,
+                                   NisAnchor *out) {
+    uint32_t want = line == RACE_LINE_FINISH ? reverse ? 0xdbe66fa7u : 0xc96cd7fdu    /* Backward/ForwardFinishLine */
+                                             : reverse ? 0xeec70374u : 0x6a56b90au;   /* Backward/ForwardStartLine */
     if (depth > 16) return 0;
     for (size_t at = 0; at + 8 <= n; ) {
         uint32_t tag = race_intro_u32(d+at), size = race_intro_u32(d+at+4);
@@ -73,10 +76,13 @@ static inline int race_intro_marker(const uint8_t *d, size_t n, int depth, int e
                 out->yaw = (float)(r[32] | r[33]<<8) * (6.28318530718f/65536.0f);
                 return 1;
             }
-        } else if ((tag & 0x80000000u) && race_intro_marker(d+at, size, depth+1, event_id, reverse, out))
+        } else if ((tag & 0x80000000u) && race_line_marker(d+at, size, depth+1, event_id, reverse, line, out))
             return 1;
         at += size;
     }
     return 0;
+}
+static inline int race_intro_marker(const uint8_t *d, size_t n, int depth, int event_id, int reverse, NisAnchor *out) {
+    return race_line_marker(d, n, depth, event_id, reverse, RACE_LINE_START, out);
 }
 #endif

@@ -13,15 +13,17 @@ struct FeShowroom {
     N2Scene scene;
     GpuMesh *gpu;
     RhiTexture *textures;
+    unsigned char *mode;     /* n2_tex_mode; an opaque texture's alpha is a mask */
     RhiTexture environment, window, lamp_flare[3], rsx_lamp[2];
     RhiTexture neon_blur, neon_floor;
     uint32_t neon_floor_key;
     float neon_time;
+    float car_height;   /* body origin of the car last drawn */
     FeShowroomHydraulics hydraulics;
     RhiBuffer neon_strip_uv, neon_cap_uv;
     RProg program;
     RProg glow_program;
-    RhiPipeline pipeline, additive, contact, glass, lamp_cover;
+    RhiPipeline pipeline, additive, contact, reflecting, glass, lamp_cover;
     RhiPipeline glow_filter, glow_composite, glow_decay;
     GpuMesh contact_quad;
     float disc_center[3];
@@ -90,7 +92,7 @@ static const unsigned char room_fs[] =
     "float fres=0.4+0.6*pow(1.0-abs(dot(n,v)),3.0);"
     "lit=mix(lit,env,clamp(uEnv*fres*paintMask,0.0,0.9));}"
     "lit+=uEmissive*(0.55+0.45*abs(dot(n,normalize(uCamPos-vPos))));"
-    "float a=uFresnel>0.5?uAlpha:(uTextureAlpha>0.5?t.a:1.0);"
+    "float a=uFresnel>0.5?uAlpha:(uTextureAlpha>0.5?(uVColor>1.5?t.a*vColor.a:t.a):1.0);"
     "gl_FragColor=vec4(lit,a);}";
 
 static const unsigned char glow_vs[] =
@@ -142,7 +144,7 @@ static const unsigned char glow_fs[] =
 static struct {
     int users;
     RProg program, glow_program;
-    RhiPipeline pipeline, additive, contact, glass, lamp_cover, glow_filter, glow_composite, glow_decay;
+    RhiPipeline pipeline, additive, contact, reflecting, glass, lamp_cover, glow_filter, glow_composite, glow_decay;
     RhiTexture glow_source, glow_graded, glow_half[3], glow_streak;
     int glow_width, glow_height, glow_streak_valid;
     const void *glow_owner;
@@ -180,6 +182,7 @@ void fe_showroom_free(FeShowroom *r) {
     if (r->textures) for (int i=0;i<r->scene.count;i++)
         if (r->textures[i].id) rhi_texture_destroy(r->textures[i]);
     free(r->textures);
+    free(r->mode);
     if(r->shared && !--room_shared.users) {
         free_glow_textures();
         if(room_shared.glow_program.shader.id)rhi_shader_destroy(room_shared.glow_program.shader);
@@ -441,6 +444,10 @@ static int create_room_programs(void) {
     room_shared.additive=rhi_pipeline_create(&d);
     d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE_MINUS_SRC_ALPHA;
     room_shared.contact=rhi_pipeline_create(&d);
+    d.depth_write=1;d.src_rgb=d.src_alpha=RHI_BLEND_ONE;
+    d.dst_rgb=d.dst_alpha=RHI_BLEND_SRC_ALPHA;
+    room_shared.reflecting=rhi_pipeline_create(&d);
+    d.depth_write=0;d.src_rgb=d.src_alpha=RHI_BLEND_SRC_ALPHA;
     d.cull=RHI_CULL_BACK;
     room_shared.glass=rhi_pipeline_create(&d);
     d.dst_rgb=d.dst_alpha=RHI_BLEND_ONE;
@@ -465,6 +472,25 @@ static int create_room_programs(void) {
     return 0;
 }
 
+/* GarageMain gives the backdrop, its floor and the mirrored base an identity
+ * matrix (0x4a73c1-0x4a7489, 0x4a770f-0x4a778e), so the matrix in the solid's
+ * own header takes no part. The specialties shop's backdrop carries a scale
+ * there that would squeeze the room to half its width. */
+static int room_solid_chunk(const unsigned char *data,uint32_t tag,long off,long end,void *user) {
+    static const char *const fixed[]={"BACKDROP","BACKDROP_FLOOR","PLATFORMBASE"};
+    if(tag!=0x00134011u)return (tag&0x80000000u)!=0;
+    const long head=off+n2_skip_filler(data+off,(int)(end-off));
+    if(head+0x80>end)return 0;
+    for(int i=0;i<3;i++)if(n2_u32(data+head+0x10)==cd_hash(fixed[i])) {
+        unsigned char *matrix=(unsigned char *)user+head+0x40;
+        for(int k=0;k<16;k++) {
+            const float v=k%5==0;
+            memcpy(matrix+4*k,&v,4);
+        }
+    }
+    return 0;
+}
+
 FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     const char *dir="/FRONTEND/PLATFORMS/";
     size_t n=strlen(root)+strlen(dir)+strlen(file)+1;
@@ -485,9 +511,11 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     }
     N2Tpk tpk=n2_tpk_open(data,len);
     uint32_t keys[2048];int nk=n2_tpk_keys(data,tpk,keys,2048);
+    asset_chunks_walk(data,0,len,room_solid_chunk,data);
     n2_load_scene(data,len,&r->scene,keys,nk);
     r->textures=calloc((size_t)r->scene.count,sizeof *r->textures);
-    if(!r->scene.count || !r->textures)goto fail;
+    r->mode=calloc((size_t)r->scene.count,1);
+    if(!r->scene.count || !r->textures || !r->mode)goto fail;
     /* DISC01's flat indexed subdisk is the receiving plane. The showroom's
        carries texture 0xeb977660; other venues (CarLot01) use their own
        textures, so fall back to any flat DISC01 piece. */
@@ -515,6 +543,7 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
         N2Tex tex={0};
         if(n2_tpk_decode(data,len,tpk,r->scene.meshes[i].texkey,&tex))
             r->textures[i]=upload_tex(&tex);
+        r->mode[i]=(unsigned char)n2_tex_mode(&tex);
         free(tex.rgb);free(tex.alpha);free(tex.dxt);
     }
     r->environment=showroom_environment(data,len,tpk);
@@ -525,6 +554,7 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     room_shared.users++; r->shared=1;
     r->program=room_shared.program;
     r->pipeline=room_shared.pipeline; r->additive=room_shared.additive; r->contact=room_shared.contact;
+    r->reflecting=room_shared.reflecting;
     if(r->car_effects) {
         r->glass=room_shared.glass; r->lamp_cover=room_shared.lamp_cover;
         r->glow_program=room_shared.glow_program; r->glow_filter=room_shared.glow_filter;
@@ -838,6 +868,8 @@ restore:
     rhi_cmd_restore_state(&main_target);
 }
 
+float fe_showroom_car_height(const FeShowroom *room) { return room ? room->car_height : 0; }
+
 int fe_showroom_camera_class(const unsigned char *data, long length, const char *car) {
     long record = data ? n2_global_car_record(data, length, car) : -1;
     return record >= 0 && data[record + 0x88a] != 0;
@@ -860,8 +892,34 @@ static const LotCameraRow lot_camera_rows[] = {
     /* 0x7f5148 */ {307, 20, 30, {.09996f, 4, 1.2f}, {0, -4, 1.27f}},
 };
 
+#define FE_SHOWROOM_YAW 305.772888f   /* 0x7f608c */
+#define FE_SHOWROOM_STEER 30.0f       /* 0x7f6090 */
+
+/* GarageMain selects the sedan or SUV record at 0x4eaee3–0x4eaf13;
+ * the records are at 0x7f6088 and 0x7f60b8. */
+static FeShowroomPose showroom_whole_pose(int suv, float projection_mix) {
+    return (FeShowroomPose){
+        .eye = {0, -4.0f, 1.3997f},
+        .target = {0, 4.0f, suv ? 1.4996f : 1.3f},
+        .fov = suv ? 37.0f : 32.0f,
+        .projection_mix = projection_mix,
+    };
+}
+
+static void showroom_blend_pose(FeShowroomCamera *camera) {
+    const FeShowroomPose *start = &camera->start, *end = &camera->end;
+    const float t = fe_showroom_ease(camera->elapsed, camera->duration);
+    for (int i = 0; i < 3; i++) {
+        camera->current.eye[i] = start->eye[i] + t * (end->eye[i] - start->eye[i]);
+        camera->current.target[i] = start->target[i] + t * (end->target[i] - start->target[i]);
+    }
+    camera->current.fov = start->fov + t * (end->fov - start->fov);
+    camera->current.projection_mix = start->projection_mix +
+        t * (end->projection_mix - start->projection_mix);
+}
+
 static void showroom_begin_blend(FeShowroomCamera *camera, FeShowroomPose next,
-                                 float yaw_delta, float dt) {
+                                 float yaw_delta, float dt, float cap) {
     camera->start = camera->current;
     camera->end = next;
     camera->elapsed = 0;
@@ -871,7 +929,7 @@ static void showroom_begin_blend(FeShowroomCamera *camera, FeShowroomPose next,
                                 1.19f * fabsf(next.projection_mix - camera->start.projection_mix));
     camera->duration = fe_showroom_duration(yaw_delta, angular,
         fe_showroom_vector_distance(camera->start.eye, next.eye),
-        fe_showroom_vector_distance(camera->start.target, next.target), dt);
+        fe_showroom_vector_distance(camera->start.target, next.target), dt, cap);
 }
 
 void fe_showroom_lot_mouse_event(FeShowroomLotInput *input, const SDL_Event *event) {
@@ -894,14 +952,11 @@ void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, f
      * returned by 0x510c30 to host state; it reads 0x838578 and gates
      * mouse processing and idle arming in retail. The setters at
      * 0x510c50–0x510c7a write 1, 2 and 0 respectively. */
-    /* GarageMain selects the sedan or SUV record at 0x4eaee3–0x4eaf13;
-     * the records are at 0x7f6088 and 0x7f60b8. */
-    const FeShowroomPose base = {
-        .eye = {0, -4.0f, 1.3997f},
-        .target = {0, 4.0f, suv ? 1.4996f : 1.3f},
-        .fov = suv ? 37.0f : 32.0f,
-        .projection_mix = (float)lot,
-    };
+    const FeShowroomPose base = showroom_whole_pose(suv, (float)lot);
+    if (camera->shop) {   /* the shop room is gone, and its view with it */
+        const unsigned idle_row = camera->idle_row;
+        *camera = (FeShowroomCamera){.idle_row = idle_row};
+    }
     if (!camera->initialized) {
         camera->initialized = 1;
         camera->current = camera->end = base;
@@ -916,8 +971,8 @@ void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, f
         /* TODO(0x4d8976–0x4d89b6): account for another view advancing
          * the shared index if that view's idle cycle is implemented. */
         camera->wheel_active = 0;
-        camera->lot_yaw = 305.772888f; /* 0x7f608c */
-        camera->lot_steer = 30;        /* 0x7f6090 */
+        camera->lot_yaw = FE_SHOWROOM_YAW;
+        camera->lot_steer = FE_SHOWROOM_STEER;
     }
 
     const int entered_lot = lot && !camera->lot;
@@ -959,7 +1014,7 @@ void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, f
         camera->current = camera->start = camera->end = base;
         camera->elapsed = camera->duration = 0;
     } else if (base_changed) {
-        showroom_begin_blend(camera, base, 0, dt);
+        showroom_begin_blend(camera, base, 0, dt, FE_SHOWROOM_MOVE_CAP);
         /* 0x4d8505–0x4d855b changes the mover only. The car's
          * preset blend continues on GarageMain's separate clock. */
     }
@@ -1004,13 +1059,13 @@ void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, f
             /* 0x44d193 takes the raw yaw difference for duration.
              * 0x4a5c76 computes the shortest arc separately. */
             float yaw_delta = row->yaw - camera->lot_yaw;
-            showroom_begin_blend(camera, next, yaw_delta, dt);
+            showroom_begin_blend(camera, next, yaw_delta, dt, FE_SHOWROOM_MOVE_CAP);
             /* 0x4a5c5e–0x4a5c64 copies the mover duration to
              * GarageMain; 0x4d8a85–0x4d8a91 advances its own clock. */
             camera->yaw_elapsed = 0;
             camera->yaw_duration = camera->duration;
             camera->yaw_start = camera->lot_yaw;
-            camera->yaw_arc = yaw_delta - 360.0f * floorf((yaw_delta + 180.0f) / 360.0f);
+            camera->yaw_arc = fe_showroom_yaw_arc(camera->lot_yaw, row->yaw);
             camera->steer_start = camera->lot_steer;
             camera->steer_target = row->steer;
             blend_started = 0; /* Retail updates the idle blend on its first frame. */
@@ -1049,16 +1104,80 @@ void fe_showroom_camera_update_sim(FeShowroomCamera *camera, int suv, int lot, f
             camera->end = camera->current;
         }
     } else {
-        const FeShowroomPose *start = &camera->start, *end = &camera->end;
-        float t = fe_showroom_ease(camera->elapsed, camera->duration);
-        for (int i = 0; i < 3; i++) {
-            camera->current.eye[i] = start->eye[i] + t * (end->eye[i] - start->eye[i]);
-            camera->current.target[i] = start->target[i] + t * (end->target[i] - start->target[i]);
-        }
-        camera->current.fov = start->fov + t * (end->fov - start->fov);
-        camera->current.projection_mix = start->projection_mix +
-            t * (end->projection_mix - start->projection_mix);
+        showroom_blend_pose(camera);
     }
+}
+
+ShopView fe_showroom_whole_view(int suv) {
+    const FeShowroomPose pose = showroom_whole_pose(suv, 0);
+    ShopView v = {.yaw = FE_SHOWROOM_YAW, .steer = FE_SHOWROOM_STEER, .fov = pose.fov};
+    memcpy(v.eye, pose.eye, sizeof v.eye);
+    memcpy(v.target, pose.target, sizeof v.target);
+    return v;
+}
+
+void fe_showroom_camera_update_shop(FeShowroomCamera *camera, int suv, float steer, int part,
+                                    const ShopView *view, float dt, FeShowroomLotInput input) {
+    const FeShowroomPose whole = showroom_whole_pose(suv, 0);
+    /* The travel formula divides by the frame delta. Retail ran it at 60 Hz;
+     * a fixed step keeps the moves the same length at other rates. */
+    const float step = 1.0f / 60.0f;
+    if (!view) part = 0;
+    if (!camera->shop) {
+        /* A new room starts on its whole-car record (0x4eaec8-0x4eaf24). */
+        const unsigned idle_row = camera->idle_row;
+        *camera = (FeShowroomCamera){.initialized = 1, .shop = 1, .suv = suv, .idle_row = idle_row,
+                                     .current = whole, .start = whole, .end = whole,
+                                     .lot_yaw = FE_SHOWROOM_YAW, .lot_steer = steer};
+    } else {
+        camera->arrival += dt;
+    }
+    if (part && part != camera->part) {
+        /* Entry 0x4c1d40: camera, yaw and steer share one time. */
+        FeShowroomPose next = {.fov = view->fov};
+        memcpy(next.eye, view->eye, sizeof next.eye);
+        memcpy(next.target, view->target, sizeof next.target);
+        showroom_begin_blend(camera, next, view->yaw - camera->lot_yaw, step, FE_SHOWROOM_PART_CAP);
+        camera->yaw_elapsed = 0;
+        camera->yaw_duration = camera->duration;
+        camera->yaw_start = camera->lot_yaw;
+        camera->yaw_arc = fe_showroom_yaw_arc(camera->lot_yaw, view->yaw);
+        camera->steer_start = camera->lot_steer;
+        camera->steer_target = view->steer;
+    } else if (!part && (camera->part || suv != camera->suv)) {
+        /* Exit 0x4c1fa0 moves the camera back and writes neither yaw nor steer. */
+        showroom_begin_blend(camera, whole, 0, step, FE_SHOWROOM_MOVE_CAP);
+    }
+    camera->part = part;
+    camera->suv = suv;
+
+    camera->elapsed += dt;
+    if (camera->elapsed >= camera->duration) camera->current = camera->end;
+    else showroom_blend_pose(camera);
+
+    /* 0x4d8a53: a part view runs the scripted turn (0x4d8a85-0x4d8b09), any
+     * other view takes the manual spin. */
+    if (part) {
+        camera->yaw_elapsed += dt;
+        float t = camera->yaw_elapsed < camera->yaw_duration ? camera->yaw_elapsed / camera->yaw_duration : 1;
+        camera->lot_yaw = camera->yaw_start + t * camera->yaw_arc;
+        camera->lot_steer = camera->steer_start + t * (camera->steer_target - camera->steer_start);
+    }
+    camera->lot_yaw = fe_showroom_spin_yaw(camera->lot_yaw,
+                                           !part && input.middle_held ? input.middle_dx : 0, dt);
+}
+
+int fe_showroom_load_views(const char *root, ShopViews *out) {
+    char path[1024];
+    unsigned char *exe = NULL, *side = NULL;
+    long exe_len = 0, side_len = 0;
+    if (snprintf(path, sizeof path, "%s/speed2.exe", root) < (int)sizeof path) exe = n2_read_file(path, &exe_len);
+    if (snprintf(path, sizeof path, "%s/shop_views.bin", root) < (int)sizeof path) side = n2_read_file(path, &side_len);
+    int ok = shop_view_load(exe, exe ? (size_t)exe_len : 0, side, side ? (size_t)side_len : 0, out);
+    fprintf(stderr, "shop views: %s\n", ok ? "retail presets" : "presets not readable, using our own");
+    free(exe);
+    free(side);
+    return ok;
 }
 
 static int moving_panel(const FeShowroomLook *look,const unsigned char *geometry,long len,
@@ -1084,61 +1203,77 @@ static int moving_panel(const FeShowroomLook *look,const unsigned char *geometry
     return panel>=0 && (look->moving_panels&(1u<<panel))?panel:-1;
 }
 
-int fe_showroom_draw(FeShowroom *r,int width,int height,
-                     const FeShowroomCamera *camera,float frame_seconds,
-                     const N2Scene *car,const GpuMesh *gpu,int stock_wheel,int stock_rsx_preview,
-                     int eclipse_preview,
-                     const float wheel[4][16],float wheel_ride,const float bounds[6],const float paint[3],uint32_t paint_material,float paint_alpha,
-                     const uint32_t *keys,const RhiTexture *textures,const char *alpha,
-                     int ntextures,RhiTexture paint_atlas,RhiTexture vinyl,RhiTexture restore_environment,int headlights_on,
-                     const unsigned char *geometry,long geometry_length,int headlight_flares,
-                     int light_glow,int reflections,
-                     const N2Scene *rims,const GpuMesh *rim_gpu,int rim_count,
-                     RhiTexture rim_texture,int rim_mode,const FeShowroomLook *look) {
-    if(!r || width<=0 || height<=0)return 0;
-    RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
-    rhi_cmd_set_viewport(0,0,width,height);
-    rhi_cmd_clear_main((const float[4]){.005f,.005f,.006f,1},1);
-    float projection[16],view[16],vp[16];
-    const FeShowroomPose *pose = &camera->current;
-    const float *eye = pose->eye, *target = pose->target;
-    const float direction[3]={target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]};
-    const float aspect=(float)width/height;
-    const float radians=(float)M_PI/180.0f;
-    /* Stock PC angle scaling at 0x5c7f79 and the existing WidescreenFix
-     * projection for the shared menu showroom. */
-    const float pc_x = pose->fov * radians * 1.1f;
-    const float pc_y = pc_x / (aspect * .86956525f);
-    const float wide_x = 2.0f * atanf(1.0f / 3.1534307f) * (pose->fov / 32.0f);
-    const float wide_y = 2.0f * atanf(1.0f / 3.8433506f) * (pose->fov / 32.0f);
-    const float mix = pose->projection_mix;
-    const float scale_x = (pose->fov == 32.0f ? 3.1534307f : 1.0f / tanf(wide_x * .5f)) *
-        (4.0f/3.0f) / aspect;
-    mat_persp(pc_y,aspect,.5f,15000.0f,projection);
-    projection[0] = (1.0f - mix) * scale_x + mix / tanf(pc_x * .5f);
-    const float scale_y = pose->fov == 32.0f ? 3.8433506f : 1.0f / tanf(wide_y * .5f);
-    projection[5] = (1.0f - mix) * scale_y + mix * projection[5];
-    mat_lookat(eye,direction,view);mat_mul(projection,view,vp);
+/* A picture mirrored about the plane z = `height`, in the last sliver of the
+ * depth range: whatever stands in the room covers it. */
+static void mirrored_view(const float vp[16],float height,float out[16]) {
+    const float sliver=.002f;
+    float mirror[16];
+    mat_trans(0,0,2*height,mirror);
+    mirror[10]=-1;
+    mat_mul(vp,mirror,out);
+    for(int c=0;c<4;c++)out[4*c+2]=(1-sliver)*out[4*c+3]+sliver*out[4*c+2];
+}
+
+/* The floors and turntables of the shops carry the reflected world effect
+ * (solid flag 0x40, chosen at 0x5c58cf). It adds the picture of the road
+ * reflection pass times texture alpha times vertex alpha. GarageMain fills that
+ * picture with the backdrop and the platform base mirrored at the floor
+ * (0x4a7404, 0x4a7746) and the car mirrored at 0.15 m (0x630efb, 0x7f45a8). Here
+ * the mirrored picture is drawn first and the floor blends over it, which gives
+ * the same sum without a second target. */
+enum { PASS_PLAIN, PASS_MIRRORED, PASS_OVER_MIRROR };
+
+static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16],const float view[16],
+                      const FeShowroomCamera *camera,float frame_seconds,
+                      const N2Scene *car,const GpuMesh *gpu,int stock_wheel,int stock_rsx_preview,
+                      int eclipse_preview,
+                      const float wheel[4][16],float wheel_ride,const float bounds[6],const float paint[3],uint32_t paint_material,float paint_alpha,
+                      const uint32_t *keys,const RhiTexture *textures,const char *alpha,
+                      int ntextures,RhiTexture paint_atlas,RhiTexture vinyl,int headlights_on,
+                      const unsigned char *geometry,long geometry_length,int headlight_flares,
+                      int light_glow,int reflections,
+                      const N2Scene *rims,const GpuMesh *rim_gpu,int rim_count,
+                      RhiTexture rim_texture,int rim_mode,const FeShowroomLook *look) {
     UG2Params *p=r->program.p;p->uTex=0;p->uDecal=0;p->uSpec=0;p->uTextureAlpha=0;p->uSoft=0;
     p->uVista=0;p->uEnv=0;p->uCarModel=0;p->uPaintMask=0;p->uEnvCube=5;p->uEnvReady=reflections && r->environment.id?1:0;p->uFresnel=0;
     ug2_vec3(p->uEmissive,0,0,0);
     if(p->uEnvReady>0.5f)rhi_cmd_bind_texture(5,r->environment);
+    const int mirrored=pass==PASS_MIRRORED;
+    const float radians=(float)M_PI/180.0f;
+    float vp[16],room_vp[16];
+    float eye[3];memcpy(eye,camera->current.eye,sizeof eye);
+    mat_mul(projection,view,vp);
+    memcpy(room_vp,vp,sizeof room_vp);
+    if(mirrored) {
+        mirrored_view(room_vp,0,room_vp);
+        mirrored_view(vp,.15f,vp);
+        eye[2]=.3f-eye[2];
+    }
     ug2_copy(p->uCamPos,eye,3);
     float identity[16];mat_trans(0,0,0,identity);ug2_copy(p->uModel,identity,16);
-    ug2_copy(p->uMVP,vp,16);
+    ug2_copy(p->uMVP,room_vp,16);
     rhi_cmd_bind_pipeline(r->pipeline);
-    float disc[16],disc_mvp[16];
-    fe_showroom_disc_matrix(r->disc_center,fe_showroom_car_yaw(r->is_lot,camera->lot_yaw),disc);
-    mat_mul(vp,disc,disc_mvp);
+    /* Every turntable swings in with an arriving car; only then are the two
+       others in sight (0x4a7494-0x4a75c4). */
+    const int swings=camera->shop && !r->showroom && camera->arrival<FE_SHOWROOM_ARRIVAL;
+    const int places=swings?3:1;
+    float disc[3][16],disc_mvp[3][16];
+    for(int k=0;k<places;k++) {
+        float at[16];
+        fe_showroom_disc_matrix(r->disc_center,k?0:fe_showroom_car_yaw(r->is_lot || camera->shop,camera->lot_yaw),at);
+        fe_showroom_place_matrix(swings?camera->arrival:FE_SHOWROOM_ARRIVAL,k,at,disc[k]);
+        mat_mul(room_vp,disc[k],disc_mvp[k]);
+    }
     for(int i=0;i<r->scene.count;i++) {
         const N2Mesh *m=&r->scene.meshes[i];
         if(!strcmp(m->sname,"DISC02") || !strcmp(m->sname,"DISC03"))continue;
         if(!r->textures[i].id || m->texkey==0xb323bfb1u || m->texkey==0x17e5ebd2u)continue;
         /* Retail draws PLATFORMBASE only in its mirrored pass (0x4a770f). */
-        if(!r->showroom && !strcmp(m->sname,"PLATFORMBASE"))continue;
+        const int base=!strcmp(m->sname,"PLATFORMBASE"), reflects=n2_world_reflective(m);
+        if(!r->showroom && (mirrored?reflects:base))continue;
         const int turns=!r->showroom && !strcmp(m->sname,"DISC01");
-        ug2_copy(p->uModel,turns?disc:identity,16);
-        ug2_copy(p->uMVP,turns?disc_mvp:vp,16);
+        /* Shadows and light cards of the shops blend over the finished room. */
+        if(!r->showroom && r->mode[i]>=N2_DRAW_BLEND)continue;
         /* The flat showroom subdisk uses the authored vertex colour
            directly in the world texture product. */
         const int painted_disc=m->texkey==0xeb977660u;
@@ -1153,18 +1288,35 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
             else ug2_vec3(p->uColor,.55f,.50f,.46f);
             p->uVColor=m->vcol?(painted_disc?2:1):0;
         }
-        /* floors carry a blend mask in alpha, not a cutout (CarLot01's
-           BACKDROP_FLOOR); testing it punches black holes through the floor */
-        p->uAlphaTest=(m->texkey!=0xeb977660u && m->texkey!=0x957c075eu && strcmp(m->sname,"BACKDROP_FLOOR"))?1:0;
-        rhi_cmd_bind_texture(0,r->textures[i]);render_draw_gpumesh(r->gpu+i);
+        /* Floors and turntables carry a mask in alpha, not a cutout; testing
+           it punches holes through them. */
+        p->uAlphaTest=r->mode[i]!=N2_DRAW_OPAQUE;
+        const int over=pass==PASS_OVER_MIRROR && reflects;
+        if(over){p->uTextureAlpha=1;rhi_cmd_bind_pipeline(r->reflecting);}
+        rhi_cmd_bind_texture(0,r->textures[i]);
+        for(int k=0;k<(turns?places:1);k++) {
+            ug2_copy(p->uModel,turns?disc[k]:identity,16);
+            ug2_copy(p->uMVP,turns?disc_mvp[k]:room_vp,16);
+            render_draw_gpumesh(r->gpu+i);
+        }
+        if(over){p->uTextureAlpha=0;rhi_cmd_bind_pipeline(r->pipeline);}
     }
-    ug2_copy(p->uModel,identity,16);ug2_copy(p->uMVP,vp,16);
+    ug2_copy(p->uModel,identity,16);ug2_copy(p->uMVP,room_vp,16);
     /* Flare cards add light; drawing their dark RGB as opaque makes black cones. */
     rhi_cmd_bind_pipeline(r->additive);p->uTextureAlpha=1;p->uVColor=0;p->uAlphaTest=0;
     ug2_vec3(p->uColor,1,1,1);
     for(int i=0;i<r->scene.count;i++)if(r->scene.meshes[i].texkey==0x17e5ebd2u && r->textures[i].id) {
         rhi_cmd_bind_texture(0,r->textures[i]);render_draw_gpumesh(r->gpu+i);
     }
+    if(!r->showroom)for(int i=0;i<r->scene.count;i++) {
+        const N2Mesh *m=&r->scene.meshes[i];
+        if(r->mode[i]<N2_DRAW_BLEND || strcmp(m->sname,"BACKDROP") || !r->textures[i].id || m->texkey==0x17e5ebd2u)continue;
+        const float gain=m->vcol?2.f:1.f;
+        ug2_vec3(p->uColor,gain,gain,gain);p->uVColor=m->vcol?2:0;
+        rhi_cmd_bind_pipeline(r->mode[i]==N2_DRAW_ADD?r->additive:r->contact);
+        rhi_cmd_bind_texture(0,r->textures[i]);render_draw_gpumesh(r->gpu+i);
+    }
+    p->uVColor=0;
     p->uTextureAlpha=0;rhi_cmd_bind_pipeline(r->pipeline);
     if(car && gpu && car->count) {
         float model[16],mvp[16],wheel_model[16],wheel_mvp[16];
@@ -1181,13 +1333,19 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         float body_ride=fe_showroom_body_ride(wheel_ride,body_bottom,0.02f);
         float lowest=fe_showroom_tyre_lowest(wheel_scene,custom_rims?-1:stock_wheel,wheel);
         FeShowroomStance stance=fe_showroom_stance(body_ride,wheel_ride,body_bottom,lowest);
-        float heading=fe_showroom_car_yaw(r->is_lot,camera->lot_yaw)*radians;
+        float heading=fe_showroom_car_yaw(r->is_lot || camera->shop,camera->lot_yaw)*radians;
         float car_pos[3]={pos[0],pos[1],pos[2]};
+        if(camera->shop && !r->showroom){
+            float arrival[2];
+            fe_showroom_arrival(camera->arrival,hypotf(pos[0],pos[1]),arrival);
+            car_pos[0]+=arrival[0];
+            car_pos[1]+=arrival[1];
+        }
         float body_height=stance.body;
         float parked[4][16];
         const int captured_pose=(stock_rsx_preview || eclipse_preview) &&
             !r->is_lot && !custom_rims && stock_wheel>=0;
-        if (r->is_lot) {
+        if (r->is_lot || (camera->shop && !captured_pose)) {
             /* 0x4a6fc3 applies the front steer before the hub translation. */
             float steer[16];
             mat_rotz(camera->lot_steer * radians, steer);
@@ -1219,7 +1377,7 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
                 body_height=stance.wheels-.12f;
             }
             float front_steer[16];
-            mat_rotz(.523567f,front_steer);
+            mat_rotz(camera->shop?camera->lot_steer*radians:.523567f,front_steer);
             for(int k=0;k<4;k++){
                 if(k<2)mat_mul(front_steer,wheel[k],parked[k]);
                 else memcpy(parked[k],wheel[k],sizeof parked[k]);
@@ -1241,7 +1399,7 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
            r->hydraulics.corner[2] || r->hydraulics.corner[3]) {
             float lift[4];
             body_height+=showroom_hydraulics_step(&r->hydraulics,look->hydraulics,
-                                                  look->suspension,frame_seconds,lift);
+                                                  look->suspension,mirrored?0:frame_seconds,lift);
             showroom_hydraulic_up(&r->hydraulics,wheel,heading,body_up);
             memcpy(raised,wheel,sizeof raised);
             for(int i=0;i<4;i++)raised[i][14]+=lift[i];
@@ -1249,6 +1407,7 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         }
         mat_car(car_pos,heading,body_up,0.f,model);
         model[14]+=body_height;
+        r->car_height=model[14];
         mat_mul(vp,model,mvp);
         float panel_model[CAR_PANEL_COUNT][16],panel_mvp[CAR_PANEL_COUNT][16];
         for(int i=0;i<CAR_PANEL_COUNT;i++)if(look->moving_panels&(1u<<i)) {
@@ -1261,6 +1420,7 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         mat_car(car_pos,heading,up,stance.wheels,wheel_model);mat_mul(vp,wheel_model,wheel_mvp);
         /* Soft contact under the body and each tyre; world sun projection is
            inappropriate for the stationary, overhead-lit front-end scene. */
+        if(!mirrored) {
         float plane[16];mat_car(car_pos,heading,up,pos[2]-car_pos[2]+.008f,plane);
         rhi_cmd_bind_pipeline(r->contact);p->uSoft=1;
         float bw=fmaxf(.5f,bounds[4]-bounds[1]);
@@ -1273,6 +1433,7 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
             /* The three angular frequencies share this period. */
             r->neon_time=fmodf(r->neon_time+frame_seconds,20.f*(float)M_PI);
             draw_neon_floor(r,look,vp,plane,bounds);
+        }
         }
         p->uVista=1;rhi_cmd_bind_pipeline(r->pipeline);
         ug2_copy(p->uModel,model,16);
@@ -1381,8 +1542,9 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
                 }
             }
         }
+        if(mirrored)return;   /* its glass, neon and decals are too faint to see */
         if(look->neon_enabled && geometry)
-            draw_neon_strips(r,look,car,geometry,geometry_length,model,view,vp,eye,pose->fov);
+            draw_neon_strips(r,look,car,geometry,geometry_length,model,view,vp,eye,camera->current.fov);
         p->uVista=1;
         /* Clear lamp covers are blended after their housings and bulbs, as in
            the normal car pass; opaque covers would hide the illuminated lens. */
@@ -1452,6 +1614,55 @@ int fe_showroom_draw(FeShowroom *r,int width,int height,
         if(light_glow && (headlight_flares || look->bulb_preview) && geometry)
             draw_lamp_flares(r,car,look,geometry,geometry_length,width,model,view,projection,vp,eye);
     }
+}
+
+int fe_showroom_draw(FeShowroom *r,int width,int height,
+                     const FeShowroomCamera *camera,float frame_seconds,
+                     const N2Scene *car,const GpuMesh *gpu,int stock_wheel,int stock_rsx_preview,
+                     int eclipse_preview,
+                     const float wheel[4][16],float wheel_ride,const float bounds[6],const float paint[3],uint32_t paint_material,float paint_alpha,
+                     const uint32_t *keys,const RhiTexture *textures,const char *alpha,
+                     int ntextures,RhiTexture paint_atlas,RhiTexture vinyl,RhiTexture restore_environment,int headlights_on,
+                     const unsigned char *geometry,long geometry_length,int headlight_flares,
+                     int light_glow,int reflections,
+                     const N2Scene *rims,const GpuMesh *rim_gpu,int rim_count,
+                     RhiTexture rim_texture,int rim_mode,const FeShowroomLook *look) {
+    if(!r || width<=0 || height<=0)return 0;
+    RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
+    rhi_cmd_set_viewport(0,0,width,height);
+    rhi_cmd_clear_main((const float[4]){.005f,.005f,.006f,1},1);
+    float projection[16],view[16];
+    const FeShowroomPose *pose = &camera->current;
+    const float *eye = pose->eye, *target = pose->target;
+    const float direction[3]={target[0]-eye[0],target[1]-eye[1],target[2]-eye[2]};
+    const float aspect=(float)width/height;
+    const float radians=(float)M_PI/180.0f;
+    /* Stock PC angle scaling at 0x5c7f79 and the existing WidescreenFix
+     * projection for the shared menu showroom. */
+    const float pc_x = pose->fov * radians * 1.1f;
+    const float pc_y = pc_x / (aspect * .86956525f);
+    const float wide_x = 2.0f * atanf(1.0f / 3.1534307f) * (pose->fov / 32.0f);
+    const float wide_y = 2.0f * atanf(1.0f / 3.8433506f) * (pose->fov / 32.0f);
+    const float mix = pose->projection_mix;
+    const float scale_x = (pose->fov == 32.0f ? 3.1534307f : 1.0f / tanf(wide_x * .5f)) *
+        (4.0f/3.0f) / aspect;
+    mat_persp(pc_y,aspect,.5f,15000.0f,projection);
+    projection[0] = (1.0f - mix) * scale_x + mix / tanf(pc_x * .5f);
+    const float scale_y = pose->fov == 32.0f ? 3.8433506f : 1.0f / tanf(wide_y * .5f);
+    projection[5] = (1.0f - mix) * scale_y + mix * projection[5];
+    mat_lookat(eye,direction,view);
+    /* The lot's frame has no such pass (retail capture). */
+    const int mirror=look->floor_reflections && !r->showroom && !r->is_lot && r->reflecting.id;
+    if(mirror)
+        draw_pass(r,PASS_MIRRORED,width,projection,view,camera,frame_seconds,car,gpu,stock_wheel,stock_rsx_preview,
+                  eclipse_preview,wheel,wheel_ride,bounds,paint,paint_material,paint_alpha,keys,textures,alpha,
+                  ntextures,paint_atlas,vinyl,headlights_on,geometry,geometry_length,headlight_flares,
+                  light_glow,reflections,rims,rim_gpu,rim_count,rim_texture,rim_mode,look);
+    draw_pass(r,mirror?PASS_OVER_MIRROR:PASS_PLAIN,width,projection,view,camera,frame_seconds,car,gpu,stock_wheel,stock_rsx_preview,
+                  eclipse_preview,wheel,wheel_ride,bounds,paint,paint_material,paint_alpha,keys,textures,alpha,
+                  ntextures,paint_atlas,vinyl,headlights_on,geometry,geometry_length,headlight_flares,
+                  light_glow,reflections,rims,rim_gpu,rim_count,rim_texture,rim_mode,look);
+    UG2Params *p=r->program.p;
     if(light_glow && r->car_effects) draw_showroom_glow(r,width,height);
     else room_shared.glow_streak_valid=0;
     /* Cube bindings are not included in the RHI snapshot. Restore the

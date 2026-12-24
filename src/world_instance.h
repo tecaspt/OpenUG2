@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "nfsu2.h"
+#include "scenery_cull.h"
 
 typedef struct {
     int id;
@@ -18,7 +19,9 @@ typedef struct {
     /* Populated by the section walker from 0x34102, not from 0x34103. */
     uint32_t model_keys[3];
     uint32_t placement_id; /* section/row, independent of the selected LOD */
+    const unsigned char *hidden_cells; /* its row of 0x34106, NULL without one */
     unsigned char knockdown;
+    unsigned char animated;  /* drawn by the world animations, not as scenery */
     float bounds_min[3], bounds_max[3];
     float matrix[16];
 } WInstPlacement;
@@ -71,13 +74,25 @@ int world_instance_build(N2Scene *scene, N2Scene *vista,
                          const unsigned char *shared, long shared_len,
                          WInstStats *stats);
 /* Explicit load-time scenery preview: 0 = unchanged, -1 = free roam,
- * positive = authored event group id. Not a live race/career state machine. */
+ * positive = authored event group id. scenery_markers = active shop marker group
+ * (WG_MARKERS_*, world_scenery.h). Not a live race/career state machine. */
 int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
                          const char *track_root,
                          const char *const *bundles, int bundle_count,
                          float focus_x, float focus_y, float view_radius,
                          const unsigned char *shared, long shared_len,
-                         WInstStats *stats, int scenery_event);
+                         WInstStats *stats, int scenery_event, int scenery_markers);
+/* The same, and fills records (zero-initialised, may be NULL) with the zone
+ * lists and the per-placement visibility data the scene's meshes refer to. */
+int world_instance_build_records(N2Scene *scene, N2Scene *vista,
+                         const char *track_root,
+                         const char *const *bundles, int bundle_count,
+                         float focus_x, float focus_y, float view_radius,
+                         const unsigned char *shared, long shared_len,
+                         WInstStats *stats, int scenery_event, int scenery_markers,
+                         SceneryRecords *records);
+/* Zones of a companion bundle: each 0x34152 polygon with its 0x34153 section list. */
+int winst_parse_zones(const unsigned char *data, long len, SceneryRecords *records);
 
 #ifdef WORLD_INSTANCE_TESTING
 typedef int (*WInstVisitFn)(const WInstPlacement *placement,

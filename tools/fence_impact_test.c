@@ -13,7 +13,7 @@ static void group_role_test(void) {
     memcpy(g+40,&hash,4);uint32_t one=1;memcpy(g+48,&one,4);
     WGTable table;assert(wg_open(ov,sizeof ov,g,sizeof g,&table));
     for(int event=-1;event<=0;event++) {
-        WGSelection selection;assert(wg_selection_open(&table,event,&selection));
+        WGSelection selection;assert(wg_selection_open(&table,event,WG_MARKERS_NONE,&selection));
         const WGSelected *role=wg_selection_find(&selection,1,2);
         assert(role && role->membership&WG_KNOCKDOWN);
         assert(wg_selection_visible(&selection,1,2));free(selection.items);

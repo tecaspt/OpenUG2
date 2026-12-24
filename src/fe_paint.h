@@ -15,6 +15,8 @@ typedef struct FePaint {
 } FePaint;
 /* -1 selects decals, a nonnegative slot selects a visual paint target. */
 int fpt_visual_target(const FePaint *);
+/* Retail paint slot of the open palette, -1 on the category pages. */
+int fpt_view_slot(const FePaint *);
 void fpt_open(FePaint *, const FePaintShop *);
 void fpt_refresh(FePaint *, const FePaintShop *, FptMsg);
 FptEvent fpt_input(FePaint *, int);

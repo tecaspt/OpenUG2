@@ -570,7 +570,7 @@ Unproven or inferred:
 
 ### Levels and clipping
 
-All buses carry one trim of 0.84: without it engine plus music at full throttle
+(Superseded for the game mix, see "Mix map, limiter and levels".) All buses carried one trim of 0.84: without it engine plus music at full throttle
 clipped 0.36-0.60 % of samples (limit 0.1 %). Callback RMS, options at 1.0,
 level 0, host idle 1000 and redline 8000, including the trim:
 
@@ -585,3 +585,111 @@ level 0, host idle 1000 and redline 8000, including the trim:
 With the trim, engine plus one menu-to-game song clipped at most 0.084 % of
 samples over 30 s. A throttle sweep through the 30 % switch showed no larger
 sample steps than steady running and no silent window.
+
+## Opponent engine voices (CARSFX_AIEngine)
+
+[retail code] Every opponent gets one sound car, `EAXAITunerCar` (`0x476b50`),
+with room for eight (`0x485729`). There is no distance gate on it; the 70 m gate
+(`0x463e30`) and separate engine object belong to traffic. Its engine is
+`CARSFX_AIEngine` (vtable `0x78aee0`, update `0x4610f0`): the `CAR_nn` bank of the
+engine record alone, never the `.gin` recordings.
+
+- **Record**: from the opponent's own car and engine level, the same tables as
+  the player's (`0x4593b0`). `0x463f60` lets all opponents together use at most
+  three records; the others take the loaded ones in turn (`0x4698d0`).
+- **Revs**: sound rpm 1000..10000 maps to the record's rpm range, as for the
+  player. Successive opponents are detuned by -300..+200 of 16000 (`0x82cb4c`).
+- **Doppler**: `343 / (343 + opening speed)`, 60 % applied, limited to 0.8..1.2
+  (`0x45e1f0`, `0x45e290`).
+- **Low-pass**: open within 6.5 m of the camera, 725 Hz from 28.5 m (`0x46f460`).
+- **Volume**: from the mix map. `SOUND/MIXMAPS/MAPOUTPUT.mxb` holds one map per
+  sound-car class: 1 player, 2 opponents, 3 traffic. Words 2 and 4 of a map's
+  header point to its distance laws and its mix items. A mix item's high half is
+  an attenuation in 1/100 dB (`0x479030`), and its slot 0 is the engine. A distance
+  law has a curve kind and a near/far pair for each quarter turn off the camera's
+  view direction, blended by angle (`0x468580`; curves `0x468160`). Opponent
+  distance is measured from the player's car.
+
+Port: rules in `src/opponent_sound.h`, voices in `src/audio.c`
+(`audio_opponents_select`, `audio_opponent_set`), pose and camera in
+`src/opponent_audio.h`. The map is read from the user's installed file; without it
+opponents stay silent. No other file is needed. The level is applied relative to
+the player's engine, whose own attenuation in the same file the port does not
+apply. `make opponent-sound-test` covers it.
+
+Differences and unproven points:
+
+- The per-class lists (`0x7ecaa8`, `0x7ecae4`, `0x7ecb14`; class of a car
+  `0x458f00`) are read from the user's executable at run time and used by the
+  choice rule of `0x463f60` (`ops_lists_parse`, `ops_assign_listed`). Protected
+  disc executables do not hold them readably. There each opponent keeps its own
+  car's record while one of the three places is free. The retail random state is
+  replaced by a seed per field.
+- Opponents use engine level 0, because the port draws and drives them stock.
+- They have no engine simulation here. Revs follow road speed through the car's
+  gears and load follows acceleration (`ops_drive_step`, this project's own).
+- Output is mono, so there is no panning. The special camera variants of the
+  distance law, the drift, drag and tournament maps (same opponent values), and
+  opponents' turbo, nitrous and tyre sounds are not ported.
+- Free-roam racers use the same voices.
+
+## Traffic engine voices
+
+[retail code] A traffic car's engine (`0x462240`) is one of two loops of the
+traffic bank, taken in turn as engines start (`0x4621c0`). At most six run
+(`0x48579f`), for cars within 70 m of the player's car (`0x463e30`). The speed
+input reaches 1024 at 140 mph; the bank's own module turns it into pitch and
+volume through two curves. Doppler uses a 33 % share (`0x7f3764`). Level and
+distance law are map 3 of `MAPOUTPUT.mxb`.
+
+Port: `src/traffic_sound.h` finds the curves through the reference list of
+`TRAFFIC_MB.abk`, `src/audio.c` plays them, `src/opponent_audio.h` supplies the
+poses. Everything is read from the user's files; without them traffic is silent.
+A standing car is silent, as its volume curve says. `make opponent-sound-test`
+covers it. [inferred] The volume slew value 200 is taken as milliseconds. Output
+is mono. Traffic horns and tyre sounds are not ported.
+
+## Mix map, limiter and levels (2026-12-23)
+
+**Mix map.** Every sound object reads its volume from an output of `MAPOUTPUT.mxb` (`0x45e390`; parser `0x480270`,
+items `0x479030`). Header word `0x10 + 4*i` is the offset of map i: 0 globals, 1 player, 2 opponents, 3 traffic,
+5 collisions. In a map, header words 3, 4 and 5 point to buses, outputs and voice-slot gains; attenuations are
+1/100 dB. `src/mix_levels.h` adds an output's own attenuation, that of its buses and its slot gains, read from the
+user's file. The port keeps the engine at full scale and sets the others against it. Music is 3.6 dB below the
+engine in the game; the port played it level with the engine, which is why the engine seemed low. Without the
+file, round built-in levels serve.
+
+**Limiter.** [retail code] Above sound rpm 9800 (`0x46f610`, `0x46f7d0`), unless a gear change is on, the ordinary
+layers fade to 0.15 while a separate layer rises to 0.85 (`0x45d190`; its volume comes from the bank volume at
+`0x470903`). The rpm heard swings 0 to 200 below the real one. [inferred] That layer is the last loop of the `CAR_nn`
+bank, the only stream without another use; the port used to drop it, so an engine held on the limiter lost its
+loudest layer. `CAR_02` has seven streams, and its last serves as both the third coast loop and the limiter loop.
+
+**Trim.** 1.0 in the game (was 0.84); menus keep 0.84. Measured rule: engine 2500 rpm to the limiter at full
+throttle plus a song, five cars and four songs, at most 0.078 % of samples clipped. A full slide on the limiter at
+the same time clips up to 0.77 %.
+
+**Opponents and traffic** use the same rule: output 0 of their map with its buses, relative to the player's
+engine with its bus. That is 7.85 dB below the engine for opponents and 0.1 dB for traffic; leaving out the player's
+bus had made both 2.4 dB too quiet.
+
+**Peak guard.** [deviation] The traffic recordings are mastered near full scale and the map plays them level with the
+player's engine, so four of them close by clipped 2-3 % of samples, and 3-5 % with four opponents. `mix_out` now
+lowers the whole mix for a moment instead, which keeps the levels between buses. Measured with four opponents,
+four traffic cars, road noise and a song: at most 0.023 %. One traffic car passing at 5 m is as loud as the player's
+engine at full throttle; no further retail gain stage was found for it, but the bank module is only partly decoded.
+
+Offline renders through the production callback, dBFS RMS, before and after:
+
+| Stage | before | after |
+| --- | --- | --- |
+| Engine 4000 rpm, full: 240SX / GOLF / 350Z / SUPRA | -16.3 / -16.2 / -12.8 / -12.9 | -14.8 / -14.7 / -11.3 / -11.4 |
+| Engine on the limiter: 240SX / GOLF / CIVIC / 350Z / SUPRA | -17.8 / -18.2 / -14.8 / -18.6 / -17.8 | -16.8 / -15.2 / -13.5 / -14.0 / -13.6 |
+| Same song in the game | -12.0 | -14.1 |
+| Road noise 50 / 101 / 202 km/h | -49.9 / -37.8 / -25.8 | -37.3 / -31.5 / -31.3 |
+| Skid, full slide | -11.8 | -14.1 |
+
+A full slide is quieter than before, but ordinary slip, which was silent, now sounds.
+
+Not modelled: the map's moving modifiers (nitrous, tunnels, ducking under speech), the bank graphs that turn a
+control into loudness, wind, and shift and impact levels, which keep their earlier values.

@@ -101,6 +101,7 @@ int feg_panel_slot(const FeGarage *g)
 {
  if(!g)return -1;
  if(g->page==FEG_PARTS)return CR_VIS_LEGACY+g->model.slot;
+ if(g->page==FEG_BRANDS || g->page==FEG_RIMS)return CR_VIS_LEGACY+GARAGE_RIM;
  if(!g->career)return -1;
  if(g->group==CR_VIS_AUDIO || g->group==CR_VIS_COMPONENTS)return 34;
  return g->page==FEG_VIS_PARTS?g->selected.id:-1;

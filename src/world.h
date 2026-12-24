@@ -11,6 +11,7 @@
 #include "physics.h"
 #include "render.h"
 #include "debug.h"   /* ScriptedDef, for world_scripted_defs */
+#include "shop_markers.h"
 #include "world_instance.h"
 #include "ug2_track_collision.h"
 
@@ -93,7 +94,9 @@ typedef struct {
     float (*mbb)[4];
     WGroundGrid grid;
     WInstStats inst_stats;
+    ShopMarkers shop_markers;   /* empty while no marker group is active */
     UG2TrackCollision track_collision;
+    SceneryRecords scenery;     /* placement visibility; the scene's meshes index it */
     float center[2], radius;
 } WorldNeighborhood;
 
@@ -122,6 +125,7 @@ typedef struct {
     float focus_x, focus_y;
     float view_radius;
     int scenery_event; /* 0 unchanged, -1 free, -2..-6 career stage 0-4, positive event */
+    int scenery_markers; /* active shop marker group, WG_MARKERS_* (0 none) */
 } WLoadOptions;
 
 /* Load the navigation graph for the loaded regions from TRACKS/ROUTES<REGION>/

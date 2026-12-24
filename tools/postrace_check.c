@@ -39,12 +39,13 @@ int main(int argc,char **argv) {
     assert(win);RhiDeviceDesc dev={RHI_BACKEND_DEFAULT,0,win};assert(rhi_device_create(&dev)==RHI_OK);
     PostRace *p=pr_create(argv[1]);assert(p);
     int checks=0;
-    for(int scenario=0;scenario<3;scenario++) {
-        PostRaceInfo info={.kind=scenario==2?N2_RACE_URL:N2_RACE_DRIFT,.career=scenario==1,
-            .event_id=4174,.finish_place=1,.seconds=62.34,.have_drift_points=scenario!=2,.drift_points=12345,
+    for(int scenario=0;scenario<4;scenario++) {   /* quick, career, tournament, career tournament */
+        int url=scenario>=2;
+        PostRaceInfo info={.kind=url?N2_RACE_URL:N2_RACE_DRIFT,.career=scenario==1 || scenario==3,
+            .event_id=4174,.finish_place=1,.seconds=62.34,.have_drift_points=!url,.drift_points=12345,
             .have_drift_chains=1,.drift_banked=12,.drift_cancelled=2,.reward={.available=1,.cash=1000,.reputation=100},
-            .have_url_standings=scenario==2,.have_round_standings=scenario==2,.standing_count=2,.url_round=1,.url_rounds=3};
-        PrRaceStats measured={0};pr_stats_start(&measured,scenario==2);
+            .have_url_standings=url,.have_round_standings=url,.standing_count=2,.url_round=1,.url_rounds=3};
+        PrRaceStats measured={0};pr_stats_start(&measured,url);
         for(int tick=0;tick<62;tick++)assert(pr_stats_step(&measured,tick<60?72:108,1,tick==9 || tick==20));
         assert(pr_stats_step(&measured,108,.34,0));pr_info_stats(&info,&measured);
         strcpy(info.car,"MIATA");
@@ -59,7 +60,7 @@ int main(int argc,char **argv) {
                 assert(pr_update(p,1.0f/30)==0);
                 rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);
                 pr_draw(p,960,720);
-                if(f==59){char out[768];snprintf(out,sizeof out,"%s/%s-%d.png",argv[2],scenario==0?"quick":scenario==1?"career":"tournament",screens[at]);save(out,960,720);}
+                if(f==59){char out[768];snprintf(out,sizeof out,"%s/%s-%d.png",argv[2],scenario==0?"quick":scenario==1?"career":scenario==2?"tournament":"career-tournament",screens[at]);save(out,960,720);}
                 rhi_frame_end();assert(!pr_status(p)[0]);
             }
             if(screens[at]==PR_SCREEN_REWARD) {
@@ -70,7 +71,7 @@ int main(int argc,char **argv) {
                 assert(!strcmp(pr_bound_text(p,0x9b483b01u),"1:02.34"));
                 assert(!strcmp(pr_bound_text(p,0x9b483b02u),"108.0"));
                 assert(!strcmp(pr_bound_text(p,0x9b483b03u),"73.4"));
-                assert(!strcmp(pr_bound_text(p,0x9b483b04u),scenario==2?"0:10.00":""));checks+=4;
+                assert(!strcmp(pr_bound_text(p,0x9b483b04u),url?"0:10.00":""));checks+=4;
             }
             if(screens[at]==PR_SCREEN_TOURN_RESULTS) {
                 assert(!strcmp(pr_bound_text(p,0xa5cc56b5u),"Player"));
@@ -88,9 +89,12 @@ int main(int argc,char **argv) {
                 /* Item 2 with the real package: the carousel writes the focused entry's
                  * caption into ICON_TITLE, so the resolved text names the row the player
                  * is offered. No package authors these captions, so this is the evidence. */
-                /* Retail builder 0x4bee10 order: [Next Race], [Explore], Restart, Race Stats, Quit. */
-                static const char *first[3]={"Restart","Return to Explore Mode","Next Race"};
-                int n=pr_menu_entries(p);assert(n==(scenario==0?3:4));checks++;
+                /* Retail builder 0x4bee10 order: [Next Race], [Explore], Restart, Race Stats, Quit.
+                 * The first two belong to career mode only (0x4bee26), so a tournament outside it
+                 * starts at Restart like any quick race. */
+                static const char *first[4]={"Restart","Return to Explore Mode","Restart","Next Race"};
+                static const int entries[4]={3,4,3,5};
+                int n=pr_menu_entries(p);assert(n==entries[scenario]);checks++;
                 assert(!strcmp(menu_caption(p),first[scenario]));checks++;
                 for(int i=1;i<n;i++)key(p,SDLK_RIGHT);
                 assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;

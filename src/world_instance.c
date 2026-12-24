@@ -24,9 +24,17 @@ typedef struct {
     unsigned char instanced;
 } WInstProto;
 
+/* A ground prototype drawn at its authored origin, and the placement that asks for it. */
+typedef struct { uint32_t key; int placement; } WInstGroundRef;
+
 typedef struct {
     WInstProto *items;
     int count, cap;
+    uint32_t *model_keys;    /* every model in the bundle, kept or not; sorted once collected */
+    int model_key_count, model_key_cap, model_keys_lost;
+    WInstGroundRef *ground;  /* sorted by key */
+    int ground_count, ground_cap;
+    SceneryRecords *records; /* NULL: no visibility data wanted */
 } WInstLibrary;
 
 /* Kept out of the public header: the standalone regression uses this to prove
@@ -164,6 +172,8 @@ static void winst_library_free(WInstLibrary *library) {
     if (!library) return;
     for (int i = 0; i < library->count; i++) winst_free_scene(&library->items[i].scene);
     free(library->items);
+    free(library->model_keys);
+    free(library->ground);
     memset(library, 0, sizeof *library);
 }
 
@@ -271,6 +281,38 @@ static uint32_t winst_model_identity(const unsigned char *data, long begin,
     return length >= 0x14 ? n2_u32(header + 0x10) : 0;
 }
 
+static int winst_cmp_key(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void winst_note_model(WInstLibrary *library, uint32_t key) {
+    if (!key) return;
+    if (library->model_key_count == library->model_key_cap) {
+        int cap = library->model_key_cap ? library->model_key_cap * 2 : 4096;
+        uint32_t *grown = (uint32_t *)realloc(library->model_keys, (size_t)cap * sizeof *grown);
+        if (!grown) { library->model_keys_lost = 1; return; }
+        library->model_keys = grown; library->model_key_cap = cap;
+    }
+    library->model_keys[library->model_key_count++] = key;
+}
+
+/* Is this model in the bundle? Unknown counts as yes: the piece then stays visible. */
+static int winst_has_model(const WInstLibrary *library, uint32_t key) {
+    if (!key) return 0;
+    return library->model_keys_lost ||
+           (library->model_key_count && bsearch(&key, library->model_keys, (size_t)library->model_key_count,
+                                                sizeof *library->model_keys, winst_cmp_key) != NULL);
+}
+
+/* Visibility record of one placement, -1 without memory. */
+static int winst_record(const WInstLibrary *library, const WInstPlacement *p) {
+    int unkeyed = !p->model_keys[0] && !p->model_keys[1] && !p->model_keys[2];   /* placed by name */
+    return scenery_add_placement(library->records, p->placement_id >> 16,
+        p->animated ? SCENERY_ANIMATED_VIEWS : scenery_views(p->flags, unkeyed || winst_has_model(library, p->model_keys[1]),
+                      unkeyed || winst_has_model(library, p->model_keys[2])), p->hidden_cells);
+}
+
 static void winst_collect_model(WInstLibrary *library, const unsigned char *data,
                                 long begin, long end,
                                 const uint32_t *keys, int nkeys) {
@@ -280,6 +322,7 @@ static void winst_collect_model(WInstLibrary *library, const unsigned char *data
     uint32_t solid_flags = n2_world_solid_flags(data, begin, end);
     char name[40];
     uint32_t model_key = winst_model_identity(data, begin, end, name, sizeof name);
+    winst_note_model(library, model_key);
     int scen = n2_scen_class(name);
     float matrix[16];
     int has_matrix = n2_obj_matrix(data, begin, end, matrix);
@@ -652,6 +695,8 @@ typedef struct {
     int type_count;
     const unsigned char *placements;
     int placement_count;
+    const unsigned char *hidden_cells;   /* 0x34106: 128-byte rows, optional */
+    int hidden_rows;
 } WInstSection;
 
 typedef int (*WInstInternalVisitFn)(const WInstPlacement *placement,
@@ -685,6 +730,10 @@ static int winst_parse_section(const unsigned char *data, long begin, long end,
         else if (magic == 0x00034103u) {
             placements = data + pos + 8;
             placement_len = child_end - pos - 8;
+        }
+        else if (magic == 0x00034106u && (child_end - pos - 8) % SCENERY_ROW == 0) {
+            section->hidden_cells = data + pos + 8;
+            section->hidden_rows = (int)((child_end - pos - 8) / SCENERY_ROW);
         }
         pos = child_end;
     }
@@ -748,7 +797,12 @@ static int winst_visit_section(const WInstSection *section,
         placement.knockdown=n2_road_sign(type_name) || n2_crash_barrel(type_name) || (role && (role->membership&WG_KNOCKDOWN) &&
             strlen(type_name)>=8 && !strncmp(type_name,"XO_",3) &&
             n2_icontains((const unsigned char *)type_name+3,5,"FENCE"));
+        /* Without group data an event barrier would look the same, so nothing is taken as animated. */
+        placement.animated=(placement.flags&SCF_OFF) && scenery && scenery->count && !role;
         placement.placement_id=((uint32_t)section->region_id<<16)|(unsigned)i;
+        uint32_t row=n2_u32(record+0x1c);
+        if (row<(uint32_t)section->hidden_rows)
+            placement.hidden_cells=section->hidden_cells+(size_t)row*SCENERY_ROW;
         if (visit && !visit(&placement, type_name, userdata)) return 0;
     }
     return 1;
@@ -915,6 +969,8 @@ static int winst_build_visit(const WInstPlacement *placement,
     for(int lod=0;lod<3;lod++)if(placement->model_keys[lod]) {
         base_key=placement->model_keys[lod];break;
     }
+    SceneryRecords *records = build->library->records;
+    int record = -1;
     for (int i = 0; i < proto->scene.count; i++) {
         const N2Mesh *mesh = &proto->scene.meshes[i];
         int ground = mesh->cat == N2_ROAD || mesh->cat == N2_TERRAIN;
@@ -927,12 +983,22 @@ static int winst_build_visit(const WInstPlacement *placement,
                              build->stats)) return 0;
         N2Mesh *placed=dst->meshes+dst->count-1;
         placed->world_base_model_key=base_key;
+        if (records) {
+            if (record < 0) {
+                if ((record = winst_record(build->library, placement)) < 0 ||
+                    !scenery_add_part(records, record, type_name, placement->matrix[12],
+                                      placement->matrix[13], placement->matrix[14])) return 0;
+            }
+            placed->scenery_node = scenery_add_node(records, record, 0);
+        }
         if(build->source) {
             placed->placement_id=((uint64_t)build->source<<32)|placement->placement_id;
             if(placement->knockdown)placed->prop_id=placed->placement_id;
             if(shop_door_model(placed->world_model_key)) {   /* dynamic door panel */
                 placed->prop_id=placed->placement_id;placed->prop_door=1;
             }
+            /* The original draws doors and loose props outside the scenery rule. */
+            if(placed->prop_id)placed->scenery_node=0;
         }
         if (ground && build->stats) build->stats->instanced_ground_meshes++;
     }
@@ -955,11 +1021,6 @@ typedef struct {
     int ground_key_count;
 } WInstOwnership;
 
-static int winst_cmp_key(const void *a, const void *b) {
-    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
-    return x < y ? -1 : x > y;
-}
-
 static int winst_ownership_open(WInstOwnership *own, WInstLibrary *library) {
     memset(own, 0, sizeof *own);
     own->library = library;
@@ -976,6 +1037,45 @@ static int winst_ownership_open(WInstOwnership *own, WInstLibrary *library) {
     return 1;
 }
 
+/* The ground pass draws a prototype once, whatever its distance or selection, so
+ * its visibility needs every placement that names it. */
+static int winst_note_ground(WInstOwnership *own, const WInstPlacement *placement) {
+    WInstLibrary *library = own->library;
+    if (!library->records) return 1;
+    int record = -1;
+    for (int lod = 0; lod < 3; lod++) {
+        uint32_t key = placement->model_keys[lod];
+        if (!key || !bsearch(&key, own->ground_keys, (size_t)own->ground_key_count,
+                             sizeof *own->ground_keys, winst_cmp_key)) continue;
+        if (library->ground_count == library->ground_cap) {
+            int cap = library->ground_cap ? library->ground_cap * 2 : 1024;
+            WInstGroundRef *grown = (WInstGroundRef *)realloc(library->ground, (size_t)cap * sizeof *grown);
+            if (!grown) return 0;
+            library->ground = grown; library->ground_cap = cap;
+        }
+        if (record < 0 && (record = winst_record(library, placement)) < 0) return 0;
+        library->ground[library->ground_count++] = (WInstGroundRef){ key, record };
+    }
+    return 1;
+}
+
+static int winst_cmp_ground(const void *a, const void *b) {
+    const WInstGroundRef *x = (const WInstGroundRef *)a, *y = (const WInstGroundRef *)b;
+    return x->key < y->key ? -1 : x->key > y->key ? 1 : (x->placement > y->placement) - (x->placement < y->placement);
+}
+
+/* A fresh list of the placements naming this ground model, 0 for none. */
+static int winst_ground_list(const WInstLibrary *library, uint32_t key) {
+    int lo = 0, hi = library->ground_count, list = 0;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (library->ground[mid].key < key) lo = mid + 1; else hi = mid;
+    }
+    for (; lo < library->ground_count && library->ground[lo].key == key; lo++)
+        if (!(list = scenery_add_node(library->records, library->ground[lo].placement, list))) return 0;
+    return list;
+}
+
 /* Ownership pre-pass. Scanned unfiltered on purpose: an instance outside the
  * view radius, or hidden by an event's scenery selection, still has to suppress
  * the identity copy rather than leave it stranded at the prototype origin. */
@@ -983,7 +1083,7 @@ static int winst_mark_instanced(const WInstPlacement *placement,
                                 const char *type_name, void *userdata) {
     WInstOwnership *own = (WInstOwnership *)userdata;
     WInstLibrary *library = own->library;
-    if (winst_identity_placement(placement->matrix)) return 1;
+    if (winst_identity_placement(placement->matrix)) return winst_note_ground(own, placement);
     int keyed = 0, ground = 0;
     for (int lod = 0; lod < 3; lod++) {
         uint32_t key = placement->model_keys[lod];
@@ -1038,6 +1138,8 @@ static int winst_place_ground_prototypes(const WInstLibrary *library,
             if (source->cat != N2_ROAD && source->cat != N2_TERRAIN) continue;
             if (!winst_place_mesh(dst, source, matrix, proto->name, stats)) return 0;
             if (own_matrix && stats) stats->own_matrix_meshes++;
+            if (library->records && proto->model_key)
+                dst->meshes[dst->count-1].scenery_node = winst_ground_list(library, proto->model_key);
         }
     }
     return 1;
@@ -1146,12 +1248,41 @@ static int winst_check_scenery(const unsigned char *data,long begin,long end,
     return 1;
 }
 
-int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
+int winst_parse_zones(const unsigned char *data, long len, SceneryRecords *records) {
+    WInstRegion *regions = NULL;
+    int count = 0;
+    if (!records || !winst_parse_regions(data, len, &regions, &count)) return 0;
+    int ok = 1;
+    /* winst_parse_regions has already checked every chunk bound walked here. */
+    for (long pos = 0; ok && pos + 8 <= len; pos += 8 + (long)n2_u32(data + pos + 4)) {
+        if (n2_u32(data + pos) != 0x80034150u) continue;
+        long end = pos + 8 + (long)n2_u32(data + pos + 4);
+        for (long child = pos + 8; ok && child + 8 <= end; child += 8 + (long)n2_u32(data + child + 4)) {
+            const unsigned char *list; int nlist;
+            if (n2_u32(data + child) != 0x00034153u ||
+                !winst_fixed_records(data + child + 8, (long)n2_u32(data + child + 4), 0xa4, &list, &nlist))
+                continue;
+            for (int i = 0; ok && i < nlist; i++) {
+                const unsigned char *z = list + (long)i * 0xa4;
+                int id = winst_s16(z + 8), n = (int)n2_u32(z + 0x10);
+                if (n < 0 || n > (0xa4 - 0x14) / 2) continue;
+                for (int k = 0; ok && k < count; k++)
+                    if (regions[k].id == id)
+                        ok = scenery_add_zone(records, id, regions[k].xy, regions[k].nxy, z + 0x14, n);
+            }
+        }
+    }
+    winst_free_regions(regions, count);
+    return ok;
+}
+
+int world_instance_build_records(N2Scene *scene, N2Scene *vista,
                          const char *track_root,
                          const char *const *bundles, int bundle_count,
                          float focus_x, float focus_y, float view_radius,
                          const unsigned char *shared, long shared_len,
-                         WInstStats *stats, int scenery_event) {
+                         WInstStats *stats, int scenery_event, int scenery_markers,
+                         SceneryRecords *records) {
     WInstStats local_stats;
     WInstRegion *regions = NULL;
     int region_count = 0, region_cap = 0;
@@ -1234,7 +1365,18 @@ int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
         long len=0;unsigned char *data=winst_read_named(track_root,stem,&len);
         WGTable table;
         int valid=data && wg_open_file(data,(size_t)len,&table);
-        valid=valid && wg_selection_open(&table,effective_event,&scenery);
+        valid=valid && wg_selection_open(&table,effective_event,scenery_markers,&scenery);
+        if(data && records) {
+            /* Without zones the records are never consulted: everything is drawn. */
+            winst_parse_zones(data,len,records);
+            char path[1024]; long script_len=0;
+            snprintf(path,sizeof path,"%s/PrecullerBooBooScript.hoo",track_root);
+            char track[64]; snprintf(track,sizeof track,"%.63s",stem);
+            char *dot=strrchr(track,'.'); if(dot)*dot=0;
+            unsigned char *script=n2_read_file(path,&script_len);
+            scenery_read_ignored(records,(const char *)script,script_len,track);
+            free(script);
+        }
         free(data); /* selection owns copied membership, not borrowed bytes */
         if(valid) {
             valid=winst_check_scenery(bundle_data,0,bundle_len,0,&scenery);
@@ -1275,6 +1417,9 @@ int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
     }
     winst_collect_models(&library, bundle_data, 0, bundle_len, keys, nkeys);
     free(keys);
+    library.records = records;
+    if (library.model_key_count)
+        qsort(library.model_keys, (size_t)library.model_key_count, sizeof *library.model_keys, winst_cmp_key);
 
     WInstOwnership owner;
     WInstWalk ownership;
@@ -1287,6 +1432,8 @@ int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
     int owned = winst_walk_sections(bundle_data, 0, bundle_len, &ownership);
     free(owner.ground_keys);
     if (!owned) goto cleanup;
+    if (library.ground_count)
+        qsort(library.ground, (size_t)library.ground_count, sizeof *library.ground, winst_cmp_ground);
 
     if (!winst_place_ground_prototypes(&library, &built_scene, &built_vista,
                                        &local_stats)) goto cleanup;
@@ -1311,6 +1458,7 @@ int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
     if (!winst_walk_sections(bundle_data, 0, bundle_len, &collect) ||
         !collect.found_region) goto cleanup;
     if (!winst_commit_scenes(scene, vista, &built_scene, &built_vista)) goto cleanup;
+    if (records) scenery_pair_parts(records);
     ok = 1;
 
 cleanup:
@@ -1318,6 +1466,7 @@ cleanup:
     if (!ok) {
         winst_free_scene(&built_scene);
         winst_free_scene(&built_vista);
+        scenery_records_free(records);
     }
     winst_library_free(&library);
     free(bundle_data);
@@ -1327,6 +1476,16 @@ cleanup:
     return ok;
 }
 
+int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,
+                         const char *track_root,
+                         const char *const *bundles, int bundle_count,
+                         float focus_x, float focus_y, float view_radius,
+                         const unsigned char *shared, long shared_len,
+                         WInstStats *stats, int scenery_event, int scenery_markers) {
+    return world_instance_build_records(scene, vista, track_root, bundles, bundle_count, focus_x, focus_y,
+        view_radius, shared, shared_len, stats, scenery_event, scenery_markers, NULL);
+}
+
 int world_instance_build(N2Scene *scene, N2Scene *vista,
                          const char *track_root,
                          const char *const *bundles, int bundle_count,
@@ -1334,5 +1493,5 @@ int world_instance_build(N2Scene *scene, N2Scene *vista,
                          const unsigned char *shared, long shared_len,
                          WInstStats *stats) {
     return world_instance_build_for_event(scene, vista, track_root, bundles, bundle_count,
-                                focus_x, focus_y, view_radius, shared, shared_len, stats, 0);
+                                focus_x, focus_y, view_radius, shared, shared_len, stats, 0, WG_MARKERS_NONE);
 }

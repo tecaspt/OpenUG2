@@ -2790,7 +2790,17 @@ int fem_visual_preview(const FeMenu *m,unsigned *slot,uint32_t *key) {
 int fem_garage_take(FeMenu *m,GarageRequest *r){return m&&feg_take(m->garage,r);}
 void fem_garage_ack(FeMenu *m,uint32_t serial,int ok,const char *error){if(m)feg_ack(m->garage,serial,ok,error);}
 int fem_panel_slot(const FeMenu *m) {
+    if(fem_screen(m)==FEM_SCR_CAREER_PAINT)return fpt_view_slot(&m->paint);
     return fem_screen(m)==FEM_SCR_GARAGE?feg_panel_slot(m->garage):-1;
+}
+int fem_view_slot(const FeMenu *m,int *vinyl) {
+    *vinyl=-1;
+    if(fem_screen(m)==FEM_SCR_CAREER_VINYL && m->vinyl.page!=FVT_PAGE_LAYER) {
+        const FeVinylDesign *design=fvt_selected(&m->vinyl);
+        if(design)*vinyl=design->category;
+        return 64;
+    }
+    return fem_panel_slot(m);
 }
 int fem_garage_page(const FeMenu *m){return m?feg_page(m->garage):-1;}
 

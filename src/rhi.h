@@ -183,10 +183,16 @@ RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out);
 RhiResult rhi_scene_target_set_samples(RhiSceneTarget target, int samples);
 RhiTexture rhi_scene_target_color(RhiSceneTarget target);
 /* Finishes the selected scene's picture so far and returns it, then gives the
- * target a second colour texture (rhi_scene_target_color) to carry on in,
- * cleared to black. The depth and stencil are kept.
+ * target a second colour texture (rhi_scene_target_color) to carry on in. The
+ * depth and stencil are kept. Ordinary passes may follow; drawing into the
+ * scene goes on only after rhi_scene_target_resume.
  * {0}, with nothing changed, on failure or a backend without it (Vulkan). */
 RhiTexture rhi_scene_target_flip(RhiSceneTarget target);
+/* Goes back to a flipped target. Its colour is cleared to black, or undefined
+ * with discard: the next draw then has to write every pixel. */
+RhiResult rhi_scene_target_resume(RhiSceneTarget target, int discard);
+/* The scene target the main passes draw into, {0} for the drawable. */
+RhiSceneTarget rhi_scene_target_selected(void);
 int rhi_scene_target_is_selected(RhiSceneTarget target);
 void rhi_scene_target_destroy(RhiSceneTarget target);
 RhiResult rhi_cmd_select_scene_target(RhiSceneTarget target);
@@ -452,7 +458,8 @@ typedef struct RhiAttachment {
 } RhiAttachment;
 
 /* Rendering into textures. Viewport becomes the attachment size, the
- * scissor test is off and the output is not dithered. Passes do not nest. Scene selection is independent of these passes;
+ * scissor test is off and the output is not dithered. The depth attachment is
+ * undefined after the pass. Passes do not nest. Scene selection is independent of these passes;
  * callers save/restore state around an ordinary pass to return to the scene.
  * GL: clearing writes all colour channels / depth regardless of the last
  * pipeline's write masks. */
@@ -545,6 +552,34 @@ RhiResult rhi_cmd_timer_end(void);   /* ends the running timer */
 /* 1 with *ns set once the timer's last measurement has finished on the GPU;
  * 0 while it has not (or for an invalid timer). */
 int       rhi_timer_read(RhiTimer timer, uint64_t *ns);
+
+/* What a tile-based GPU pays for besides the draws, counted per frame. */
+typedef struct RhiFrameCost {
+    uint32_t passes;     /* render passes: ordinary ones and stretches of the main target */
+    uint32_t reloads;    /* passes that read earlier contents back into tile memory */
+    uint32_t resolves;   /* multisample resolves */
+    uint32_t copies;     /* copies out of the main target */
+} RhiFrameCost;
+/* The counts since the last call. */
+RhiFrameCost rhi_frame_cost(void);
+
+/* GPU time per group of passes without timer queries: in a sampled frame every
+ * mark waits for the GPU and charges the wait to its span. Marks stand only
+ * where the render target changes, so they add no tile loads. A sampled frame
+ * loses the overlap of CPU and GPU; outside one a mark does nothing. */
+typedef enum RhiGpuSpan {
+    RHI_GPU_MIRROR, RHI_GPU_CUBE, RHI_GPU_REFLECTION,
+    RHI_GPU_WORLD,    /* the scene before the speed blur, only when that draws */
+    RHI_GPU_BLUR,
+    RHI_GPU_SCENE,    /* the rest of the scene, or all of it */
+    RHI_GPU_GLOW,     /* light streaks and the glow passes */
+    RHI_GPU_SCREEN,   /* final picture and HUD */
+    RHI_GPU_SPANS
+} RhiGpuSpan;
+void rhi_gpu_sample_begin(void);
+void rhi_gpu_mark(RhiGpuSpan span);
+/* Ends the sample. 1 with the milliseconds when the frame was sampled. */
+int  rhi_gpu_sample_end(double ms[RHI_GPU_SPANS]);
 
 #ifdef __cplusplus
 }

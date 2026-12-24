@@ -4,7 +4,7 @@ Addresses refer to the retail PC 1.2 executable. Observed code and asset facts a
 
 ## Drift
 
-The port scores through `rr_drift_step` (`src/race_rules.h`), banks on quiet or finish, cancels an unbanked chain on host fall-through recovery, and ranks by points. The row-0 arithmetic and multiplier controller are traced, but the host still approximates some inputs and scheduling; the collision boolean is not sufficient to reproduce retail wall cancellation. The bonus-zone producer remains unidentified. See `DRIFT-SCORING-TRACE.md` for the current address trace and limitations. `0x53f8a0–0x53f8c2` clears the opponent field for the downhill subtype; stadium drift uses the field builder. The drift HUD comes from `InGameDrift.bun`.
+The port scores through `rr_drift_step` (`src/race_rules.h`), banks on quiet or finish, cancels an unbanked chain on host fall-through recovery, and ranks by points. The row-0 arithmetic and multiplier controller are traced, but the host still approximates some inputs and scheduling. A hard wall hit cancels the chain by the retail impulse rule, and in downhill drift so does a hard hit on a traffic car; two racers touching never does. The bonus-zone producer remains unidentified. See `DRIFT-SCORING-TRACE.md` for the current address trace and limitations. `0x53f8a0–0x53f8c2` clears the opponent field for the downhill subtype; stadium drift uses the field builder. The drift HUD comes from `InGameDrift.bun`.
 
 ## Drag
 
@@ -20,9 +20,24 @@ The retail elimination, tie, and player-exit rules have not been identified; the
 
 ## URL tournaments
 
-The executable table at `0x7f7b8c` contains 32-bit place awards 8/6/4/3/2/1. The winner comparison at `0x528737–0x52875c` prefers the player on an equal top total. `rr_url_record` maintains points across heats and `rr_url_undo_last` removes a restarted heat's awards. The Quick Race host builds a three-course sequence from the selected URL course; this grouping and its 30-second finish grace remain inferred. Career URL heat grouping is separately authored in career data (see `CAREER-PAYOUTS.md`). The post-race assets include tournament standings and points captions (`InGameRace.bun`).
+The executable table at `0x7f7b8c` contains 32-bit place awards 8/6/4/3/2/1. The winner comparison at `0x528737–0x52875c` prefers the player on an equal top total. `rr_url_record` maintains points across heats and `rr_url_undo_last` removes a restarted heat's awards. The Quick Race host builds a three-course sequence from the selected URL course; this grouping remains inferred. Unfinished cars are placed by estimated time when the player finishes (`0x607534–0x607546`), as in every other race.
 
-Retail Quick Race course grouping, finish timeout and non-player tie handling remain unverified; the points table and player-tie comparison do not establish them.
+Career heats come from the race record. Of 224 career races only 19 have more than one heat, all of them URL races; five URL races have a single heat and run and reward like an ordinary race (`0x4c0050`, `0x4c00c0`, `0x5288d6–0x528964`).
+
+| What | Rule | Address |
+|---|---|---|
+| A heat | its own track, direction and laps | `0x532310–0x53232d` |
+| Direction | bit 0 of the heat's direction byte; applies to every career race, 64 heats run backward | `0x532ee4–0x532f0d` |
+| Field | opponent count and names from the record, the same in every heat | `0x5260db`, `0x5261ef–0x526203` |
+| Carried over | points; the start place of heat 2 onward is the previous finishing place | see `CAREER-PAYOUTS.md` |
+| Between heats | round results, standings, then the action menu with Next Race first | `0x513fa0`, `0x4bee6f` |
+| Reward | once, after the last heat, for the highest total | `0x528737–0x52875c` |
+
+The port follows this in `src/career_heats.h` and `src/career_data.c`. A point-to-point race runs between its `StartLine` and `FinishLine` markers (`0x5ee679–0x5ee8a7`), which matters for backward drag races whose map outline is longer than the race. Where the lane network stops short of the finish marker (4179), the port carries the course straight on to it over connected ground; that step is the port's own. A start marker's height is replaced by the ground query (`0x5eb7d0–0x5eb7f4`): the highest surface at most a metre above the marker.
+
+Not covered: the record's traffic level (`+0x36`), which picks a count from the track record (`0x4fea20–0x4fea56`). Two backward courses still lose an opponent in `race_events_check --source-ai --reverse`: in 4201 (drag) one car takes the upper road at the fork near (-275, 975) and stops there; in 4002 (circuit) one car stops at a wall corner near (183, -989). The post-race assets include tournament standings and points captions (`InGameRace.bun`).
+
+Retail Quick Race course grouping and non-player tie handling remain unverified; the points table and player-tie comparison do not establish them.
 
 ## Street X
 
@@ -45,12 +60,10 @@ and callers identified before these provisional policies can be replaced.
 
 The winner selection at `0x528737–0x52875c` compares entrant totals and has
 an additional equal-total branch; the decoded player preference and points
-flow are described in [Career payouts](CAREER-PAYOUTS.md). The host's catalog
-wrapping into three rounds and its 30-second finish grace remain provisional.
-The blocker is the retail source that groups event IDs into a tournament and
-its round progression/unfinished-entrant handling; the points table alone does
-not determine either. The host retains its existing behavior until those paths
-are traced.
+flow are described in [Career payouts](CAREER-PAYOUTS.md). Career tournaments
+follow the race record. In Quick Race the host's catalog wrapping into three
+rounds remains provisional until the retail source that groups event IDs there
+is traced.
 
 ## Street X
 

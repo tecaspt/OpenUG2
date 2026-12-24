@@ -116,7 +116,7 @@ static void test_sine(float rpm,float load,float hz,unsigned rate) {
         double phase=6.283185307179586*hz*i/44100;
         re+=out[i]*cos(phase);im+=out[i]*sin(phase);
     }
-    double amp=2*hypot(re,im)/44100,bus=10000*(load?.554:.303)*MIX_TRIM*32767/32768;
+    double amp=2*hypot(re,im)/44100,bus=10000*(load?.554:.303)*MIX_TRIM_GAME*32767/32768;
     double x=3.141592653589793*hz/rate,sinc=sin(x)/x;
     double expected=bus*sinc*sinc; /* first-order-hold frequency response */
     printf("%s sine: rate %u, %.0f Hz in/out, amplitude %.3f, linear-SRC expected %.3f, bus %.3f, loss %.3f dB\n",
@@ -281,10 +281,38 @@ static void test_hybrid_mix(void) {
     const float in[3]={1000,5500,10000},want[3]={1526,4281.5f,7037};
     for(int i=0;i<3;i++) {
         g_engine.current_rpm=in[i];
-        NEAR(r.rpm_min+(eng_sound_rpm(&g_engine)-1000)/9000*(r.rpm_max-r.rpm_min),want[i]);
+        NEAR(r.rpm_min+(eng_sound_rpm(&g_engine,&g_hyb)-1000)/9000*(r.rpm_max-r.rpm_min),want[i]);
     }
     g_engine.current_rpm=keep;g_engine.rpm_idle=ENG_IDLE_RPM;g_engine.rpm_redline=ENG_REDLINE_RPM;
     puts("layered engine: record 18 mix fixtures, car records, rpm remap: PASS");
+}
+
+/* The limiter: ordinary layers out, redline loop in, a 200 rpm burble; nothing of it below 9800, in a
+ * gear change or without the loop. */
+static void test_limiter(void) {
+    static int16_t loop[64];
+    EngineSynthState e={.rpm_idle=1000,.rpm_redline=10000,.current_rpm=9700,.current_load=1};
+    EngHybrid h={.started=1,.normal=1};
+    for(int i=0;i<60;i++)eng_limiter_update(&e,&h,1);
+    assert(!h.limited && h.normal==1 && h.redline==0 && h.burble==0);
+    e.current_rpm=11000;
+    for(int i=0;i<60;i++)eng_limiter_update(&e,&h,1);
+    assert(!h.limited && h.normal==1);                                  /* a bank without the loop */
+    e.redline_band=(AudioSampleBand){.samples=loop,.sample_count=64,.srate=22050};
+    float low=1e9f,high=0;int in=0,out=0;
+    for(int i=1;i<=60;i++) {
+        eng_limiter_update(&e,&h,0);
+        if(!in && h.redline>=.85f)in=i;
+        if(!out && h.normal<=.15f)out=i;
+        if(h.burble<low)low=h.burble;
+        if(h.burble>high)high=h.burble;
+    }
+    assert(h.limited && in>=7 && in<=8 && out>=27 && out<=28 && low==0 && high==200);   /* 120 and 450 ms */
+    e.shifting=1;for(int i=0;i<3;i++)eng_limiter_update(&e,&h,1);
+    assert(!h.limited && h.normal>.999f && h.redline==0 && h.burble==0);
+    e.shifting=0;eng_limiter_update(&e,&h,5);
+    assert(h.normal==.15f && h.redline==.85f);                          /* high gears: at once */
+    puts("engine on the limiter: layer envelopes, burble, gear change: PASS");
 }
 
 /* A disc with a protected executable: the record comes from the recordings' own headers. */
@@ -309,7 +337,7 @@ static void test_builtin_record(void) {
 }
 
 int main(void) {
-    test_hybrid_mix();test_builtin_record();
+    test_hybrid_mix();test_limiter();test_builtin_record();
     test_selection();test_swap();test_rpm_endpoints();
     float hz[4]={1000,2000,6000,10000};
     for(int i=0;i<4;i++){test_sine(3000,1,hz[i],32000);test_sine(3000,1,hz[i],24000);}

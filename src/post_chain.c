@@ -281,6 +281,7 @@ static int merged_draw(PostChain *p,RhiTexture source,RhiBuffer vertices,int dw,
          * would differ at bright edges. */
         int direct=program==POST_COPY || (dw==p->width && dh==p->height);
         if(!direct && !draw_merged(p,program,p->full[0],inputs,count,&m,vertices))goto fail;
+        rhi_gpu_mark(RHI_GPU_GLOW);
         rhi_cmd_restore_state(&state);rhi_cmd_set_viewport(0,0,dw,dh);
         if(!(direct?draw_merged(p,program,none,inputs,count,&m,vertices)
                    :draw_merged(p,POST_COPY,none,&p->full[0],1,&m,vertices)))goto fail;

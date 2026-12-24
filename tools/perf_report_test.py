@@ -168,6 +168,22 @@ def main():
         rc, out, err = run(p)
         check(rc == 0 and "rows read: 100, rows skipped: 0" in out and "mean 16.60" in out, "header-name parsing")
 
+        # 11. pass counts and sampled GPU times
+        p = os.path.join(d, "passes.csv")
+        make_csv(p, 100, steady)
+        spans = ["mirror", "cube", "reflection", "world", "blur", "scene", "glow", "screen"]
+        with open(p) as fh:
+            ls = fh.read().strip().split("\n")
+        ls[0] += ",gpu_passes,gpu_reloads,gpu_wait," + ",".join("sample_" + s for s in spans)
+        for i in range(1, len(ls)):
+            ls[i] += ",9,1,0.5000" + (",1,1,1,4,2,3,1,1" if i == 10 else ",1,1,1,0,0,6,1,1" if i == 20 else "," * 8)
+        with open(p, "w") as fh:
+            fh.write("\n".join(ls) + "\n")
+        rc, out, err = run(p)
+        check(rc == 0 and "gpu_passes         9.00" in out, "pass counts reported")
+        check("no blur: 1 frames, whole frame p50 11.00" in out and
+              "speed blur: 1 frames, whole frame p50 14.00" in out, "sampled GPU times by kind of frame")
+
     print("perf_report_test: %d checks, %d failures" % (checks, failures))
     print("PASS" if failures == 0 else "FAIL")
     return 0 if failures == 0 else 1

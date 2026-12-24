@@ -191,12 +191,7 @@ race `+0x1d8`; `0x56dfa0` resets the multiplier, cancels an active or starting
 row 0 and resets that row’s multiplier. Its callers at `0x601324` and `0x6034aa`
 are filtered by vehicle and mode state; the triggering event has not been
 identified as an ordinary wall collision. The filtered record and latch are
-exposed as host primitives and tested. The
-legacy host collision boolean lacks the event magnitude, event age, participant
-classification and the filters above, so it remains disconnected; mapping it
-as a wall loss would invent information. A caller must preserve and age the
-record, apply the callback's remaining filters, and feed the cancellation
-result into the drift step to complete integration.
+host primitives, and wall hits now feed them; see "Wall hits" below.
 
 The collision event's magnitude has a further producer: `0x5a9430` initializes
 event `+0x50..+0x58` and `+0x60` to zero and stamps `+0x08` from the clock at
@@ -206,13 +201,30 @@ componentwise to `+0x50..+0x58` and adds that vector's Euclidean length to
 event lifetime, not a single contact value or the length of the accumulated
 vector. The direct caller at `0x5af77a` passes a negated three-component vector
 prepared at `0x5af74a–0x5af773`. `rr_drift_collision_accumulate` implements
-this event accumulation for callers with equivalent vectors; the current host
-wall impulse has not been shown equivalent, and event lifetime and callback
-filters remain separate inputs. The vector-producing routine starts at
-`0x5af0e0` and is called at `0x5b2784` between calls through the two contact
-participants' vtable slot `+0x38`; the preceding code also calls slots `+0x20`
-and `+0x64`. The meanings of those virtual operations and the full vector
-calculation have not yet been established.
+this event accumulation for callers with equivalent vectors.
+
+### Wall hits
+
+The vector is the contact solver's impulse (`0x5af0e0`), in tonne metres per
+second, so the event magnitude is momentum exchanged:
+
+- A new touch gives `max((1 + e) * closing / (1/m + 0.4 * lever^2 / Iz), 0.3 * m)`.
+  The lower bound is applied at `0x5af4a7-0x5af4e4`.
+- Mass counts as at least 1.85 t (`0x593a00`); the inertia factor 0.4 is the
+  ordinary vehicle state (`0x593a40`). Restitution against a near-vertical wall
+  is 0.1 * 0.5 (`0x5a0c90`) and friction 0.3 * 0.3 (`0x5a0be0`).
+- An event is taken when its magnitude reaches 3 within 0.1 s of its creation, and
+  closes 0.3 s after its last touch. The record is consumed once per 0.5 s; severity
+  above 0.2 cancels. Banked points stay and the multiplier returns to one.
+- A hit between two cars counts only when one of them is a traffic car
+  (`0x56fbc0-0x56fbf8`). Two racers touching never cancels.
+
+Port: `rr_drift_wall_*` and `rr_drift_traffic_hit` in `src/race_rules.h`, for the
+player and the opponents. [inferred] The contact point is the leading box corner,
+or the middle of a flat side; yaw inertia comes from the body box; the lower bound
+applies to new touches only. For traffic hits the momentum is the player's mass
+times its change of velocity in the host's own car contact. `make
+race-drift-rules-test` covers the thresholds, timing and both sources.
 
 The scoring object dispatcher at `0x56ed10` selects a configured row by index;
 `0x56eab0` either starts a timed row or, for an immediate row, computes and

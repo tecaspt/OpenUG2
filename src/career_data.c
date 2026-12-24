@@ -789,6 +789,8 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         d->category = r[0x34]; d->stage = r[0x37];
         d->nai = r[0x7C]; d->hidden = r[0x7F];
         d->kind = kind_from_type(d->type);
+        for (k = 0; k < d->nai && k < CD_MAX_OPPONENTS; k++)
+            if (!blob_str(buf + bo, bs, rd16(r + 0x40 + 12 * k), d->opponent[k], sizeof d->opponent[k])) d->opponent[k][0] = 0;
     }
     for (i = 0; i < ns; i++) {
         const uint8_t *r = buf + so + (size_t)i * CD_STAGE_BYTES;

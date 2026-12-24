@@ -32,4 +32,7 @@ expect 1 /career: prologue done/
 expect 1 /career: lot [A-Z0-9]+ \S+.*\*/
 order /career: shop question answered Yes/ /career: lot [A-Z0-9]+ \S+.*\*/
 within /career: asking to enter/ /career: shop question answered/ 60
+# The car must be drawn where the scene puts it (build 31 drew it elsewhere).
+expect 2 /career: shop scene car on its path/
+forbid /career: shop scene car off its path/
 forbid /Segmentation|ASan|AddressSanitizer|LeakSanitizer|abort/

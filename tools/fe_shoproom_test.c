@@ -67,6 +67,50 @@ static void check_disc(void) {
     }
 }
 
+/* Where a turntable's own centre stands. */
+static void place_centre(float seconds, int place, float out[2]) {
+    static const float center[3] = {0, 5.4f, .2f};
+    float disc[16], placed[16];
+    fe_showroom_disc_matrix(center, 47, disc);
+    fe_showroom_place_matrix(seconds, place, disc, placed);
+    for (int a = 0; a < 2; a++)
+        out[a] = placed[a] * center[0] + placed[4 + a] * center[1] + placed[8 + a] * center[2] + placed[12 + a];
+}
+
+/* The turntable makes the same way as the car on it; the one before leaves. */
+static void check_arrival(void) {
+    for (int i = 0; i <= 5; i++) {
+        float at[2], offset[2];
+        place_centre(.1f * i, 0, at);
+        fe_showroom_arrival(.1f * i, 5.4f, offset);
+        assert(fabsf(at[0] - offset[0]) < 1e-4f && fabsf(at[1] - 5.4f - offset[1]) < 1e-4f);
+    }
+    float at[2];
+    place_centre(0, 2, at);
+    assert(fabsf(at[0]) < 1e-4f && fabsf(at[1] - 5.4f) < 1e-4f);
+}
+
+/* The rooms stand as modelled: the walls of every shop reach the floor's edges. */
+static void check_rooms_stand(const char *root) {
+    for (int i = 2; i < NROOMS - 1; i++) {
+        FeShowroom *room = fe_showroom_load_platform(root, rooms[i]);
+        assert(room);
+        float wide[2] = {0};
+        for (int m = 0; m < room->scene.count; m++) {
+            const N2Mesh *mesh = &room->scene.meshes[m];
+            const int floor = !strcmp(mesh->sname, "BACKDROP_FLOOR");
+            if (!floor && strcmp(mesh->sname, "BACKDROP")) continue;
+            for (int v = 0; v < mesh->nidx; v++)
+                wide[floor] = fmaxf(wide[floor], mesh->verts[(size_t)mesh->idx[v] * 5]);
+        }
+        if (wide[0] < .9f * wide[1]) {
+            fprintf(stderr, "%s: walls %.1f, floor %.1f\n", rooms[i], wide[0], wide[1]);
+            exit(1);
+        }
+        fe_showroom_free(room);
+    }
+}
+
 static void check_cycles(const char *root) {
     FeShowroom *showroom = fe_showroom_load(root);
     assert(showroom);
@@ -117,6 +161,7 @@ int main(void) {
         return 0;
     }
     check_disc();
+    check_arrival();
     check_light_sets(root);
     assert(SDL_Init(SDL_INIT_VIDEO) == 0);
     SDL_Window *window = SDL_CreateWindow("shoproom", 0, 0, 320, 180,
@@ -125,6 +170,7 @@ int main(void) {
     SDL_GLContext context = SDL_GL_CreateContext(window);
     assert(context);
     assert(rhi_device_create(&(RhiDeviceDesc){RHI_BACKEND_DEFAULT, 0, window}) == RHI_OK);
+    check_rooms_stand(root);
     check_cycles(root);
     rhi_device_destroy();
     SDL_GL_DeleteContext(context);

@@ -53,6 +53,17 @@ uint32_t rr_drag_grade_label(int grade);
  * from the PC 1.2 executable at the indicated image addresses. */
 enum { RR_DRIFT_ACTIVE=0, RR_DRIFT_STARTING=1, RR_DRIFT_IDLE=2,
        RR_DRIFT_BANKED=3, RR_DRIFT_CANCELLED=4 };
+/* Collision event sum, accepted record and its consumption latch; the rules
+ * are at rr_drift_collision_accumulate and the two functions after it. */
+typedef struct { float vector[3],magnitude; } RrDriftCollisionEvent;
+typedef struct { float age,severity; int valid,type,special; } RrDriftContactRecord;
+typedef struct { int latched; } RrDriftContact;
+/* One car's wall contacts: the open collision event, its age since creation
+ * and since the last touch (s), and the impulse waiting for the next step. */
+typedef struct {
+    RrDriftCollisionEvent event;RrDriftContactRecord record;RrDriftContact contact;
+    float age,quiet,pending;int open;
+} RrDriftWall;
 typedef struct {
     float bank,chain,quiet,angle; /* existing RaceDrift prefix */
     float raw_chain,multiplier;
@@ -63,6 +74,7 @@ typedef struct {
     float multiplier_cooldown;
     float directional_elapsed;
     int directional_active;
+    RrDriftWall wall;
 } RrDrift;
 /* Distances are metres, speed is m/s, angles and angular state are radians.
  * Initialize with rr_drift_inputs_default: zero is meaningful for factors. */
@@ -76,7 +88,7 @@ typedef struct {
     int directional_trigger; /* negative forward speed or the separately supplied flag */
     int scoring_multiplier; /* 0: retail controller, positive: explicit override */
     float edge_zone_factor; /* provisional, neutral 1 */
-    int wall_cancel;        /* provisional, neutral 0; not a contact boolean */
+    int wall_cancel;        /* result of rr_drift_wall_step, not a contact boolean */
 } RrDriftInputs;
 static inline RrDriftInputs rr_drift_inputs_default(void) {
     RrDriftInputs i={0};
@@ -129,7 +141,6 @@ static inline int rr_drift_multiplier_step(RrDrift *d,int car_class,float speed,
 /* 0x5a9430/0x5a9620: an event starts at zero and adds each contact vector
  * and its length. The scalar is a sum of lengths, not the length of the sum.
  * The caller owns event lifetime and supplies the retail-equivalent vectors. */
-typedef struct { float vector[3],magnitude; } RrDriftCollisionEvent;
 /* 0x592bd0: elapsed_ticks is the signed clock difference since the last
  * accumulation, in 1/4000-second ticks. The event expires at 1200 ticks. */
 static inline int rr_drift_collision_event_active(int32_t elapsed_ticks) {
@@ -160,7 +171,6 @@ static inline int rr_drift_collision_accumulate(RrDriftCollisionEvent *event,
 /* 0x56fb20: accepted collision records refresh timestamp and magnitude.
  * pair_contact is 0 for the type-3 branch; pair_special is the result of
  * the participant-type check for the other branch. */
-typedef struct { float age,severity; int valid,type,special; } RrDriftContactRecord;
 static inline int rr_drift_contact_record(RrDriftContactRecord *r,float event_age,
                                            float magnitude,int pair_contact,int pair_special) {
     if(!r || !isfinite(event_age) || event_age<0 || event_age>.1f ||
@@ -171,7 +181,6 @@ static inline int rr_drift_contact_record(RrDriftContactRecord *r,float event_ag
 }
 /* 0x56dca0 and 0x56eddb: the contact record is consumed once per
  * half-second window. This does not infer a record from a collision boolean. */
-typedef struct { int latched; } RrDriftContact;
 static inline int rr_drift_contact_cancel(RrDriftContact *c,float age,float severity,
                                           int type,int special) {
     if(!c || !isfinite(age) || !isfinite(severity) || age<0)return 0;
@@ -179,6 +188,73 @@ static inline int rr_drift_contact_cancel(RrDriftContact *c,float age,float seve
     if(c->latched)return 0;
     c->latched=(type==3 || special);
     return c->latched && severity>.2f;
+}
+/* 0x5af0e0: length of the impulse (tonne m/s) of one wall contact, for the
+ * vehicle body class 0x7a2470. The wall has no inverse mass or inertia.
+ *  - normal part: (1+e) * closing speed at the contact point / effective
+ *    inverse mass, at least 0.3 * mass (0x5af4a7-0x5af4e4), e = 0.1*0.5 for a
+ *    near-vertical wall (0x5a0c90);
+ *  - inverse mass is limited to 1/1.85 (0x593a00), and the inverse inertia is
+ *    scaled by 0.4 in the ordinary vehicle state (0x593a40);
+ *  - friction 0.3*0.3 (0x5a0be0) of the normal part, faded below 1 m/s of
+ *    sliding, at right angles to it.
+ * closing, slide: body-centre speeds into and along the wall (m/s). normal
+ * points out of the wall. [inferred] The contact point is the box corner that
+ * leads into the wall, or the middle of a side lying flat on it, and yaw
+ * inertia is that of the box. first=0 omits the 0.3*mass minimum: it belongs
+ * to a new touch, while the host reports a resting car on every tick. */
+static inline float rr_drift_wall_impulse(float closing,float slide,float mass,
+        float half_length,float half_width,float heading,float yaw_rate,
+        const float normal[2],int first) {
+    if(!normal || !isfinite(closing) || !isfinite(slide) || !isfinite(heading) ||
+       !isfinite(yaw_rate) || !isfinite(normal[0]) || !isfinite(normal[1]))return 0;
+    if(!(mass>0))mass=1.4f; /* same neutral mass as phys_car_contacts */
+    if(!(half_length>.5f))half_length=2.2f;
+    if(!(half_width>.25f))half_width=1;
+    float along=normal[0]*cosf(heading)+normal[1]*sinf(heading);
+    float across=-normal[0]*sinf(heading)+normal[1]*cosf(heading);
+    float x=half_length*fabsf(along)>.02f?-copysignf(half_length,along):0;
+    float y=half_width*fabsf(across)>.02f?-copysignf(half_width,across):0;
+    float lever=x*across-y*along;
+    closing-=yaw_rate*lever;
+    if(closing<=0)return 0;
+    float inertia=mass*(half_length*half_length+half_width*half_width)/3;
+    float inverse=1/fmaxf(mass,1.85f)+.4f*lever*lever/inertia;
+    float push=1.05f*closing/inverse;
+    if(first)push=fmaxf(push,.3f*fmaxf(mass,1.85f));
+    float friction=.09f*fminf(1,fabsf(slide));
+    return push*sqrtf(1+friction*friction);
+}
+/* One update of the wall rule. impulse is this tick's contact (0: none).
+ * 0x5a9430/0x5a9620 open an event and add to it, 0x592bd0 closes it 0.3 s
+ * after its last touch, 0x56fb20 records it only during its first 0.1 s, and
+ * 0x56dca0/0x56eddb consume the record. Returns 1 to cancel the chain. */
+static inline int rr_drift_wall_step(RrDriftWall *w,float impulse,float dt) {
+    if(!w || !isfinite(dt) || dt<=0)return 0;
+    if(w->open){w->age+=dt;w->quiet+=dt;
+        if(!rr_drift_collision_event_active((int32_t)lroundf(w->quiet*4000)))w->open=0;}
+    if(w->record.valid)w->record.age+=dt;
+    if(isfinite(impulse) && impulse>0) {
+        const float vector[3]={impulse,0,0};
+        if(!w->open){memset(&w->event,0,sizeof w->event);w->open=1;w->age=0;}
+        w->quiet=0;
+        if(rr_drift_collision_accumulate(&w->event,vector))
+            rr_drift_contact_record(&w->record,w->age,w->event.magnitude,0,0);
+    }
+    return w->record.valid && rr_drift_contact_cancel(&w->contact,w->record.age,
+        w->record.severity,w->record.type,w->record.special);
+}
+/* Host contact for the next step of this car's scoring. */
+static inline void rr_drift_wall_hit(RrDrift *d,float closing,float slide,float mass,
+        float half_length,float half_width,float heading,float yaw_rate,const float normal[2]) {
+    if(d && closing>0)d->wall.pending+=rr_drift_wall_impulse(closing,slide,mass,
+        half_length,half_width,heading,yaw_rate,normal,!d->wall.open);
+}
+/* 0x56fbc0-0x56fbf8: a hit between two cars counts only when one of them is a
+ * traffic car. momentum: what the host exchanged, tonne m/s. It shares the
+ * wall's event, as retail keeps one record per scoring car. */
+static inline void rr_drift_traffic_hit(RrDrift *d,float momentum) {
+    if(d && isfinite(momentum) && momentum>0)d->wall.pending+=momentum;
 }
 static inline float rr_drift_angle_factor(RrDrift *d,const RrDriftInputs *i) {
     /* 0x79da50 and 0x79da60, including their fourth entries. */
@@ -298,7 +374,8 @@ static inline void rr_drift_step_inputs(RrDrift *d,const RrDriftInputs *i,float 
             d->state=RR_DRIFT_ACTIVE;
     }
 }
-/* The legacy host lacks retail wheel surfaces and collision event timing. */
+/* The legacy host lacks retail wheel surfaces. A contact boolean carries no
+ * strength, so collision is not used: walls arrive through rr_drift_wall_hit. */
 static inline void rr_drift_step_factors(RrDrift *d,const float velocity[2],float heading,
         float metres,int grounded,int collision,float dt,int vehicle_class,float object_factor) {
     (void)metres;(void)grounded;(void)collision;
@@ -310,6 +387,7 @@ static inline void rr_drift_step_factors(RrDrift *d,const float velocity[2],floa
     i.object_factor=object_factor;
     i.angle=atan2f(side,forward);i.speed=hypotf(velocity[0],velocity[1]);
     i.directional_trigger=forward<0;
+    i.wall_cancel=rr_drift_wall_step(&d->wall,d->wall.pending,dt);d->wall.pending=0;
     rr_drift_step_inputs(d,&i,dt);
 }
 static inline void rr_drift_step_class(RrDrift *d,const float velocity[2],float heading,
@@ -345,6 +423,9 @@ int rr_url_init(RrUrl *,int count,const int *events,int races,const uint16_t poi
 int rr_url_record(RrUrl *,int event_id,const int places[RR_MAX_CARS]);
 int rr_url_undo_last(RrUrl *);
 int rr_url_place(const RrUrl *,int entrant);
+/* Row of the points table: by total, equal totals in entrant order with the player last (0x4a4730; the list is
+ * filled opponents first, 0x532ff4-0x53306e). The event winner prefers the player instead (rr_url_winner). */
+int rr_url_row(const RrUrl *,int entrant);
 int rr_url_next_event(const RrUrl *);
 int rr_url_winner(const RrUrl *); /* -1 incomplete, zero points, or unresolved non-player tie */
 /* Apply 0x528710's tie rule in the supplied participant traversal order.

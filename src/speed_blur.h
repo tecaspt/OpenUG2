@@ -72,6 +72,7 @@ typedef struct SpeedBlur {
     RhiPipeline tap, blend;
     RhiBuffer vertices;
     int width, height, half;     /* half: run the two passes at half size */
+    int copy;                    /* always copy the scene, as without a scene target */
 } SpeedBlur;
 
 /* Blurs the width x height main target in place, between scene draws. `view`
