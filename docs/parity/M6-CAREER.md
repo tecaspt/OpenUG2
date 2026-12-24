@@ -187,7 +187,7 @@ Stage-0 `req_total = 1` is now satisfied by the purchase the player actually mak
    hand-over does not satisfy it (`CR_REC_BOOKED` is skipped by the win count), so the crib race is still
    required to leave Stage 0.
 2. First wins pay the retail purse and margin-based reputation. [Career payout trace](CAREER-PAYOUTS.md).
-3. Stage complete = first wins in the stage ≥ stage requirement (+URL/sponsor counts); DVD covers count as met.
+3. No longer inferred: stage ends, unlocks, contracts and race movies follow the executable, see [CAREER-WALK.md](CAREER-WALK.md).
 4. Engage below 30 km/h inside the zone; text `ENTER RACE: <name> $<purse>` (retail ENGAGE_* dialog not yet used).
 5. Career screen order Resume, New; New over an existing save needs a second choice; no Load (one career per profile). UI_StartCareer's header text resolves to the Options caption, so the host titles it with `UI_MAIN_CAREER`.
 6. Career race difficulty medium; laps from the heat; car = the car in use.

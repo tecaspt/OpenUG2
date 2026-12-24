@@ -45,6 +45,7 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
 } FemReqKind;
 typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
+struct ChyronSong;                       /* music_chyron.h */
 typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO, FEM_SCR_TITLE } FemScreen;
 typedef struct FeMenu FeMenu;
 void fem_open_award(FeMenu *, const CrAwardFlow *, const CareerState *, const CareerData *);
@@ -122,6 +123,19 @@ unsigned fem_take_apply(FeMenu *);
 const StGraphics *fem_graphics(const FeMenu *);
 const StProfile *fem_current_profile(const FeMenu *);
 int fem_options_page(const FeMenu *);
+/* EA TRAX page: the song texts it lists (borrowed, music_chyron.h) and the song picked with Accept, else -1. */
+void fem_set_songs(FeMenu *, const struct ChyronSong *);
+int fem_take_song(FeMenu *);
+/* Controls page: the bindings it edits and how the host stores them and reads a pad during a capture.
+ * Without this the options hub has no Controls entry. */
+typedef struct FemControls {
+    struct CbBindings *bindings;
+    CmPlatform platform;
+    int  (*save)(void *user);                                   /* 0 = stored */
+    void (*sample)(void *user, int pad, CbPadSample *out);
+    void *user;
+} FemControls;
+void fem_set_controls(FeMenu *, const FemControls *);
 /* Profile-manager delete: the retail three-button question (GenericDialog_ThreeButton:
  * Delete / No / Cancel) answers through the same in-menu dialog path the options screen uses, so
  * the keyboard (arrows/Return/Escape), controller (D-pad/A/B) and a row tap all work.
@@ -239,7 +253,7 @@ int fem_input_locked(const FeMenu *);
 typedef struct FeChoice {
     const GameCatalog *cat;
     const CareerState *owned_filter;
-    int kind, event_index, car_index, laps, difficulty, option, options_page;
+    int kind, event_index, car_index, laps, difficulty, option;
     RrOptions rules;
     int event_indices[GC_MAX_EVENTS], nevents;
     int cars[64], ncars, selected;
@@ -250,7 +264,8 @@ typedef struct FeChoice {
     uint32_t track_name_keys[GC_MAX_EVENTS];
     int track_map_ids[GC_MAX_EVENTS], map_textures[GC_MAX_EVENTS];
     UgBuf map_buffers[GC_MAX_EVENTS]; int nmap_buffers;
-    int resolved_kind;
+    int customize;                       /* the page before the car shop: "Customize Car Select" (0x4b2524) */
+    int resolved_kind, metric;           /* metric: km, else miles */
     char track_status[160],car_status[160];
 
 } FeChoice;

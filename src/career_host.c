@@ -1,6 +1,7 @@
 /* career_host.c -- see career_host.h. */
 #include "career_host.h"
 #include "settings.h"
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -262,6 +263,7 @@ int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profi
             ch->loaded_pose = 1;
         }
         if (ch->st.car[0]) car = ch->st.car;   /* [inferred] continue in the career car */
+        cr_advance(&ch->st, &ch->cd);          /* a stage that the present rules call complete ends at once */
         if (ch->st.stage == 0 && ch->st.nowned == 0) ret = CH_BEGIN_LOT;   /* Stage 0 car not chosen yet */
     }
     int migrate = ch->st.covers_migrate || !ch->st.sms_ready;
@@ -551,7 +553,7 @@ int32_t ch_on_outrun(CareerHost *ch, int won)
     if (!ch || !ch->active || ch->race >= 0 || !ch->st.intro_done) return 0;
     CareerState before = ch->st;
     int32_t delta = cr_apply_outrun(&ch->st, &ch->cd, won);
-    if ((delta || won) && !ch_save(ch)) {
+    if ((delta || won || ch->st.nsms != before.nsms) && !ch_save(ch)) {
         ch->st = before;
         return 0;
     }
@@ -567,6 +569,51 @@ int ch_return(CareerHost *ch, const char *car, GfLaunch *out)
     memcpy(ch->spawn, ch->st.pose, sizeof ch->spawn);
     ch->spawn_valid = ch->st.pose[0] != 0.0f || ch->st.pose[1] != 0.0f;
     return 1;
+}
+
+/* The race table writes movie names in capitals and without the language; the files have both. */
+static int movie_file(const char *dataroot, const char *name, char out[40])
+{
+    char path[1100], want[2][48];
+    int found = 0;
+    snprintf(path, sizeof path, "%s/MOVIES", dataroot);
+    snprintf(want[0], sizeof want[0], "%s.vp6", name);
+    snprintf(want[1], sizeof want[1], "%s_en.vp6", name);
+    DIR *d = opendir(path);
+    for (struct dirent *e; d && found < 2 && (e = readdir(d)) != NULL;)
+        for (int k = 1; k >= found; k--) {
+            size_t n = strlen(e->d_name);
+            if (strcasecmp(e->d_name, want[k]) || n < 5 || n - 4 >= 40) continue;
+            memcpy(out, e->d_name, n - 4); out[n - 4] = 0;
+            found = k + 1;
+            break;
+        }
+    if (d) closedir(d);
+    return found != 0;
+}
+
+int ch_race_movies(const CareerHost *ch, int after, char out[CH_MAX_MOVIES][40])
+{
+    const char *name[CH_MAX_MOVIES] = {NULL, NULL};
+    int n = 0;
+    if (!ch || !ch->active || ch->race < 0 || ch->race >= ch->cd.nrace || ch_intro_pending(ch)) return 0;
+    const CdRace *r = &ch->cd.race[ch->race];
+    if (!after) {
+        name[0] = r->movie;
+        if (!strcasecmp(r->movie, "Scene20")) name[1] = "DriftTut";
+    } else {
+        int won = 0;
+        if (!ch->resolved) return 0;   /* left without a result */
+        for (int i = 0; i < ch->st.nrec; i++)
+            if (ch->st.rec[i].hash == r->name_hash) won = (ch->st.rec[i].flags & CR_REC_WON) != 0;
+        if (won && r->win_movie[0]) name[0] = r->win_movie;
+        else if (r->stage != ch->st.stage && ch->st.stage == 2) {   /* 0x513aac; the district follows at 0x53d82e */
+            name[0] = "Scene07"; name[1] = "UpperClass";
+        } else if (r->name_hash == cd_hash("S5_CIRCUIT_36")) name[0] = won ? "Scene15" : "Scene16";   /* 0x513ad8 */
+    }
+    for (int i = 0; i < CH_MAX_MOVIES; i++)
+        if (name[i] && name[i][0] && movie_file(ch->dataroot, name[i], out[n])) n++;
+    return n;
 }
 
 void ch_suspend(CareerHost *ch, float x, float y, float z, float heading)
@@ -736,11 +783,12 @@ int ch_shop_install(CareerHost *ch,const char *car,const GarageConfig *cfg)
 {
     if (!ch || !ch->active || ch->race >= 0 || !car || strcmp(car,ch->st.car)) return ST_E_ARG;
     CareerState before = ch->st;
+    int cost = cr_body_cost(&ch->st,&ch->cd,cfg);
     int rc = cr_shop_install(&ch->st,&ch->cd,ch->at_shop,cfg);
     if (rc == ST_OK) rc = cr_save_file(ch->root,ch->profile,&ch->st);
     if (rc != ST_OK) ch->st = before;
-    snprintf(ch->last,sizeof ch->last,"career: installation %s car %s shop %d price 0",
-             rc == ST_OK ? "saved" : "refused",car,ch->at_shop);
+    snprintf(ch->last,sizeof ch->last,"career: installation %s car %s shop %d price %d",
+             rc == ST_OK ? "saved" : "refused",car,ch->at_shop,cost);
     return rc;
 }
 

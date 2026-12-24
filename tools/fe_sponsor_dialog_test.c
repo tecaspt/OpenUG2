@@ -66,7 +66,8 @@ static FemRequest tap(FeMenu *m, SDL_Window *win, int button, int px, int py) {
 /* Open the retail question from the list: the accept arms the exit in one
  * fem_update and the choice is reported by the following one. */
 static int ask_delete(FeMenu *m) {                        /* 1 once the question is up */
-    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT); key(m, SDLK_RIGHT); fem_update(m, .04f);
+    for (int i = 0; i < 3; i++) key(m, SDLK_LEFT);   /* Create, Load, Delete, Rename */
+    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT); fem_update(m, .04f);
     key(m, SDLK_RETURN);                           /* Delete row: the list opens the question */
     for (int i = 0; i < 8 && !fem_profile_delete_question(m); i++)
         fem_update(m, .04f);
@@ -261,7 +262,7 @@ int main(void) {
     fem_open(m, FEM_SCR_MAIN); fem_update(m, .04f);
     fem_open(m, FEM_SCR_PROFILE); fem_update(m, .04f);
     CK(fep_refresh(pf) == ST_OK && pf->count >= 1);
-    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT); key(m, SDLK_RIGHT);
+    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT);
     r = key(m, SDLK_RETURN);                       /* first Accept: confirm banner */
     for (int i = 0; i < 8 && r.kind == FEM_REQ_NONE; i++) r = fem_update(m, .04f);
     CK(r.kind == FEM_REQ_NONE);
@@ -286,7 +287,7 @@ int main(void) {
     fem_set_profile_delete(m, NULL);
     fem_open(m, FEM_SCR_MAIN); fem_update(m, .04f);
     fem_open(m, FEM_SCR_PROFILE); fem_update(m, .04f);
-    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT); key(m, SDLK_RIGHT);
+    key(m, SDLK_RIGHT); key(m, SDLK_RIGHT);
     hook_calls = 0;
     r = key(m, SDLK_RETURN);                       /* first press: confirm banner, no delete */
     for (int i = 0; i < 8 && r.kind == FEM_REQ_NONE; i++) r = fem_update(m, .04f);

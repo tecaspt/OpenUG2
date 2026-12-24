@@ -160,10 +160,10 @@ static inline void shop_view_bounds(const ShopView *v, const float box[6], const
 }
 
 /* Our own views for installs whose presets cannot be read. None of the numbers
- * is retail's. A slot takes one of ten sides of the car and one of four sizes,
+ * is retail's. A slot takes one of eleven sides of the car and one of four sizes,
  * a multiple of the size the car has in the whole-car view. */
 enum { SHOP_FRONT, SHOP_FRONT_ABOVE, SHOP_QUARTER, SHOP_QUARTER_ABOVE, SHOP_REAR, SHOP_REAR_ABOVE,
-       SHOP_REAR_QUARTER, SHOP_WHEELS, SHOP_RIGHT, SHOP_LEFT };
+       SHOP_REAR_QUARTER, SHOP_WHEELS, SHOP_RIGHT, SHOP_LEFT_REAR, SHOP_LEFT_FRONT };
 static inline int shop_view_side(int slot, int vinyl, float *size) {
     *size = 1.0f;
     switch (slot) {
@@ -183,11 +183,12 @@ static inline int shop_view_side(int slot, int vinyl, float *size) {
     case 12: case 15: case 16: case 69: case 71: return SHOP_REAR_QUARTER;   /* spoiler, taillights, exhaust */
     case 29: case 73: *size = 1.25f; return SHOP_WHEELS;         /* rims */
     case 153: return SHOP_WHEELS;                                /* window tint */
-    case 55: case 57: *size = 2.0f; return SHOP_LEFT;            /* left decals */
+    case 55: *size = 2.0f; return SHOP_LEFT_REAR;                /* left door decal */
+    case 57: *size = 2.0f; return SHOP_LEFT_FRONT;               /* left quarter decal */
     case 95: return SHOP_RIGHT;
     case 64: case 65: case 66: case 67:                          /* vinyls, by shop_view_vinyl */
         if (vinyl == 0) { *size = 1.5f; return SHOP_FRONT_ABOVE; }
-        return vinyl == 2 ? SHOP_LEFT : vinyl < 0 || vinyl == 4 ? SHOP_RIGHT : SHOP_QUARTER_ABOVE;
+        return vinyl == 2 ? SHOP_LEFT_FRONT : vinyl < 0 || vinyl == 4 ? SHOP_RIGHT : SHOP_QUARTER_ABOVE;
     }
     return SHOP_QUARTER;
 }
@@ -197,7 +198,9 @@ static inline int shop_view_side(int slot, int vinyl, float *size) {
  * middle of the free area. At the two smaller sizes all of the car stays in that
  * area; at the larger ones the part does, whose bounds are `part` (NULL for
  * none), and the view centres between it and the car. `open` is the part with
- * its panel swung open, NULL when it stays shut; then all of that must fit.
+ * its panel swung open, NULL when it stays shut. A lid that ends more than half
+ * a metre behind the car is a roof over the trunk, and all of it must fit too.
+ * Any other rises over the opening, and its top may go behind the menu bar.
  *
  * The view into the trunk follows the lid: a third of its tilt from upright. A
  * flat boot lid is seen from above. An upright tailgate swings out level over
@@ -209,7 +212,8 @@ static inline ShopView shop_view_fit(const ShopView *whole, int slot, int vinyl,
         [SHOP_QUARTER] = {310, 3, 25},        [SHOP_QUARTER_ABOVE] = {310, 12, 25},
         [SHOP_REAR] = {75, 3, 20},            [SHOP_REAR_ABOVE] = {80, 22, 0},
         [SHOP_REAR_QUARTER] = {110, 3, 20},   [SHOP_WHEELS] = {40, 5, -25},
-        [SHOP_RIGHT] = {0, 3, 20},            [SHOP_LEFT] = {180, 3, 20}
+        [SHOP_RIGHT] = {0, 3, 20},
+        [SHOP_LEFT_REAR] = {150, 3, -20},     [SHOP_LEFT_FRONT] = {210, 3, 20}
     };
     const float middle = .5f * (SHOP_VIEW_FREE_TOP + SHOP_VIEW_FREE_BOTTOM);
     const float room[2] = {1.9f, .98f * (SHOP_VIEW_FREE_TOP - SHOP_VIEW_FREE_BOTTOM)};
@@ -221,7 +225,7 @@ static inline ShopView shop_view_fit(const ShopView *whole, int slot, int vinyl,
     const int close = part && size >= 1.5f;
     float above = side[at].above * (3.14159265358979323846f / 180.0f);
     if (part && at == SHOP_REAR_ABOVE) above = atan2f(part[3] - part[0], part[5] - part[2]) / 3.0f;
-    if (open) part = open;
+    if (open && open[0] < car[0] - .5f) part = open;
     v.yaw = side[at].yaw;
     v.steer = side[at].steer;
     v.target[0] = centre[0];

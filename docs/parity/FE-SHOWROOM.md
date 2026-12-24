@@ -110,6 +110,20 @@ The 640×480 main-menu capture uploads the same direct RSX paint and pose as Qui
 
 The managed cube read from `0x87088c` in Main has the same six level-zero payloads as the Quick Race Car Select cube and the installed Showroom.BIN cube. The OpenUG2 direct-body uploads differ from the main-menu capture by at most 0.000021 across the SH terms, 0.000021 across the view rotation and 0.00000002 across the material constants at the calls above. The maximum local-eye component difference is 0.00808.
 
+### Texture slots of light covers and kit skin
+
+A car's meshes name generic slots (`HEADLIGHT_GLASS_LEFT` and so on). `0x638504–0x6385fe`
+and `0x636840–0x636ab6` replace each by the texture of the fitted part, whose names
+`0x631e20–0x632755` builds: the lamp part's name plus `_OFF`, or `_GLASS_OFF` for its
+cover. The covers are mostly black sheets added over the lamp. The port drew them
+untextured on every car but the RSX, that is opaque white, and so fed the glow.
+
+Texture slot and light material `a7366ae6` mark the kit skin: bumpers, skirts and the
+cladding of stock cars. It takes the paint material (`0x623434–0x623446`) and the body
+skin (`0x636918`). It was drawn with the white default material. Only a carbon kit tells
+the two apart (`0x634afb–0x634e63`): bumpers and wide panels turn wholly to carbon,
+skirts and doors on their kit skin alone.
+
 ## Headlamp flare pass
 
 - The FE renderer calls `0x61ace0` at `0x5cac9c`. Its slot checks at `0x61ad32–0x61ad56` precede `0x61ad6c → 0x615630`. `0x620548–0x6205ac` creates type-zero flares for sockets `0x9db90133` and `0xd09091c6` from the geometry markers. The stock RSX markers are at file offsets `0x6c090` and `0x6c0e0`. The FE submission goes through `0x6159de → 0x490920` with mode zero.

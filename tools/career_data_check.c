@@ -139,7 +139,7 @@ static void check_perf(const CareerData *cd) {
     {
         int u = cd_find_ulk(cd, 1);
         EXPECT(u >= 0 && cd->ulk[u].l[0].type == CD_ULK_START && cd->ulk[u].l[1].type == CD_ULK_WINS &&
-               cd->ulk[u].l[1].value == ((3u << 16) | 13u) && cd->ulk[u].l[2].type == CD_ULK_SPONSOR_WINS, "engine unlocks");
+               cd->ulk[u].l[1].value == ((3u << 16) | 13u) && cd->ulk[u].l[2].type == CD_ULK_URL_WINS, "engine unlocks");
         u = cd_find_ulk(cd, 10);
         EXPECT(u >= 0 && cd->ulk[u].l[0].type == CD_ULK_START && cd->ulk[u].l[2].type == CD_ULK_START, "aero always open");
     }

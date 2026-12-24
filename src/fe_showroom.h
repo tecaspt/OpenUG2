@@ -207,6 +207,7 @@ typedef struct {
     float suspension[2];
     uint8_t bulb_rgb[3];
     int split_hood;
+    const char *modes;       /* authored draw mode of each car texture (N2_DRAW_*) */
     int floor_reflections;   /* road reflection level 2 and up */
     const char *car_name;
     unsigned moving_panels;

@@ -57,6 +57,21 @@ void music_player_destroy(MusicPlayer *p)
     free(p);
 }
 
+static int start_song(MusicPlayer *p, int song, const char *reason)
+{
+    int stream = music_song_stream(&p->file, song);
+    if (stream < 0) return 0;
+    p->stream = music_stream_open(&p->file, stream, &p->rate, &p->channels);
+    if (!p->stream) return 0;
+    p->song = song;
+    p->serial++;
+    fe_trace("music start song=%d serial=%u context=%d ambient=%d", song, p->serial, p->context, p->ambient);
+    p->phase = 0; p->in_prev = p->in_cur = 0;
+    printf("music: t=%.2f start song=%d list=%s reason=%s\n", now_seconds() - p->born, song,
+           p->context ? "world" : "front", reason);
+    return 1;
+}
+
 static void start_next(MusicPlayer *p, const char *reason)
 {
     fe_trace("music stop song=%d ambient=%d", p->song, p->ambient);
@@ -67,17 +82,7 @@ static void start_next(MusicPlayer *p, const char *reason)
     for (int i = 0; i < ST_TRAX_COUNT; i++) {
         int song = music_trax_next(&p->trax, p->context);
         if (song < 0) return;
-        int stream = music_song_stream(&p->file, song);
-        if (stream < 0) continue;
-        p->stream = music_stream_open(&p->file, stream, &p->rate, &p->channels);
-        if (!p->stream) continue;
-        p->song = song;
-        p->serial++;
-        fe_trace("music start song=%d serial=%u context=%d ambient=%d", song, p->serial, p->context, p->ambient);
-        p->phase = 0; p->in_prev = p->in_cur = 0;
-        printf("music: t=%.2f start song=%d list=%s reason=%s\n", now_seconds() - p->born, song,
-               p->context ? "world" : "front", reason);
-        return;
+        if (start_song(p, song, reason)) return;
     }
 }
 
@@ -86,6 +91,17 @@ void music_player_configure(MusicPlayer *p, const StProfile *profile)
     if (!p || !profile || !music_trax_configure(&p->trax, profile)) return;
     atomic_store(&p->flush, 1);
     if (!atomic_load(&p->held)) start_next(p, "trax settings");
+}
+
+/* EA Trax page, Accept on a song (0x56b20b calls 0x480c10 with its track). */
+void music_player_play(MusicPlayer *p, int song)
+{
+    if (!p || song < 0 || atomic_load(&p->held)) return;
+    atomic_store(&p->flush, 1);
+    music_stream_close(p->stream);
+    p->stream = NULL;
+    p->song = -1;
+    if (!start_song(p, song, "trax page")) start_next(p, "trax page");
 }
 
 /* Retail changes song only when one ends, on explicit play (title, front end entry 0x5800ce, EA Trax

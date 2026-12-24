@@ -174,12 +174,12 @@ static int parse_token(InputScript *s, char *tok, char *err, size_t en) {
             if (b == SDL_CONTROLLER_BUTTON_INVALID) { set_err(err, en, "unknown pad button '%s'", val); return 0; }
             it->kind = IS_PAD;
             it->a = (int)b;
-        } else if (strcmp(p, "click") == 0) {
+        } else if (strcmp(p, "click") == 0 || strcmp(p, "move") == 0) {
             if (!parse_float(val, &it->x, &e) || *e != ':' || !parse_float(e + 1, &it->y, &e) || *e) {
                 set_err(err, en, "bad click position '%s' (expected X:Y)", val); return 0;
             }
             if (it->x < 0 || it->x > 1 || it->y < 0 || it->y > 1) { set_err(err, en, "click position '%s' out of 0..1", val); return 0; }
-            it->kind = IS_CLICK;
+            it->kind = p[0] == 'm' ? IS_MOVE : IS_CLICK;
         } else if (strcmp(p, "fdown") == 0) {
             long id;
             if (!parse_long(val, &id, &e) || *e != ':' || !parse_float(e + 1, &it->x, &e) || *e != ':' ||
@@ -306,6 +306,11 @@ static int emit(const IsItem *it, int release, SDL_Event *out, int *cnt, int max
         e.cbutton.button = (Uint8)it->a;
         e.cbutton.state = release ? SDL_RELEASED : SDL_PRESSED;
         break;
+    case IS_MOVE:
+        e.type = SDL_MOUSEMOTION;
+        e.motion.x = px(it->x, w);
+        e.motion.y = px(it->y, h);
+        break;
     case IS_CLICK:
         if (!release) {
             e.type = SDL_MOUSEMOTION;
@@ -385,7 +390,7 @@ int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, in
         SDL_Event e;
         if (it->kind == IS_WAIT || it->frame != sf) continue;
         switch (it->kind) {
-        case IS_KEY: case IS_PAD: case IS_CLICK: case IS_STAP:
+        case IS_KEY: case IS_PAD: case IS_CLICK: case IS_STAP: case IS_MOVE:
             if (!emit(it, 0, out, &cnt, max, win_w, win_h)) return cnt;
             break;
         case IS_FDOWN: case IS_FUP:

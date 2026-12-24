@@ -8,16 +8,31 @@
 #include <assert.h>
 #include "game_catalog.h"
 
+static int leaf_x,leaf_y,hub_x,hub_y;
 static void save(const char *path, int w, int h) {
     unsigned char *px = malloc((size_t)w * h * 3);
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
-    int back_pixels=0;
-    for(int y=660;y<708;y++)for(int x=36;x<255;x++) {
-        size_t at=((size_t)y*w+x)*3;
-        if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
+    /* The main menu has no Back; other pages use either the retail pill or keyboard hint. */
+    if (strstr(path, "profile-delete-confirm")) {
+        int visible = 0;
+        for (int y=240;y<480;y++) for (int x=300;x<660;x++) {
+            size_t at=((size_t)y*w+x)*3;
+            if(px[at]>80 || px[at+1]>80 || px[at+2]>80) visible++;
+        }
+        assert(visible>100);
+    } else if (!strstr(path, "m2-main.png")) {
+        int x = leaf_x, y = leaf_y, back_pixels = 0;
+        if (strstr(path, "options-hub") || (strstr(path, "profile-") && !strstr(path, "keyboard"))) {
+            x = hub_x; y = hub_y;
+        } else if (strstr(path, "profile-keyboard")) { x = 145; y = 680; }
+        for(int py=y-17;py<=y+17;py++)for(int pxpos=x-100;pxpos<=x+100;pxpos++) {
+            if(pxpos<0 || pxpos>=w || py<0 || py>=h) continue;
+            size_t at=((size_t)py*w+pxpos)*3;
+            if(px[at]>80 || px[at+1]>80 || px[at+2]>80)back_pixels++;
+        }
+        fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
+        assert(back_pixels>100);
     }
-    fprintf(stderr,"visible Back %s: %d pixels\n",path,back_pixels);
-    assert(back_pixels>100);
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
     png_infop i = png_create_info_struct(p);
@@ -41,6 +56,22 @@ static void click(FeMenu *m, SDL_Window *win, int x, int y) {
     fem_event(m, &e, win);
     e.type = SDL_MOUSEBUTTONUP;
     fem_event(m, &e, win);
+}
+/* f190304d replaced the old fixed Back hit box with the retail help-bar pills. */
+static void help_back(UgAssets *assets, unsigned mask, int *x, int *y) {
+    GvScreen bar = {0}; unsigned bits[6]; float px[6], py[6];
+    const unsigned shown = GV_BAR_CONTINUE | GV_BAR_PART | GV_BAR_PACKAGE | GV_BAR_READ | GV_BAR_BACK;
+    assert(gv_screen_load(&bar, assets, "UI_PC_Help_Bar.fng"));
+    gv_helpbar_mask(&bar, assets, mask, shown, NULL, NULL);
+    gv_screen_update(&bar, 0);
+    int n = gv_helpbar_pills(&bar, mask, shown, bits, px, py);
+    *x = *y = 0;
+    for (int i = 0; i < n; i++) if (bits[i] == GV_BAR_BACK) {
+        *x = (int)((px[i] + 320) * 960 / 640);
+        *y = (int)((py[i] + 240) * 720 / 480);
+    }
+    assert(*x && *y);
+    gv_screen_free(&bar);
 }
 static const char *dir;
 static int W = 960, H = 720;
@@ -75,12 +106,15 @@ int main(int argc, char **argv) {
     assert(gv_screen_load(&kb,&assets,"UI_VirtualKeyboard.fng"));gv_screen_update(&kb,2000);
     float ax=0,ay=0,dx=0,dy=0;
     for(int i=0;i<kb.scene.n;i++){UgNode *n=&kb.scene.nodes[i];if(n->obj->guid==0x10c1a){ax=(n->we+320)*W/640;ay=(n->wf+240)*H/480;}if(n->obj->guid==0x10c82){dx=(n->we+320)*W/640;dy=(n->wf+240)*H/480;}}
+    help_back(&assets,0x401,&leaf_x,&leaf_y); help_back(&assets,0x405,&hub_x,&hub_y);
     assert(ax && dx);gv_screen_free(&kb);ug_assets_close(&assets);
     FeMenu *m=fem_create(argv[1],&cat,1);assert(m);assert(fem_set_storage(m,config,profiles)==ST_OK);
     fem_open(m,FEM_SCR_MAIN);frames(m,30,"m2-main.png");
     StRegStore external;assert(st_reg_open_ini(&external,config)==ST_OK);
     assert(st_reg_set_string(&external,"PauseOwnedKey","retained")==ST_OK);st_reg_close(&external);
-    key(m,SDLK_RIGHT);frames(m,20,NULL);key(m,SDLK_RIGHT);frames(m,20,NULL);key(m,SDLK_RETURN);frames(m,40,"options-hub.png");
+    /* 747d34b6 makes Online and LAN focusable, adding two steps to Options. */
+    for(int i=0;i<5;i++){key(m,SDLK_RIGHT);frames(m,20,NULL);}
+    key(m,SDLK_RETURN);frames(m,40,"options-hub.png");
     assert(fem_screen(m)==FEM_SCR_OPTIONS && fem_options_page(m)==OM_SCREEN_HUB);
     key(m,SDLK_RETURN);frames(m,40,"audio.png");assert(fem_options_page(m)==OM_SCREEN_AUDIO);
     float volume=fem_current_profile(m)->audio.master;key(m,SDLK_LEFT);frames(m,1,NULL);assert(fem_current_profile(m)->audio.master<volume);assert(fem_take_apply(m)&FEM_APPLY_PROFILE);
@@ -93,7 +127,7 @@ int main(int argc, char **argv) {
     key(m,SDLK_ESCAPE);frames(m,40,NULL);key(m,SDLK_RIGHT);frames(m,20,NULL);key(m,SDLK_RETURN);frames(m,40,"player.png");assert(fem_options_page(m)==OM_SCREEN_PLAYER);
     key(m,SDLK_RIGHT);frames(m,1,NULL);assert(fem_take_apply(m)&FEM_APPLY_PROFILE);
     /* Touch Back through the leaf and hub to Main. */
-    click(m,win,145,680);frames(m,40,NULL);click(m,win,145,680);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
+    click(m,win,leaf_x,leaf_y);frames(m,40,NULL);click(m,win,hub_x,hub_y);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
     key(m,SDLK_LEFT);frames(m,20,NULL);key(m,SDLK_RETURN);frames(m,40,"profile-manager.png");assert(fem_screen(m)==FEM_SCR_PROFILE);
     key(m,SDLK_RETURN);frames(m,40,"profile-keyboard.png");
     click(m,win,(int)ax,(int)ay);frames(m,1,NULL);click(m,win,(int)dx,(int)dy);frames(m,40,"profile-created.png");
@@ -111,15 +145,15 @@ int main(int argc, char **argv) {
     printf("fe_m2_check: Main/options/profile/touch keyboard/persistence PASS\n");
     /* The Profile screen and keyboard both retain a tap-reachable Back. */
     key(m,SDLK_RETURN);frames(m,30,NULL);click(m,win,145,680);frames(m,30,NULL);
-    click(m,win,145,680);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
+    click(m,win,hub_x,hub_y);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
     fem_destroy(m);
-    /* Missing retail packages must never permit an invisible profile mutation. */
+    /* c3167c4e routes no-art profile Back through the asynchronous carousel. */
     m=fem_create("/missing-openug2-retail",&cat,0);assert(m);assert(fem_set_storage(m,config,profiles)==ST_OK);
     fem_open(m,FEM_SCR_OPTIONS);assert(!fem_visual_available(m) && fem_status(m)[0]);
     volume=fem_current_profile(m)->audio.master;key(m,SDLK_RETURN);key(m,SDLK_LEFT);fem_update(m,1);
     assert(fem_current_profile(m)->audio.master==volume);key(m,SDLK_ESCAPE);assert(fem_screen(m)==FEM_SCR_MAIN);
     fem_open(m,FEM_SCR_PROFILE);key(m,SDLK_RETURN);fem_update(m,1);assert(!strcmp(fem_current_profile(m)->name,"OPENUG2"));
-    key(m,SDLK_ESCAPE);assert(fem_screen(m)==FEM_SCR_MAIN);fem_destroy(m);
+    key(m,SDLK_ESCAPE);fem_update(m,1);assert(fem_screen(m)==FEM_SCR_MAIN);fem_destroy(m);
     puts("fe_m2_check: keyboard/manager touch Back and missing-art fail-closed PASS");
     rhi_device_destroy();
     return 0;

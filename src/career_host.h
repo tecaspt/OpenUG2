@@ -131,6 +131,12 @@ int32_t ch_on_outrun(CareerHost *ch, int won);
 /* Post-race Continue: free-roam launch back to the career city at the pre-race pose (spawn_valid set). */
 int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
 /* Free-roam pose update + save (call on quit to Main). Leaves the career inactive. */
+/* Story movies of the race entered with ch_engage, as MOVIES file names without extension. `after` = 0: before the race
+ * (0x499b7e; Scene20 is followed by the drift lesson, 0x53d6a1). 1: on leaving its results, before ch_return (0x513a50):
+ * the movie of its win, else the one of the stage change 1 -> 2, else the ending. Returns the count, missing files are
+ * left out. */
+#define CH_MAX_MOVIES 2
+int  ch_race_movies(const CareerHost *ch, int after, char out[CH_MAX_MOVIES][40]);
 void ch_suspend(CareerHost *ch, float x, float y, float z, float heading);
 /* Map icons for available career events, then open shops (HMI_SHOP). Returns count. */
 int  ch_icons(const CareerHost *ch, HudMapIcon *out, int cap);

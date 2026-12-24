@@ -63,7 +63,8 @@ void fec_sync(FeChoice *c,GvScreen *s,float seconds) {
             n->tex_override=tex;n->app_hidden=!tex;
             if(!tex)snprintf(c->car_status,sizeof c->car_status,"car model logo unavailable: %.31s",name);
         }
-        if(n->obj->guid==0xe1e52)n->text_override=c->owned_filter ? "Car Select" : gv_text(s->assets,ug_hash_upper("QR_CAR_SELECT_TITLE"),"Quick Race Car Select");
+        if(n->obj->guid==0xe1e52)n->text_override=c->owned_filter ? "Car Select" :
+            c->customize ? gv_text(s->assets,0x61032ce5u,"Customize Car Select") : gv_text(s->assets,ug_hash_upper("QR_CAR_SELECT_TITLE"),"Quick Race Car Select");
     }
     if(c->cat->car[c->car_index].rated)fe_rating_bars(s,c->cat->car[c->car_index].rating);
     ug_scene_relayout(&s->scene);

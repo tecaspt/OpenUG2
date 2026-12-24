@@ -11,7 +11,6 @@
 125:key=Return
 145:key=Return
 165:key=Return
-185:key=Return
 205:key=Right
 230:shot=save-other-car-stock.png
 245:key=Left

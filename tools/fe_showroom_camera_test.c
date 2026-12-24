@@ -620,7 +620,7 @@ static void check_car_frames(const char *root) {
     static const int slots[] = {1, 2, 6, 7, 9, 11, 12, 13, 14, 15, 16, 27, 29, 32, 34, 52, 53, 54, 55, 56, 57, 58,
                                 63, 64, 68, 69, 70, 71, 73, 93, 94, 95, 96, 153, 154, 155, 156, 157, 159, 160, 161, 162};
     static const float aspects[] = {4 / 3.f, 1.43f, 16 / 9.f};   /* 4:3 and wide iPads, 16:9 */
-    int cars = 0, parts = 0, wholes = 0, lids = 0;
+    int cars = 0, parts = 0, wholes = 0, lids = 0, roofs = 0;
     char path[1024];
     long glen = 0;
     snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
@@ -679,8 +679,11 @@ static void check_car_frames(const char *root) {
                     shop_view_side(slots[s], vinyl, &size);
                     const int close = boxed && size >= 1.5f;
                     if (opens) {
-                        memcpy(box, open, sizeof box);
+                        const int roof = open[0] < all[0] - .5f;
+                        if (roof) memcpy(box, open, sizeof box);
                         lids++;
+                        roofs += roof;
+                        require("SUV tailgates make a roof, other lids do not", roof == suv);
                         /* an upright tailgate stands level over the trunk */
                         require("view under a tailgate", !upright ||
                                 fit.eye[2] - fit.target[2] < .2f * (fit.target[1] - fit.eye[1]));
@@ -702,7 +705,18 @@ static void check_car_frames(const char *root) {
     free(global);
     require("cars found", cars > 20);
     require("trunks open", lids > cars);
+    require("tailgates open", roofs > 0);
     printf("own views: %d cars, %d with the whole car and %d with the part in the free area\n", cars, wholes, parts);
+}
+
+/* Left decals: the door is seen from behind, the quarter from the front. */
+static void check_left_views(void) {
+    const ShopView whole = fe_showroom_whole_view(0);
+    const float car[6] = {-2.1f, -.95f, -.2f, 2.1f, .95f, 1.2f}, centre[2] = {0, 5.4f};
+    const ShopView door = shop_view_fit(&whole, 55, -1, NULL, NULL, car, centre, .3f);
+    const ShopView quarter = shop_view_fit(&whole, 57, -1, NULL, NULL, car, centre, .3f);
+    require("left door from behind", door.yaw > 90 && door.yaw < 180);
+    require("left quarter from the front", quarter.yaw > 180 && quarter.yaw < 270);
 }
 
 int main(void) {
@@ -763,6 +777,7 @@ int main(void) {
     check_view_table();
     check_shop_moves();
     const char *root = getenv("OPENUG2_DATA");
+    check_left_views();
     if (root) check_car_frames(root);
     else puts("fe_showroom_camera_test: OPENUG2_DATA not set, car frames skipped");
     puts("fe_showroom_camera_test: PASS");

@@ -605,9 +605,9 @@ static long add_keyed_model(unsigned char *buf, long pos, const char *name,
 }
 
 static void test_builder_authored_model_keys(void) {
-    const char *root = "build/world_instance_key_fixture";
-    const char *companion_path = "build/world_instance_key_fixture/L4RA.BUN";
-    const char *stream_path = "build/world_instance_key_fixture/STREAML4RA.BUN";
+    const char *root = "build/scratch/world_instance_key_fixture";
+    const char *companion_path = "build/scratch/world_instance_key_fixture/L4RA.BUN";
+    const char *stream_path = "build/scratch/world_instance_key_fixture/STREAML4RA.BUN";
     assert(mkdir(root, 0777) == 0 || errno == EEXIST);
     unsigned char companion[256], stream[4096], placement[64];
     long clen = make_regions(companion, sizeof companion);
@@ -665,9 +665,9 @@ static void test_builder_authored_model_keys(void) {
 }
 
 static void test_road_sign_family_placements(void) {
-    const char *root="build/world_instance_sign_fixture";
-    const char *cp="build/world_instance_sign_fixture/L4RA.BUN";
-    const char *sp="build/world_instance_sign_fixture/STREAML4RA.BUN";
+    const char *root="build/scratch/world_instance_sign_fixture";
+    const char *cp="build/scratch/world_instance_sign_fixture/L4RA.BUN";
+    const char *sp="build/scratch/world_instance_sign_fixture/STREAML4RA.BUN";
     const struct {const char *name;int movable;} cases[]={
         {"XS_Speed35_1a_00",1},{"XS_WarnCurve_1a_00",1},
         {"XS_NoParkAnytime_1a_00",1},{"XS_NoParkingA_1a_00",1},
@@ -725,9 +725,9 @@ static long fixture_group(unsigned char *dst, const char *name,
  * are exclusive to one event's group, so a sibling event's selection does hide
  * those placements. It stays safe only because of the two rules above. */
 static void test_selection_never_hides_ground(void) {
-    const char *root="build/world_instance_ground_fixture";
-    const char *cp="build/world_instance_ground_fixture/L4RA.BUN";
-    const char *sp="build/world_instance_ground_fixture/STREAML4RA.BUN";
+    const char *root="build/scratch/world_instance_ground_fixture";
+    const char *cp="build/scratch/world_instance_ground_fixture/L4RA.BUN";
+    const char *sp="build/scratch/world_instance_ground_fixture/STREAML4RA.BUN";
     assert(mkdir(root,0777)==0 || errno==EEXIST);
     unsigned char companion[1024],stream[8192],roads[2*64],walls[2*64],ov[24]={0},groups[256];
     long clen=make_regions(companion,sizeof companion), glen=0;
@@ -786,9 +786,9 @@ static void test_selection_never_hides_ground(void) {
  * -- XO_RoadBarrierB, TRN_OldTownGrass and TRN_wallguardpost02 collapsed onto
  * the map origin, TRN_BushBottomwall_02 stranded 203 m from its record. */
 static void test_ground_prototype_follows_its_instance_transform(void) {
-    const char *root="build/world_instance_ground_xform_fixture";
-    const char *cp="build/world_instance_ground_xform_fixture/L4RA.BUN";
-    const char *sp="build/world_instance_ground_xform_fixture/STREAML4RA.BUN";
+    const char *root="build/scratch/world_instance_ground_xform_fixture";
+    const char *cp="build/scratch/world_instance_ground_xform_fixture/L4RA.BUN";
+    const char *sp="build/scratch/world_instance_ground_xform_fixture/STREAML4RA.BUN";
     assert(mkdir(root,0777)==0 || errno==EEXIST);
     unsigned char companion[1024],stream[8192],slabs[2*64];
     long clen=make_regions(companion,sizeof companion);
@@ -863,10 +863,10 @@ static void test_ground_prototype_follows_its_instance_transform(void) {
 /* The loader must hand each mesh the visibility data of the placement it came
  * from: zone section list, flags, models present and the row of hidden cells. */
 static void test_visibility_records(void) {
-    const char *root="build/world_instance_visibility_fixture";
-    const char *cp="build/world_instance_visibility_fixture/L4RA.BUN";
-    const char *sp="build/world_instance_visibility_fixture/STREAML4RA.BUN";
-    const char *bp="build/world_instance_visibility_fixture/PrecullerBooBooScript.hoo";
+    const char *root="build/scratch/world_instance_visibility_fixture";
+    const char *cp="build/scratch/world_instance_visibility_fixture/L4RA.BUN";
+    const char *sp="build/scratch/world_instance_visibility_fixture/STREAML4RA.BUN";
+    const char *bp="build/scratch/world_instance_visibility_fixture/PrecullerBooBooScript.hoo";
     assert(mkdir(root,0777)==0 || errno==EEXIST);
     /* region 17 lists sections 17 and 300; the list chunk follows the polygons */
     unsigned char companion[1024],zone[4+0xa4];
@@ -954,9 +954,9 @@ static void test_visibility_records(void) {
 /* Missing event filtering used to emit every race's props; filtering by model
  * name instead would also remove the identically named ordinary neighbors. */
 static void test_scenery_event_assembly(void) {
-    const char *root="build/world_instance_event_fixture";
-    const char *cp="build/world_instance_event_fixture/L4RA.BUN";
-    const char *sp="build/world_instance_event_fixture/STREAML4RA.BUN";
+    const char *root="build/scratch/world_instance_event_fixture";
+    const char *cp="build/scratch/world_instance_event_fixture/L4RA.BUN";
+    const char *sp="build/scratch/world_instance_event_fixture/STREAML4RA.BUN";
     assert(mkdir(root,0777)==0 || errno==EEXIST);
     unsigned char companion[1024],stream[4096],placements[5*64],ov[32]={0},groups[256];
     long clen=make_regions(companion,sizeof companion), glen=0;
@@ -1030,8 +1030,13 @@ static void test_scenery_event_assembly(void) {
     }
     free_scene(&scene);free_scene(&vista);
     memset(&scene,0,sizeof scene);memset(&vista,0,sizeof vista);
-    /* Out-of-contract ids and corrupt tables still fail closed. */
-    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-2,WG_MARKERS_NONE));
+    /* Stage IDs -2 through -6 became valid in f190304d. */
+    assert(world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-2,WG_MARKERS_NONE));
+    assert(stats.scenery_effective == -2);
+    free_scene(&scene);free_scene(&vista);
+    memset(&scene,0,sizeof scene);memset(&vista,0,sizeof vista);
+    /* Invalid IDs and corrupt tables still fail closed. */
+    assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,-7,WG_MARKERS_NONE));
     assert(!scene.count&&!vista.count);
     assert(!world_instance_build_for_event(&scene,&vista,root,bundles,1,0,0,10,NULL,0,&stats,65536,WG_MARKERS_NONE));
     assert(!scene.count&&!vista.count);
@@ -1082,7 +1087,7 @@ static void test_positioned_model_name_boundaries(void) {
 }
 
 static void test_builder_uses_bounds_across_unmapped_sections(void) {
-    const char *root = "build/world_instance_cross_section_fixture";
+    const char *root = "build/scratch/world_instance_cross_section_fixture";
     assert(mkdir(root, 0777) == 0 || errno == EEXIST);
     unsigned char companion[256], stream[4096], car[64], decks[2 * 64];
     long companion_len = make_regions(companion, sizeof companion);
@@ -1096,10 +1101,10 @@ static void test_builder_uses_bounds_across_unmapped_sections(void) {
     stream_len = add_section(stream, stream_len, 17, "XO_CAR", car, 1);
     stream_len = add_section(stream, stream_len, 23, "XB_DECK", decks, 2);
     assert(write_fixture_file(
-        "build/world_instance_cross_section_fixture/L4RD.BUN",
+        "build/scratch/world_instance_cross_section_fixture/L4RD.BUN",
         companion, companion_len));
     assert(write_fixture_file(
-        "build/world_instance_cross_section_fixture/STREAML4RD.BUN",
+        "build/scratch/world_instance_cross_section_fixture/STREAML4RD.BUN",
         stream, stream_len));
 
     N2Scene scene, vista;
@@ -1121,13 +1126,13 @@ static void test_builder_uses_bounds_across_unmapped_sections(void) {
     free_scene(&scene);
     free_scene(&vista);
 
-    remove("build/world_instance_cross_section_fixture/L4RD.BUN");
-    remove("build/world_instance_cross_section_fixture/STREAML4RD.BUN");
+    remove("build/scratch/world_instance_cross_section_fixture/L4RD.BUN");
+    remove("build/scratch/world_instance_cross_section_fixture/STREAML4RD.BUN");
     rmdir(root);
 }
 
 static void test_builder_home_atomicity_and_bundle_isolation(void) {
-    const char *root = "build/world_instance_fixture";
+    const char *root = "build/scratch/world_instance_fixture";
     assert(mkdir(root, 0777) == 0 || errno == EEXIST);
     unsigned char companion[256], stream_a[512], stream_b[512], stream_c[2048];
     unsigned char placement[64];
@@ -1159,17 +1164,17 @@ static void test_builder_home_atomicity_and_bundle_isolation(void) {
     put_f32(placement + 0x20, NAN);
     long stream_c_len = add_section(stream_c, 8 + model_len, 17,
                                     "XO_FAIL", placement, 1);
-    assert(write_fixture_file("build/world_instance_fixture/L4RA.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/L4RA.BUN",
                               companion, companion_len));
-    assert(write_fixture_file("build/world_instance_fixture/L4RB.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/L4RB.BUN",
                               companion, companion_len));
-    assert(write_fixture_file("build/world_instance_fixture/L4RC.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/L4RC.BUN",
                               companion, companion_len));
-    assert(write_fixture_file("build/world_instance_fixture/STREAML4RA.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/STREAML4RA.BUN",
                               stream_a, stream_a_len));
-    assert(write_fixture_file("build/world_instance_fixture/STREAML4RB.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/STREAML4RB.BUN",
                               stream_b, stream_b_len));
-    assert(write_fixture_file("build/world_instance_fixture/STREAML4RC.BUN",
+    assert(write_fixture_file("build/scratch/world_instance_fixture/STREAML4RC.BUN",
                               stream_c, stream_c_len));
 
     N2Mesh scene_sentinel, vista_sentinel;
@@ -1211,12 +1216,12 @@ static void test_builder_home_atomicity_and_bundle_isolation(void) {
     assert(stats.home_region == 17);
     assert(scene.count == 0 && vista.count == 0);
 
-    remove("build/world_instance_fixture/L4RA.BUN");
-    remove("build/world_instance_fixture/L4RB.BUN");
-    remove("build/world_instance_fixture/L4RC.BUN");
-    remove("build/world_instance_fixture/STREAML4RA.BUN");
-    remove("build/world_instance_fixture/STREAML4RB.BUN");
-    remove("build/world_instance_fixture/STREAML4RC.BUN");
+    remove("build/scratch/world_instance_fixture/L4RA.BUN");
+    remove("build/scratch/world_instance_fixture/L4RB.BUN");
+    remove("build/scratch/world_instance_fixture/L4RC.BUN");
+    remove("build/scratch/world_instance_fixture/STREAML4RA.BUN");
+    remove("build/scratch/world_instance_fixture/STREAML4RB.BUN");
+    remove("build/scratch/world_instance_fixture/STREAML4RC.BUN");
     rmdir(root);
 }
 
@@ -1540,15 +1545,15 @@ static long make_common_tpk(unsigned char *buf, size_t cap,
    available only from GLOBAL/InGameCommon.bun. Removing common-key inventory
    assembly must make the exact per-submesh assertions fail. */
 static void test_common_key_submesh_resolution(void) {
-    const char *base = "build/world_instance_common_fixture";
-    const char *tracks = "build/world_instance_common_fixture/TRACKS";
-    const char *global = "build/world_instance_common_fixture/GLOBAL";
+    const char *base = "build/scratch/world_instance_common_fixture";
+    const char *tracks = "build/scratch/world_instance_common_fixture/TRACKS";
+    const char *global = "build/scratch/world_instance_common_fixture/GLOBAL";
     const char *companion_path =
-        "build/world_instance_common_fixture/TRACKS/L4RA.BUN";
+        "build/scratch/world_instance_common_fixture/TRACKS/L4RA.BUN";
     const char *stream_path =
-        "build/world_instance_common_fixture/TRACKS/STREAML4RA.BUN";
+        "build/scratch/world_instance_common_fixture/TRACKS/STREAML4RA.BUN";
     const char *common_path =
-        "build/world_instance_common_fixture/GLOBAL/InGameCommon.bun";
+        "build/scratch/world_instance_common_fixture/GLOBAL/InGameCommon.bun";
     const uint32_t model_key = 0x55667788u;
     const uint32_t slot0 = 0xaabbccddu, slot1 = 0x11223344u;
     assert(mkdir(base, 0777) == 0 || errno == EEXIST);

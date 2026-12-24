@@ -6,7 +6,6 @@
 35:key=Return
 110:key=Return
 150:key=Return
-190:key=Return
 300:key=Return
 565:tdown=gas
 595:shot=s2_gas.png

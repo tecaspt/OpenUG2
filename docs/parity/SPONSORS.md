@@ -66,12 +66,14 @@ world-win count (`0x5004D0`) against the signed halfwords starting at
 stage row `+0x1C`. It also compares the offer's `+0x0E` threshold with
 the previous stage's reputation average. The popup and choice callers get
 that average from `0x5005E0` at `0x4A465E` and `0x4C1576`.
-The port's eligibility calculation still uses its saved lifetime counters.
+The port follows both conditions. The reputation and number of wins of each
+stage are in optional TLV 16; a save without it uses the average of the whole
+career, per win.
 
 ## Rules and persistence
 
-[inferred] Offer the stage's contracts on entering free roam in stages 2–5,
-including continued old careers with no selection. Selection is immutable for
+Offer the stage's contracts in free roam in stages 2–5 after the first world
+win of the stage (`0x4A4610`), including continued old careers with no selection. Selection is immutable for
 that stage. Signing and its bank credit are one transaction, rolled back on save
 failure. Schema 6 adds TLV 9: eight u32 sponsor hashes indexed by stage.
 Schemas 1–5 migrate to unsigned contracts, preserving their bank and progress;

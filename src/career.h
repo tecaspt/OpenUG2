@@ -54,6 +54,8 @@ typedef struct CareerState {
      * design token (0 = empty layer); colour[] = part keys into cd->paint[] of the VINYL group (0 = stock). */
     CrVinyl vinyl[CR_MAX_OWNED][CR_VINYL_LAYERS];
     uint8_t outrun_wins[CD_MAX_STAGES]; /* TLV 13, wins per stage */
+    uint32_t stage_rep[CD_MAX_STAGES];  /* TLV 16, reputation and number of the race wins of each stage */
+    uint16_t stage_wins[CD_MAX_STAGES];
     uint32_t extra_visual[CR_MAX_OWNED][CD_VISUAL_SLOTS]; /* TLV 12, retail slot to part key */
     uint32_t unique_done[CD_UNIQUE_OPPORTUNITIES];
     uint16_t unique_perf[CR_MAX_OWNED];
@@ -121,14 +123,17 @@ int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float o
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */
 int  cr_region_pick(const CareerData *cd, const char *const *inst, int n);
-/* [inferred] available = race.stage == s->stage && !(won && CR_HIDE_WON) && !suv && !hidden && type != SCRIPTED &&
- *   (mode STAGE || mode SCRIPTED || (mode URL && stage_wins >= ((arg >> 16) & 0xFF))
- *    || (mode URL_FINAL && url_wins >= ((arg >> 24) & 0xFF))). Sponsor events require a signed contract.
+/* The events of the current stage that can be entered (0x527d30, 0x513510): not won yet, SUV events only in an SUV,
+ *   mode URL after arg >> 16 world wins, mode URL_FINAL also after the required covers and the sponsor and URL wins in
+ *   its argument, mode SCRIPTED after the race of the same stage it names. When the last race of the career is open it
+ *   is the only event. Sponsor events require a signed contract. Hidden events count too: cr_list leaves them out.
  * Scripted story events (type CD_TYPE_SCRIPTED, DDAY_EVENT_A/B) are objectives (cr_objective), never map races. */
 int  cr_available(const CareerState *s, const CareerData *cd, int race);
-int  cr_list(const CareerState *s, const CareerData *cd, int *out, int cap);          /* available race indices */
+int  cr_list(const CareerState *s, const CareerData *cd, int *out, int cap);          /* available race indices for the map, without the hidden ones */
 /* Race whose locator zone contains (x, y) and that is available, or -1. Inside = point in the zone's 4-point polygon. */
 int  cr_zone_hit(const CareerState *s, const CareerData *cd, float x, float y);
+/* Move on when the stage is already complete (a save written under older rules). 1 when the stage changed. */
+int  cr_advance(CareerState *s, const CareerData *cd);
 /* Applies one finished attempt. Unknown race -> 0. Always bumps attempts/entered; a win sets CR_REC_WON, best_place,
  * won++; the reward (from fn, or the retail policy if fn is NULL) is added to bank/rep only once per race
  * (CR_REC_PAID). Advances s->stage while cr_stage_complete holds and the next stage exists. Returns 1. */
@@ -184,7 +189,6 @@ int  cr_shop_hit(const CareerState *s, const CareerData *cd, float x, float y);
 
 /* Supported geometry categories, independent of yet-undecoded retail unlock tiers. */
 int cr_shop_slot(int type, int slot);
-int32_t cr_rule_part_price(const CareerData *, int shop, int slot, int value);
 /* Validates shop availability and changed categories before updating the active owned car.
  * Returns ST_OK / ST_E_ARG; the host saves transactionally after renderer acknowledgement. */
 int cr_shop_install(CareerState *, const CareerData *, int shop, const GarageConfig *);
@@ -260,6 +264,13 @@ typedef struct CrVisualOffer {
 enum { CR_VIS_E_SAVE = -5 };
 int cr_visual_menu(int group, CrVisualMenu out[CR_VIS_MAX_MENU]);
 int cr_visual_menu_state(int group, const CareerState *s, CrVisualMenu out[CR_VIS_MAX_MENU]);
+/* Body shop entry: `value` is a garage menu value, or a rim style of `brand`. Fills price, gate and
+ * catalogue row; returns 0 for stock and for values the parts table does not list (free, open). */
+int cr_body_offer(const CareerState *, const CareerData *, int slot, int value, const char *brand,
+                  CrVisualOffer *out);
+int cr_body_cost(const CareerState *, const CareerData *, const GarageConfig *);
+/* 0x539d00: the category shows the lock because nothing but its stock part is open. */
+int cr_visual_menu_locked(const CareerState *, const CareerData *, int group, unsigned slot);
 int cr_audio_mount_available(const CareerState *, const CareerData *, unsigned slot);
 int cr_visual_offers(const CareerState *, const CareerData *, int group, unsigned slot,
                      CrVisualOffer out[CR_VIS_MAX_OFFERS]);

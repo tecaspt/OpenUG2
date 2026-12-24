@@ -635,8 +635,11 @@ static void car_apply_carbon(const unsigned char *data, const N2CarConfig *confi
             long off=mesh->car_source;
             n2_car_mesh_name(data,off,off+n2_u32(data+off-4),name);
             unsigned carbon=config->showroom_carbon;
+            /* Bumpers and wide-body panels go carbon whole; skirts and doors only on
+               their kit trim (0x634afb-0x634e63). */
             int kit_skin=(carbon&N2_CARBON_KIT) &&
-                ((part>=N2_PART_FRONT && part<=N2_PART_SKIRT) || strstr(name,"_KITW"));
+                (part==N2_PART_FRONT || part==N2_PART_REAR || strstr(name,"_KITW") ||
+                 (mesh->car_kit_skin && (part==N2_PART_SKIRT || strstr(name,"_DOOR_"))));
             const char *trunk_name=strstr(name,"_TRUNK");
             int trunk=(carbon&N2_CARBON_TRUNK) && trunk_name &&
                 (strlen(trunk_name)==6 || (strlen(trunk_name)==8 && trunk_name[6]=='_' &&
@@ -3853,6 +3856,15 @@ static void apply_detail_policy(DetailPolicy p, int vehicle_explicit, int road_e
 }
 
 static CxInput g_cx;                                     /* key/button bindings (Controls screen) and joysticks */
+static int fe_controls_save(void *u) { return cx_save(u); }
+static void fe_controls_sample(void *u, int pad, CbPadSample *out) { cx_sample(u, pad, out); }
+/* The front-end Controls page edits the same bindings as the one under Pause. */
+static const FemControls *fe_controls_host(void) {
+    static FemControls c;
+    c.bindings = &g_cx.b; c.save = fe_controls_save; c.sample = fe_controls_sample; c.user = &g_cx;
+    cx_platform(&g_cx, &c.platform);
+    return &c;
+}
 static PauseMenu *pause_menu_build(const char *dataroot, StGraphics *gfx, StGfxCaps *caps, StRegStore *store, int *store_open) {
     PauseMenu *pm = pause_menu_create(dataroot);
     if (!pm) return NULL;
@@ -3883,7 +3895,7 @@ static int direct_launch_requested(int argc, char **argv) {
         "--drivetrain", "--no-drivetrain", "--no-hud", "--hud", "--hud-skin", "--hud-mph", "--hud-inferred-redline",
         "--gps-marker", "--hud-nav-arrow-2d", "--hud-shift-indicator", "--hud-no-shift-indicator", "--hud-no-shift-flash", "--hud-nos-level",
         "--hud-nos-glow", "--hud-map-window", "--hud-fit", "--hud-glyph-half-texel-inset", "--hud-fitted", "--no-map-cache",
-        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--flight-rec", "--perf-csv", "--career-dev", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--retail-car-fx", "--no-retail-car-fx", "--race-control-probe",
+        "--lighting", "--map-detail", "--world2", "--resident-sync", "--resident-realtime", "--render-scale", "--rear-mirror", "--flight-rec", "--perf-csv", "--career-dev", "--career-dev-tour", "--career-ask", "--career-place-raw", "--career-place-raw-rearm", "--career-place-shop", "--career-end-drive", "--career-report-pose", "--career-airport-survey", "--career-bank", "--world-map-dev", "--debug-sink", "--no-vinyl", "--retail-car-fx", "--no-retail-car-fx", "--race-control-probe",
     };
     for (int i = 1; i < argc; i++) {
         if (strncmp(argv[i], "--", 2)) continue;
@@ -3980,6 +3992,23 @@ static long play_movie_blocking(SDL_Window *win, SDL_AudioDeviceID adev, const c
     ms_close(ms);
     if (skipped_out) *skipped_out = skipped;
     return frames;
+}
+
+/* The story movies around a career race (ch_race_movies). 0 when the window was closed. */
+static int career_race_movies(SDL_Window *win, SDL_AudioDeviceID adev, const char *dataroot, int after, int scripted,
+                              long frame0, MusicPlayer *music)
+{
+    char name[CH_MAX_MOVIES][40];
+    int n = ch_race_movies(&g_career, after, name), quit = 0;
+    if (!n) return 1;
+    music_player_pause(music, 1);
+    for (int i = 0; i < n && !quit; i++) {
+        int skipped = 0;
+        long shown = play_movie_blocking(win, adev, dataroot, name[i], scripted, frame0, &quit, &skipped);
+        printf("career: %s movie %s frames=%ld skipped=%d\n", after ? "after-race" : "race", name[i], shown < 0 ? 0L : shown, skipped);
+    }
+    music_player_pause(music, 0);
+    return !quit;
 }
 
 /* Knockdown props and animated shop-door panels share the dynamic world-batch path. */
@@ -4721,6 +4750,8 @@ int main(int argc, char **argv) {
     long debug_sink = -1;                /* --debug-sink FRAME: drop the car 30 m through the world (recovery check) */
     int world_map_dev = 0; /* explicit scripted arrival check; F8 teleports only to a validated destination */
     int career_ask = 0;   /* --career-ask */
+    int career_tour = 0;  /* --career-dev-tour: --career-dev also shows the race movies, signs the first sponsor and
+                             looks for the hidden races */
     int career_place_raw = 0;   /* --career-place-raw: dev/test only, career pose not road-snapped */
     int career_place_raw_rearm = 0;   /* --career-place-raw-rearm: dev/test only, re-aimed by a completed purchase
                                    (see the FEM_REQ_LOT_BUY consumer) and consumed by the next placement, which is
@@ -4813,6 +4844,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--verbose")) verbose = 1;
         else if (!strcmp(argv[i], "--career-dev") && i+1 < argc) career_dev = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--world-map-dev")) world_map_dev=1;
+        else if (!strcmp(argv[i], "--career-dev-tour")) career_tour = 1;
         else if (!strcmp(argv[i], "--career-ask")) career_ask = 1;   /* with --career-dev: still ask the race question */
         else if (!strcmp(argv[i], "--career-place-raw")) career_place_raw = 1;   /* tests: keep the exact shop/zone pose */
         else if (!strcmp(argv[i], "--career-place-raw-rearm")) career_place_raw_rearm = 1;   /* tests: the buy's placement keeps the zone-centre pose */
@@ -9049,6 +9081,8 @@ int main(int argc, char **argv) {
     if (fe_enabled) {
         if (!gcat_build(&g_catalog, dataroot)) fprintf(stderr, "front end: event catalogue unavailable; races cannot be launched\n");
         fem = fem_create(dataroot, &g_catalog, 1);   /* iOS too: retail's Quit Game, after a question */
+        if (chyron) fem_set_songs(fem, chyron->songs);
+        fem_set_controls(fem, fe_controls_host());
         if (fem) fem_set_profile_delete(fem, fem_profile_delete_hook);   /* Task AT: the retail three-button delete */
         if (fem && adev) {   /* task AQ: menu sounds; NULL-safe, the FE stays silent without them */
             SfxFe *sfe = sfx_fe_create(dataroot, 44100);
@@ -9549,6 +9583,7 @@ int main(int argc, char **argv) {
             const StProfile *music_profile = fem_current_profile(fem);
             if (!music_profile) music_profile = &mirror_session_profile;
             music_player_configure(music, music_profile);
+            music_player_play(music, fem_take_song(fem));
         }
         music_player_pump(music);
         FeShowroomLotInput lot_input = {0};
@@ -9979,6 +10014,7 @@ int main(int argc, char **argv) {
             if(mirror_options) {
                 const StProfile *profile=fem?fem_current_profile(fem):NULL;
                 mirror_options->cfg.profile=profile?(StProfile *)profile:&mirror_session_profile;
+                mirror_options->cfg.free_roam=!world.city.race.active;
                 if(om_take_profile_request(mirror_options) && profile)fem_persist_profile(fem);
             }
         }
@@ -10792,15 +10828,18 @@ int main(int argc, char **argv) {
                     }
                 }
             }
-            /* Offer the current stage's unsigned contracts on entering free roam. */
+            /* Offer the contracts of the stage in free roam, once the first world win opens them (0x4a4610). */
             static int sponsor_offer_stage=-1;
             if (!g_career.active) sponsor_offer_stage=-1;
             if (g_career.active && g_career.race<0 && gflow.state==GF_RUNNING && gflow.launch.free_run &&
                 !fem_is_open(fem) && cr_sponsor_pending(&g_career.st,&g_career.cd) && sponsor_offer_stage!=g_career.st.stage) {
                 sponsor_offer_stage=g_career.st.stage;
-                fem_open_sponsor(fem,&g_career.cd,&g_career.st);
+                if (career_tour)
+                    for (int k=0;k<g_career.cd.nsponsor && cr_sponsor_pending(&g_career.st,&g_career.cd);k++)
+                        if (cr_sponsor_eligible(&g_career.st,&g_career.cd,k)) ch_sponsor_choose(&g_career,k);
+                if (!career_tour) fem_open_sponsor(fem,&g_career.cd,&g_career.st);
                 printf("career: sponsor offer stage %d bank %lld\n",g_career.st.stage,(long long)g_career.st.bank);
-                if (adev) audio_menu_only(adev, 1);
+                if (adev && !career_tour) audio_menu_only(adev, 1);
             }
             /* Retail startup dispatches SMS_INSTRUCTION at 0x534322 after its readiness check. */
             if (flyover_armed && gflow.state == GF_RUNNING && gflow.launch.free_run &&
@@ -10951,7 +10990,10 @@ int main(int argc, char **argv) {
             }
             else if (career_dev > 0 && career_roam && g_career.st.stage > 0 && ++career_dev_frames > 90) {
                 int list[CD_MAX_RACES];
-                if (cr_list(&g_career.st, &g_career.cd, list, CD_MAX_RACES) > 0) {
+                int listed = cr_list(&g_career.st, &g_career.cd, list, CD_MAX_RACES);
+                for (int k = 0; career_tour && !listed && k < g_career.cd.nrace; k++)
+                    if (cr_available(&g_career.st, &g_career.cd, k)) { list[0] = k; listed = 1; }
+                if (listed > 0) {
                     int z = cd_find_zone(&g_career.cd, g_career.cd.race[list[0]].locator_hash);
                     if (z >= 0) {
                         const CdZone *q = &g_career.cd.zone[z];
@@ -11070,6 +11112,8 @@ int main(int argc, char **argv) {
                         for (int heat = 0; heat < url_pending_count; ++heat)
                             url_pending[heat] = race->heat[heat].track;
                     }
+                    if ((!career_dev || career_tour) &&
+                        !career_race_movies(win, adev, dataroot, 0, script_spec != NULL, sf, music)) running = 0;
                     career_dev_frames = 0;
                     gf_start(&gflow, &gl);
                 }
@@ -11168,6 +11212,8 @@ int main(int argc, char **argv) {
                         if (next < 0) fprintf(stderr, "career: URL heat course unavailable\n");
                     }
                     url_live = url_pending_count = 0;
+                    if ((!career_dev || career_tour) &&
+                        !career_race_movies(win, adev, dataroot, 1, script_spec != NULL, sf, music)) running = 0;
                     GfLaunch gl;
                     if (ch_return(&g_career, carname, &gl)) {
                         printf("career: return to free roam (%s)\n", gl.track);
@@ -16486,9 +16532,11 @@ int main(int argc, char **argv) {
         if (hud && passmode==0 && g_career.active && !fem_is_open(fem) &&
             !pause_frame && !pause_menu_is_open(pause_menu) && g_career.race<0 &&
             gflow.state==GF_RUNNING && gflow.launch.free_run) {
-            int races[CD_MAX_RACES];int nr=cr_list(&g_career.st,&g_career.cd,races,CD_MAX_RACES);
-            for(int k=0;k<nr;k++){   /* shops have their own effects: shop_marker_frame */
-                const CdRace *race=&g_career.cd.race[races[k]];
+            /* Hidden races too: they are only left off the map (0x52804b), and this marker is how they are found.
+             * Shops have their own effects: shop_marker_frame. */
+            for(int k=0;k<g_career.cd.nrace;k++){
+                const CdRace *race=&g_career.cd.race[k];
+                if(race->stage!=g_career.st.stage || !cr_available(&g_career.st,&g_career.cd,k))continue;
                 int icon=7+race->kind;
                 int zone=cd_find_zone(&g_career.cd,race->locator_hash);if(zone<0)continue;
                 const CdZone *z=&g_career.cd.zone[zone];
@@ -18370,7 +18418,8 @@ int main(int argc, char **argv) {
                     showroom_panel_wide=look.widebody;
                 }
                 look.split_hood=split;
-                look.floor_reflections=g_dbg.road_reflections;
+                look.floor_reflections=g_dbg.road_reflection_level>=2;
+                look.modes=preview_kit?showroom_kit.mode:mapmode;
                 look.car_name=carname;
                 for(int i=0;room_visible && i<CAR_PANEL_COUNT;i++)
                     if(car_panel_step(&showroom_panels.clip[i],&showroom_panels.time[i],

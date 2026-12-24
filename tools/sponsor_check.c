@@ -21,7 +21,11 @@ int main(int argc,char **argv) {
     CK(cd_load(&host.cd,argv[1]));host.loaded=1;host.active=1;host.race=-1;
     CK(host.cd.nsponsor==20);
     for(int st=2;st<=5;st++) {
-        cr_new(&host.st,&host.cd,"GOLF");host.st.stage=st;host.st.rep=1000;host.st.entered=1;
+        cr_new(&host.st,&host.cd,"GOLF");host.st.stage=st;host.st.rep=1000;host.st.won=1;
+        for(int r=0;r<host.cd.nrace;r++)if(host.cd.race[r].stage==st && host.cd.race[r].category==CD_CAT_WORLD && !host.cd.race[r].suv) {
+            CK(!cr_sponsor_pending(&host.st,&host.cd)); /* contracts wait for the first world win (0x50069a) */
+            host.st.rec[0]=(CrRaceRec){.hash=host.cd.race[r].name_hash,.flags=CR_REC_WON};host.st.nrec=1;break;
+        }
         int offers=0;
         for(int i=0;i<host.cd.nsponsor;i++)if(cr_sponsor_eligible(&host.st,&host.cd,i)) {
             CareerState state=host.st;offers++;
@@ -33,7 +37,13 @@ int main(int argc,char **argv) {
         }
         CK(offers==5);
     }
-    stage_two(&host.st);CK(host.st.stage==2 && cr_sponsor_pending(&host.st,&host.cd));
+    stage_two(&host.st);CK(host.st.stage==2 && !cr_sponsor_pending(&host.st,&host.cd));
+    {
+        int list[CD_MAX_RACES];
+        CK(cr_list(&host.st,&host.cd,list,CD_MAX_RACES)>0);
+        CrResult r={.race_hash=host.cd.race[list[0]].name_hash,.place=1,.ncars=4,.seconds=20};
+        CK(cr_apply(&host.st,&host.cd,&r,NULL,NULL,NULL) && cr_sponsor_pending(&host.st,&host.cd));
+    }
     CareerState before=host.st;
     snprintf(host.root,sizeof host.root,"/missing/sponsor-save");strcpy(host.profile,"Driver");
     CK(!ch_sponsor_choose(&host,0));CK(!memcmp(&before,&host.st,sizeof before));

@@ -99,7 +99,7 @@ static void parse_shops(CareerData *cd, const uint8_t *buf, size_t co, size_t cs
         fixed_str(r + 0x20, 0x18, d->movie, sizeof d->movie);
         d->hash = rd32(r + 0x38); d->zone_hash = rd32(r + 0x3C);
         fixed_str(r + 0x40, 0x10, d->platform, sizeof d->platform);
-        d->type = r[0x50]; d->known = r[0x9C]; d->open_stage = r[0x9D];
+        d->type = r[0x50]; d->known = r[0x9C]; d->open_stage = r[0x9D]; d->known_arg = rd32(r + 0x74);
     }
     cd->nshop = (int)n;
 }
@@ -772,6 +772,8 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         memcpy(d->raw, r, CD_RACE_BYTES);
         if (!blob_str(buf + bo, bs, rd16(r + 0), d->name, sizeof d->name)) return cd_fail(cd, "bad race name offset");
         if (!blob_str(buf + bo, bs, rd16(r + 6), d->locator, sizeof d->locator)) return cd_fail(cd, "bad locator offset");
+        if (!blob_str(buf + bo, bs, rd16(r + 2), d->movie, sizeof d->movie)) d->movie[0] = 0;
+        if (!blob_str(buf + bo, bs, rd16(r + 4), d->win_movie, sizeof d->win_movie)) d->win_movie[0] = 0;
         d->name_hash = rd32(r + 0x08);
         d->unlock_mode = r[0x0C]; d->suv = r[0x0D]; d->type = r[0x0F];
         d->unlock_arg = rd32(r + 0x10);
@@ -802,7 +804,9 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         d->outrun_stake = rd16(r + 2);
         d->photo_multiplier = (int16_t)rd16(r + 4);
         d->nsponsors = r[1] > 5 ? 5 : r[1];
-        for (k = 0; k < d->nsponsors; k++) d->sponsor[k] = rd32(r + 0x08 + 4 * k);
+        for (k = 0; k < d->nsponsors; k++) {
+            d->sponsor[k] = rd32(r + 0x08 + 4 * k); d->sponsor_wins[k] = rd16(r + 0x1C + 2 * k);
+        }
         d->req_url = r[0x2E]; d->req_dvd = r[0x2F];
         d->req_sponsor = r[0x2D];   /* [inferred] 3 in every stage */
         d->final_race = rd32(r + 0x28);

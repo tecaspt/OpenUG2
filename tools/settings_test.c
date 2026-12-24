@@ -319,6 +319,10 @@ static void test_profile_vectors(void) {
     CHECK(st_profile_serialize(&P0, out, n - 1) == 0, "serialize rejects short buffer");
     st_profile_defaults(&Q, 0);
     strcpy(Q.name, "TESTPROFILE");
+    /* The vector predates the two measured defaults (SPEC 5.6, 5.7): every song on, Easy. */
+    CHECK(Q.career_difficulty == 1 && Q.trax[5].mode == 1 && Q.trax[6].mode == 2, "measured defaults");
+    Q.career_difficulty = P0.career_difficulty;
+    memcpy(Q.trax, P0.trax, sizeof Q.trax);
     CHECK(st_profile_serialize(&Q, out, sizeof out) == n && !memcmp(out, f, n),
           "st_profile_defaults(+name) reproduces tv03 byte for byte");
     st_profile_defaults(&Q, 1);
@@ -497,7 +501,7 @@ static void test_helpers(void) {
     st_profile_defaults(&p, 0);
     uint32_t fe, ig;
     st_trax_masks(&p, &fe, &ig);
-    CHECK(fe == 0x7FFFFFFu && ig == 0x7FFFFFFu, "default masks: all 27 tracks");
+    CHECK(fe == 0x3Fu && ig == 0x7FFFFC0u, "default masks: 6 menu tracks, 21 racing");
     for (int i = 0; i < ST_TRAX_COUNT; i++) p.trax[i].mode = 0;
     p.trax[0].track = 5; p.trax[0].mode = 1;
     p.trax[1].track = 6; p.trax[1].mode = 2;

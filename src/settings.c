@@ -99,8 +99,8 @@ enum {
 
 void st_profile_defaults(StProfile *p, int language_index) {
     memset(p, 0, sizeof *p);
-    /* EA TRAX default is unknown (SPEC 11.1): identity order, every mode "both". */
-    for (int i = 0; i < ST_TRAX_COUNT; i++) { p->trax[i].track = (uint32_t)i; p->trax[i].mode = 3; }
+    /* Two profiles fresh from the original: identity order, songs 0..5 in the menus, the rest in races. */
+    for (int i = 0; i < ST_TRAX_COUNT; i++) { p->trax[i].track = (uint32_t)i; p->trax[i].mode = i < 6 ? 1 : 2; }
     StAudio *a = &p->audio;
     a->master = a->speech_movie = a->game_music = a->sfx = a->engine = a->tire = 1.0f;
     a->menu_music = 0.7f;
@@ -124,6 +124,7 @@ void st_profile_defaults(StProfile *p, int language_index) {
         q->force_strength = 1.0f;
     }
     p->unkblk_f = 0.5f;
+    p->career_difficulty = 1;            /* Medium in both fresh profiles */
     p->autosave = 1;                     /* unknown default (SPEC 11): placeholder */
     p->online.show_player_names = 1;     /* unknown default (SPEC 5.5): placeholder */
     p->online.bad_connection_warning = 1;

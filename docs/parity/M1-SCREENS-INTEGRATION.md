@@ -80,9 +80,9 @@ During cleanup next to fem_destroy: `pr_destroy(post);` before destroying the RH
 
 ## Inputs and behavior to script
 
-FE: Left/Right changes track/car or current option; Up/Down switches the two editable option rows;
-Enter advances Track → Track Options → Mode Options → Car → launch. Esc/pad B/touch Back goes back.
-Both options pages edit the same persistent laps/difficulty values. Unsupported rows are display-only.
+FE: Left/Right changes track/car or current option; Up/Down moves through the option rows;
+Enter advances Track → Options → Car → launch. Esc/pad B/touch Back goes back.
+The one options page (`UI_QRModeOptions.fng`) edits the persistent race settings.
 Touch side zones edit, center accepts; touch rows select the editable row. Back is always at virtual
 x=24..170, y=440..472 (640x480 fitted to the window), including when authored presentation fails.
 

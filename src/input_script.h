@@ -7,6 +7,7 @@
  *   F:pad=BUTTON    controller button down at F, up at F+1 (SDL game controller button name, which=0)
  *   F:click=X:Y     mouse move + left button down at F, up at F+1; which=SDL_TOUCH_MOUSEID. X,Y are
  *                   normalised 0..1 window fractions, scaled with win_w/win_h
+ *   F:move=X:Y      pointer motion of a real mouse (which=0), without a button
  *   F:fdown=ID:X:Y  SDL_FINGERDOWN, finger ID, X,Y normalised 0..1
  *   F:fup=ID        SDL_FINGERUP (position 0,0)
  *   F:tdown=BTN / F:tup=BTN
@@ -48,7 +49,7 @@ extern "C" {
 #define IS_GATE_MAX 32      /* wait= gates live in a 32-bit armed mask; a script that long is a bug */
 #define IS_PATH_MAX 192
 
-enum { IS_KEY, IS_PAD, IS_CLICK, IS_FDOWN, IS_FUP, IS_TDOWN, IS_TUP, IS_SHOT, IS_QUIT, IS_SHOLD, IS_SREL, IS_STAP, IS_WAIT };
+enum { IS_KEY, IS_PAD, IS_CLICK, IS_FDOWN, IS_FUP, IS_TDOWN, IS_TUP, IS_SHOT, IS_QUIT, IS_SHOLD, IS_SREL, IS_STAP, IS_WAIT, IS_MOVE };
 
 /* Screen names of wait=, matched against main.c's SCRIPT screen= token table (the FEM_SCR_* names plus
  * PAUSE). Stored by index so is_screen_name can reject a bad one at parse time. */

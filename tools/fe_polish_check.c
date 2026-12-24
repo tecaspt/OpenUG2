@@ -33,7 +33,8 @@ int main(void) {
     assert(!strcmp(screen.scene.nodes[caption].text_override,ug_strtab_get(&assets.strings,cat.ev[0].name_key)));
     assert(screen.scene.nodes[map].tex_override==choice.map_textures[1]);
     for(int i=0;i<screen.scene.n;i++)if(screen.scene.nodes[i].obj->name_hash==0xf5ff3dbc && !screen.scene.nodes[i].app_hidden)thumbnails++;
-    assert(thumbnails==1);gv_screen_free(&screen);
+    /* 639ff809 draws the selected icon and its available neighbour. */
+    assert(thumbnails==2);gv_screen_free(&screen);
     assert(fec_open(&choice,&screen,&assets));gv_screen_update(&screen,1000);fec_sync(&choice,&screen,.3f);
     int logo=guid(&screen,0xdcac7);assert(logo>=0 && screen.scene.nodes[logo].tex_override>0 && !screen.scene.nodes[logo].app_hidden);
     assert(!strcmp(choice.preview,cat.car[0].name));

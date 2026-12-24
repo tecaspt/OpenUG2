@@ -46,6 +46,7 @@ typedef struct CdHeat { uint16_t track; uint8_t dir, laps; } CdHeat;          /*
 #define CD_MAX_OPPONENTS 5
 typedef struct CdRace {
     char     name[32], locator[24];      /* strings from the 0x34A1D blob (+0 / +6 offsets) */
+    char     movie[24], win_movie[24];   /* +2 played before the race (0x499b7e), +4 played after its win (0x513a50); "" = none */
     uint32_t name_hash, locator_hash;    /* +0x08 / +0x28 (ug_hash of the names) */
     uint32_t unlock_arg;                 /* +0x10 */
     uint32_t purse;                      /* +0x30 cash */
@@ -79,6 +80,7 @@ typedef struct CdStage {
     int16_t photo_multiplier;                                               /* +0x04 */
     uint16_t outrun_stake;                                                    /* +0x02 */
     uint32_t sponsor[5];                                                       /* +0x08 hashes */
+    uint16_t sponsor_wins[5];            /* +0x1C world wins of the stage before each contract is offered (0x50069a) */
     uint32_t final_race;                 /* +0x28 race hash [inferred] the stage's final event (0 = none) */
     int16_t opponent_threshold;          /* +0x42, mode-3 occupied-entry threshold */
     float opponent_low, opponent_high;    /* +0x44, +0x48 */
@@ -89,8 +91,11 @@ typedef struct CdShop {
     char     movie[24];                  /* +0x20 char[0x18] story movie for the visit (CC_CAR_LOT_1 SCENE05, CRIB_1 SCENE06), "" = none */
     uint32_t hash, zone_hash;            /* +0x38 ug_hash(name) = marker name; +0x3C zone hash in PathsFreeRoam */
     char     platform[16];               /* +0x40 platform file, e.g. CARLOT01.BIN */
-    uint8_t  type, known, open_stage;    /* +0x50 CD_SHOP_*; +0x9C [inferred] known at start; +0x9D [inferred] stage */
+    uint8_t  type, known, open_stage;    /* +0x50 CD_SHOP_*; +0x9C condition CD_SHOP_IF_*; +0x9D first stage (0x513129) */
+    uint32_t known_arg;                  /* +0x74 race hash or win count of the condition (0x512870) */
 } CdShop;
+/* CdShop.known: when a shop of an open stage is really open (0x512870). */
+enum { CD_SHOP_IF_ALWAYS = 0, CD_SHOP_IF_RACE = 1, CD_SHOP_IF_URL = 2, CD_SHOP_IF_WORLD = 3, CD_SHOP_IF_SPONSOR = 4 };
 typedef struct CdCarUnlock { uint32_t car_hash, race[2]; } CdCarUnlock;   /* ug_hash(car folder), race A/B (0 = none) */
 /* SMS/message table (+0x05) [inferred names]; +0x03 is in 1:1 correspondence with it over all 167 retail records. */
 enum { CD_SMS_MSG = 1, CD_SMS_MAG = 3, CD_SMS_UNLOCK = 5, CD_SMS_TIP = 9 };
@@ -135,7 +140,8 @@ typedef struct CdPerfPkg { uint8_t n; int8_t comp[4]; } CdPerfPkg;
 typedef struct CdBrand { char key[32], display[32]; uint32_t hash; } CdBrand;
 typedef struct CdUnlockLvl { uint16_t a, b; uint8_t type, level; uint32_t value; } CdUnlockLvl;
 typedef struct CdUnlock { uint32_t id; CdUnlockLvl l[3]; } CdUnlock;
-enum { CD_ULK_NEVER = 0, CD_ULK_SHOP = 1, CD_ULK_WINS = 2, CD_ULK_SPONSOR_WINS = 3, CD_ULK_URL_WINS = 4, CD_ULK_START = 6 };
+/* 0x5153a2, table 0x515450: 2 counts world wins (0x5004d0), 3 URL wins (0x500520), 4 sponsor wins (0x5005a0). */
+enum { CD_ULK_NEVER = 0, CD_ULK_SHOP = 1, CD_ULK_WINS = 2, CD_ULK_URL_WINS = 3, CD_ULK_SPONSOR_WINS = 4, CD_ULK_START = 6 };
 /* Paint colours from the GLOBALB parts database (top-level chunk 0x80034602: 0x34604 parts x 14 bytes
  * {u32 key, u8, u8 flags (level = flags >> 5), u16, u16 name/4 into 0x34606, u16 attribute list into 0x3460C, u16};
  * 0x3460C u16 {count, indices into 0x34605}; 0x34605 {u32 key, u32 value} pairs). A paint is a part with RED, GREEN,

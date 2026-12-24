@@ -481,6 +481,37 @@ int main(int argc, char **argv)
     CHECK(ch_begin(&z, 0, argv[2], "CAREER0", "GOLF", &gl) == CH_BEGIN_ROAM && !strcmp(gl.car, "PEUGOT") && z.st.stage == 0,
           "continue stage 0 with a car -> roam in it");
 
+    /* story movies around a race: 0x499b7e before it, 0x513a50 after it */
+    {
+        static const struct { const char *race; int stage_after, won, before, after; const char *first[2], *last[2]; } want[] = {
+            {"STAGE_1_DRIFT_1", 1, 1, 2, 0, {"Scene20_en", "DriftTut_en"}, {"", ""}},
+            {"STAGE_1_DRAG_1", 2, 1, 1, 2, {"DragTut_en", ""}, {"Scene07_en", "UpperClass"}},
+            {"S2_URL_1", 2, 1, 1, 1, {"Scene17_en", ""}, {"Scene08_en", ""}},
+            {"S2_URL_1", 2, 0, 1, 0, {"Scene17_en", ""}, {"", ""}},
+            {"S4_URL_7", 5, 1, 0, 1, {"", ""}, {"IndustWest", ""}},
+            {"S5_CIRCUIT_36", 5, 1, 1, 1, {"Scene14_en", ""}, {"Scene15_en", ""}},
+            {"S5_CIRCUIT_36", 5, 0, 1, 1, {"Scene14_en", ""}, {"Scene16_en", ""}},
+        };
+        char mv[CH_MAX_MOVIES][40];
+        for (unsigned i = 0; i < sizeof want / sizeof want[0]; i++) {
+            z.race = cd_find(&z.cd, cd_hash(want[i].race));
+            z.resolved = 0;
+            z.st.stage = (uint8_t)want[i].stage_after;
+            z.st.nrec = 1;
+            z.st.rec[0] = (CrRaceRec){.hash = cd_hash(want[i].race), .flags = want[i].won ? CR_REC_WON : 0};
+            memset(mv, 0, sizeof mv);
+            int n = ch_race_movies(&z, 0, mv);
+            CHECK(n == want[i].before && !strcmp(mv[0], want[i].first[0]) && !strcmp(mv[1], want[i].first[1]),
+                  "%s first movies %d %s %s", want[i].race, n, mv[0], mv[1]);
+            CHECK(ch_race_movies(&z, 1, mv) == 0, "%s left without a result shows a movie", want[i].race);
+            z.resolved = 1;
+            memset(mv, 0, sizeof mv);
+            n = ch_race_movies(&z, 1, mv);
+            CHECK(n == want[i].after && !strcmp(mv[0], want[i].last[0]) && !strcmp(mv[1], want[i].last[1]),
+                  "%s last movies %d %s %s", want[i].race, n, mv[0], mv[1]);
+        }
+    }
+
     printf("career_host_check: %d checks, %d failures\n%s\n", checks, fails, fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;
 }

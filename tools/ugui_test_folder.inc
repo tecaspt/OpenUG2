@@ -92,7 +92,7 @@ static void test_folder_rejections(void) {
         memcpy(bad,e,sizeof bad);snprintf(bad[0].file,sizeof bad[0].file,"%s",badpaths[k]);ug_controller_init(&p);ug_texlib_init(&lib);
         CHECK(!ug_controller_load_folder_index(&p,&lib,root,bad,66));CHECK(p.folder_index_failed&&!lib.n);ug_texlib_free(&lib);
     }
-    char file[640];snprintf(file,sizeof file,"%s/%s",root,e[0].file);uint8_t rgba[4096];memset(rgba,0x67,sizeof rgba);
+    char file[sizeof root + sizeof e[0].file];snprintf(file,sizeof file,"%s/%s",root,e[0].file);uint8_t rgba[4096];memset(rgba,0x67,sizeof rgba);
     for(int k=0;k<6;k++) {
         memcpy(bad,e,sizeof bad);png_image image;memset(&image,0,sizeof image);image.version=PNG_IMAGE_VERSION;image.width=k==0?31:32;image.height=32;image.format=k==1?PNG_FORMAT_RGB:PNG_FORMAT_RGBA;
         CHECK(png_image_write_to_file(&image,file,0,rgba,0,NULL));

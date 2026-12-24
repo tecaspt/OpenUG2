@@ -3,7 +3,7 @@
 #include "ugui/ugui_scene.h"
 #define CHYRON_SONGS 27
 #define CHYRON_TEXT 256
-typedef struct { char text[3][CHYRON_TEXT]; } ChyronSong;
+typedef struct ChyronSong { char text[3][CHYRON_TEXT]; } ChyronSong;
 typedef struct {
     ChyronSong songs[CHYRON_SONGS];
     UgFngPackage package[2]; UgScene scene[2];

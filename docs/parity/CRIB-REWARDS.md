@@ -535,7 +535,8 @@ from an external clock in the ordinary path (`0x57ecd8`–`0x57ed04`). The
 three layer keys and their chosen variants therefore cannot be inferred from
 the award identity alone.
 The host viewer reconstructs missing magazine and DVD captures from the same
-four selected artwork keys, compositing their available textures over black.
+four selected artwork keys, compositing over black only when every nonzero
+selected key has decodable pixels.
 It seeds its local selector with the award title key for a stable fallback;
 this is a host choice, not the clock-seeded shared retail state. The original
 car photograph and RNG history are unavailable. At 640×480, the capture rectangle starts at (150,20); all four 512×512

@@ -66,7 +66,7 @@ int main(int argc,char **argv) {
     fem_destroy(menu);
     PostRace *post=pr_create(argv[1]);CK(post);
     PostRaceInfo info={.kind=N2_RACE_CIRCUIT,.career=1,.finish_place=1,.seconds=60,
-        .reward={.available=1,.cash=900,.reputation=100}};strcpy(info.car,"GOLF");
+        .reward={.available=1,.cash=900,.reputation=100}};strcpy(info.car,"GOLF"); strcpy(info.profile,"DRIVER");
     pr_open(post,&info);
     SDL_Event e={0};e.type=SDL_KEYDOWN;e.key.keysym.sym=SDLK_RETURN;
     pr_event(post,&e,win);pr_update(post,0);CK(pr_screen(post)==PR_SCREEN_REWARD);
@@ -76,7 +76,8 @@ int main(int argc,char **argv) {
         rhi_frame_end();CK(!pr_status(post)[0]);
     }
     CK(!strcmp(pr_bound_text(post,0x18d97a24u),"900"));
-    CK(!strcmp(pr_bound_text(post,0xeb406fecu),"GOLF"));
+    /* 6699bc9a binds the player profile on the reward page. */
+    CK(!strcmp(pr_bound_text(post,0xeb406fecu),"DRIVER"));
     pr_destroy(post);rhi_device_destroy();SDL_DestroyWindow(win);SDL_Quit();
     printf("sponsor_render_check: %d checks PASS (240 rendered frames)\n",checks);return 0;
 }

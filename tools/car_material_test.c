@@ -763,6 +763,12 @@ static void texture_record_rejection_tests(void) {
     free(t.blk);
 }
 
+static uint32_t name_hash(const char *s) {
+    uint32_t h = 0xFFFFFFFFu;
+    while (*s) h = h * 33 + (unsigned char)*s++;
+    return h;
+}
+
 int texture_record_tests(void) {
     /* The unresolved skin slot takes the atlas, but body paint never does. */
     g_car_skin_slot = 0x5ae81449u; g_car_skin_atlas = 0x4405f2a6u;
@@ -771,10 +777,24 @@ int texture_record_tests(void) {
     chk("another slot is left alone", n2_car_skin_key(0x12345678u, N2_MAT_DULLPLASTIC) == 0);
     g_car_skin_slot = g_car_skin_atlas = 0;
     chk("no atlas means no substitution", n2_car_skin_key(0x5ae81449u, N2_MAT_DULLPLASTIC) == 0);
-    g_car_lamp_off = 0x22d28901u; g_car_lamp_on = 0x257bb69au;
-    chk("off lamp slot takes the dim sheet", n2_car_skin_key(N2_SLOT_LAMP_OFF, 0x05bc3a3cu) == 0x22d28901u);
-    chk("lit lamp slot takes the bright sheet", n2_car_skin_key(N2_SLOT_LAMP_ON, 0x05bc3a3cu) == 0x257bb69au);
-    g_car_lamp_off = g_car_lamp_on = 0;
+    snprintf(g_car_skin_name, sizeof g_car_skin_name, "RSX");
+    chk("headlight cover slot takes the car's own cover sheet",
+        n2_car_lamp_key("RSX_KIT00_HEADLIGHT_LEFT_A", 0x267d188cu) == name_hash("RSX_KIT00_HEADLIGHT_GLASS_OFF"));
+    chk("both headlight slots take one bulb sheet",
+        n2_car_lamp_key("RSX_KIT00_HEADLIGHT_LEFT_A", 0xa7e6ea53u) == name_hash("RSX_KIT00_HEADLIGHT_OFF") &&
+        n2_car_lamp_key("RSX_KIT00_HEADLIGHT_RIGHT_", 0xa532fc46u) == name_hash("RSX_KIT00_HEADLIGHT_OFF"));
+    chk("a tail-lamp style keeps its own sheet under a cut-short part name",
+        n2_car_lamp_key("RSX_STYLE05_BRAKELIGH", 0xd947f346u) == name_hash("RSX_STYLE05_BRAKELIGHT_OFF"));
+    chk("a lamp slot on another part takes the stock sheet; the centre lamp has its own",
+        n2_car_lamp_key("RSX_KIT00_TRUNK_A", 0x02b52399u) == name_hash("RSX_KIT00_BRAKELIGHT_OFF") &&
+        n2_car_lamp_key("RSX_KIT00_TRUNK_A", 0x3617dcfcu) == name_hash("RSX_CENTRE_BRAKELIGHT_OFF"));
+    chk("other slots are not lamps", n2_car_lamp_key("RSX_KIT00_BODY_A", 0x12345678u) == 0);
+    g_car_skin_name[0] = 0;
+    N2Mesh paint = {0};
+    n2_car_set_material(&paint, N2_MAT_KITSKIN);
+    chk("kit trim wears the body paint", paint.car_material == N2_MAT_CARSKIN && paint.car_kit_skin);
+    n2_car_set_material(&paint, N2_MAT_DULLPLASTIC);
+    chk("plain trim keeps its material", paint.car_material == N2_MAT_DULLPLASTIC && !paint.car_kit_skin);
 
     printf("\n  T texture-record decode: authored format/draw-mode bytes\n");
     texture_record_rejection_tests();

@@ -210,11 +210,11 @@ not-completed when driven to via the World Map". Verified against the code as it
 
 **UB-03 (completion reverting) — avoided.** Completion is one persisted bit, `CR_REC_WON`
 (`src/career.h:22`) in the per-race record `CrRaceRec` (`src/career.h:30`), serialised per event as TLV 2
-(`cr_serialize` `src/career.c:1048`, written `src/career.c:1059-1062`, parsed back `src/career.c:1160-1166`) and
-saved immediately after the result is applied (`ch_save` `src/career_host.c:79` → `cr_save_file`
-`src/career_host.c:81`). Two sites set it — a race win (`src/career.c:443`, inside `cr_apply`
-`src/career.c:419`, reached from `ch_on_result` `src/career_host.c:506` called at `src/main.c:9141`) and a
-scripted objective (`src/career.c:486`, inside `mark_done` `src/career.c:477`) — and both are monotonic `|=`
+(`cr_serialize` `src/career.c:1362`, written `src/career.c:1059-1062`, parsed back `src/career.c:1160-1166`) and
+saved immediately after the result is applied (`ch_save` `src/career_host.c:86` → `cr_save_file`
+`src/career.c:1707`). Two sites set it — a race win (`src/career.c:443`, inside `cr_apply`
+`src/career.c:585`, reached from `ch_on_result` `src/career_host.c:548` called at `src/main.c:9141`) and a
+scripted objective (`src/career.c:486`, inside `mark_done` `src/career.c:644`) — and both are monotonic `|=`
 OR-writes, so no second route can clear a completion. `ch->resolved` (bail-out `src/career_host.c:508`, set
 `src/career_host.c:514`) makes the result idempotent across the abort paths (`src/career_host.c:531`,
 `src/career_host.c:543`). The World Map cannot participate: `src/fe_worldmap.c` is 255 lines of projection and
@@ -222,10 +222,10 @@ clipping, holds no career state, and copies its icon list in at open (`src/fe_wo
 "second visit" that could clobber anything.
 
 **UB-02 (events not displayed/playable) — NOT resolved; we may be on the wrong side of it.** Our visibility gate
-`cr_available` (`src/career.c:360`) *removes* a race once it is won: `rule_hidden_by_win`
+`cr_available` (`src/career.c:507`) *removes* a race once it is won: `rule_hidden_by_win`
 (`src/career.c:369` → `src/career.c:85`) under `#define CR_HIDE_WON 1` (`src/career.h:17`), whose own comment
 admits the value is `[inferred] won races disappear from the map`. It is also stage-gated (`src/career.c:366`),
-and it is the *only* gate — `cr_list` (`src/career.c:380`) filters on it, `ch_icons` (`src/career_host.c:551`) and
+and it is the *only* gate — `cr_list` (`src/career.c:539`) filters on it, `ch_icons` (`src/career_host.c:631`) and
 `wm_snapshot` (`src/main.c:1690`) build the map from `cr_list`, and the same predicate re-gates starting a race
 (`src/main.c:1663`, `src/career.c:402`). So a won event is invisible *and* unstartable by construction, and there
 is no completion badge on the map at all (icons are tinted by race type only, `src/fe_worldmap.c:233`).

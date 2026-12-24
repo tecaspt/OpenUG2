@@ -11,19 +11,24 @@ the view of that part; going back returns to the whole car.
   its rows do not parse. Such an install uses `shop_views.bin` from the data
   folder if there is one (`tools/shop_views_extract.py`, from the user's own
   unprotected executable), else our own views. Nobody needs that file.
-- **Our own views** (`shop_view_fit`). A slot takes one of ten sides of the car and
+- **Our own views** (`shop_view_fit`). A slot takes one of eleven sides of the car and
   one of four sizes, all round values of ours. The car keeps its apparent size
   from the whole-car view, times 1, 1.25, 1.5 or 2, and sits in the middle of what
   the menu bars leave free. At the two smaller sizes all of the car stays in that
   area at 4:3; at the larger ones the part does. The camera test checks this for
-  every car. Against the retail table a slot's yaw is 9 degrees off on average and
-  the car's size 8% (a small, a long and an SUV car).
+  every car. Against the retail table a slot's yaw is 8 degrees off on average and
+  the car's size 7% (31 cars).
 - **Trunk views** (`shop_view_fit`, `fe_showroom_open_box`). The lens looks down
-  by a third of the shut lid's tilt from upright, and the opening with its lid up
-  must fit the free area. A boot lid lies flat and is seen from above. A tailgate
-  stands upright and opens to a level roof over the trunk, which from above hides
-  it: that made the Escalade 62% too large. The size is now 8% off there, 2% on the
-  Navigator and 18% on the Hummer (46% and 63% before).
+  by a third of the shut lid's tilt from upright. An SUV's tailgate opens to a
+  level roof that ends 0.56-0.72 m behind the car, and all of it must fit the
+  free area. A boot lid or a hatch ends at most 0.34 m behind; it rises over the
+  opening, only the opening must fit, and the lid's top may go behind the top bar
+  as in the original. The limit is half a metre. The audio view's size is within
+  10% of the retail table on 29 of 31 cars; the Hummer is 18% and the Corolla 15%
+  too large.
+- **Left decals.** The door is seen from behind (yaw 150) and the quarter panel
+  from the front (yaw 210), as retail does with 149 and 210. The body vinyls take
+  the quarter's side (retail 222).
 - **Lookup.** `0x4a5510`: slots 34–46 share row 34, vinyls use the row of their
   design group, a Hummer uses its own engine row, a slot without a row leaves the
   camera alone. Decal slots map at `0x50e5a0`.
@@ -53,7 +58,10 @@ the view of that part; going back returns to the whole car.
   platform base mirrored at the floor (`0x4a7404`, `0x4a7746`) and the car mirrored
   at 0.15 m (`0x630efb`, `0x7f45a8`). The port draws the mirrored picture first and
   blends the floor over it, at full size instead of 320x240. It follows the road
-  reflection setting (level 2 and up). Left out: the mirrored car's glass, neon and
+  reflection level (2 and up), as the road does, so it is on where no level is
+  saved. In the body shop the pass adds 280 draws to 1115 and 10 ms to a 102 ms
+  frame on the slow test machine (medians of 240 frames, 1280x720); a city frame has
+  4000 draws and more. Left out: the mirrored car's glass, neon and
   decals. The car lot has none, as in the capture of it, and the main menu's
   Showroom keeps its own look.
 

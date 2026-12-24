@@ -114,7 +114,8 @@ Per-stage DVD slots and the stage requirement byte (`0x34A18`, `+0x2F`, which is
 | 4 | 40 | 3 | 7 | 3 | 4, 5, 6 |
 | 5 | 47 | 3 | 9 | 4 | 7, 8, 9, 10 |
 
-The DVD slots agree with the stage table's summary counts. Retail checks
+These totals are the status screen's figures. The stage ends with its last race and its required
+covers ([CAREER-WALK.md](CAREER-WALK.md)). The DVD slots agree with the stage table's summary counts. Retail checks
 the per-award requirement flag in the current stage.
 
 ## 5. Screens: where they live and what they show [data]
@@ -215,6 +216,22 @@ failed-read message it frees its image and returns to the selector at
 `0x565c23–0x565c59`. It does not reconstruct the cover there. The host
 fallback is therefore an approximation of the earlier award setup, not a
 recovery of the original photograph.
+
+The installed `FRONTEND/MAGAZINES_STREAMING_HIGH.bin` contains `3683f091`
+(`STF_JAMIE_01`, selected for magazine index 10) and `fc6a34ed` (`SS_BG_01`,
+index 17). Both are indexed textures. Their apparent absence came from the
+host decoder treating pack-relative palette offsets as decoded-slot offsets.
+The original stream completion locates the texture record at decoded end minus
+156 bytes (`0x494c28`–`0x494c3c`) and passes the image's pack offset as the
+stream origin (`0x494c41`–`0x494c58`). Palette binding subtracts that origin
+before adding the decoded buffer address (`0x494aa1`–`0x494abd`). Thus a slot's
+palette begins at `palette_offset - image_offset` within its decoded bytes.
+These addresses refer to the owner's unwrapped 1.2 image; see
+[RETAIL-VERSION.md](RETAIL-VERSION.md) for its distinction from the protected
+baseline. The host now applies this rule to the main image and mip levels.
+All 124 textures in the installed high-resolution pack decode, and the
+magazine check passes 56/56. Selection and incomplete-layer rejection remain
+unchanged.
 
 The setup lookup at `0x523d17–0x523d3b` uses the award key or the first
 record if no match exists. `0x5105c0–0x510679` chooses four texture keys,

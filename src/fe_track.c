@@ -122,15 +122,16 @@ int fet_open(FeChoice *c,GvScreen *s,UgAssets *a,int options) {
     if(c->selected<0 || c->selected>=c->nevents)c->selected=0;
     c->event_index=c->event_indices[c->selected];
     if(c->resolved_kind!=c->kind){resolve_names(c,a);load_maps(c,a);c->resolved_kind=c->kind;}
-    const char *pkg=options?(c->options_page?"UI_QRModeOptions.fng":"UI_QRTrackOptions.fng"):"UI_QRTrackSelect.fng";
-    if(!gv_screen_load(s,a,pkg) || !validate(s,options?(c->options_page?2:1):0))return 0;
+    const char *pkg=options?"UI_QRModeOptions.fng":"UI_QRTrackSelect.fng";
+    if(!gv_screen_load(s,a,pkg) || !validate(s,options?2:0))return 0;
     if(options)return gv_list_bind_rows(&c->list,s);
     return 1;
 }
-/* [inferred] Quick Race option rows. Page 0 (track options): Laps / Direction / Lap KO; page 1 (mode
- * options): Difficulty / Opponents / Traffic / Catch Up. Disabled rows are skipped by focus and ignore
- * left/right. A value of -1 uses the default displayed for the selected event. */
-enum { ROW_LAPS, ROW_DIR, ROW_KO, ROW_DIFF, ROW_OPP, ROW_TRAFFIC, ROW_CATCH };
+/* Quick Race option rows. Retail has one page (0x4e2c70); its per-mode builders are circuit 0x4ccf60,
+ * sprint 0x4cd2d0, drag 0x4cd530, drift 0x4cd7a0, street cross and URL 0x4b47b0. A row that does not
+ * apply is left out. Rows held by Lap KO stay listed but disabled (0x4b3e02, 0x4b38f1). An option value
+ * of -1 uses the default of the selected event. */
+enum { ROW_LAPS, ROW_DIR, ROW_KO, ROW_DIFF, ROW_OPP, ROW_TRAFFIC, ROW_CATCH, ROW_MAX };
 static const GcEvent *current_event(const FeChoice *c) {
     return c->cat && c->event_index>=0 && c->event_index<c->cat->nev
         ? &c->cat->ev[c->event_index] : NULL;
@@ -147,10 +148,14 @@ static int qr_max_opponents(int kind,int id,int downhill) {
     return kind==N2_RACE_URL?5:3;
 }
 
+/* The original's new profile starts each mode at Minimum traffic, drift at Moderate. */
+static int traffic_level(int kind,int traffic){return traffic<0?(kind==N2_RACE_DRIFT?2:1):traffic;}
+
 RrOptions fet_race_options(RrOptions rules,int kind,int id,int downhill,int allows_reverse) {
     int max=qr_max_opponents(kind,id,downhill);
     if(rules.opponents<0)rules.opponents=max;
     if(rules.opponents>max)rules.opponents=max;
+    rules.traffic=traffic_level(kind,rules.traffic);
     rules.reverse=rules.reverse && allows_reverse;
     rules.lap_knockout=rules.lap_knockout && kind==N2_RACE_CIRCUIT;
     if(rules.lap_knockout)rules.opponents=3;
@@ -204,35 +209,45 @@ int fet_opponent_car(const GameCatalog *catalog,const char *player,int row_regio
     }
 }
 
+/* Lap KO sets three laps and a full field and holds both rows (0x4b4066..0x4b4081). */
 static int row_enabled(const FeChoice *c,int id) {
-    const GcEvent *event=current_event(c);
-    switch(id) {
-    case ROW_DIR: return event && event->allows_reverse;
-    case ROW_KO: return c->kind==N2_RACE_CIRCUIT;
-    case ROW_OPP: return !(c->kind==N2_RACE_DRIFT && cur_downhill(c)) &&
-                         !(c->kind==N2_RACE_CIRCUIT && c->rules.lap_knockout);
-    case ROW_TRAFFIC: return race_has_traffic(c->kind,cur_downhill(c));
-    default: return 1;
-    }
+    int held=c->kind==N2_RACE_CIRCUIT && c->rules.lap_knockout;
+    return !(held && (id==ROW_LAPS || id==ROW_OPP));
 }
 static int row_ids(const FeChoice *c,int *ids) {
-    static const int p0[]={ROW_LAPS,ROW_DIR,ROW_KO},p1[]={ROW_DIFF,ROW_OPP,ROW_TRAFFIC,ROW_CATCH};
-    const int *src=c->options_page?p1:p0;int n=c->options_page?4:3;
-    for(int i=0;i<n;i++)ids[i]=src[i];
+    const GcEvent *event=current_event(c);
+    int n=0,downhill=c->kind==N2_RACE_DRIFT && cur_downhill(c);
+    if(event && event->allows_reverse)ids[n++]=ROW_DIR;
+    switch(c->kind) {
+    case N2_RACE_CIRCUIT: ids[n++]=ROW_KO;ids[n++]=ROW_LAPS;ids[n++]=ROW_TRAFFIC;break;
+    case N2_RACE_SPRINT: ids[n++]=ROW_TRAFFIC;break;
+    case N2_RACE_DRAG:      /* 0x4cd5fb: no traffic row on events 4211..4223 */
+        if(!event || event->id<4211 || event->id>4223)ids[n++]=ROW_TRAFFIC;
+        break;
+    case N2_RACE_DRIFT: if(!downhill)ids[n++]=ROW_LAPS;break;
+    default: ids[n++]=ROW_LAPS;break;
+    }
+    if(!downhill)ids[n++]=ROW_OPP;
+    ids[n++]=ROW_DIFF;
+    if(c->kind!=N2_RACE_DRIFT)ids[n++]=ROW_CATCH;
+    else if(downhill)ids[n++]=ROW_TRAFFIC;
     return n;
 }
-int fet_row_count(const FeChoice *c){int ids[4];return row_ids(c,ids);}
+int fet_row_count(const FeChoice *c){int ids[ROW_MAX];return row_ids(c,ids);}
 int fet_row_enabled(const FeChoice *c,int row){
-    int ids[4],n=row_ids(c,ids);return row>=0&&row<n&&row_enabled(c,ids[row]);
+    int ids[ROW_MAX],n=row_ids(c,ids);return row>=0&&row<n&&row_enabled(c,ids[row]);
 }
 static int clampi(int v,int lo,int hi){return v<lo?lo:v>hi?hi:v;}
+static int wrapi(int v,int lo,int hi){return v<lo?hi:v>hi?lo:v;}
+/* Every value wraps: laps 1..10 0x4b3d60, difficulty 0x4b3960, traffic 0x4b3ad0, opponents 0x4b37f0;
+ * the two-way rows toggle in either direction (0x4b3a10, 0x4b4020, 0x4b40e0). */
 static void row_change(FeChoice *c,int id,int dir) {
     RrOptions *r=&c->rules;
     switch(id) {
-    case ROW_LAPS: c->laps=clampi(c->laps+dir,1,8);break;
-    case ROW_DIFF: c->difficulty=clampi(c->difficulty+dir,0,2);break;
+    case ROW_LAPS: c->laps=wrapi(c->laps+dir,1,10);break;
+    case ROW_DIFF: c->difficulty=wrapi(c->difficulty+dir,0,2);break;
     case ROW_DIR: r->reverse=!r->reverse;break;
-    case ROW_KO: r->lap_knockout=dir>0?1:0;if(r->lap_knockout)r->opponents=3;break;
+    case ROW_KO: r->lap_knockout=!r->lap_knockout;if(r->lap_knockout){r->opponents=3;c->laps=3;}break;
     case ROW_OPP: {
         const GcEvent *event=current_event(c);
         int max=qr_max_opponents(c->kind,event?event->id:0,cur_downhill(c));
@@ -241,13 +256,13 @@ static void row_change(FeChoice *c,int id,int dir) {
         r->opponents=count<0?max:count>max?0:count;
         break;
     }
-    case ROW_TRAFFIC: r->traffic=clampi((r->traffic<0?2:r->traffic)+dir,0,3);break;
-    case ROW_CATCH: r->catch_up=dir>0?1:0;break;
+    case ROW_TRAFFIC: r->traffic=wrapi(traffic_level(c->kind,r->traffic)+dir,0,3);break;
+    case ROW_CATCH: r->catch_up=r->catch_up==0;break;
     }
 }
 void fet_move(FeChoice *c,int dir,int vertical,int options) {
     if(options) {
-        int ids[4],n=row_ids(c,ids);
+        int ids[ROW_MAX],n=row_ids(c,ids);
         if(c->option<0||c->option>=n)c->option=0;
         if(vertical) {
             for(int k=1;k<=n;k++) {
@@ -272,8 +287,8 @@ static const char *caption(FeChoice *c,const GvScreen *s,const char *key) {
 }
 void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     if(options) {
-        int ids[4],n=row_ids(c,ids);
-        GvListRow rows[4];static char opp[16];   /* the scene keeps the pointer */
+        int ids[ROW_MAX],n=row_ids(c,ids);
+        GvListRow rows[ROW_MAX];static char opp[16];   /* the scene keeps the pointer */
         static const char *diff[]={"QR_DIFFICULTY_EASY","QR_DIFFICULTY_MEDIUM","QR_DIFFICULTY_HARD"};
         static const char *fallback[]={"Easy","Medium","Hard"};
         static const char *traf[]={"TRAFFIC_NONE","TRAFFIC_LIGHT","TRAFFIC_MEDIUM","TRAFFIC_HEAVY"};
@@ -290,18 +305,22 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
             case ROW_DIR: rows[i].label=caption(c,s,"TRACK_DIRECTION");
                 rows[i].value=caption(c,s,r->reverse?"TRACK_DIRECTION_REVERSE":"TRACK_DIRECTION_FORWARD");break;
             case ROW_KO: rows[i].label=caption(c,s,"QR_OPT_LAP_KO");
-                rows[i].value=caption(c,s,r->lap_knockout&&rows[i].enabled?"UI_COMMON_ON":"UI_COMMON_OFF");break;
+                rows[i].value=caption(c,s,r->lap_knockout?"UI_COMMON_ON":"UI_COMMON_OFF");break;
             case ROW_DIFF: rows[i].label=caption(c,s,"QR_OPT_DIFFICULTY");
                 rows[i].value=gv_text(s->assets,ug_hash_upper(diff[c->difficulty]),fallback[c->difficulty]);break;
             case ROW_OPP: rows[i].label=caption(c,s,"QR_OPT_OPPONENTS");
                 snprintf(opp,sizeof opp,"%d",r->opponents);rows[i].value=opp;break;
             case ROW_TRAFFIC: rows[i].label=caption(c,s,"QR_OPT_TRAFFIC_LEVEL");
-                rows[i].value=caption(c,s,traf[rows[i].enabled?(r->traffic<0?2:r->traffic):0]);break;
+                rows[i].value=caption(c,s,traf[r->traffic]);break;
             case ROW_CATCH: rows[i].label=caption(c,s,"QR_OPT_CATCH_UP");
                 rows[i].value=caption(c,s,r->catch_up==0?"UI_COMMON_OFF":"UI_COMMON_ON");break;
             }
         }
-        gv_list_sync_rows(&c->list,rows,n,c->option,ms);return;
+        gv_list_sync_rows(&c->list,rows,n,c->option,ms);
+        /* 0x4ef4cd: the title comes from the exe, not from the sheet. */
+        if(c->list.header>=0)s->scene.nodes[c->list.header].text_override=
+            gv_text(s->assets,0x47597606u,"Quick Race Game Options");
+        return;
     }
     if(c->event_index<0 || !c->cat)return;
     const GcEvent *e=&c->cat->ev[c->event_index];
@@ -310,7 +329,9 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     c->track_status[0]=0;
     if(!*caption)snprintf(c->track_status,sizeof c->track_status,"track name unavailable for event %d: no unambiguous named layout",e->id);
     else if(!c->map_textures[c->selected])snprintf(c->track_status,sizeof c->track_status,"track map unavailable for event %d",e->id);
-    snprintf(c->distance,sizeof c->distance,"%.2f km",e->length_m/1000.0);
+    /* 0x4ce336: miles or kilometres by the profile's speedometer units. */
+    snprintf(c->distance,sizeof c->distance,"%.2f %s",e->length_m/1000.0*(c->metric?1.0:0.6213712),
+             c->metric?gv_text(s->assets,0xb5d640b1u,"km"):gv_text(s->assets,0xac3a4f4cu,"mi"));
     static const char *modes[]={"","QR_CIRCUIT","QR_SPRINT","QR_DRAG","QR_DRIFT","QR_STREET_CROSS","QR_URL"};
     int backing=ug_scene_find_name(&s->scene,ug_hash_upper("U2_CarSelect_icon_backing"));
     int pool_slot=0;

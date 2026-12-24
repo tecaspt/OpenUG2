@@ -28,6 +28,8 @@
 #include "fe_screen.h"
 #include "fe_backdrop.h"
 #include "fe_garage.h"
+#include "fe_trax.h"
+#include "fe_credits.h"
 #include "game_catalog.h"
 #include "gui_timing.h"
 #include "gui_view.h"
@@ -50,7 +52,7 @@ enum { FEM_IN_CUSTOMIZE = 7, FEM_IN_QUIT };
 typedef struct FeHook { const char *name; } FeHook;
 static const FeHook k_hooks[] = {
  [FEM_SCR_QR_TRACK]={"UI_QRTrackSelect.fng"},
- [FEM_SCR_QR_OPTIONS]={"UI_QRTrackOptions.fng"},
+ [FEM_SCR_QR_OPTIONS]={"UI_QRModeOptions.fng"},
  [FEM_SCR_QR_CAR]={"UI_QRCarSelect.fng"}
 };
 
@@ -88,6 +90,7 @@ struct FeMenu {
     GvScreen help;               /* Shared UI_PC_Help_Bar.fng */
     int help_tried, accept_pressed, boot_fade;
     GvScreen help_sms; int help_sms_tried;     /* the same bar over the in-game resources */
+    float mouse_x, mouse_y;      /* pointer of a real mouse; far outside when there is none */
     int bar_n, bar_down; unsigned bar_bit[6]; float bar_x[6], bar_y[6];   /* pills of the last draw */
     int boot_prompt;             /* boot Save/Load dialog: 1 = pending/open (holds boot_fade), set once per run */
     int boot_want_create;        /* Yes answered on the title: the Create flow starts once Main is up */
@@ -148,6 +151,8 @@ struct FeMenu {
     OptionsMenu options;
     GvList opt_list;
     GvDialog opt_dialog;
+    FeTrax trax; FeCredits credits; const ChyronSong *songs; int song_wanted;
+    FemControls controls; GvControls ctl_v; uint32_t ctl_dialog;
     OmScreen opt_shown;
     StGraphics graphics;
     StGfxCaps caps;
@@ -240,6 +245,8 @@ static void drop_view(FeMenu *m) {
         m->crib_save.page = FCS_CLOSED;
     }
     gv_dialog_close(&m->opt_dialog);
+    fcr_close(&m->credits);
+    m->trax.scr=NULL;
     gv_dialog_close(&m->lot_purchase);
     gv_dialog_close(&m->map_confirm_v);
     memset(&m->map_confirm, 0, sizeof m->map_confirm);
@@ -277,9 +284,11 @@ static float rail_width(const GvScreen *s, float dflt) {
 }
 
 static void profile_entries(FeMenu *m,FeEntry out[GC_MAX],int *count) {
-    const char *labels[]={"Create Profile","Rename Profile","Load Profile","Delete Profile"};
-    const uint32_t keys[]={0xf54cc524,0,0x6a9b74bd,0x66516470};
-    for(int i=0;i<4;i++)out[i]=(FeEntry){i,0x6b303856,keys[i],"MAIN_ICON_PROFILE_MANAGER",labels[i],0,0};
+    /* Captions and icons of 0x4c58b0 / 0x4c5a40. Rename is our own addition and comes last. */
+    static const struct { int id; uint32_t icon,key; const char *label; } row[]={
+        {0,0x56026748,0x55423473,"Create"}, {2,0x2287e063,0x0018ecff,"Load"},
+        {3,0xb9929709,0x56b00632,"Delete"}, {1,0x6b303856,0,"Rename Profile"}};
+    for(int i=0;i<4;i++)out[i]=(FeEntry){row[i].id,row[i].icon,row[i].key,"MAIN_ICON_PROFILE_MANAGER",row[i].label,0,0};
     (void)m;*count=4;
 }
 static int build_options(FeMenu *m) {
@@ -289,6 +298,21 @@ static int build_options(FeMenu *m) {
     if(m->opt_shown==OM_SCREEN_HUB) {
         m->has_carousel=0;
         return gv_carousel_bind(&m->car_v,&m->scr,&m->options.hub);
+    }
+    if(m->opt_shown==OM_SCREEN_CONTROLS) {
+        m->ctl_dialog=(uint32_t)m->options.dialog_serial;
+        return gv_controls_bind(&m->ctl_v,&m->scr,&m->options.cm);
+    }
+    if(m->opt_shown==OM_SCREEN_TRAX) {
+        ftx_open(&m->trax,&m->profile->value);
+        return ftx_bind(&m->trax,&m->scr);
+    }
+    if(m->opt_shown==OM_SCREEN_CREDITS) {
+        /* The template line, and the caption of the console hint strip, are never shown as such. */
+        int line=ug_scene_find_name(&m->scr.scene,0xe6093486u);
+        if(line>=0)m->scr.scene.nodes[line].app_hidden=1;
+        if(!fcr_open(&m->credits,m->dataroot,m->assets.language))snprintf(m->scr.status,sizeof m->scr.status,"credits text unavailable");
+        return 1;
     }
     return gv_list_bind(&m->opt_list,&m->scr,&m->options);
 }
@@ -532,7 +556,7 @@ static void build_screen(FeMenu *m) {
         else if(m->screen==FEM_SCR_CRIB)n=fe_crib_entries(e);
         else if(m->screen==FEM_SCR_CRIB_REWARDS)n=fe_reward_entries(e, m->reward_available);
         else n = m->screen == FEM_SCR_MAIN ? fe_main_entries(e, m->main_enabled) : fe_mode_entries(e);
-        fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->mode_focus,
+        fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->screen == FEM_SCR_PROFILE ? 0 : m->mode_focus,
                  rail_width(&m->scr, GC_RAIL_PAUSE));
         if (m->screen == FEM_SCR_CRIB_REWARDS) fes_focus_disabled(&m->fes, m->reward_focus);
         ok = gv_carousel_bind(&m->car_v, &m->scr, &m->fes.car);
@@ -561,7 +585,7 @@ static void ensure_logic(FeMenu *m) {
             m->screen == FEM_SCR_CRIB ? fe_crib_entries(e) :
             m->screen == FEM_SCR_CRIB_REWARDS ? fe_reward_entries(e, m->reward_available) :
             m->screen == FEM_SCR_PROFILE ? (profile_entries(m, e, &n), n) : fe_mode_entries(e);
-    fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->mode_focus,
+    fes_open(&m->fes, e, n, m->screen == FEM_SCR_MAIN ? m->main_focus : m->screen == FEM_SCR_CAREER ? m->career_focus : m->screen == FEM_SCR_CRIB ? m->crib_focus : m->screen == FEM_SCR_CRIB_REWARDS ? m->reward_focus : m->screen == FEM_SCR_PROFILE ? 0 : m->mode_focus,
              GC_RAIL_PAUSE);
     if (m->screen == FEM_SCR_CRIB_REWARDS) fes_focus_disabled(&m->fes, m->reward_focus);
 }
@@ -691,8 +715,10 @@ static void views_update(FeMenu *m, float ms) {
     else if(m->screen==FEM_SCR_CAREER_PAINT && !fpt_sync(&m->paint,&m->scr,ms)){m->visual=0;snprintf(m->status,sizeof m->status,"%s",m->paint.status);return;}
     else if(m->screen==FEM_SCR_CAREER_VINYL && !fvt_sync(&m->vinyl,&m->scr,ms)){m->visual=0;snprintf(m->status,sizeof m->status,"%s",m->vinyl.status);return;}
     else if(m->screen==FEM_SCR_CAREER_PERF && !fpr_sync(&m->perf,&m->scr,ms)){m->visual=0;snprintf(m->status,sizeof m->status,"%s",m->perf.status);return;}
-    else if(m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS)
+    else if(m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS) {
+        m->choice.metric=!dyno_imperial(m);
         fet_sync(&m->choice,&m->scr,ms,m->screen==FEM_SCR_QR_OPTIONS);
+    }
     if(m->screen==FEM_SCR_QR_TRACK && m->status[0])for(int i=0;i<m->scr.scene.n;i++)
         if(m->scr.scene.nodes[i].obj->guid==0xdf142)m->scr.scene.nodes[i].text_override=m->status;
     if(m->screen==FEM_SCR_OPTIONS) {
@@ -700,6 +726,17 @@ static void views_update(FeMenu *m, float ms) {
             GvEntry entries[OM_HUB_MAX];
             for(int i=0;i<om_hub_count(&m->options);i++){const OmHubEntry *e=om_hub_entry_of(&m->options,i);entries[i]=(GvEntry){gv_texture(&m->assets,e->icon_key),gv_text(&m->assets,e->label_key,e->label)};}
             gv_carousel_apply(&m->car_v,&m->options.hub,entries,om_hub_count(&m->options),gv_text(&m->assets,0xc7ca52ed,"Options"),m->options.blink_serial,m->options.blink_dir);
+        } else if(m->opt_shown==OM_SCREEN_CONTROLS) {
+            if(m->ctl_dialog!=(uint32_t)m->options.dialog_serial) {
+                m->ctl_dialog=(uint32_t)m->options.dialog_serial;
+                gv_screen_dim(&m->scr,om_dialog_is_open(&m->options));
+            }
+            gv_controls_sync(&m->ctl_v,&m->options.cm,ms);
+            if(m->options.exiting)gv_screen_exit(&m->scr);
+        } else if(m->opt_shown==OM_SCREEN_TRAX || m->opt_shown==OM_SCREEN_CREDITS) {
+            if(m->opt_shown==OM_SCREEN_TRAX)ftx_sync(&m->trax,m->songs);
+            else if(!m->options.exiting && m->scr.enter_done)fcr_update(&m->credits,ms);
+            if(m->options.exiting)gv_screen_exit(&m->scr);
         } else gv_list_sync(&m->opt_list,&m->options,ms);
         if(m->options.dialog.open) {
             if(!m->opt_dialog.open)gv_dialog_open(&m->opt_dialog,&m->assets,&m->options.dialog);
@@ -715,7 +752,8 @@ static void views_update(FeMenu *m, float ms) {
     }
     if(m->screen==FEM_SCR_PROFILE && m->profile) {
         const char *name=m->editing?m->edit_name:m->profile->value.name;
-        snprintf(m->profile_title,sizeof m->profile_title,"%s: %s",m->editing?(m->delete_confirm?"Confirm Delete":"Enter Name"):"Profile Manager",name);
+        if(m->editing)snprintf(m->profile_title,sizeof m->profile_title,"%s: %s",m->delete_confirm?"Confirm Delete":"Enter Name",name);
+        else snprintf(m->profile_title,sizeof m->profile_title,"%s",gv_text(&m->assets,0xbcb18f38u,"Profile Manager"));   /* 0x4eb740 */
         if(m->profile->status[0])snprintf(m->profile_title,sizeof m->profile_title,"%s",m->profile->status);
         for(int i=0;i<m->scr.scene.n;i++) {
             UgNode *n=&m->scr.scene.nodes[i];
@@ -772,8 +810,9 @@ FeMenu *fem_create(const char *dataroot, const struct GameCatalog *cat, int allo
     m->cat = cat;
     m->garage=feg_create(dataroot);
     feg_set_save(m->garage,save_garage,m);
-    m->choice.cat=cat;m->choice.laps=2;m->choice.kind=1;m->choice.rules=rr_options_default();
+    m->choice.cat=cat;m->choice.laps=3;m->choice.difficulty=1;m->choice.kind=1;m->choice.rules=rr_options_default();
     m->allow_quit = allow_quit;
+    m->mouse_x = m->mouse_y = -1000;
     m->main_enabled = FE_M1_MAIN_ENABLED;
     m->main_focus = FE_MAIN_QUICK_RACE;
     m->mode_focus = FE_MODE_CIRCUIT;
@@ -825,6 +864,7 @@ void fem_open(FeMenu *m, FemScreen screen) {
     if(m&&screen!=FEM_SCR_GARAGE&&feg_busy(m->garage))return;
     if (!m) return;
     if (screen != FEM_SCR_QR_CAR) m->choice.owned_filter = NULL;
+    if (screen != FEM_SCR_QR_CAR && screen != FEM_SCR_GARAGE) m->choice.customize = 0;
     if (screen == FEM_SCR_NONE) { fem_close(m); return; }
     m->pending_input=0;m->pressed=0;
     memset(m->dyno.repeat, 0, sizeof m->dyno.repeat);
@@ -836,7 +876,7 @@ void fem_open(FeMenu *m, FemScreen screen) {
     /* Pause uses a separate store handle; reload its keys before any FE write. */
     if(screen==FEM_SCR_GARAGE&&!m->career_garage)feg_shop(m->garage,-1,~0u);
     int from_roam=screen==FEM_SCR_GARAGE && m->career_garage && !m->open;   /* career Garage: pause may have written */
-    if((screen==FEM_SCR_OPTIONS || screen==FEM_SCR_PROFILE || screen==FEM_SCR_GARAGE) && (m->screen==FEM_SCR_MAIN || from_roam)) {
+    if((screen==FEM_SCR_OPTIONS || screen==FEM_SCR_PROFILE || screen==FEM_SCR_GARAGE) && (m->screen==FEM_SCR_MAIN || m->choice.customize || from_roam)) {
         StRegStore fresh={0};
         int rc=m->config_path[0]?st_reg_open_ini(&fresh,m->config_path):st_reg_open_default(&fresh);
         if(rc==ST_OK) {
@@ -852,7 +892,7 @@ void fem_open(FeMenu *m, FemScreen screen) {
     /* Pause Controls may have updated this container. Keep the active QR
        selection across the settings refresh so the next save can write it. */
     if ((screen == FEM_SCR_OPTIONS || screen == FEM_SCR_PROFILE || screen == FEM_SCR_GARAGE) &&
-        (m->screen == FEM_SCR_MAIN || from_roam) && m->profile && m->profile->persisted) {
+        (m->screen == FEM_SCR_MAIN || m->choice.customize || from_roam) && m->profile && m->profile->persisted) {
         uint8_t qr_car_key[4];
         memcpy(qr_car_key, m->profile->value.raw + ST_OFF_QR_CAR_KEY, sizeof qr_car_key);
         if (fep_load(m->profile, m->profile->value.name) == ST_OK)
@@ -1026,7 +1066,7 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
         x >= 471 && x <= 615 && y > 455 && y <= 478) return 0;
     if (qr_has_bar(m) && y >= 431) {
         if (y <= 455) {
-            if (m->screen == FEM_SCR_QR_CAR && x >= 176 && x <= 320) return FEM_IN_CUSTOMIZE;
+            if (m->screen == FEM_SCR_QR_CAR && !m->choice.customize && x >= 176 && x <= 320) return FEM_IN_CUSTOMIZE;
             if (x >= 324 && x <= 468) return FES_IN_BACK;
             if (x >= 471 && x <= 615) return FES_IN_ACCEPT;
         } else if (y <= 478 && x >= 471 && x <= 615 && m->allow_quit) {
@@ -1096,7 +1136,7 @@ static unsigned bar_mask(const FeMenu *m) {
     static const struct { const char *package; unsigned mask; } table[]={
         {"UI_SMS_Mailbox.fng",0x1a500}, {"UI_CareerWorldMap.fng",0x8401}, {"UI_InGame_WorldMap.fng",0x18400}, {"UI_ProfileManager.fng",0x405},
         {"UI_OptionsMain.fng",0x405}, {"UI_Options.fng",0x401}, {"UI_PC_Customize_Options.fng",0x401},
-        {"UI_Options_PC_Controller.fng",0xc01}, {"UI_CareerCrib.fng",0x405}, {"UI_CribRewardOptionsMain.fng",0x405},
+        {"UI_Options_PC_Controller.fng",0xc01}, {"EA_Trax_Jukebox.fng",0x401}, {"Credits.fng",0x401}, {"UI_CareerCrib.fng",0x405}, {"UI_CribRewardOptionsMain.fng",0x405},
         {"UI_Status_Master.fng",0x18400}, {"UI_Status_Career.fng",0x18400}, {"UI_Status_Region.fng",0x18400},
         {"UI_Status_DVD.fng",0x18400}, {"UI_MagazineSelect.fng",0x405}, {"UI_MagazineView.fng",0x405},
         {"UI_RewardsSponsor.fng",0x401}, {"UI_SponsorPopup.fng",0x400}, {"UI_Sponsorship_new.fng",0x400},
@@ -1124,13 +1164,14 @@ static int bar_draw(FeMenu *m,UgCanvas *cv,const UgAssets *assets) {
         else bar->scene.hide_hint_text=0;
     }
     if(!bar->loaded)return 0;
-    /* Only what the menu can act on: no delete, cancel-changes or reset-keys pill. */
-    unsigned shown=GV_BAR_CONTINUE|GV_BAR_PART|GV_BAR_PACKAGE|GV_BAR_READ|GV_BAR_BACK|(m->allow_quit?GV_BAR_QUIT:0u);
+    /* Only what the menu can act on: no delete or cancel-changes pill. */
+    unsigned shown=GV_BAR_RESET_KEYS|GV_BAR_CONTINUE|GV_BAR_PART|GV_BAR_PACKAGE|GV_BAR_READ|GV_BAR_BACK|(m->allow_quit?GV_BAR_QUIT:0u);
     const char *name=NULL;
     if(!(mask&GV_BAR_NO_PANEL))
         name=(m->profile && m->profile->valid && m->profile->current>=0 && m->profile->current<m->profile->count)?
             m->profile->names[m->profile->current]:gv_text(assets,0xcf4f80c2u,"No Profile");
     gv_helpbar_mask(bar,assets,mask,shown,name,NULL);
+    if(!m->map_confirm.open)gv_helpbar_hover(bar,m->mouse_x-320,m->mouse_y-240);
     gv_screen_update(bar,0);
     if(!gv_screen_draw(bar,&m->ui,cv))return 0;
     m->bar_n=gv_helpbar_pills(bar,mask,shown,m->bar_bit,m->bar_x,m->bar_y);
@@ -1330,9 +1371,13 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
     if(e->type==SDL_TEXTINPUT && edit){edit_append(m,e->text.text);return;}
     int input=0;
     if(e->type==SDL_KEYDOWN && !e->key.repeat) {
-        switch(e->key.keysym.sym){case SDLK_LEFT:input=OM_IN_LEFT;break;case SDLK_RIGHT:input=OM_IN_RIGHT;break;case SDLK_UP:input=OM_IN_UP;break;case SDLK_DOWN:input=OM_IN_DOWN;break;case SDLK_RETURN:case SDLK_KP_ENTER:input=OM_IN_ACCEPT;break;case SDLK_ESCAPE:input=OM_IN_BACK;break;case SDLK_BACKSPACE:if(edit)edit_backspace(m);break;default:break;}
+        if(!edit && om_controls_capturing(&m->options)){om_key_down(&m->options,(int)e->key.keysym.scancode);return;}
+        switch(e->key.keysym.sym){case SDLK_DELETE:if(!edit)input=OM_IN_RESET;break;case SDLK_LEFT:input=OM_IN_LEFT;break;case SDLK_RIGHT:input=OM_IN_RIGHT;break;case SDLK_UP:input=OM_IN_UP;break;case SDLK_DOWN:input=OM_IN_DOWN;break;case SDLK_RETURN:case SDLK_KP_ENTER:input=OM_IN_ACCEPT;break;case SDLK_ESCAPE:input=OM_IN_BACK;break;case SDLK_BACKSPACE:if(edit)edit_backspace(m);break;
+        case SDLK_PAGEUP:case SDLK_PAGEDOWN:if(!edit && m->options.screen==OM_SCREEN_TRAX && !m->options.exiting)ftx_order(&m->trax);break;default:break;}
     } else if(e->type==SDL_CONTROLLERBUTTONDOWN) {
-        switch(e->cbutton.button){case SDL_CONTROLLER_BUTTON_DPAD_LEFT:input=OM_IN_LEFT;break;case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:input=OM_IN_RIGHT;break;case SDL_CONTROLLER_BUTTON_DPAD_UP:input=OM_IN_UP;break;case SDL_CONTROLLER_BUTTON_DPAD_DOWN:input=OM_IN_DOWN;break;case SDL_CONTROLLER_BUTTON_A:if(edit){keyboard_activate(m,m->key_focus);return;}input=OM_IN_ACCEPT;break;case SDL_CONTROLLER_BUTTON_START:if(edit){edit_commit(m);return;}break;case SDL_CONTROLLER_BUTTON_B:input=OM_IN_BACK;break;case SDL_CONTROLLER_BUTTON_X:if(edit)edit_backspace(m);break;default:break;}
+        switch(e->cbutton.button){case SDL_CONTROLLER_BUTTON_DPAD_LEFT:input=OM_IN_LEFT;break;case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:input=OM_IN_RIGHT;break;case SDL_CONTROLLER_BUTTON_DPAD_UP:input=OM_IN_UP;break;case SDL_CONTROLLER_BUTTON_DPAD_DOWN:input=OM_IN_DOWN;break;case SDL_CONTROLLER_BUTTON_A:if(edit){keyboard_activate(m,m->key_focus);return;}input=OM_IN_ACCEPT;break;case SDL_CONTROLLER_BUTTON_START:if(edit){edit_commit(m);return;}break;case SDL_CONTROLLER_BUTTON_B:input=OM_IN_BACK;break;case SDL_CONTROLLER_BUTTON_X:if(edit)edit_backspace(m);break;case SDL_CONTROLLER_BUTTON_Y:if(!edit)input=OM_IN_RESET;break;default:break;}
+        if(!edit && m->options.screen==OM_SCREEN_TRAX && !m->options.exiting &&     /* the triggers of 0x56b321 */
+           (e->cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER || e->cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))ftx_order(&m->trax);
     } else if(e->type==SDL_MOUSEWHEEL)input=e->wheel.y>0?OM_IN_UP:OM_IN_DOWN;
     else if(win && (e->type==SDL_MOUSEBUTTONDOWN || e->type==SDL_MOUSEBUTTONUP) && e->button.button==SDL_BUTTON_LEFT) {
         int w,h;float x,y;SDL_GetWindowSize(win,&w,&h);if(w<=0 || h<=0)return;
@@ -1347,7 +1392,7 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
             int bit=m->bar_down;m->bar_down=0;
             if(bar_at(m,x,y)!=bit)return;
             if(bit==GV_BAR_QUIT){fem_ask_quit(m);return;}
-            input=bit==GV_BAR_BACK?OM_IN_BACK:OM_IN_ACCEPT;
+            input=bit==GV_BAR_BACK?OM_IN_BACK:bit==GV_BAR_RESET_KEYS?OM_IN_RESET:OM_IN_ACCEPT;
         }
         else if(m->back_pressed && !m->bar_n && back_hit(x,y))input=OM_IN_BACK;
         else if(!m->back_pressed) {
@@ -1363,7 +1408,11 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
                 if(fabsf(x-left->we)<28 && fabsf(y-left->wf)<28)input=OM_IN_LEFT;
                 else if(fabsf(x-right->we)<28 && fabsf(y-right->wf)<28)input=OM_IN_RIGHT;
                 else if(gc_slot_hit(&m->options.hub,x,y))input=OM_IN_ACCEPT;
-            } else {
+            } else if(m->options.screen==OM_SCREEN_TRAX) {
+                if(ftx_tap(&m->trax,x,y)==2)input=OM_IN_ACCEPT;
+            } else if(m->options.screen==OM_SCREEN_CONTROLS) {
+                om_pointer_click(&m->options,x,y);
+            } else if(m->options.screen!=OM_SCREEN_CREDITS) {
                 GvList *v=&m->opt_list;
                 int arrows[]={v->arrow1,v->arrow2};
                 for(int k=0;k<2;k++)if(arrows[k]>=0){const UgNode *n=&m->scr.scene.nodes[arrows[k]];if(fabsf(x-n->we)<22 && fabsf(y-n->wf)<22)input=k?OM_IN_DOWN:OM_IN_UP;}
@@ -1376,6 +1425,12 @@ static void advanced_event(FeMenu *m,const SDL_Event *e,SDL_Window *win) {
         m->back_pressed=0;
     }
     if(!input)return;
+    if(!edit && m->options.screen==OM_SCREEN_TRAX && !m->options.exiting) {
+        if(input==OM_IN_UP || input==OM_IN_DOWN)ftx_move(&m->trax,input==OM_IN_UP?-1:1);
+        else if(input==OM_IN_LEFT || input==OM_IN_RIGHT)ftx_mode(&m->trax,input==OM_IN_LEFT?-1:1);
+        else if(input==OM_IN_ACCEPT)m->song_wanted=ftx_song(&m->trax)+1;
+        else if(input==OM_IN_BACK && m->profile && ftx_commit(&m->trax,&m->profile->value))m->options.profile_requested=1;
+    }
     if(!edit){om_input(&m->options,(OmInput)input);return;}
     if(input==OM_IN_BACK){m->editing=0;SDL_StopTextInput();fem_open(m,FEM_SCR_PROFILE);}
     else if(input==OM_IN_ACCEPT)edit_commit(m);
@@ -1600,6 +1655,14 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
         default: break;
         }
     } else if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_RIGHT) in = FES_IN_BACK;
+    else if (e->type == SDL_MOUSEMOTION && win) {
+        int w, h;
+        SDL_GetWindowSize(win, &w, &h);
+        m->mouse_x = m->mouse_y = -1000;
+        if (w > 0 && h > 0 && e->motion.which != SDL_TOUCH_MOUSEID)
+            pause_menu_to_virtual(pause_menu_transform(w, h), e->motion.x, e->motion.y, &m->mouse_x, &m->mouse_y);
+        return;
+    }
     else if (e->type == SDL_MOUSEWHEEL && e->wheel.y) {
         int d = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
         in = d > 0 ? FES_IN_LEFT : FES_IN_RIGHT;
@@ -2051,11 +2114,20 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         return req;
     }
     if(m->screen==FEM_SCR_OPTIONS) {
+        if(m->controls.sample && om_controls_capturing(&m->options)) {      /* a pad capture reads the device each frame */
+            int pad=m->options.cm.dev[m->options.cm.cur].pad;
+            CbPadSample sample;
+            if(pad>=0){m->controls.sample(m->controls.user,pad,&sample);om_pad_frame(&m->options,&sample);}
+        }
         om_update(&m->options,seconds);
         if(om_take_apply_request(&m->options))m->apply_flags|=FEM_APPLY_GRAPHICS;
         if(om_take_reinit_request(&m->options))m->apply_flags|=FEM_APPLY_REINIT;
         if(om_take_profile_request(&m->options)){if(m->profile)fep_save(m->profile);m->apply_flags|=FEM_APPLY_PROFILE;}
         OmEvent event;while((event=om_poll_event(&m->options))!=OM_EV_NONE) {
+            if(event==OM_EV_CONTROLS_CHANGED) {
+                if(m->controls.save && m->controls.save(m->controls.user))set_status(m,"%s","could not save the bindings");
+                continue;
+            }
             if(event==OM_EV_LEAVE_TO_PAUSE || event==OM_EV_RESUME_GAME){fem_open(m,FEM_SCR_MAIN);break;}
             if(event==OM_EV_LEAVE_TO_HUB){OmConfig cfg;om_config_default(&cfg,OM_CTX_FRONTEND);cfg.profile=m->profile && m->profile->valid?&m->profile->value:NULL;om_open_hub(&m->options,&cfg,&m->graphics,&m->caps,m->store_open?&m->store:NULL);}
         }
@@ -2156,6 +2228,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         in = 0;
     }
     if (m->screen == FEM_SCR_QR_CAR && !m->choice.owned_filter && !m->locked) {
+        if (in == FES_IN_ACCEPT && m->choice.customize) in = FEM_IN_CUSTOMIZE;
         if (in) m->qr_customize_pending = in == FEM_IN_CUSTOMIZE && m->visual;
         if (m->qr_customize_pending && fem_showroom_car_ready(m, m->cur_car)) {
             fem_open(m, FEM_SCR_GARAGE);
@@ -2164,15 +2237,14 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     }
     if(m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR && in) {
         if(in==FES_IN_BACK) {
-            if(m->screen==FEM_SCR_QR_CAR && m->choice.owned_filter) { req.kind=FEM_REQ_CRIB_CAR; m->locked=1; }
-            else if(m->screen==FEM_SCR_QR_OPTIONS && m->choice.options_page){m->choice.options_page=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
+            if(m->screen==FEM_SCR_QR_CAR && m->choice.customize)fem_open(m,FEM_SCR_MAIN);
+            else if(m->screen==FEM_SCR_QR_CAR && m->choice.owned_filter) { req.kind=FEM_REQ_CRIB_CAR; m->locked=1; }
             else fem_open(m,m->screen==FEM_SCR_QR_TRACK?FEM_SCR_QR_MODE:m->screen==FEM_SCR_QR_OPTIONS?FEM_SCR_QR_TRACK:FEM_SCR_QR_OPTIONS);
         }
         else if(in==FES_IN_ACCEPT && m->visual) {
             if(m->screen==FEM_SCR_QR_CAR && m->choice.owned_filter){req.kind=FEM_REQ_CRIB_CAR;snprintf(req.car,sizeof req.car,"%s",m->choice.cat->car[m->choice.car_index].name);m->locked=1;}
             else if(m->screen==FEM_SCR_QR_CAR){req=mode_request(m,m->mode_focus);m->locked=req.kind!=0;}
-            else if(m->screen==FEM_SCR_QR_TRACK){m->choice.options_page=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
-            else if(!m->choice.options_page){m->choice.options_page=1;m->choice.option=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
+            else if(m->screen==FEM_SCR_QR_TRACK){m->choice.option=0;fem_open(m,FEM_SCR_QR_OPTIONS);}
             else fem_open(m,FEM_SCR_QR_CAR);
         } else if(in==FES_IN_LEFT || in==FES_IN_RIGHT || in==5 || in==6) {
             int dir=in==FES_IN_LEFT || in==5?-1:1;
@@ -2260,7 +2332,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                     m->career_confirm = 0; m->career_focus = m->career_save ? FE_CAREER_RESUME : FE_CAREER_NEW;
                     fem_open(m, FEM_SCR_CAREER);
                 } else if (id == FE_MAIN_QUICK_RACE) fem_open(m, FEM_SCR_QR_MODE);
-                else if(id==FE_MAIN_CUSTOMIZE){m->career_garage=0;fem_open(m,FEM_SCR_GARAGE);}
+                else if(id==FE_MAIN_CUSTOMIZE){m->career_garage=0;m->choice.customize=1;fem_open(m,FEM_SCR_QR_CAR);}
                 else if(id==FE_MAIN_OPTIONS)fem_open(m,FEM_SCR_OPTIONS);
                 else if(id==FE_MAIN_PROFILE)fem_open(m,FEM_SCR_PROFILE);
                 else fem_open(m,FEM_SCR_MAIN);
@@ -2622,6 +2694,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         snprintf(m->status,sizeof m->status,"%s",m->world_map.status);
         ug_cv_clear(cv);       /* fail closed, retaining only the reachable Back adaptation below */
     }
+    if(m->screen==FEM_SCR_OPTIONS && m->visual && m->opt_shown==OM_SCREEN_CREDITS && !m->options.exiting)fcr_draw(&m->credits,&m->assets,cv);
     if(m->screen==FEM_SCR_OPTIONS && m->opt_dialog.open)gv_screen_draw(&m->opt_dialog.scr,&m->ui,cv);
     if(m->map_confirm_v.open && m->map_confirm.spec.kind!=GD_FE_QUIT)gv_screen_draw(&m->map_confirm_v.scr,&m->ui,cv);
     if(m->prof_del_v.open)gv_screen_draw(&m->prof_del_v.scr,&m->ui,cv);
@@ -2647,7 +2720,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         gv_screen_update(&m->help,0);
         gv_screen_draw(&m->help,&m->ui,cv);
     } else if(m->screen==FEM_SCR_QR_CAR && m->help.loaded) {
-        gv_helpbar(&m->help,gv_text(&m->assets,0xa53039a3u,"Customize"),
+        gv_helpbar(&m->help,m->choice.customize?NULL:gv_text(&m->assets,0xa53039a3u,"Customize"),
                    gv_text(&m->assets,0x1c0787e6u,"Back"),gv_text(&m->assets,0x9f1b2c7au,"Continue"),
                    m->allow_quit?gv_text(&m->assets,0x1c101778u,"Quit Game"):NULL,
                    (m->profile && m->profile->valid)?m->profile->value.name:NULL,NULL);
@@ -2697,6 +2770,14 @@ void fem_set_caps(FeMenu *m,const StGfxCaps *caps){if(m && caps)m->caps=*caps;}
 unsigned fem_take_apply(FeMenu *m){if(!m)return 0;unsigned bits=m->apply_flags;m->apply_flags=0;return bits;}
 const StGraphics *fem_graphics(const FeMenu *m){return m?&m->graphics:NULL;}
 const StProfile *fem_current_profile(const FeMenu *m){return m && m->profile && m->profile->valid?&m->profile->value:NULL;}
+void fem_set_songs(FeMenu *m,const ChyronSong *songs){if(m)m->songs=songs;}
+void fem_set_controls(FeMenu *m,const FemControls *c) {
+    if(!m || !c)return;
+    m->controls=*c;
+    om_set_controls(&m->options,c->bindings,&c->platform,
+                    c->bindings && ug_assets_package(&m->assets,om_package_name(OM_CTX_FRONTEND,OM_SCREEN_CONTROLS))!=NULL);
+}
+int fem_take_song(FeMenu *m){int song=m?m->song_wanted-1:-1;if(m)m->song_wanted=0;return song;}
 int fem_options_page(const FeMenu *m){return m && m->screen==FEM_SCR_OPTIONS?m->options.screen:OM_SCREEN_CLOSED;}
 
 /* Task AT: the retail three-button delete question needs a host that can actually delete; the

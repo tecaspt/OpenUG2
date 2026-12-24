@@ -37,7 +37,7 @@ typedef enum {
     GD_HELP                                                       /* HelpDialog_SMALL/MED/LARGE: title, body and
                                                                    * back caption; opened with a caller-chosen title,
                                                                    * body and language keys (gd_spec_help) */
-    ,GD_FE_QUIT                                                   /* front-end Quit Game: Yes / No, No default */
+    ,GD_FE_QUIT                                                   /* front-end Quit Game: Quit Game / Cancel, Cancel default */
 } GdKind;
 
 /* Dialog size, as retail names it (GenericDialog_SMALL / _MED / _LARGE, HelpDialog_SMALL, ...). */

@@ -43,17 +43,19 @@ int main(int argc,char **argv) {
     r->join_known=malloc(6);memset(r->join_known,1,6);
     assert(gps_graph_build(&graph));
     int path[16];float d;
-    assert(gps_graph_route(&graph,0,3,path,16,&d)==4);
-    assert(path[0]==0 && path[1]==1 && path[2]==2 && path[3]==3);
+    /* 735236cf joins lane ends within 10 m, including 1 to 3. */
+    assert(gps_graph_route(&graph,0,3,path,16,&d)==3);
+    assert(path[0]==0 && path[1]==1 && path[2]==3);
     assert(fabsf(d-20)<.01f);
-    assert(!gps_graph_route(&graph,3,0,path,16,&d));
+    assert(gps_graph_route(&graph,3,0,path,16,&d)==3);
+    assert(path[0]==3 && path[1]==1 && path[2]==0 && fabsf(d-20)<.01f);
     assert(!gps_graph_route(&graph,0,4,path,16,&d));
     assert(gps_graph_nearest(&graph,11,0,19,1,&d)==4 && fabsf(d-1)<.01f);
     assert(gps_graph_nearest_layer(&graph,11,0,10,5,&d)==-1);
     assert(gps_graph_nearest_layer(&graph,11,0,19,5,&d)==4);
     assert(!gps_graph_route(&graph,0,3,path,2,&d));
     gps_graph_free(&graph);
-    /* Two directed alternatives: the search must choose the shorter total
+    /* Two alternatives: the search must choose the shorter total
        distance, not simply the first edge encountered. */
     {
         GpsGraph branch={0};branch.roads.n=4;

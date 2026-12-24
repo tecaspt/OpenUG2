@@ -25,17 +25,14 @@ static void quick_race_options(void) {
         {.id=4202,.kind=N2_RACE_DRAG}
     }};
     FeChoice choice={.cat=&cat,.kind=N2_RACE_DRAG,.nevents=2,
-        .event_indices={0,1},.option=1,.rules={.opponents=-1}};
-    assert(fet_row_enabled(&choice,1));
+        .event_indices={0,1},.option=0,.rules={.opponents=-1}};
+    int rows=fet_row_count(&choice);
     fet_move(&choice,-1,0,1);
     assert(choice.rules.reverse==1);
     fet_move(&choice,1,0,0);
-    assert(choice.event_index==1 && !choice.rules.reverse && !fet_row_enabled(&choice,1));
-    fet_move(&choice,1,0,1);
-    assert(!choice.rules.reverse);
+    assert(choice.event_index==1 && !choice.rules.reverse && fet_row_count(&choice)==rows);   /* no Direction, but Traffic */
     cat.ev[1].id=4402;
-    cat.ev[1].allows_reverse=1;
-    choice.options_page=1;
+    choice.option=1;                       /* Traffic, Opponents, Difficulty, Catch Up */
     fet_move(&choice,1,0,1);
     assert(choice.rules.opponents==0);
     fet_move(&choice,-1,0,1);

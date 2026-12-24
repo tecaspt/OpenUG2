@@ -60,7 +60,8 @@ float om_slider_fill(int v, int min, int max);
 
 /* ---- identifiers and data keys ------------------------------------------------------------------ */
 typedef enum { OM_CTX_FRONTEND = 0, OM_CTX_INGAME } OmContext;           /* SPEC_GUI 1.2 */
-typedef enum { OM_SCREEN_CLOSED = 0, OM_SCREEN_DISPLAY, OM_SCREEN_CUSTOMIZE, OM_SCREEN_HUB, OM_SCREEN_CONTROLS, OM_SCREEN_GAMEPLAY, OM_SCREEN_AUDIO, OM_SCREEN_PLAYER } OmScreen;
+typedef enum { OM_SCREEN_CLOSED = 0, OM_SCREEN_DISPLAY, OM_SCREEN_CUSTOMIZE, OM_SCREEN_HUB, OM_SCREEN_CONTROLS, OM_SCREEN_GAMEPLAY, OM_SCREEN_AUDIO, OM_SCREEN_PLAYER,
+               OM_SCREEN_TRAX, OM_SCREEN_CREDITS } OmScreen;   /* the host presents these two (fe_trax.h, fe_credits.h) */
 typedef enum { OM_ROW_CHOICE = 0, OM_ROW_SLIDER, OM_ROW_BUTTON, OM_ROW_SPACER } OmRowKind;  /* 2.1 */
 typedef enum {                   /* what the row does */
     OM_ID_OPTION = 0,            /* an ordinary graphics option, `gfx` names its slot */
@@ -126,6 +127,7 @@ typedef struct OmConfig {
     int cpu_mhz;                 /* inputs of the performance level (SPEC 4.5) */
     double gpu_score;
     int *mouse_look;             /* optional OpenUG2 setting; host owns persistence */
+    int free_roam;               /* in-game pages leave out the race rows */
     StProfile *profile;         /* optional FE profile; NULL preserves legacy pause behavior */
 } OmConfig;
 void om_config_default(OmConfig *c, OmContext ctx);   /* modern hardware: 3000 MHz, GPU score 5 */
@@ -133,16 +135,19 @@ void om_config_default(OmConfig *c, OmContext ctx);   /* modern hardware: 3000 M
 /* What a leaving transition does at exit-complete. */
 typedef enum { OM_EXIT_NONE = 0, OM_EXIT_TO_DISPLAY, OM_EXIT_TO_CUSTOMIZE, OM_EXIT_LEAVE_DISPLAY,
                OM_EXIT_TO_PAUSE, OM_EXIT_RESUME, OM_EXIT_TO_CONTROLS,
-               OM_EXIT_TO_GAMEPLAY, OM_EXIT_LEAVE_GAMEPLAY, OM_EXIT_TO_AUDIO, OM_EXIT_TO_PLAYER } OmExit;
+               OM_EXIT_TO_GAMEPLAY, OM_EXIT_LEAVE_GAMEPLAY, OM_EXIT_TO_AUDIO, OM_EXIT_TO_PLAYER,
+               OM_EXIT_TO_TRAX, OM_EXIT_TO_CREDITS } OmExit;
 
 typedef struct OmHubEntry {      /* SPEC_GUI_ART 2.5 */
     uint32_t icon_key;
     uint32_t label_key;
     const char *label;           /* English text of the key; NULL for the Controls entry (language file only) */
-    int page;                    /* page index set on activation: Audio 0, Display 1, Gameplay 2, Player 3, Controls 4 */
+    int page;                    /* page index set on activation: Audio 0, Display 1, Gameplay 2, Player 3, Controls 4,
+                                    EA TRAX 5, Credits 6 */
 } OmHubEntry;
-#define OM_HUB_ENTRIES 4         /* the baseline entries; Controls is a fifth one (OM_HUB_MAX) */
-#define OM_HUB_MAX 5
+#define OM_HUB_ENTRIES 4         /* the baseline entries; Controls is a fifth one. The front end adds EA TRAX
+                                    and Credits (0x4b6240) */
+#define OM_HUB_MAX 7
 #define OM_HUB_PAGE_CONTROLS 4
 
 typedef struct OptionsMenu {

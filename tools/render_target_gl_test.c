@@ -5,7 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 
-static unsigned char reference[256*128*4], pixels[256*128*4];
+/* The resized multisample probe reads up to 320x180 pixels. */
+static unsigned char reference[256*128*4], pixels[320*180*4];
 static RhiShader shader;
 static RhiPipeline pipeline;
 static RhiBuffer vertices;
@@ -69,7 +70,10 @@ static void multisample(SDL_Window *win,RenderTarget *rt) {
     RhiBuffer edge=rhi_buffer_create(&bd); assert(edge.id);
     RhiTexture copy=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,320,180,RHI_TEXTURE_SAMPLED|RHI_TEXTURE_COPY_DST});
     assert(copy.id);
-    printf("max samples %d\n",(int)rhi_caps()->max_samples);
+    GLint default_buffers=0, default_samples=0;
+    glGetIntegerv(GL_SAMPLE_BUFFERS,&default_buffers); glGetIntegerv(GL_SAMPLES,&default_samples);
+    printf("max samples %d, default framebuffer buffers %d samples %d\n",
+           (int)rhi_caps()->max_samples, (int)default_buffers, (int)default_samples);
     for(int step=0;step<4;step++) {
         int samples=step&1?64:0, w=step<2?320:256, h=step<2?180:128, mixed=0;
         if(step==2) { SDL_SetWindowSize(win,w,h); SDL_PumpEvents(); }
@@ -94,6 +98,7 @@ static void multisample(SDL_Window *win,RenderTarget *rt) {
         assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
     }
     render_target_set_tint(rt,NULL); rt->samples=0;
+    SDL_SetWindowSize(win,320,180); SDL_PumpEvents();
     rhi_texture_destroy(copy); rhi_buffer_destroy(edge);
 }
 /* One presented frame of a uniform colour through the chain; returns a pixel. */
@@ -130,11 +135,13 @@ static void transitions(RenderTarget *rt) {
 int main(void) {
     RenderTarget rt={0}; int i;
     assert(SDL_Init(SDL_INIT_VIDEO)==0); assert(rhi_prepare_window(RHI_BACKEND_DEFAULT)==RHI_OK);
-    SDL_Window *win=SDL_CreateWindow("composite",0,0,256,128,rhi_window_flags(RHI_BACKEND_DEFAULT)|SDL_WINDOW_HIDDEN); assert(win);
-    RhiDeviceDesc device={RHI_BACKEND_DEFAULT,0,win}; assert(rhi_device_create(&device)==RHI_OK); assert(rhi_caps()->scene_target); setup();
+    SDL_Window *win=SDL_CreateWindow("composite",0,0,320,180,rhi_window_flags(RHI_BACKEND_DEFAULT)|SDL_WINDOW_HIDDEN); assert(win);
+    RhiDeviceDesc device={RHI_BACKEND_DEFAULT,0,win}; assert(rhi_device_create(&device)==RHI_OK); assert(rhi_caps()->scene_target);
+    /* The offscreen surface keeps its initial allocation when the window is resized. */
+    SDL_SetWindowSize(win,256,128); SDL_PumpEvents(); setup();
     assert(rhi_frame_begin(NULL)==RHI_OK); gradient(); assert(rhi_read_pixels(0,0,256,128,RHI_READ_RGBA8,reference,0)==RHI_OK);
     assert(!render_target_begin(&rt,256,128,1.f)); render_target_present(&rt); assert(rhi_read_pixels(0,0,256,128,RHI_READ_RGBA8,pixels,0)==RHI_OK);
-    assert(!memcmp(pixels,reference,sizeof(pixels))); assert(rhi_frame_end()==RHI_OK);
+    assert(!memcmp(pixels,reference,sizeof(reference))); assert(rhi_frame_end()==RHI_OK);
     check(.5f,&rt); check(.75f,&rt);
     /* Frame end recovers a forgotten selection; next frame must composite new pixels. */
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(&rt,256,128,.5f));
@@ -148,7 +155,7 @@ int main(void) {
     assert(rhi_frame_end()==RHI_OK);
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(!render_target_begin(&rt,256,128,1.f));
     gradient(); render_target_present(&rt); assert(rhi_read_pixels(0,0,256,128,RHI_READ_RGBA8,pixels,0)==RHI_OK);
-    assert(!memcmp(pixels,reference,sizeof(pixels))); assert(rhi_frame_end()==RHI_OK);
+    assert(!memcmp(pixels,reference,sizeof(reference))); assert(rhi_frame_end()==RHI_OK);
     SDL_SetWindowSize(win,320,180); SDL_PumpEvents();
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(&rt,320,180,.75f)); assert(rt.scene_w==240 && rt.scene_h==135); gradient(); render_target_present(&rt);
     assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);

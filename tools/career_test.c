@@ -48,7 +48,7 @@ static void build_data(void)
     mk(7, "S2_A", H_H, CD_UNLOCK_STAGE,    CD_CAT_WORLD,   2, 0, 600, 30);
     mk(8, "S2_B", H_I, CD_UNLOCK_STAGE,    CD_CAT_WORLD,   2, 0, 700, 35);
     cd.nrace = 9;
-    cd.stage[0].index = 1; cd.stage[0].req_total = 2; cd.stage[0].req_url = 0;
+    cd.stage[0].index = 1; cd.stage[0].req_total = 2; cd.stage[0].req_url = 0; cd.stage[0].final_race = H_B;
     cd.stage[1].index = 2; cd.stage[1].req_total = 2; cd.stage[1].req_url = 1; cd.stage[1].nsponsors = 0;
     cd.nstage = 2;
     mkzone(0, H_A + 0x1000, 0, 0, 10, 10);
@@ -132,7 +132,7 @@ static void test_lot(void)
     /* objectives and map */
     CHECK(cr_objective(&s, &cd) == 1);
     n = cr_list(&s, &cd, list, CD_MAX_RACES);
-    CHECK(n == 1 && list[0] == 0);                   /* SCRIPTED optional race in stage 0; DDAY events never listed */
+    CHECK(n == 0);                                   /* no events before the car purchase (0x527d30) */
     CHECK(cr_shop_open(&s, &cd, 0) && cr_shop_open(&s, &cd, 1) && !cr_shop_open(&s, &cd, 2) && cr_shop_open(&s, &cd, 3));
     CHECK(!cr_shop_open(&s, &cd, -1) && !cr_shop_open(&s, &cd, 9));
     CHECK(cr_shop_hit(&s, &cd, 105, 5) == 0 && cr_shop_hit(&s, &cd, 220, 20) == 1);
@@ -594,35 +594,96 @@ static void test_sms(void)
     s.rec[0].hash=H_A; s.rec[0].flags=CR_REC_WON; s.nrec=1;
     CHECK(cr_sms_deliver(&s,&cd,-1,10,0)==1 && s.sms[2].hash==789);
     CHECK(cr_sms_deliver(&s,&cd,-1,1000,0)==0);
-    /* Car messages follow actual regional URL unlock groups, independently of
-     * sponsor wins. Two cars in one event must not consume two ordinals. */
-    memset(&cd,0,sizeof cd);
-    mk(0,"S2_URL_3",H_A,CD_UNLOCK_STAGE,CD_CAT_URL,2,0,0,0);
-    mk(1,"S2_URL_1",H_B,CD_UNLOCK_STAGE,CD_CAT_URL,2,0,0,0);
-    mk(2,"S2_URL_2",H_C,CD_UNLOCK_STAGE,CD_CAT_URL,2,0,0,0);cd.nrace=3;
-    cd.nunlock=4;
-    cd.unlock[0].race[0]=H_A;cd.unlock[1].race[0]=H_B;
-    cd.unlock[2].race[0]=H_B;cd.unlock[3].race[0]=H_C;
-    cd.unlock[0].race[1]=H_C;cd.unlock[1].race[1]=H_A;
-    cd.nsms=3;
-    for(int j=0;j<3;j++) {
-        snprintf(cd.sms[j].name,sizeof cd.sms[j].name,"SMS_CAR_UNLOCK_%d",j+1);
-        cd.sms[j].name_hash=800+j;cd.sms[j].kind=CD_SMS_MSG;cd.sms[j].arg=0x20001+j;
+    /* Triggers 12, 10 and 9 count the world, URL and sponsor wins of the stage in the argument (0x501370). The car
+     * messages are URL counts, whatever region the career has. */
+    static const struct { int trigger, cat; } count[] = {{12, CD_CAT_WORLD}, {10, CD_CAT_URL}, {9, CD_CAT_SPONSOR}};
+    for (int k = 0; k < 3; k++) {
+        static const uint32_t race[] = {H_A, H_B, H_C};
+        memset(&cd,0,sizeof cd);
+        for (int j = 0; j < 3; j++) {
+            mk(j,"S2_RACE",race[j],CD_UNLOCK_STAGE,count[k].cat,2,0,0,0);
+            snprintf(cd.sms[j].name,sizeof cd.sms[j].name,"SMS_CAR_UNLOCK_%d",j+1);
+            cd.sms[j].name_hash=800+j;cd.sms[j].kind=j==1?CD_SMS_UNLOCK:CD_SMS_MSG;
+            cd.sms[j].trigger=count[k].trigger;cd.sms[j].arg=0x20001+j;
+        }
+        mk(3,"S2_SUV",H_D,CD_UNLOCK_STAGE,CD_CAT_WORLD,2,0,0,0);cd.race[3].suv=1;
+        cd.nrace=4;cd.nsms=3;
+        cr_new(&s,&cd,"CAR_X");s.stage=2;s.region=k&1;
+        s.nrec=1;s.rec[0].hash=H_D;s.rec[0].flags=CR_REC_WON;   /* SUV wins are not world wins */
+        CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==0);
+        for (int j = 0; j < 3; j++) {
+            s.nrec=j+2;s.rec[j+1].hash=race[2-j];s.rec[j+1].flags=CR_REC_WON;
+            CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==1 && s.sms[j].hash==800u+j);
+            CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==0);
+        }
     }
-    cr_new(&s,&cd,"CAR_X");s.stage=2;s.region=0;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==0);
-    s.nrec=1;s.rec[0].hash=H_B;s.rec[0].flags=CR_REC_WON;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==1 && s.sms[0].hash==800);
-    CHECK(s.won==0 && cr_sms_deliver(&s,&cd,-1,0,0)==0);
-    s.nrec=2;s.rec[1].hash=H_A;s.rec[1].flags=CR_REC_WON;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==1 && s.sms[1].hash==802);
-    s.nrec=3;s.rec[2].hash=H_C;s.rec[2].flags=CR_REC_WON;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==1 && s.sms[2].hash==801);
-    cr_new(&s,&cd,"CAR_X");s.stage=2;s.region=1;
-    s.nrec=1;s.rec[0].hash=H_B;s.rec[0].flags=CR_REC_WON;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==0); /* region B does not unlock cars at URL 1 */
-    s.nrec=2;s.rec[1].hash=H_C;s.rec[1].flags=CR_REC_WON;
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,1)==1 && s.sms[0].hash==800 && !cr_sms_unread(&s));
+    /* 0x529bd0: one message for the first outrun won, one for the first lost */
+    cd.sms[0].trigger=5;cd.sms[1].trigger=6;cr_new(&s,&cd,"CAR_X");
+    CHECK(cr_apply_outrun(&s,&cd,0)==0 && s.nsms==1 && s.sms[0].hash==801);
+    cr_apply_outrun(&s,&cd,1);cr_apply_outrun(&s,&cd,1);
+    CHECK(s.nsms==2 && s.sms[1].hash==800);
+}
+
+/* The conditions of the retail event list, stage end, shops and contracts, on a small table. */
+static void test_retail_gates(void)
+{
+    static CareerData d;
+    static CareerState s, t;
+    static uint8_t buf[16384];
+    int list[CD_MAX_RACES];
+    enum { W1 = 0x700, W2, HID, SPON, URL1, URL2, LAST, SUV };
+    memset(&d, 0, sizeof d);
+    mk_in(&d, 0, "W1", W1, CD_UNLOCK_STAGE, CD_CAT_WORLD, 5, 4, 0, 0);
+    mk_in(&d, 1, "W2", W2, CD_UNLOCK_STAGE, CD_CAT_WORLD, 5, 4, 0, 0);
+    mk_in(&d, 2, "HID", HID, CD_UNLOCK_STAGE, CD_CAT_WORLD, 5, 4, 0, 0); d.race[2].hidden = 1;
+    mk_in(&d, 3, "SPON", SPON, CD_UNLOCK_STAGE, CD_CAT_SPONSOR, 5, 4, 0, 0);
+    mk_in(&d, 4, "URL1", URL1, CD_UNLOCK_URL, CD_CAT_URL, 5, 2u << 16 | 5, 0, 0);
+    mk_in(&d, 5, "URL2", URL2, CD_UNLOCK_URL_FINAL, CD_CAT_URL, 5, 1u << 24 | 1u << 16 | 3u << 8 | 5, 0, 0);
+    mk_in(&d, 6, "LAST", LAST, CD_UNLOCK_SCRIPTED, CD_CAT_WORLD, 5, URL2, 0, 0);
+    mk_in(&d, 7, "SUV", SUV, CD_UNLOCK_STAGE, CD_CAT_WORLD, 5, 4, 0, 0); d.race[7].suv = 1;
+    d.nrace = 8; d.nzone = 1; d.zone[0].hash = HID + 0x1000;
+    d.zone[0].poly[1][0] = d.zone[0].poly[2][0] = d.zone[0].poly[2][1] = d.zone[0].poly[3][1] = 8;
+    d.nstage = 1; d.stage[0].index = 5; d.stage[0].final_race = LAST; d.stage[0].nsponsors = 2;
+    d.stage[0].sponsor[0] = 0x800; d.stage[0].sponsor[1] = 0x801; d.stage[0].sponsor_wins[0] = d.stage[0].sponsor_wins[1] = 1;
+    d.nsponsor = 2; d.sponsor[0].hash = 0x800; d.sponsor[1].hash = 0x801; d.sponsor[1].reputation = 200;
+    strcpy(d.sponsor[0].name, "A"); strcpy(d.sponsor[1].name, "B"); d.sponsor[0].race[0] = 1;
+    d.dvd_stage[0] = 5; d.dvd_required = 1;
+    cr_new(&s, &d, "CAR_X"); s.stage = 5;
+#define WIN(h) cr_apply(&s, &d, &(CrResult){.race_hash = (h), .place = 1}, NULL, NULL, NULL)
+    CHECK(cr_list(&s, &d, list, CD_MAX_RACES) == 2 && list[0] == 0 && list[1] == 1);   /* not the hidden and the last race */
+    CHECK(cr_available(&s, &d, 2) && cr_zone_hit(&s, &d, 4, 4) == 2);                  /* but it is there (0x52804b) */
+    CHECK(!cr_available(&s, &d, 7) && !cr_available(&s, &d, 6));
+    CHECK(!cr_sponsor_pending(&s, &d));                      /* contracts wait for a world win (0x50069a) */
+    s.stage_wins[4] = 2; s.stage_rep[4] = 300;               /* 150 per win in the stage before (0x5005e0) */
+    CHECK(WIN(W1) && cr_sponsor_eligible(&s, &d, 0) && !cr_sponsor_eligible(&s, &d, 1));
+    CHECK(s.stage_wins[5] == 1 && s.stage_rep[5] == 300);
+    s.stage_rep[4] = 400; CHECK(cr_sponsor_eligible(&s, &d, 1));
+    size_t n = cr_serialize(&s, buf, sizeof buf);
+    CHECK(n && cr_parse(&t, buf, n) == ST_OK && t.stage_rep[4] == 400 && t.stage_wins[4] == 2 && t.stage_wins[5] == 1);
+    CHECK(cr_sponsor_choose(&s, &d, 0) && cr_available(&s, &d, 3) && WIN(SPON));
+    CHECK(!cr_available(&s, &d, 4));                         /* a sponsor win is not a world win (0x513510) */
+    CHECK(WIN(W2) && cr_available(&s, &d, 4) && WIN(URL1));
+    CHECK(!cr_available(&s, &d, 5) && WIN(HID) && !cr_available(&s, &d, 5));   /* the counts are there, the cover is not */
+    s.dvd_mask = 1;
+    CHECK(cr_available(&s, &d, 5) && !cr_available(&s, &d, 6) && !cr_stage_complete(&s, &d));
+    CHECK(WIN(URL2) && cr_list(&s, &d, list, CD_MAX_RACES) == 1 && list[0] == 6);       /* only the last race (0x527dce) */
+    CHECK(!cr_stage_complete(&s, &d) && WIN(LAST) && cr_stage_complete(&s, &d));
+    CHECK(cr_list(&s, &d, list, CD_MAX_RACES) == 0 && !cr_advance(&s, &d) && s.stage == 5);
+    /* a save that won the last race under older rules keeps its other events */
+    cr_new(&s, &d, "CAR_X"); s.stage = 5; WIN(LAST);
+    CHECK(cr_list(&s, &d, list, CD_MAX_RACES) == 2);
+    /* shops: 0x512870 */
+    d.nshop = 1; d.shop[0].type = CD_SHOP_BODY; d.shop[0].open_stage = 5;
+    static const struct { int mode; uint32_t arg, race; } shop[] = {{CD_SHOP_IF_RACE, W1, W1}, {CD_SHOP_IF_URL, 1, URL1},
+        {CD_SHOP_IF_WORLD, 1, W2}, {CD_SHOP_IF_SPONSOR, 1, SPON}};
+    for (int i = 0; i < 4; i++) {
+        cr_new(&s, &d, "CAR_X"); s.stage = 5;
+        d.shop[0].known = CD_SHOP_IF_ALWAYS; CHECK(cr_shop_open(&s, &d, 0));
+        d.shop[0].known = (uint8_t)shop[i].mode; d.shop[0].known_arg = shop[i].arg;
+        CHECK(!cr_shop_open(&s, &d, 0) && WIN(shop[i].race) && cr_shop_open(&s, &d, 0));
+        s.stage = 4; CHECK(!cr_shop_open(&s, &d, 0));
+    }
+#undef WIN
 }
 
 /* ---- career status: covers, star rating, req_dvd gate, progress (docs/parity/CAREER-STATUS.md) ---- */
@@ -659,6 +720,7 @@ static void build_cover_data(CareerData *d)
         d->magazine[i] = (CdMagazine){ .stage = cover->stage, .wins = cover->n };
     }
     for (i = 0; i < d->nstage; i++) d->stage[i].photo_multiplier = 100;
+    for (i = 2; i < d->nstage; i++) d->stage[i].final_race = cv_hash((i - 1) * CV_PER_STAGE + 1);
     for (i = 0; i < CR_MAG_COVERS; i++) d->magazine[i].photo_cash = 500;
     for (i = 0; i < CR_DVD_COVERS; i++) d->dvd_cash[i] = 500;
     d->paint[0] = (CdPaint){.key = 3, .group = CD_PAINT_METAL, .level = 2};
@@ -833,13 +895,13 @@ static void test_covers(void)
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE); r.place = 1;   /* a stage-2 race */
         CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 2);
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(CV_PER_STAGE + 1); r.place = 1;
-        /* req_total 2 met, and stage 2's req_dvd of 1 is covered by a 1-star car: the stage releases. */
+        /* the last race is won, and stage 2's req_dvd of 1 is covered by a 1-star car: the stage releases. */
         CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 2);
         CHECK(take_cover(&s, &d, CR_AWARD_DVD, 0) && s.stage == 3);
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;
-        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* stage 3: wins met, 3 stars not */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* stage 3: not its last race */
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE + 1); r.place = 1;
-        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* req_total met, still 1 star */
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, &o) == 1 && s.stage == 3);   /* last race won, still 1 star */
         s.paint[0][0] = 3; s.paint[0][1] = 4; s.paint[0][2] = 5;
         CHECK(cr_star_rating(&s, &d) == 3);                                  /* now the car carries stage 3 */
         memset(&r, 0, sizeof r); r.race_hash = cv_hash(2 * CV_PER_STAGE); r.place = 1;   /* re-run a won race: an attempt */
@@ -957,7 +1019,7 @@ static void test_sponsors(void)
     memset(&data, 0, sizeof data);
     data.nstage = 2; data.stage[0].index = 2; data.stage[0].nsponsors = 2;
     data.stage[0].sponsor[0] = 1001; data.stage[0].sponsor[1] = 1002;
-    data.stage[0].req_total = 4; data.stage[0].req_sponsor = 3; data.stage[0].req_url = 1;
+    data.stage[0].final_race = 2003; data.stage[0].req_total = 4; data.stage[0].req_sponsor = 3; data.stage[0].req_url = 1;
     data.stage[1].index = 3; data.stage[1].req_total = 20;
     data.nsponsor = 3;
     for (int i = 0; i < 3; i++) {
@@ -981,7 +1043,7 @@ static void test_sponsors(void)
     CHECK(!cr_sponsor_choose(&state, &data, 1));
     CHECK(state.bank == 0 && !state.sponsor[2]);
     CHECK(!cr_available(&state, &data, 0) && !cr_available(&state, &data, 1));
-    state.rep = 150; state.entered = 2;
+    state.rep = 150; state.won = 2; state.entered = 9;   /* per win: lost races do not count (0x513430) */
     CHECK(cr_sponsor_eligible(&state, &data, 1));
     CHECK(cr_sponsor_choose(&state, &data, 0));
     CHECK(state.bank == 1275 && cr_sponsor_current(&state, &data) == 0);
@@ -1283,6 +1345,62 @@ static void test_visual_slot_install(void)
     CHECK(cr_visual_points(&t, &cd) == 70 && t.extra_visual[1][155] == 1);
 }
 
+/* Body shop prices and gates come from the parts table, matched by model name. */
+static void test_body_offers(void)
+{
+    static const char *const name[] = {"GOLF_KIT09_FRONT_BUMPER", "GOLF_STYLE01_HEADLIGHT",
+        "SPOILER_STYLE03_HATCH", "ROOF_STYLE02_DUAL", "EXHAUST_STYLE01_LEVEL1", "BBS_STYLE02_17_23"};
+    static const uint8_t level[] = {2, 1, 1, 3, 2, 2};
+    static const uint32_t category[] = {18, 15, 12, 20, 21, 13};
+    static CareerData d;
+    CareerState s;
+    CrVisualOffer offer;
+    memset(&d, 0, sizeof d);
+    cr_new(&s, &d, "GOLF");
+    d.nvisual_part = d.nulk = 6;
+    for (int i = 0; i < 6; i++) {
+        d.visual_part[i] = (CdVisualPart){.key = cd_hash(name[i]), .level = level[i]};
+        d.ulk[i].id = category[i];
+        for (int l = 0; l < 3; l++)
+            d.ulk[i].l[l] = (CdUnlockLvl){.b = (uint16_t)(100 * (i + 1) + l), .type = CD_ULK_START};
+    }
+    qsort(d.visual_part, 6, sizeof d.visual_part[0], visual_key_order);
+    CHECK(cr_body_offer(&s, &d, N2_PART_FRONT, 10, NULL, &offer) && offer.price == 101 && offer.open);
+    CHECK(cr_body_offer(&s, &d, N2_PART_HEADLIGHT, 102, NULL, &offer) && offer.price == 200);
+    CHECK(cr_body_offer(&s, &d, N2_PART_SPOILER, 2003, NULL, &offer) && offer.price == 300);
+    CHECK(cr_body_offer(&s, &d, N2_PART_SCOOP, 5102, NULL, &offer) && offer.price == 402);
+    CHECK(cr_body_offer(&s, &d, N2_PART_EXHAUST, 4001, NULL, &offer) && offer.price == 501);
+    CHECK(cr_body_offer(&s, &d, GARAGE_RIM, 2, "BBS", &offer) && offer.price == 601 && !offer.installed);
+    /* Stock and unlisted parts are free; both stock spellings count as installed. */
+    CHECK(!cr_body_offer(&s, &d, N2_PART_FRONT, 1, NULL, &offer) && offer.installed && !offer.price && offer.open);
+    CHECK(!cr_body_offer(&s, &d, N2_PART_FRONT, 13, NULL, &offer) && !offer.installed && !offer.price);
+
+    d.nshop = 1; d.shop[0].type = CD_SHOP_BODY; d.shop[0].open_stage = 0;
+    GarageConfig cfg = *cr_car_config(&s);
+    cfg.car.parts[N2_PART_FRONT] = 10; cfg.car.parts[N2_PART_HEADLIGHT] = 102;
+    s.bank = 300;
+    CHECK(cr_body_cost(&s, &d, &cfg) == CR_PERF_E_FUNDS && cr_shop_install(&s, &d, 0, &cfg) == ST_E_ARG && s.bank == 300);
+    s.bank = 310;
+    CHECK(cr_body_cost(&s, &d, &cfg) == 301 && cr_shop_install(&s, &d, 0, &cfg) == ST_OK && s.bank == 9);
+    CHECK(cr_body_cost(&s, &d, &cfg) == 0); /* installed parts cost nothing again */
+    d.ulk[0].l[1].type = CD_ULK_NEVER;
+    CHECK(cr_body_cost(&s, &d, &cfg) == 0); /* and stay usable */
+    cfg.car.parts[N2_PART_FRONT] = 0;
+    CHECK(cr_shop_install(&s, &d, 0, &cfg) == ST_OK && s.bank == 9);
+    cfg.car.parts[N2_PART_FRONT] = 10;
+    CHECK(cr_body_cost(&s, &d, &cfg) == CR_PERF_E_LOCKED && cr_shop_install(&s, &d, 0, &cfg) == ST_E_ARG);
+
+    /* A category locks when only its stock part is open; the mirror list never does. */
+    d.nvisual_part = 2;
+    d.visual_part[0] = (CdVisualPart){.key = 1, .slot = 53, .level = 1, .name = "LIGHT RED"};
+    d.visual_part[1] = (CdVisualPart){.key = 2, .slot = 30, .level = 1, .name = "ECHO"};
+    d.nulk = 2; d.ulk[0].id = 32; d.ulk[1].id = 19;
+    d.ulk[0].l[0].type = d.ulk[1].l[0].type = CD_ULK_NEVER;
+    CHECK(cr_visual_menu_locked(&s, &d, CR_VIS_SPECIALTY, 153) && !cr_visual_menu_locked(&s, &d, CR_VIS_BODY, 32));
+    d.ulk[0].l[0].type = CD_ULK_START;
+    CHECK(!cr_visual_menu_locked(&s, &d, CR_VIS_SPECIALTY, 153));
+}
+
 static void test_visual_shop(void)
 {
     static CareerData cd;
@@ -1568,6 +1686,16 @@ static void test_retail_covers(const CareerData *cd)
             CHECK(state.unique_done[i] == row->invitation.event_hash);
             if (row->action == 2 && count > 0)
                 CHECK(state.unique_perf[0] & (1u << choices[0].slot));
+            if (count > 0 && choices[0].slot == 29) {
+                /* Every offered rim names an archive with that style. */
+                CHECK(state.config[0].rim_brand[0] && strcmp(state.config[0].rim_brand, "NFSU"));
+                CHECK(state.config[0].rim_style > 0);
+                CareerState old = state;
+                strcpy(old.config[0].rim_brand, "NFSU"); old.config[0].rim_style = 5;
+                size_t n = cr_serialize(&old, bytes, sizeof bytes);
+                CHECK(n && cr_parse(&loaded, bytes, n) == ST_OK);
+                CHECK(loaded.config[0].rim_style == 1);
+            }
             CHECK(!cr_award_start(&flow, &state, cd, offer));
         }
         size_t len = cr_serialize(&state, bytes, sizeof bytes);
@@ -1799,6 +1927,7 @@ int main(void)
 
     test_retail_payouts();
     test_sms();
+    test_retail_gates();
     test_aero_from_visual_parts();
     test_perf();
     test_vinyl();
@@ -1809,7 +1938,7 @@ int main(void)
     n = cr_list(&s, &cd, list, CD_MAX_RACES);
     CHECK(n == 3 && list[0] == 0 && list[1] == 1 && list[2] == 2);
     CHECK(cr_list(&s, &cd, list, 2) == 2);
-    CHECK(!cr_available(&s, &cd, 3) && !cr_available(&s, &cd, 4) && !cr_available(&s, &cd, 5) && !cr_available(&s, &cd, 6));
+    CHECK(!cr_available(&s, &cd, 3) && !cr_available(&s, &cd, 4) && !cr_available(&s, &cd, 5) && cr_available(&s, &cd, 6));   /* a hidden race can be entered, off the map */
     CHECK(!cr_available(&s, &cd, 7) && !cr_available(&s, &cd, -1) && !cr_available(&s, &cd, 99));
 
     /* zones */
@@ -1909,16 +2038,16 @@ int main(void)
     CHECK(cnt == 1 && s3.bank == 1234 && s3.rep == 56 && o.reward.cash == 1234);
     CHECK(cr_apply(&s3, &cd, &r, custom, &cnt, &o) == 1 && s3.bank == 1234);
 
-    /* stage advance: s has won H_A; win H_B -> req_total 2 met -> stage 2 */
+    /* stage advance: s has won H_A; win H_B, the stage's last race -> stage 2 (0x532c60) */
     r = res(H_B, 1, 0, 0);
     CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
     CHECK(o.stage_before == 1 && o.stage_after == 2 && s.stage == 2);
     CHECK(listed(&s, 7) && listed(&s, 8) && !listed(&s, 0) && !listed(&s, 1) && !listed(&s, 3));
     CHECK(cr_zone_hit(&s, &cd, 205, 205) == 7);
-    /* stage 2 needs a URL win and total 2; no stage 3 exists -> stays */
+    /* stage 2 has no last race: all its events end it (0x5130a0); no stage 3 exists -> stays */
     r = res(H_H, 1, 0, 0); CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
     r = res(H_I, 1, 0, 0); CHECK(cr_apply(&s, &cd, &r, NULL, NULL, &o) == 1);
-    CHECK(s.stage == 2 && cr_stage_complete(&s, &cd) == 0);   /* req_url 1 unmet */
+    CHECK(s.stage == 2 && cr_stage_complete(&s, &cd) == 1);
 
     /* files */
     {
@@ -1965,6 +2094,7 @@ int main(void)
     test_visual_preview_lookup();
     test_visual_slot_install();
     test_visual_shop();
+    test_body_offers();
     test_sponsors();
     test_lot();
     test_save2();
@@ -1984,7 +2114,6 @@ int main(void)
     CHECK(!cr_shop_slot(CD_SHOP_PERF, N2_PART_ENGINE));
     CHECK(!cr_shop_slot(CD_SHOP_PAINT, GARAGE_KIT));
     CHECK(!cr_shop_slot(CD_SHOP_BODY, -1));
-    CHECK(cr_rule_part_price(&cd, 3, N2_PART_AUDIO, 101) == 0);
     len = cr_serialize(&s, buf, sizeof buf);
     CHECK(len && cr_parse(&s2, buf, len) == ST_OK);
     CHECK(s2.config[0].car.body_kit == 1 && s2.config[0].car.parts[N2_PART_AUDIO] == 101);
@@ -2070,9 +2199,12 @@ int main(void)
         }
         CHECK(cr_intro_lot(&s, &rd) == 9);       /* still the lot after the drive row was walked over */
         /* The drive stays off the map on the hidden flag alone (not the scripted unlock). */
+        s.nowned = 1;   /* stage 0 has no events at all before the purchase */
         CHECK(!cr_available(&s, &rd, 4));
         rd.race[4].hidden = 0;
         CHECK(cr_available(&s, &rd, 4));
+        s.nowned = 0;
+        CHECK(!cr_available(&s, &rd, 4));
         rd.race[4].hidden = 1;
 
         /* post-prologue: stage 0, nothing booked, the 350Z driven but NOT owned (it is lent), the lot objective
@@ -2084,8 +2216,7 @@ int main(void)
         CHECK(s.nrec == 0);                              /* nothing is recorded as done by the hand-over */
         CHECK(cr_stage_wins(&s, &rd, 0) == 0 && !cr_stage_complete(&s, &rd));
         CHECK(cr_objective(&s, &rd) == 9);               /* the car lot is the live objective, not the crib */
-        n = cr_list(&s, &rd, list, CD_MAX_RACES);   /* cr_list walks the table in order */
-        CHECK(n == 2 && list[0] == 0 && list[1] == 1);   /* the scripted rows and the drive stay off the map */
+        CHECK(cr_list(&s, &rd, list, CD_MAX_RACES) == 0);   /* nothing before the purchase (0x527d30) */
         CHECK(cr_intro_race(&s, &rd) == 4);      /* a retry stays open, not a dead end */
         len = cr_serialize(&s, buf, sizeof buf);
         CHECK(len && cr_parse(&s2, buf, len) == ST_OK && state_eq(&s, &s2));
@@ -2093,6 +2224,8 @@ int main(void)
         CHECK(cr_lot_buy(&s, &rd, intro_inst, 3, "CAR_V", &o) == CR_LOT_OK);
         CHECK(!strcmp(s.car, "CAR_V") && s.nowned == 1 && cr_owns(&s, "CAR_V") && !cr_owns(&s, "350Z"));
         CHECK(cr_objective(&s, &rd) == 2);               /* lot objective closed, crib now live */
+        n = cr_list(&s, &rd, list, CD_MAX_RACES);   /* cr_list walks the table in order */
+        CHECK(n == 2 && list[0] == 0 && list[1] == 1);   /* the scripted rows and the drive stay off the map */
         /* no car to lend (data without presets) still yields a playable career */
         cr_new_intro(&s, &rd, "", 1);
         CHECK(s.intro_done && s.nowned == 0 && !s.car[0] && s.region == 1);

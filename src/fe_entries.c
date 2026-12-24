@@ -13,8 +13,7 @@ static const Proto k_main[] = {
     { FE_MAIN_GO_ONLINE,  "MAIN_ICON_GO_ONLINE",     "UI_MAIN_ONLINE",     "Online" },
     { FE_MAIN_LAN,        "MAIN_ICON_LAN",           "UI_MAIN_ONLINE_LAN", "Online LAN" },
     { FE_MAIN_CUSTOMIZE,  "MAIN_ICON_CUSTOMIZE_CAR", "UI_MAIN_CUSTOMIZE",  "Customize" },
-    /* [data] the language table has no key for this caption: the English fallback is shown */
-    { FE_MAIN_PROFILE,    "MAIN_ICON_PROFILE_MANAG", "UI_MAIN_PROFILE",    "Profile Management" },
+    { FE_MAIN_PROFILE,    "MAIN_ICON_PROFILE_MANAG", "UI_MAIN_PROFILE",    "Profile Manager" },
     { FE_MAIN_OPTIONS,    "MAIN_ICON_OPTIONS",       "UI_MAIN_OPTIONS",    "Options" },
 };
 /* GlobalB MODE_ICON art has no progress badges (retail r03-quickrace.png). */
@@ -50,6 +49,7 @@ int fe_main_entries(FeEntry out[GC_MAX], unsigned enabled_mask) {
         int net = k_main[i].id == FE_MAIN_GO_ONLINE || k_main[i].id == FE_MAIN_LAN;
         fill(&out[i], &k_main[i], !net && !(enabled_mask >> k_main[i].id & 1u));
         out[i].inert = net;
+        if (k_main[i].id == FE_MAIN_PROFILE) out[i].label_key = 0xbcb18f38u;   /* 0x4aefd2 */
     }
     return n;
 }

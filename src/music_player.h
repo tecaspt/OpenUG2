@@ -13,6 +13,8 @@ void music_player_destroy(MusicPlayer *p);
 
 /* Configure from the active profile; a change resets both selection cycles. */
 void music_player_configure(MusicPlayer *p, const StProfile *profile);
+/* Play one song of the table now; -1 does nothing. */
+void music_player_play(MusicPlayer *p, int song);
 /* The one input of the song rule (music_mode.h): game mode, never which screen is open. A change of
  * mode to front end or world starts one song of that list; the same mode again does nothing.
  * MUSIC_SILENT (movies, loading) drops the song until the next front end or world. */

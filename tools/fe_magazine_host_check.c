@@ -3,11 +3,13 @@
  * wins to earn a couple of magazine covers, and asserts that:
  *   - SELECT binds + has the three cover-slot images (0x371f1c93 under 0x000dd2ff), the mag-name
  *     caption (0x9e302291), and the mag-body node (0x3554deb1);
- *   - after sync the caption reads "Magazine N" for the selected cover;
+ *   - after sync the caption reads the selected award title;
  *   - VIEW binds and, given a photo index, overrides the texture on the photo node (0x000e093f);
  *   - navigation: SELECT Accept -> VIEW, VIEW Accept/Back -> SELECT, SELECT Back -> leave.
  * Usage: fe_magazine_host_check DATAROOT. Exit 0 ok, 1 failure, 77 SKIP (data missing). */
 #include "fe_magazine.h"
+#include "fe_cover_art.h"
+#include "fe_cover_fallback.h"
 #include "career.h"
 #include "career_data.h"
 #include "fe_screen.h"
@@ -58,6 +60,18 @@ static int art_pixels(UgAssets *a, int tex) {
     return n;
 }
 
+/* Award titles and reconstructed cover identities changed in 1bc5e038 and 0c55556d. */
+static uint32_t title_text_key(uint32_t key) {
+    const char *suffix = "_TITLE";
+    while (*suffix) key = key * 33u + (uint8_t)*suffix++;
+    return key;
+}
+static int cover_source_matches(const UgAssets *a, int tex, uint32_t title) {
+    char expected[80];
+    snprintf(expected, sizeof expected, "host-cover-%08x", title);
+    return tex > 0 && tex <= a->tex.n && !strcmp(a->tex.t[tex - 1].source, expected);
+}
+
 int main(int argc, char **argv) {
     if (argc != 2) { printf("usage: %s DATAROOT\n", argv[0]); return 2; }
     static CareerData cd;
@@ -80,7 +94,8 @@ int main(int argc, char **argv) {
         fmag_sync(&s, &scr);
         int name_at = find_node(&scr, 0x9e302291u);
         const char *cap = name_at >= 0 ? scr.scene.nodes[name_at].text_override : NULL;
-        CHECK(cap && strstr(cap, "Magazine "), "SELECT: caption is \"%s\"", cap ? cap : "(null)");
+        const char *expected_title = gv_text(&as, title_text_key(cd.magazine[s.won[0]].title_key), "");
+        CHECK(expected_title[0] && cap && !strcmp(cap, expected_title), "SELECT: caption is \"%s\"", cap ? cap : "(null)");
         printf("SELECT caption = \"%s\" nwon=%d\n", cap ? cap : "(null)", s.nwon);
         /* Task AS review item 3: the two authored "(Untextured Simple Image)" white plates must be
          * hidden and the "Option title" placeholder must never reach the screen. */
@@ -98,7 +113,7 @@ int main(int argc, char **argv) {
         CHECK(opt >= 0, "SELECT: Option-title node missing");
         if (opt >= 0) {
             const char *t = scr.scene.nodes[opt].text_override;
-            CHECK(scr.scene.nodes[opt].app_hidden == 0 && t && strstr(t, "Magazine "),
+            CHECK(scr.scene.nodes[opt].app_hidden == 0 && t && expected_title[0] && !strcmp(t, expected_title),
                   "SELECT: Option title shows \"%s\" (hidden=%d)", t ? t : "(null)", scr.scene.nodes[opt].app_hidden);
             printf("SELECT option title = \"%s\"\n", t ? t : "(null)");
         }
@@ -125,7 +140,7 @@ int main(int argc, char **argv) {
         CHECK(photo >= 0 && scr.scene.nodes[photo].app_hidden == 0, "VIEW: centre cover hidden");
         if (photo >= 0) {
             int tex = scr.scene.nodes[photo].tex_override;
-            CHECK(tex > 0 && tex <= as.tex.n && as.tex.t[tex - 1].key == 0x4d414700u + (uint32_t)s.won[0],
+            CHECK(cover_source_matches(&as, tex, cd.magazine[s.won[0]].title_key),
                   "VIEW: centre cover is not the cover face of cover %d (tex=%d)", s.won[0], tex);
             int art = art_pixels(&as, tex);
             CHECK(art > 5000, "VIEW: cover face carries only %d artwork texels", art);
@@ -182,8 +197,19 @@ int main(int argc, char **argv) {
                 fmag_sync(&v, &vs);
                 int tex = vs.scene.nodes[g].tex_override;
                 int art = art_pixels(&as, tex);
-                CHECK(tex > 0 && as.tex.t[tex - 1].key == 0x4d414700u + (uint32_t)c && art > 5000,
-                      "cover %d: tex=%d artwork texels=%d", c, tex, art);
+                if (!cover_source_matches(&as, tex, cd.magazine[c].title_key)) {
+                    uint32_t state = fe_cover_fallback_seed(cd.magazine[c].title_key);
+                    FeCoverArtSelection selection = {0};
+                    int selected = fe_cover_art_select(&as, cd.magazine[c].title_key, &state, &selection);
+                    printf("cover %d setup=%d complete=%d layers=%d,%d,%d,%d keys=%08x,%08x,%08x,%08x\n",
+                           c, selected, fe_cover_art_complete(&selection), selection.layers[0], selection.layers[1],
+                           selection.layers[2], selection.layers[3], selection.choices[0], selection.choices[1],
+                           selection.choices[2], selection.choices[3]);
+                }
+                CHECK(cover_source_matches(&as, tex, cd.magazine[c].title_key) && art > 5000,
+                      "cover %d: tex=%d artwork texels=%d hidden=%d expected title=%08x source=%s",
+                      c, tex, art, vs.scene.nodes[g].app_hidden, cd.magazine[c].title_key,
+                      tex > 0 && tex <= as.tex.n ? as.tex.t[tex-1].source : "(none)");
             }
             gv_screen_free(&vs);
         } else { fails++; printf("ALL: VIEW bind failed (%s)\n", vs.status); }

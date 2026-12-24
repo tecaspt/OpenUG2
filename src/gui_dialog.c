@@ -217,11 +217,11 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }
-    if (kind == GD_FE_QUIT) {                     /* [data] key 0x9DE6B485 in English.bin */
+    if (kind == GD_FE_QUIT) {                     /* 0x558bc0 and 0x55dee4: Quit Game / Cancel, in the shops too */
         out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
         out->message_key = 0x9de6b485u; out->message = "Are you sure you want to quit?";
-        out->label_key[0] = 0xf770u; out->label[0] = "Yes";
-        out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
+        out->label_key[0] = 0x1c101778u; out->label[0] = "Quit Game";
+        out->label_key[1] = 0x541389e5u; out->label[1] = "Cancel";
         out->back_msg = MSG_DEFAULTS_NO;
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;

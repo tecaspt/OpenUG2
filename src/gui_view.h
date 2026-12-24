@@ -117,9 +117,11 @@ void gv_helpbar(GvScreen *s, const char *left, const char *mid, const char *uppe
 /* Retail's per-screen help bar. `mask` is the screen's word in the exe's screen table (0x7f8638 region);
  * `shown` selects the button bits the host implements (the others keep their slot, undrawn). */
 enum { GV_BAR_QUIT = 0x1, GV_BAR_CONTINUE = 0x4, GV_BAR_PART = 0x8, GV_BAR_PACKAGE = 0x40, GV_BAR_READ = 0x100,
-       GV_BAR_BACK = 0x400, GV_BAR_NO_PANEL = 0x18000 };
+       GV_BAR_BACK = 0x400, GV_BAR_RESET_KEYS = 0x800, GV_BAR_NO_PANEL = 0x18000 };
 void gv_helpbar_mask(GvScreen *s, const UgAssets *a, unsigned mask, unsigned shown, const char *name, const char *cash);
 /* The pills gv_helpbar_mask drew, after gv_screen_update: button bit and centre (centre-origin 640x480). */
+/* Lights the pill under the pointer (centre-origin 640x480); call after gv_helpbar_mask. */
+void gv_helpbar_hover(GvScreen *s, float x, float y);
 int gv_helpbar_pills(const GvScreen *s, unsigned mask, unsigned shown, unsigned bit[6], float x[6], float y[6]);
 
 /* ---- icon carousel (UI_pause.fng, UI_PauseOptionsMain.fng) -------------------------------- */

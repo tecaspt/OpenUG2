@@ -62,7 +62,7 @@ SRC += src/hud_race.c
 SRC += src/sfx_bank.c src/sfx_play.c src/sfx_game.c   # M8: retail .abk banks -> in-game impact/skid/road/shift effects
 SRC += src/sfx_fe.c   # task AQ: retail FE banks -> menu navigation sounds (drained by the audio callback)
 SFX_FE_TEST_SRC := src/sfx_fe.c src/sfx_play.c src/sfx_bank.c
-SRC += src/fe_trace.c src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c
+SRC += src/fe_trace.c src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_trax.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c
 HDRS += src/fe_trace.h src/postrace_stats.h src/race_rules.h
 SRC += src/nis_flyover.c
 SRC += src/race_intro.c
@@ -359,7 +359,7 @@ tire-marks-render-test: tools/tire_marks_render_test.c tools/test_json.h src/tir
 .PHONY: tire-marks-render-test
 
 world-instance-test: tools/world_instance_test.c src/world_instance.c $(SHOP_DOOR_SRC) src/physics.c src/physics.h src/world_instance.h src/scenery_cull.h src/world_capture_policy.h src/nfsu2.h src/world_group_reader.h src/world_scenery.h
-	@mkdir -p build
+	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -DWORLD_INSTANCE_TESTING -Isrc tools/world_instance_test.c src/world_instance.c $(SHOP_DOOR_SRC) src/physics.c -o build/world_instance_test -lm
 	./build/world_instance_test
 
@@ -449,8 +449,8 @@ retail-save-import: tools/retail_save_import.c src/retail_save.c src/retail_save
 retail-import-check: build/retail_import_check
 	@test -n "$(SAV)" || { echo "retail-import-check: pass SAV=/path/to/Player.sav" >&2; exit 2; }
 	@test -r "$(SAV)" || { echo "retail-import-check: cannot read $(SAV)" >&2; exit 2; }
-	@mkdir -p build/retail-import-check
-	RUN=$$(mktemp -d build/retail-import-check/run.XXXXXX) && \
+	@mkdir -p build/scratch/retail-import-check
+	RUN=$$(mktemp -d build/scratch/retail-import-check/run.XXXXXX) && \
 	  ./build/retail_import_check "$(SAV)" "$$RUN/scratch"; RC=$$?; \
 	  rm -rf "$$RUN"; exit $$RC
 build/retail_import_check: tools/retail_import_check.c src/retail_save.c src/retail_import.c src/fe_profile.c src/settings.c
@@ -598,19 +598,19 @@ world-group-test: tools/world_group_test.c src/world_group_reader.h
 	$(CC) $(CFLAGS) tools/world_group_test.c -o build/world_group_test
 	./build/world_group_test
 
-world-group-audit: tools/world_group_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h
+world-group-audit: tools/world_group_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h $(SHOP_DOOR_SRC)
 	@mkdir -p build
-	$(CC) $(CFLAGS) tools/world_group_audit.c -o build/world_group_audit -lm
+	$(CC) $(CFLAGS) tools/world_group_audit.c $(SHOP_DOOR_SRC) -o build/world_group_audit -lm
 
-route-membership-audit: tools/m160_route_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h
+route-membership-audit: tools/m160_route_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h $(SHOP_DOOR_SRC)
 	@mkdir -p build
-	$(CC) $(CFLAGS) tools/m160_route_audit.c -o build/m160_route_audit -lm
+	$(CC) $(CFLAGS) tools/m160_route_audit.c $(SHOP_DOOR_SRC) -o build/m160_route_audit -lm
 
 # GL-free route ground-coverage audit (roadmap item 5). Needs retail data to run:
 #   ./build/route_coverage_audit DATA/TRACKS [--source paths|lanes|freeroam]
-route-coverage-audit: tools/route_coverage_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h
+route-coverage-audit: tools/route_coverage_audit.c src/world_group_reader.h src/world_scenery.h src/world_instance.c src/world_instance.h src/nfsu2.h $(SHOP_DOOR_SRC)
 	@mkdir -p build
-	$(CC) $(CFLAGS) tools/route_coverage_audit.c -o build/route_coverage_audit -lm
+	$(CC) $(CFLAGS) tools/route_coverage_audit.c $(SHOP_DOOR_SRC) -o build/route_coverage_audit -lm
 
 wheel-render-test: tools/wheel_render_test.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/render.h src/nfsu2.h src/generated_shaders.h
 	@mkdir -p build
@@ -705,8 +705,12 @@ world-cli-test: nfsu2
 	fi
 
 # Real GL/readback check; output is retained for visual inspection on failure.
+ifeq ($(origin DATA),file)
+render-resolution-test: DATA = $(or $(OPENUG2_DATA),.)
+endif
 render-resolution-test: nfsu2
-	@set -e; capture_dir=$$(mktemp -d "$${TMPDIR:-/tmp}/openug2-resolution.XXXXXX"); \
+	@mkdir -p build/scratch
+	@set -e; capture_dir=$$(mktemp -d "$${TMPDIR:-$(CURDIR)/build/scratch}/openug2-resolution.XXXXXX"); \
 	echo "render_resolution_test: captures in $$capture_dir"; \
 	for size in 1920x1080 3840x2160 1919x1079 960x600; do \
 	  set --; test "$$size" = 1920x1080 || set -- --resolution "$$size"; \
@@ -1337,11 +1341,18 @@ fe-backdrop-test: tools/fe_backdrop_test.c src/fe_backdrop.h $(UGUI_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc tools/fe_backdrop_test.c $(UGUI_SRC) -o build/fe_backdrop_test $(UGUI_IMAGE_LIBS) -lm
 	./build/fe_backdrop_test
 # M1 task B screens (docs/parity/M1-SCREENS-INTEGRATION.md)
-SCREENS_TEST_SRC = src/fe_dyno_math.c src/fe_dyno_nos.c src/fe_dyno_graph.c src/fe_dyno_scalar.c src/fe_dyno_gear.c src/career.c src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c src/race_rules.c src/fe_track.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
+SCREENS_TEST_SRC = src/fe_dyno_math.c src/fe_dyno_nos.c src/fe_dyno_graph.c src/fe_dyno_scalar.c src/fe_dyno_gear.c src/career.c src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c src/race_rules.c src/fe_track.c src/fe_trax.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
 SCREENS_TEST_SRC += src/car_rating.c src/fe_worldmap.c src/career_data.c src/pause_menu.c
 SCREENS_TEST_SRC += src/fe_status.c src/fe_magazine.c src/fe_cover_art.c   # career Status and cover presentation
 SCREENS_TEST_SRC += src/fe_cover_store.c src/fe_cover_tex.c
 SCREENS_TEST_SRC += src/fe_crib_save_view.c src/fe_mc_locale.c
+.PHONY: fe-trax-test
+fe-trax-test: tools/fe_trax_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build/scratch/fe_trax_root
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_trax_test.c $(SCREENS_TEST_SRC) -o build/fe_trax_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_trax_test build/scratch/fe_trax_root
+tests: fe-trax-test
+
 fe-track-test: tools/fe_track_test.c src/fe_track.c src/fe_car.c $(HDRS)
 	@mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/fe_track_test.c src/fe_track.c src/fe_car.c src/race_rules.c -lm -Wl,--gc-sections -o build/fe_track_test
@@ -1432,7 +1443,7 @@ fe-polish-test:
 
 fe-polish-check:
 	@mkdir -p build
-	$(CC) -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections $(UGUI_FLAGS) $(SDL_CFLAGS) -Isrc tools/fe_polish_check.c src/fe_track.c src/fe_car.c src/gui_view.c src/options_menu.c src/settings.c $(GUI_ART_SRC) src/controls_store.c src/controls_sdl.c $(UGUI_SRC) -Wl,--gc-sections -o build/fe_polish_check $(SDL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	$(CC) -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Wno-unused-function -ffunction-sections -fdata-sections $(UGUI_FLAGS) $(SDL_CFLAGS) -Isrc tools/fe_polish_check.c src/fe_track.c src/fe_car.c src/fe_lot.c src/career.c src/gui_view.c src/options_menu.c src/settings.c $(GUI_ART_SRC) src/controls_store.c src/controls_sdl.c $(UGUI_SRC) -Wl,--gc-sections -o build/fe_polish_check $(SDL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	./build/fe_polish_check
 
 fe-profile-test:
@@ -1445,8 +1456,10 @@ fe-options-test:
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_options_test.c src/options_menu.c src/settings.c src/gui_timing.c src/gui_carousel.c src/gui_dialog.c src/gui_layout.c src/controls_menu.c src/controls_bind.c src/ugui/ugui_util.c -o build/fe_options_test $(SETTINGS_LIBS) -lm
 	./build/fe_options_test
 
-# Needs retail data; M2_REPORT_DIR must be an existing directory outside the worktree (retail-derived PNGs).
+# Needs retail data and a writable output directory for retail-derived PNGs.
 fe-m2-check:
+	@test -n "$(OPENUG2_DATA)" || { echo "fe-m2-check: set OPENUG2_DATA" >&2; exit 2; }
+	@test -n "$(M2_REPORT_DIR)" && test -d "$(M2_REPORT_DIR)" || { echo "fe-m2-check: set M2_REPORT_DIR to an existing output directory" >&2; exit 2; }
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_m2_check.c $(SCREENS_TEST_SRC) -o build/fe_m2_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	SDL_VIDEODRIVER=offscreen ./build/fe_m2_check "$(OPENUG2_DATA)" "$(M2_REPORT_DIR)"
@@ -1535,7 +1548,11 @@ career-host-check: tools/career_host_check.c src/career_host.c src/career_host.h
 	fi; \
 	$(CC) -O1 -g -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -fsanitize=$$sanitizers -fno-sanitize-recover=undefined $(SDL_CFLAGS) -Isrc tools/career_host_check.c src/career_host.c src/preset_car.c $(CAREER_CORE) $(DRIVE_TEST_SRC) -o build/career_host_check -lm; \
 	./build/career_host_check "$$OPENUG2_DATA" build/scratch/career_host_tmp
-.PHONY: career-data-test career-test career-data-check career-host-check
+career-walk: tools/career_walk.c $(CAREER_CORE)
+	@mkdir -p build/scratch/career_walk_tmp
+	$(CC) -O2 -std=c99 -Wall -Wextra -D_DEFAULT_SOURCE -Isrc tools/career_walk.c $(CAREER_CORE) -o build/career_walk -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/career_walk "$$OPENUG2_DATA" build/scratch/career_walk_tmp $(WALK_ARGS)
+.PHONY: career-data-test career-test career-data-check career-host-check career-walk
 
 # Retail preset cars (GLOBALB 0x00030220): decoder, dump and check. Exit 77 = SKIP (no data).
 preset-car-dump: tools/preset_car_dump.c src/preset_car.c src/preset_car.h
@@ -1757,9 +1774,9 @@ sponsor-check: tools/sponsor_check.c src/career_host.c src/preset_car.c $(CAREER
 
 .PHONY: sponsor-render-check
 sponsor-render-check: tools/sponsor_render_check.c $(SCREENS_TEST_SRC) $(HDRS)
-	@mkdir -p build "$(or $(SPONSOR_SHOTS),build/sponsors)"
+	@mkdir -p build "$(or $(SPONSOR_SHOTS),build/scratch/sponsors)"
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sponsor_render_check.c $(SCREENS_TEST_SRC) -o build/sponsor_render_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
-	SDL_VIDEODRIVER=offscreen ./build/sponsor_render_check "$(OPENUG2_DATA)" "$(or $(SPONSOR_SHOTS),build/sponsors)"
+	SDL_VIDEODRIVER=offscreen ./build/sponsor_render_check "$(OPENUG2_DATA)" "$(or $(SPONSOR_SHOTS),build/scratch/sponsors)"
 
 gps-graph-test: tools/gps_graph_test.c src/gps_graph.c src/gps_graph.h src/ai.c src/ai.h
 	@mkdir -p build
@@ -1906,6 +1923,9 @@ tune-range-test: tools/tune_range_test.c src/tune_range.c src/tune_range.h
 tests: tune-range-test
 
 # DATA points at the installed game directory.
+ifeq ($(origin DATA),file)
+screen-tint-test: DATA = $(or $(OPENUG2_DATA),.)
+endif
 screen-tint-test: tools/screen_tint_test.c src/screen_tint.c src/screen_tint.h src/asset_chunks.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Isrc tools/screen_tint_test.c src/screen_tint.c -o build/scratch/screen_tint_test -lm

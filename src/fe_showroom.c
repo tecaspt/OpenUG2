@@ -14,7 +14,7 @@ struct FeShowroom {
     GpuMesh *gpu;
     RhiTexture *textures;
     unsigned char *mode;     /* n2_tex_mode; an opaque texture's alpha is a mask */
-    RhiTexture environment, window, lamp_flare[3], rsx_lamp[2];
+    RhiTexture environment, window, lamp_flare[3];
     RhiTexture neon_blur, neon_floor;
     uint32_t neon_floor_key;
     float neon_time;
@@ -170,7 +170,6 @@ void fe_showroom_free(FeShowroom *r) {
     if(r->environment.id)rhi_texture_destroy(r->environment);
     if(r->window.id)rhi_texture_destroy(r->window);
     for(int i=0;i<3;i++)if(r->lamp_flare[i].id)rhi_texture_destroy(r->lamp_flare[i]);
-    for(int i=0;i<2;i++)if(r->rsx_lamp[i].id)rhi_texture_destroy(r->rsx_lamp[i]);
     rhi_texture_destroy(r->neon_blur);
     rhi_texture_destroy(r->neon_floor);
     rhi_buffer_destroy(r->neon_strip_uv);
@@ -408,20 +407,6 @@ static void load_showroom_textures(FeShowroom *r, const char *root) {
     free(window.rgb);free(window.alpha);free(window.dxt);
     free(tpk.blk);
     free(data);
-    written=snprintf(path,sizeof path,"%s/CARS/RSX/TEXTURES.BIN",root);
-    if(written<0 || (size_t)written>=sizeof path)return;
-    data=n2_read_file(path,&len);
-    if(data){
-        /* RSX_KIT00_HEADLIGHT_OFF and the stock glass slot. */
-        static const uint32_t lamp_keys[2]={0x55fd3e06u,0xb4c4ff5fu};
-        for(int i=0;i<2;i++){
-            N2Tex tex={0};
-            if(n2_load_car_tex_by_key(data,len,lamp_keys[i],&tex))
-                r->rsx_lamp[i]=upload_tex(&tex);
-            free(tex.rgb);free(tex.alpha);free(tex.dxt);
-        }
-        free(data);
-    }
 }
 
 static int create_room_programs(void) {
@@ -1447,7 +1432,6 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             for(int j=0;j<ntextures;j++)if(keys[j]==gpu[i].texkey){tex=textures[j];has_alpha=alpha[j];break;}
             int body=c==N2_CAR_BODY || c==N2_CAR_MISC;
             int dark=n2_car_dark_trim(gpu[i].car_material), metal=n2_car_metal_trim(gpu[i].car_material);
-            if(!tex.id && stock_rsx_preview && c==N2_CAR_LIGHT)tex=r->rsx_lamp[0];
             const CdPaint *part_paint=m->car_part && m->car_part<=N2_PART_COUNT ?
                 look->part[m->car_part-1] : NULL;
             if(m->car_part==FE_SHOWROOM_MIRROR_PART ||
@@ -1566,13 +1550,12 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 int i=order[j],c=gpu[i].cat;
                 const int window=c==N2_CAR_GLASS || (r->window.id && gpu[i].car_material==N2_MAT_WINDOWMASK);
                 if(!window && !n2_lamp_clear_cover(c,gpu[i].car_material))continue;
-                const int headlight_cover=stock_rsx_preview && c==N2_CAR_LIGHT;
-                RhiPipeline pipeline=r->glass.id?r->glass:r->contact;
-                if(headlight_cover && r->lamp_cover.id)pipeline=r->lamp_cover;
-                rhi_cmd_bind_pipeline(pipeline);
-                RhiTexture tex={0};
-                for(int k=0;k<ntextures;k++)if(keys[k]==gpu[i].texkey){tex=textures[k];break;}
-                if(!tex.id && headlight_cover)tex=r->rsx_lamp[1];
+                RhiTexture tex={0};int mode=N2_DRAW_BLEND;
+                for(int k=0;k<ntextures;k++)if(keys[k]==gpu[i].texkey){
+                    tex=textures[k];if(look->modes)mode=look->modes[k];break;}
+                /* The sheet's own blend byte: lamp covers add their light, panes cover. */
+                rhi_cmd_bind_pipeline(mode==N2_DRAW_ADD && r->lamp_cover.id?r->lamp_cover:
+                                      r->glass.id?r->glass:r->contact);
                 if(r->window.id && (gpu[i].car_material==N2_MAT_WINDOWMASK ||
                    (!tex.id && gpu[i].car_material==N2_MAT_WINDSHIELD)))tex=r->window;
                 p->uUseTex=tex.id?1:0;if(tex.id)rhi_cmd_bind_texture(0,tex);

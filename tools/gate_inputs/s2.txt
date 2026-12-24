@@ -1,4 +1,4 @@
-# S2: Main -> Quick Race -> Drag -> race -> gas -> pause (touch) -> Quit to Main -> Quick Race -> Free Run -> quit (v2: Track/Options/Car pages; launch at 300)
+# S2: Main -> Quick Race -> Drag -> race -> gas -> pause (touch) -> Quit to Main -> Quick Race -> Free Run -> quit (v2: Track, Options, Car pages, one Return each; launch at 300)
 10:key=Return
 24:key=Right
 27:key=Right
@@ -6,7 +6,6 @@
 35:key=Return
 110:key=Return
 150:key=Return
-190:key=Return
 300:key=Return
 565:tdown=gas
 595:shot=s2_gas.png

@@ -27,7 +27,7 @@ static void test_entries(void) {
     for (int i = 0; i < 7; i++) {
         CHECK(e[i].id == i);
         CHECK(e[i].icon_key == ug_hash_upper(icon[i]));
-        CHECK(e[i].label_key == ug_hash_upper(label[i]));
+        CHECK(e[i].label_key == (i == FE_MAIN_PROFILE ? 0xbcb18f38u : ug_hash_upper(label[i])));   /* 0x4aefd2 */
         CHECK(!strcmp(e[i].icon_name, icon[i]));
         CHECK(e[i].label && e[i].label[0]);
     }

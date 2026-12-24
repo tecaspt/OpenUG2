@@ -63,6 +63,13 @@ static const OmHubEntry k_hub[OM_HUB_ENTRIES] = {
  * comes from the language file only: no English fallback is carried. */
 static const OmHubEntry k_hub_controls = { 0xA04A7B26u, 0x04DC6DB5u, NULL, OM_HUB_PAGE_CONTROLS };
 #define HUB_PAGE_DISPLAY 1
+#define HUB_PAGE_TRAX 5
+#define HUB_PAGE_CREDITS 6
+/* The front-end hub 0x4b6240 closes with these two. */
+static const OmHubEntry k_hub_front[2] = {
+    { 0xC52CCBF6u, 0xDCFB6B36u, "EA GAMES\xE2\x84\xA2 TRAX", HUB_PAGE_TRAX },
+    { 0x51009E20u, 0x0905101Fu, "Credits", HUB_PAGE_CREDITS },
+};
 
 /* ---- packages (SPEC_GUI 1.2) ------------------------------------------------------------------- */
 
@@ -71,6 +78,8 @@ const char *om_package_name(OmContext ctx, OmScreen screen) {
     if (screen == OM_SCREEN_DISPLAY || screen == OM_SCREEN_GAMEPLAY || screen==OM_SCREEN_AUDIO || screen==OM_SCREEN_PLAYER) return ctx == OM_CTX_INGAME ? "UI_PauseOptions.fng" : "UI_Options.fng";
     if (screen == OM_SCREEN_HUB) return om_hub_package_name(ctx);
     if (screen == OM_SCREEN_CONTROLS) return "UI_Options_PC_Controller.fng";
+    if (screen == OM_SCREEN_TRAX) return "EA_Trax_Jukebox.fng";
+    if (screen == OM_SCREEN_CREDITS) return "Credits.fng";
     return NULL;
 }
 uint32_t om_package_key(OmContext ctx, OmScreen screen) {
@@ -78,6 +87,8 @@ uint32_t om_package_key(OmContext ctx, OmScreen screen) {
     if (screen == OM_SCREEN_DISPLAY || screen == OM_SCREEN_GAMEPLAY || screen==OM_SCREEN_AUDIO || screen==OM_SCREEN_PLAYER) return ctx == OM_CTX_INGAME ? 0xAEA9078Fu : 0x551CA351u;
     if (screen == OM_SCREEN_HUB) return ctx==OM_CTX_INGAME?0x73F51C74u:0x1e74c936u;
     if (screen == OM_SCREEN_CONTROLS) return 0xE0EE65E6u;
+    if (screen == OM_SCREEN_TRAX) return 0xD8F5EDF7u;
+    if (screen == OM_SCREEN_CREDITS) return 0x844FEB00u;
     return 0;
 }
 const char *om_hub_package_name(OmContext ctx) {
@@ -86,6 +97,7 @@ const char *om_hub_package_name(OmContext ctx) {
 const char *om_dialog_package_name(void) { return "GenericDialog_SMALL.fng"; }
 int om_exit_ms(OmContext ctx, OmScreen screen) {
     const char *n = om_package_name(ctx, screen);
+    if (screen == OM_SCREEN_TRAX) return 320;                /* message E1FDE1D1 of the FORWARD script */
     return n ? gt_exit_complete_ms(n) : 0;
 }
 
@@ -206,11 +218,11 @@ static void build_customize(OptionsMenu *m) {
 }
 
 static void build_hub(OptionsMenu *m) {
-    m->hub_count = OM_HUB_ENTRIES + (m->controls_ok && m->bindings ? 1 : 0);
+    m->hub_count = OM_HUB_ENTRIES + (m->controls_ok && m->bindings ? 1 : 0) + (m->cfg.ctx == OM_CTX_FRONTEND ? 2 : 0);
     int first = m->hub_remembered >= 1 && m->hub_remembered <= m->hub_count ? m->hub_remembered - 1 : 0;
     gc_init(&m->hub, GC_RAIL_HUB);
     int disabled[OM_HUB_MAX]={0};
-    if(m->cfg.ctx==OM_CTX_FRONTEND && !m->cfg.profile)disabled[0]=disabled[2]=disabled[3]=1;
+    if(m->cfg.ctx==OM_CTX_FRONTEND && !m->cfg.profile)disabled[0]=disabled[2]=disabled[3]=disabled[m->hub_count-2]=1;
     gc_set_entries(&m->hub, m->hub_count, disabled);
     if(disabled[first])first=HUB_PAGE_DISPLAY;
     gc_snap_to(&m->hub, first);                             /* first build snaps (3.2) */
@@ -222,38 +234,104 @@ static float *audio_field(StProfile *p,int i) {
     float *fields[]={&p->audio.master,&p->audio.speech_movie,&p->audio.menu_music,&p->audio.game_music,&p->audio.sfx,&p->audio.engine,&p->audio.tire};
     return i>=0 && i<7?fields[i]:NULL;
 }
+typedef struct ProfileRow { uint32_t key; const char *label; int id, max; } ProfileRow;
+/* Row order of the retail builders: Audio 0x4b6ebf..0x4b714c, Gameplay 0x4b736c..0x4b7585 (in game
+ * 0x4c3a08), Player 0x4b7d2d..0x4b8120 (in game 0x4c4847). `id` names the accessor below. */
+enum { AU_MASTER, AU_SPEECH, AU_MENU, AU_GAME, AU_SFX, AU_ENGINE, AU_TIRE, AU_MODE };
+enum { GP_MIRROR, GP_UNITS, GP_RACE_MAP, GP_EXPLORE_MAP, GP_JUMP, GP_DIFFICULTY, GP_SAVE };
+enum { PL_GAUGES, PL_POSITION, PL_LAP, PL_SCORE, PL_FEEDBACK, PL_LEADERBOARD, PL_ASK, PL_TRANSMISSION,
+       PL_STABILITY, PL_CAMERA, PL_SPLIT };
+static const ProfileRow k_audio[]={
+    {0x26782c3e,"Master Volume",AU_MASTER,100},{0x418e681d,"Menu Music Volume",AU_MENU,100},
+    {0xdf21eac2,"Game Music Volume",AU_GAME,100},{0x9e5fb82a,"Speech & Movie Volume",AU_SPEECH,100},
+    {0xfd487543,"Sound Effects Volume",AU_SFX,100},{0x69b745c6,"Tire Volume",AU_TIRE,100},
+    {0xa2b1f888,"Engine Volume",AU_ENGINE,100},{0x2881ab87,"Audio Mode",AU_MODE,1}};
+static const ProfileRow k_gameplay[]={
+    {0xf26a5cbf,"Jump Camera",GP_JUMP,1},{0x85a6ce05,"Rearview Mirror",GP_MIRROR,1},
+    {0xf86a6272,"Speedometer Units",GP_UNITS,1},{0xbc0e6c55,"Career Difficulty",GP_DIFFICULTY,2},
+    {0xc6269082,"Explore Map Mode",GP_EXPLORE_MAP,2},{0x9fa5ec9e,"Race Map Mode",GP_RACE_MAP,2},
+    {0x996463e6,"Save",GP_SAVE,2}};
+static const ProfileRow k_player[]={
+    {0xd31407e7,"Transmission",PL_TRANSMISSION,1},{0xdf06ed22,"Stability Control",PL_STABILITY,1},
+    {0xf6ccdc5f,"Camera",PL_CAMERA,4},{0xac148579,"Gauges",PL_GAUGES,1},
+    {0x82cd8f92,"Race Position",PL_POSITION,1},{0x969f96a5,"Lap Info",PL_LAP,1},
+    {0x084bc378,"Split Time",PL_SPLIT,4},{0xc03f9f19,"Score",PL_SCORE,1},
+    {0xc93fbfb5,"Leaderboard",PL_LEADERBOARD,1},{0x358cdcfd,"Feedback:",PL_FEEDBACK,1},
+    {0xbfb34120,"Ask for Transmission",PL_ASK,1}};
+/* In game: Feedback moves up, Ask for Transmission is absent, and free roam has no race rows (0x4c49e9). */
+static const signed char k_player_race[]={0,1,2,9,3,4,5,6,8,7},k_player_roam[]={0,1,2,9,3,7};
+static const signed char k_gameplay_game[]={3,0,1,2,4,5,6};
+#define N_ROWS(a) ((int)(sizeof(a)/sizeof(a)[0]))
+
+static uint8_t *player_field(StPlayer *v,int i) {
+    switch(i) {
+    case PL_GAUGES: return &v->gauges;
+    case PL_POSITION: return &v->race_position;
+    case PL_LAP: return &v->lap_info;
+    case PL_SCORE: return &v->score;
+    case PL_FEEDBACK: return &v->feedback;
+    case PL_LEADERBOARD: return &v->leaderboard;
+    case PL_ASK: return &v->ask_transmission;
+    case PL_TRANSMISSION: return &v->transmission;
+    case PL_STABILITY: return &v->stability_control;
+    case PL_SPLIT: return &v->split_time;
+    default: return NULL;
+    }
+}
 static int profile_value(const OptionsMenu *m,int i) {
     StProfile *p=m->cfg.profile;if(!p)return 0;
-    if(m->screen==OM_SCREEN_AUDIO)return i<7?(int)lroundf((isfinite(*audio_field(p,i))?fminf(1,fmaxf(0,*audio_field(p,i))):0)*100):p->audio.mode!=0;
+    if(m->screen==OM_SCREEN_AUDIO)return i<AU_MODE?(int)lroundf((isfinite(*audio_field(p,i))?fminf(1,fmaxf(0,*audio_field(p,i))):0)*100):p->audio.mode!=0;
     if(m->screen==OM_SCREEN_PLAYER) {
-        StPlayer *v=&p->player[0];uint8_t *fields[]={&v->gauges,&v->race_position,&v->lap_info,&v->score,&v->feedback,&v->leaderboard,&v->ask_transmission,&v->transmission,&v->stability_control};
-        return i<9?*fields[i]:(int)v->camera;
+        const uint8_t *field=player_field(&p->player[0],i);
+        return field?*field:(int)p->player[0].camera;
     }
     StGameplay *v=&p->gameplay;
-    switch(i){case 0:return v->rearview_mirror;case 1:return v->speedo_units;case 2:return v->race_map_mode;case 3:return v->explore_map_mode;default:return v->jump_camera!=0;}
+    switch(i) {
+    case GP_MIRROR: return v->rearview_mirror;
+    case GP_UNITS: return v->speedo_units;
+    case GP_RACE_MAP: return v->race_map_mode;
+    case GP_EXPLORE_MAP: return v->explore_map_mode;
+    case GP_DIFFICULTY: return (int)p->career_difficulty;
+    case GP_SAVE: return p->autosave?1:p->save_prompt?2:0;   /* Right: Off, Autosave, Prompt (0x49b181) */
+    default: return v->jump_camera!=0;
+    }
 }
 static void profile_set(OptionsMenu *m,int i,int value) {
     StProfile *p=m->cfg.profile;if(!p)return;
-    if(m->screen==OM_SCREEN_AUDIO){if(i<7)*audio_field(p,i)=value/100.f;else p->audio.mode=(uint32_t)value;}
+    if(m->screen==OM_SCREEN_AUDIO){if(i<AU_MODE)*audio_field(p,i)=value/100.f;else p->audio.mode=(uint32_t)value;}
     else if(m->screen==OM_SCREEN_PLAYER) {
-        StPlayer *v=&p->player[0];uint8_t *fields[]={&v->gauges,&v->race_position,&v->lap_info,&v->score,&v->feedback,&v->leaderboard,&v->ask_transmission,&v->transmission,&v->stability_control};
-        if(i<9)*fields[i]=(uint8_t)value;else v->camera=(uint32_t)value;
-    } else {StGameplay *v=&p->gameplay;switch(i){case 0:v->rearview_mirror=(uint8_t)value;break;case 1:v->speedo_units=(uint8_t)value;break;case 2:v->race_map_mode=(uint8_t)value;break;case 3:v->explore_map_mode=(uint8_t)value;break;default:v->jump_camera=value?127.f:0;break;}}
+        uint8_t *field=player_field(&p->player[0],i);
+        if(field)*field=(uint8_t)value;else p->player[0].camera=(uint32_t)value;
+    } else {
+        StGameplay *v=&p->gameplay;
+        switch(i) {
+        case GP_MIRROR: v->rearview_mirror=(uint8_t)value;break;
+        case GP_UNITS: v->speedo_units=(uint8_t)value;break;
+        case GP_RACE_MAP: v->race_map_mode=(uint8_t)value;break;
+        case GP_EXPLORE_MAP: v->explore_map_mode=(uint8_t)value;break;
+        case GP_DIFFICULTY: p->career_difficulty=(uint32_t)value;break;
+        case GP_SAVE: p->autosave=value==1;p->save_prompt=value!=0;break;   /* Autosave sets both (0x49b1a2) */
+        default: v->jump_camera=value?127.f:0;break;
+        }
+    }
     m->profile_requested=1;
 }
 static void build_profile_page(OptionsMenu *m) {
-    static const uint32_t audio_keys[]={0x26782c3e,0x9e5fb82a,0x418e681d,0xdf21eac2,0xfd487543,0xa2b1f888,0x69b745c6,0x2881ab87};
-    static const char *audio[]={"Master Volume","Speech & Movie Volume","Menu Music Volume","Game Music Volume","Sound Effects Volume","Engine Volume","Tire Volume","Audio Mode"};
-    static const uint32_t player_keys[]={0xac148579,0x82cd8f92,0x969f96a5,0xc03f9f19,0x6353f07e,0xc93fbfb5,0xbfb34120,0xd31407e7,0xdf06ed22,0xf6ccdc5f};
-    static const char *player[]={"Gauges","Race Position","Lap Info","Score","Feedback","Leaderboard","Ask for Transmission","Transmission","Stability Control","Camera"};
-    static const uint32_t gameplay_keys[]={0x85a6ce05,0xf86a6272,0x9fa5ec9e,0xc6269082,0xf26a5cbf};
-    static const char *gameplay[]={"Rearview Mirror","Speedometer Units","Race Map Mode","Explore Map Mode","Jump Camera"};
-    int n=m->screen==OM_SCREEN_AUDIO?8:m->screen==OM_SCREEN_PLAYER?10:5;
+    int game=m->cfg.ctx==OM_CTX_INGAME,n;
+    const ProfileRow *rows;const signed char *order=NULL;
+    if(m->screen==OM_SCREEN_AUDIO){rows=k_audio;n=N_ROWS(k_audio);}
+    else if(m->screen==OM_SCREEN_PLAYER) {
+        rows=k_player;n=N_ROWS(k_player);
+        if(game && m->cfg.free_roam){order=k_player_roam;n=N_ROWS(k_player_roam);}
+        else if(game){order=k_player_race;n=N_ROWS(k_player_race);}
+    } else {
+        rows=k_gameplay;n=N_ROWS(k_gameplay);
+        if(game)order=k_gameplay_game;
+    }
     for(int i=0;i<n;i++) {
-        int audio_page=m->screen==OM_SCREEN_AUDIO,player_page=m->screen==OM_SCREEN_PLAYER;
-        OmRow *r=add_row(m,audio_page && i<7?OM_ROW_SLIDER:OM_ROW_CHOICE,OM_ID_PROFILE,
-            audio_page?audio_keys[i]:player_page?player_keys[i]:gameplay_keys[i],audio_page?audio[i]:player_page?player[i]:gameplay[i]);
-        r->gfx=i;r->min=0;r->max=audio_page?(i<7?100:1):player_page?(i==9?4:1):((i==2 || i==3)?2:1);
+        const ProfileRow *p=&rows[order?order[i]:i];
+        OmRow *r=add_row(m,p->max==100?OM_ROW_SLIDER:OM_ROW_CHOICE,OM_ID_PROFILE,p->key,p->label);
+        r->gfx=p->id;r->min=0;r->max=p->max;
         r->vt=OM_VT_ONOFF;
     }
     if(m->screen==OM_SCREEN_GAMEPLAY && m->cfg.mouse_look) {
@@ -408,12 +486,25 @@ const char *om_row_value_text(const OptionsMenu *m, int i, uint32_t *key) {
     }
     if(r && r->id==OM_ID_PROFILE) {
         int v=om_row_value(m,i);k=0;
-        if(m->screen==OM_SCREEN_AUDIO && r->gfx==7){t=v?"Stereo":"Mono";k=v?0x55da8bf8:0xc50fa35f;}
-        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==9){static const char *c[]={"Bumper","Hood","Close","Far","Super Far"};int index=v>=0 && v<5?v:0;static const uint32_t keys[]={0xc3e9ae58,0x414f19d7,0x5ae3441f,0x1ea4cec2,0x916039b4};t=c[index];k=keys[index];}
-        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==7){t=v?"Manual":"Automatic";k=v?0x1b3a2485:0x61cb0720;}
-        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==8){t=v?"Off":"On";k=v?OM_KEY_OFF:OM_KEY_ON;}
-        else if(m->screen==OM_SCREEN_GAMEPLAY && r->gfx==1){t=v?"KM/H":"MPH";k=v?0x8569a25f:0x8569ab44;}
-        else if(m->screen==OM_SCREEN_GAMEPLAY && (r->gfx==2 || r->gfx==3)){static const char *c[]={"Off","Static","Rotate"};int index=v>=0 && v<3?v:0;static const uint32_t keys[]={OM_KEY_OFF,0xf75595f2,0xf4b00e99};t=c[index];k=keys[index];}
+        if(m->screen==OM_SCREEN_AUDIO && r->gfx==AU_MODE){t=v?"Stereo":"Mono";k=v?0x55da8bf8:0xc50fa35f;}
+        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==PL_CAMERA){static const char *c[]={"Bumper","Hood","Close","Far","Super Far"};int index=v>=0 && v<5?v:0;static const uint32_t keys[]={0xc3e9ae58,0x414f19d7,0x5ae3441f,0x1ea4cec2,0x916039b4};t=c[index];k=keys[index];}
+        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==PL_TRANSMISSION){t=v?"Manual":"Automatic";k=v?0x1b3a2485:0x61cb0720;}
+        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==PL_STABILITY){t=v?"Off":"On";k=v?OM_KEY_OFF:OM_KEY_ON;}
+        else if(m->screen==OM_SCREEN_GAMEPLAY && r->gfx==GP_UNITS){t=v?"KM/H":"MPH";k=v?0x8569a25f:0x8569ab44;}
+        else if(m->screen==OM_SCREEN_PLAYER && r->gfx==PL_SPLIT) {      /* 0x4b7b26 */
+            static const char *c[]={"Leader","Lap Record","Best Lap","Last Lap","Off"};
+            static const uint32_t keys[]={0xd93f8f55,0xc44d3943,0x17fafc32,0x1ea459f8,OM_KEY_OFF};
+            int index=v>=0 && v<5?v:4;t=c[index];k=keys[index];
+        }
+        else if(m->screen==OM_SCREEN_GAMEPLAY && r->gfx==GP_DIFFICULTY) {
+            static const char *c[]={"Easy","Medium","Hard"};static const uint32_t keys[]={0xdbbb4e8f,0xcab262de,0xdbbcf37c};
+            int index=v>=0 && v<3?v:1;t=c[index];k=keys[index];
+        }
+        else if(m->screen==OM_SCREEN_GAMEPLAY && r->gfx==GP_SAVE) {     /* 0x49b221 */
+            static const char *c[]={"Off","Autosave","Prompt"};static const uint32_t keys[]={0x1b7abf90,0x1b7abf8e,0x1b7abf8f};
+            t=c[v];k=keys[v];
+        }
+        else if(m->screen==OM_SCREEN_GAMEPLAY && (r->gfx==GP_RACE_MAP || r->gfx==GP_EXPLORE_MAP)){static const char *c[]={"Off","Static","Rotate"};int index=v>=0 && v<3?v:0;static const uint32_t keys[]={OM_KEY_OFF,0xf75595f2,0xf4b00e99};t=c[index];k=keys[index];}
     }
     if (key) *key = k;
     return t;
@@ -448,6 +539,8 @@ uint32_t om_dialog_button_key(int i) { return i == 0 ? OM_KEY_YES : OM_KEY_NO; }
 const OmHubEntry *om_hub_entry(int i) { return i >= 0 && i < OM_HUB_ENTRIES ? &k_hub[i] : NULL; }
 int om_hub_count(const OptionsMenu *m) { return m->hub_count ? m->hub_count : OM_HUB_ENTRIES; }
 const OmHubEntry *om_hub_entry_of(const OptionsMenu *m, int i) {
+    int front = m->cfg.ctx == OM_CTX_FRONTEND && m->hub_count ? om_hub_count(m) - 2 : om_hub_count(m);
+    if (i >= front && i < om_hub_count(m)) return &k_hub_front[i - front];
     if (i == OM_HUB_ENTRIES && om_hub_count(m) > OM_HUB_ENTRIES) return &k_hub_controls;
     return om_hub_entry(i);
 }
@@ -490,6 +583,8 @@ static void finish_exit(OptionsMenu *m) {
     case OM_EXIT_TO_CONTROLS: enter_screen(m, OM_SCREEN_CONTROLS); break;
     case OM_EXIT_TO_AUDIO: enter_screen(m,OM_SCREEN_AUDIO);break;
     case OM_EXIT_TO_PLAYER: enter_screen(m,OM_SCREEN_PLAYER);break;
+    case OM_EXIT_TO_TRAX: enter_screen(m, OM_SCREEN_TRAX); break;
+    case OM_EXIT_TO_CREDITS: enter_screen(m, OM_SCREEN_CREDITS); break;
     case OM_EXIT_TO_GAMEPLAY: enter_screen(m, OM_SCREEN_GAMEPLAY); break;
     case OM_EXIT_LEAVE_GAMEPLAY: enter_screen(m, OM_SCREEN_HUB); break;
     case OM_EXIT_LEAVE_DISPLAY:                              /* SPEC_GUI 5.1: write, then the hub */
@@ -597,6 +692,8 @@ static void hub_activate(OptionsMenu *m) {
     else if(page==3 && m->cfg.profile)begin_exit(m,OM_EXIT_TO_PLAYER);
     else if(page==2 && (m->cfg.mouse_look || m->cfg.profile))begin_exit(m,OM_EXIT_TO_GAMEPLAY);
     else if (page == OM_HUB_PAGE_CONTROLS) begin_exit(m, OM_EXIT_TO_CONTROLS);
+    else if (page == HUB_PAGE_TRAX && m->cfg.profile) begin_exit(m, OM_EXIT_TO_TRAX);
+    else if (page == HUB_PAGE_CREDITS) begin_exit(m, OM_EXIT_TO_CREDITS);
     /* Optional profile pages are unavailable to legacy callers without a profile. */
 }
 
@@ -668,6 +765,10 @@ void om_input(OptionsMenu *m, OmInput in) {
     if (m->dialog.open) { gd_input(&m->dialog, dialog_input_of(in)); return; }
     if (m->screen == OM_SCREEN_CONTROLS) { cm_input(&m->cm, cm_input_of(in)); controls_pump(m); return; }
     if (m->screen == OM_SCREEN_HUB) { hub_input(m, in); return; }
+    if (m->screen == OM_SCREEN_TRAX || m->screen == OM_SCREEN_CREDITS) {
+        if (in == OM_IN_BACK) begin_exit(m, OM_EXIT_LEAVE_GAMEPLAY);
+        return;
+    }
     if (m->nrows == 0) return;
     switch (in) {
     case OM_IN_UP:    om_list_move(&m->list, -1); break;

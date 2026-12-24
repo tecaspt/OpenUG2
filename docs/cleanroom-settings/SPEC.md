@@ -512,14 +512,14 @@ Fields are byte-packed (the u32 arrays start at odd offsets).
 Mode cycles 0→1→2→3→0 (and backwards). Re-ordering in the EA TRAX screen rewrites the whole
 table from the on-screen order. After load (and after every change) the game derives two
 27-bit masks (front-end tracks, in-game tracks) from the modes and hands them, with the play
-order (§5.2 offset 48), to the music player. The intended content of the table for a profile
-that never visited EA TRAX is **unknown** (§11): the in-memory initial state is all zero
-bytes, while the music player independently starts with all 27 tracks enabled. [static]
+order (§5.2 offset 48), to the music player. A profile that
+never visited EA TRAX holds the tracks in order, 0..5 with mode 1 (Menu) and 6..26 with mode 2
+(Racing), play order Random. [measured: two profiles saved by the original]
 
 ### 5.7 Career difficulty [static]
 
 u32: 0 `0xDBBB4E8F` Easy, 1 `0xCAB262DE` Medium, 2 `0xDBBCF37C` Hard; left/right wraps within
-0…2. Label `0xBC0E6C55`. Default: no initialiser was found, so 0 [inferred]. Copied into
+0…2. Label `0xBC0E6C55`. Default 1, Medium [measured: the same two profiles]. Copied into
 race set-up at race start.
 
 ### 5.8 Save behaviour flags [static]
@@ -645,15 +645,13 @@ See `test-vectors/README.md`. All are synthetic.
 
 ## 11. Unknowns / ambiguities
 
-1. EA TRAX playlist content for a profile that never visited the EA TRAX screen (all zero in
-   memory vs. the player's own all-enabled state). A runtime save from a fresh profile would
-   settle it.
+1. (Settled: §5.6.)
 2. Online option defaults (§5.5 offsets 8–10) and the meaning of the two 5-word arrays.
 3. Meaning of: audio offsets 28/32/36/44/52/56; gameplay offset 1 and 12; player offsets 12,
    23, 24, 25; the 16-byte unknown block; the 380/2 640/128-byte and two single-word opaque
    regions (likely career progress, map filters, statistics).
 4. Binding-table action-slot enumeration and default binding codes (§6); keyboard record GUID.
-5. Career difficulty default (0 inferred) and whether it is shown in the retail menus at all.
+5. (Settled: §5.7; the Gameplay page of the options shows it.)
 6. Behaviour when `Language` holds an unknown string (index −1).
 7. Whether `/s` is matched case-insensitively.
 8. Exact list of save points that trigger the autosave/prompt check.

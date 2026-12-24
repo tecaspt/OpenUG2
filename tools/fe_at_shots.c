@@ -100,7 +100,6 @@ int main(int argc, char **argv) {
         fem_open(m, FEM_SCR_PROFILE); frames(m, 40, NULL);
     }
     assert(fem_screen(m) == FEM_SCR_PROFILE);
-    key(m, SDLK_RIGHT); frames(m, 10, NULL);        /* list -> actions */
     key(m, SDLK_RIGHT); frames(m, 10, NULL);
     key(m, SDLK_RIGHT); frames(m, 10, NULL);        /* Delete row */
     key(m, SDLK_RETURN);                             /* the question opens */

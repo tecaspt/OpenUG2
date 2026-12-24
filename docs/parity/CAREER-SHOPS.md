@@ -53,8 +53,7 @@ ICE is a data-backed specialty alias; it is not a performance category.
 [data] The 0x34A15 table has 30 records of 380 bytes, with header domains
 0..9, 1..3 and 1..4 and four possible 92-byte descriptors. Other undecoded
 career leaves include 0x34A1A/1C/1E. These cannot establish the absence of
-prices or unlock rules. The original geometry price hook returns zero. The later visual part
-flow uses decoded price and unlock rows. See [additional visual part
+prices or unlock rules. The visual part flow uses decoded price and unlock rows. See [additional visual part
 selection](#additional-visual-part-selection).
 
 ## Application policy
@@ -223,8 +222,8 @@ offer per style.
 
 `0x529D60–0x529E21` applies level and category eligibility to browsable
 parts. `0x5153A2–0x51544D` obtains the unlock row and checks its shop
-reference or stage win count. Types 2, 3 and 4 use the ordinary race, sponsor and URL win counters
-at `0x5004D0`, `0x500520` and `0x5005A0` for the named stage. The port checks saved
+reference or stage win count. Types 2, 3 and 4 use the world, URL and sponsor win counters
+at `0x5004D0`, `0x500520` and `0x5005A0` for the named stage (see [Career walk](CAREER-WALK.md)). The port checks saved
 wins for visual purchases even after advancing. It uses the existing
 shop opening stage as its shop-discovery proxy.
 
@@ -245,7 +244,23 @@ the previous career state. The browser uses parts-table names and retail
 language keys. Zero clears an installed selection. The showroom applies browsed and installed selections using the geometry
 and material paths described in [Career shop showroom parts](CAREER-SHOWROOM-PARTS.md).
 
-The port uses the existing mesh flow for legacy body and rim rows.
+The port uses the existing mesh flow for legacy body and rim rows. Their price,
+gate, name and order come from the parts table too: the key of a part is the
+hash of its model name (`CAR_KITnn_FRONT_BUMPER`, `CAR_STYLEnn_HOOD`,
+`SPOILER_STYLEnn_HATCH`, `ROOF_STYLEnn_DUAL`, `EXHAUST_STYLEnn_LEVEL1`,
+`BRAND_STYLEnn_size_width`), its level is in byte `+5`, and the price categories
+at `0x501920` are 18 front bumper, 17 rear bumper, 16 skirts, 11 hood, 15
+headlights, 14 taillights, 12 spoiler, 20 scoop, 21 muffler tip and 13 rims.
+Saving a changed slot charges it once; stock and installed parts are free.
+Charging for these parts follows upstream `05eb4ccc`, which uses the level 1 price
+for all of them.
+
+The lock icon `0xa2f11b13` over the focused entry runs its own SHOW and HIDE
+scripts (`0x51df00`, entry byte `+0x22`), also after upstream. For a category the
+byte comes from `0x539d00`: it counts the open rows (`0x539960`) and locks at 0
+or 1 by the byte table at `0x539f1c`. Lists whose stock row counts as open, such
+as bumpers and mirrors, never lock.
+
 The neon shop menu now exposes only undercar, engine and trunk, matching
 the builder at `0x548010–0x54805B`; cabin slots remain supported for
 existing saved selections. The paint target builder at `0x53BE64–0x53C106`
@@ -298,7 +313,11 @@ Visual choices use level-four rows. `0x534060–0x5340B8` enumerates
 the installed slot returned by the table at `0x50214C`. The category
 13 wheel branch uses slot 29 at `0x533E4C`. It groups multiple
 size records at `0x533E97–0x534030`. The port matches the
-nominal `15_23` records to the existing wheel style selector.
+nominal `15_23` records to the wheel archives by part name. LIVIA
+(`NFSU_STYLE05`) is not offered: its model has another name inside
+`GEOMETRY_NFSU.BIN` (`VEILSIDE_STYLE01`), and the wheel loader selects
+by style number only. Saves that hold an NFSU style above 2 load with
+the factory wheel.
 The category 62 branch enumerates slot 64 and filters the variant
 and level bits at `0x533DCE–0x533DFF`. Spoiler families come
 from the slot-12 default and per-car overrides in

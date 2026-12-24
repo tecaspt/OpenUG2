@@ -1165,6 +1165,7 @@ void gv_helpbar_mask(GvScreen *s,const UgAssets *a,unsigned mask,unsigned shown,
         case GV_BAR_PART: key=0x7eff16c2u;fallback="Install Part";break;
         case GV_BAR_PACKAGE: key=0x9e067677u;fallback="Install Package";break;
         case GV_BAR_READ: key=0xe24b4bd5u;fallback="Read Message";break;
+        case GV_BAR_RESET_KEYS: key=0xb7d0d273u;fallback="Reset Keys To Default";break;
         case GV_BAR_BACK: key=0x1c0787e6u;fallback="Back";break;
         default: break;
         }
@@ -1184,6 +1185,17 @@ int gv_helpbar_pills(const GvScreen *s,unsigned mask,unsigned shown,unsigned bit
         bit[out]=bits[k];x[out]=s->scene.nodes[img].we;y[out]=s->scene.nodes[img].wf;out++;
     }
     return out;
+}
+
+void gv_helpbar_hover(GvScreen *s,float x,float y) {
+    /* The package's mouse-over glows, in ICON_1..6 order (upstream's reading of the package). */
+    static const uint32_t glow[6]={0xe0ae8220u,0xa444d16eu,0xa444d16fu,0xa444d171u,0xa444d170u,0xa444d172u};
+    for(int k=0;k<6;k++) {
+        int img=ug_scene_find_name(&s->scene,0x62376d18u+(uint32_t)k),g=ug_scene_find_name(&s->scene,glow[k]);
+        if(img<0 || g<0)continue;
+        const UgNode *n=&s->scene.nodes[img];
+        s->scene.nodes[g].app_hidden=n->app_hidden || fabsf(x-n->we)>72 || fabsf(y-n->wf)>11.5f;
+    }
 }
 
 /* Optional upper pills at x -72 (Customize) and x 76 (Back). */
