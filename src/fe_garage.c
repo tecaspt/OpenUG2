@@ -488,7 +488,8 @@ int feg_sync(FeGarage *g,GvScreen *s,float ms) {
  CrVisualOffer offer;
  int priced=body_offer(g,g->cursor,&offer);
  if(priced)heading=visual_heading(g,s,&offer,heading);
- const char *title=g->model.status[0]?g->model.status:g->notice[0]?g->notice:heading;
+ const char *title=g->recovery || (g->notice[0] && !strcmp(g->notice,"Save Failed")) ?
+  gv_text(s->assets,0xa959b6beu,"Save Failed") : g->model.status[0]?g->model.status:g->notice[0]?g->notice:heading;
  if(!title){snprintf(g->status,sizeof g->status,"Garage caption unavailable");return 0;}
  gv_carousel_apply(&g->view,&g->carousel,g->entry,visible,title,0,0);
  if(g->page==FEG_PARTS||g->page==FEG_RIMS) {
@@ -506,16 +507,15 @@ void feg_ack(FeGarage *g,uint32_t serial,int ok,const char *error) {
   int rc=g->save(g->save_user,g->car,&g->model.flight.config);
   if(rc!=ST_OK) {
    GarageConfig physical=g->model.flight.config;
-   snprintf(g->notice,sizeof g->notice,"Save failed (%d); previous config restored",rc);
-   garage_ack(&g->model,serial,0,"Save failed; restoring previous config");
+   snprintf(g->notice,sizeof g->notice,"Save Failed");
+   garage_ack(&g->model,serial,0,"Save Failed");
    g->model.displayed=physical;g->model.pending=g->model.baseline;
    g->model.action=GAR_RESTORE;g->model.quiet=GARAGE_PREVIEW_SECONDS;
    g->recovery=1;g->back_page=FEG_SLOTS;return;
   }
  }
  if(!ok&&g->recovery) {
-  char message[160];snprintf(message,sizeof message,"Save failed; restore failed: %.115s",error?error:"host error");
-  garage_ack(&g->model,serial,0,message);return;
+  garage_ack(&g->model,serial,0,"Save Failed");return;
  }
  garage_ack(&g->model,serial,ok,error);
 }

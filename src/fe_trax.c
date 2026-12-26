@@ -3,11 +3,12 @@
 #include <stdio.h>
 #include <string.h>
 
-void ftx_open(FeTrax *t, const StProfile *p) {
+void ftx_open(FeTrax *t, StProfile *p) {
     memset(t, 0, sizeof *t);
     memcpy(t->entry, p->trax, sizeof t->entry);
     t->order = p->audio.trax_order != 0;
     t->shown = -1;
+    t->profile = p;
 }
 int ftx_commit(const FeTrax *t, StProfile *p) {
     if (!memcmp(t->entry, p->trax, sizeof t->entry) && t->order == (p->audio.trax_order != 0)) return 0;
@@ -21,10 +22,29 @@ static void blink(FeTrax *t, int node) {
 void ftx_move(FeTrax *t, int dir) {
     int focus = t->focus + (dir < 0 ? -1 : 1);
     if (focus < 0 || focus >= ST_TRAX_COUNT) return;
+    int oldrow = t->focus - t->top;
+    if (t->grabbed) {                    /* 0x550f85 -> 0x5432a0 moves the selected node */
+        StTraxEntry entry = t->entry[t->focus];
+        t->entry[t->focus] = t->entry[focus];
+        t->entry[focus] = entry;
+    }
     t->focus = focus;
     if (focus < t->top) t->top = focus;
     if (focus >= t->top + FTX_ROWS) t->top = focus - FTX_ROWS + 1;
+    if (t->grabbed) {
+        int row = t->focus - t->top;
+        if (t->scr && oldrow != row) { /* 0x551018 transfers the held highlight */
+            ug_scene_start_script(&t->scr->scene, t->box[oldrow], ug_hash_upper("UNGRAB"));
+            ug_scene_start_script(&t->scr->scene, t->box[row], ug_hash_upper("GRAB"));
+        }
+        ftx_commit(t, t->profile);       /* 0x551052 copies each movement */
+    }
     blink(t, dir < 0 ? t->up : t->down);
+}
+void ftx_grab(FeTrax *t) {
+    t->grabbed = !t->grabbed;
+    if (t->scr) ug_scene_start_script(&t->scr->scene, t->box[t->focus - t->top],
+                                      ug_hash_upper(t->grabbed ? "GRAB" : "UNGRAB")); /* 0x531630, 0x5316bb */
 }
 void ftx_mode(FeTrax *t, int dir) {
     t->entry[t->focus].mode = st_trax_mode_step(t->entry[t->focus].mode, dir);
@@ -43,6 +63,7 @@ static int near_node(const FeTrax *t, int node, float x, float y) {
     return fabsf(x - n->we) <= 22 && fabsf(y - n->wf) <= 22;
 }
 int ftx_tap(FeTrax *t, float x, float y) {
+    if (near_node(t, t->grab_caption, x, y)) { ftx_grab(t); return 1; } /* port touch choice */
     if (near_node(t, t->header_left, x, y) || near_node(t, t->header_right, x, y)) {
         ftx_order(t);
         blink(t, x < 0 ? t->header_left : t->header_right);
@@ -55,7 +76,10 @@ int ftx_tap(FeTrax *t, float x, float y) {
         float top = 80.0f * (float)i - 135.0f;
         if (x < -283 || x > 257 || y < top || y > top + 70) continue;
         int again = t->focus == t->top + i;
-        t->focus = t->top + i;
+        int target = t->top + i;
+        if (t->grabbed) {
+            while (t->focus != target) ftx_move(t, t->focus < target ? 1 : -1);
+        } else t->focus = target;
         if (near_node(t, t->left[i], x, y)) ftx_mode(t, -1);
         else if (near_node(t, t->right[i], x, y)) ftx_mode(t, 1);
         else if (again) return 2;
@@ -87,6 +111,7 @@ int ftx_bind(FeTrax *t, GvScreen *s) {
     FIND(t->down, 0x444969feu);
     FIND(t->tab, 0x3fbb7a4eu);
     FIND(t->rail, 0x688a1551u);
+    t->grab_caption = ug_scene_find_name(sc, 0x00163bdbu);
 #undef FIND
     if (s->handler < 0) s->handler = ug_scene_find_name(sc, 0xcd0dec7fu);   /* this sheet's own handler object */
     if (missing) snprintf(s->status, sizeof s->status, "%s: authored song rows unavailable", s->name);

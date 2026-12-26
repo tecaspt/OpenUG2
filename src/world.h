@@ -14,6 +14,7 @@
 #include "shop_markers.h"
 #include "world_instance.h"
 #include "ug2_track_collision.h"
+#include "career_roads.h"
 
 #define WORLD_MAXREG 16
 #define WORLD_MAXDIST 24
@@ -62,6 +63,8 @@ typedef struct {
     int *start, *list;
 } WTriIndex;
 
+typedef struct WCameraIndex WCameraIndex;
+
 /* Owned uniform-grid acceleration data for ROAD/TERRAIN queries. Building a
  * second grid does not affect the active world; activation is explicit so a
  * replacement neighborhood can be validated before any gameplay query sees
@@ -75,9 +78,8 @@ typedef struct {
     int *list;
     float (*bounds)[4]; /* per mesh: XY bounds of its indexed triangles */
     WTriIndex *tri;     /* per mesh; NULL list = scan every triangle */
-    int *cam_start, *cam_list;  /* camera-solid meshes per cell (CSR, clamped) */
-    float (*cam_bounds)[4];     /* per mesh: XY box of its camera triangles */
-    WTriIndex **cam_tri;        /* per mesh x {pass 0, wall pass}; NULL = scan */
+    WCameraIndex *camera;
+
 } WGroundGrid;
 
 typedef struct {
@@ -102,6 +104,7 @@ typedef struct {
 
 typedef struct {
     WDistrict dist[WORLD_MAXDIST]; int ndist;
+    CareerRoads career_roads;
     int *navcomp;
     float *nav; int nnav;
     int *navedge; int nnavedge;
@@ -126,6 +129,8 @@ typedef struct {
     float view_radius;
     int scenery_event; /* 0 unchanged, -1 free, -2..-6 career stage 0-4, positive event */
     int scenery_markers; /* active shop marker group, WG_MARKERS_* (0 none) */
+    int second;
+    float secondary[2];
 } WLoadOptions;
 
 /* Load the navigation graph for the loaded regions from TRACKS/ROUTES<REGION>/
@@ -273,16 +278,40 @@ int world_bind_textures(World *w, uint32_t *keys, RhiTexture *texs,
 /* Zero-initialize for one binding; keep its world and output arrays alive.
  * 0 pending, 1 complete, -1 failed. At most max_decodes uncached resolution
  * attempts per step (misses count too); cached requests do not consume quota.
+ * Prepared bindings also yield after an attempt when 4 ms has elapsed;
+ * one upload can exceed that budget, and no attempt is split.
  * count/map are partial until complete. Only one binding may be in flight,
  * on the GL thread. Cancel via normal neighborhood/resource teardown: this
  * cursor owns no allocations, and the cache retains successful GL uploads. */
+typedef struct WTextureStage WTextureStage;
 typedef struct {
     int pass, region, request, count;
     uint32_t build, source;
+    WTextureStage *stage;       /* optional detached worker-prepared attempts */
 } WTextureBind;
 int world_bind_textures_step(World *w, uint32_t *keys, RhiTexture *texs,
                              unsigned char *modes, int cap,
                              WTextureBind *binding, int max_decodes);
+
+/* Snapshot the frame-thread cache before starting a resident worker. The worker
+ * prepares only CPU data; the frame thread retains all GL/cache ownership. */
+WTextureStage *world_texture_stage_create(void);
+int world_texture_stage_prepare(WTextureStage *stage, WorldNeighborhood *neighborhood);
+/* May be called on the frame thread while preparation is running; disposal
+ * still requires the worker to have joined. */
+void world_texture_stage_cancel(WTextureStage *stage);
+void world_texture_stage_free(WTextureStage **stage);
+#ifdef WORLD_TEXTURE_TESTING
+void world_texture_test_observer(void (*observer)(void *), void *data);
+void world_texture_test_fail_allocation_after(int successful_allocations);
+void world_texture_test_clock(uint64_t (*clock_fn)(void *), void *data, uint64_t frequency);
+size_t world_texture_stage_bytes(const WTextureStage *stage);
+size_t world_texture_stage_attempts(const WTextureStage *stage);
+int world_texture_stage_inspect(WTextureStage *stage, uint32_t key, int region, int pass,
+                                const N2Tex **texture, int *noise, const char **pack);
+int world_texture_test_decode(WorldNeighborhood *world, uint32_t key, int region, int pass,
+                              N2Tex *texture, int *noise, char *pack, size_t pack_size);
+#endif
 
 /* The textures world_bind_textures writes are owned by a process-wide
  * key -> texture cache, not by the caller: a moving-residency swap re-requests

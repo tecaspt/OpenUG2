@@ -156,6 +156,8 @@ void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,ch
     if(!car||hud_race_leaderboard_names(s->elapsed_seconds)) {
         const char *name=s->leaderboard_name[car];
         snprintf(out,64,"%s",name&&name[0]?name:"--");
+    } else if(s->network_outrun) {
+        snprintf(out,64,"%u %s",(unsigned)(s->outrun_gaps[car]*(s->imperial_units?3.280839895:1)),s->imperial_units?"ft":"m");
     } else if(s->leaderboard_finished[car]) {
         snprintf(out,64,"%s",s->leaderboard_finished_text?s->leaderboard_finished_text:"Finished");
     } else {
@@ -177,6 +179,16 @@ int hud_race_track_time(const HudTrackTime *profile,double progress,double *seco
 }
 int hud_race_text(const HudState *s,int field,char out[64]) {
     out[0]=0;if(!s||!s->racing)return 0;
+    if(s->network_outrun) {
+        switch(field) {
+        case HR_POSITION:case HR_ORDINAL:case HR_CARS:case HR_LAPS:return 0;
+        case HR_LAP_LABEL:snprintf(out,64,"%s",s->outrun_points_label?s->outrun_points_label:"");return out[0]!=0;
+        case HR_LAP:snprintf(out,64,"%u",s->outrun_points);return 1;
+        case HR_TIME_LABEL:if(s->outrun_clock)snprintf(out,64,"%s",s->outrun_time_label?s->outrun_time_label:"");return out[0]!=0;
+        case HR_TIME:return s->outrun_clock && hud_race_time(s->outrun_remaining_seconds,out);
+        default:break;
+        }
+    }
     int position=s->position>0&&s->cars>=s->position;
     switch(field) {
     case HR_POSITION:if(position)snprintf(out,64,"%d",s->position);break;

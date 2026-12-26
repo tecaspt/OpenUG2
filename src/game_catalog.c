@@ -9,10 +9,27 @@
 #include <string.h>
 #include <stdlib.h>
 
-static int gcat_cmp(const void *a,const void *b) {
-    const GcEvent *x=a,*y=b;
-    if(x->kind!=y->kind)return x->kind<y->kind?-1:1;
-    return x->id<y->id?-1:x->id>y->id;
+typedef struct { GameCatalog *cat; const World *world; } EventRows;
+static uint32_t row_u32(const unsigned char *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+}
+static void event_rows(EventRows *rows,const unsigned char *data,size_t size) {
+    if(size%296)return;
+    rows->cat->retail_events=1;
+    for(size_t at=0;at<size && rows->cat->nev<GC_MAX_EVENTS;at+=296) {
+        const unsigned char *b=data+at;
+        int id=(int16_t)((unsigned)b[138] | (unsigned)b[139]<<8);
+        if(b[136] || row_u32(b+140)!=(uint32_t)id)continue;
+        const WEvent *e=NULL;
+        for(int i=0;i<rows->world->city.nev;i++)if(rows->world->city.ev[i].id==id){e=&rows->world->city.ev[i];break;}
+        if(!e)continue;
+        GcEvent *g=rows->cat->ev+rows->cat->nev++;
+        char key[32];g->id=id;snprintf(g->region,sizeof g->region,"%s",e->reg);
+        g->area=e->info.area;g->kind=e->info.kind;g->circuit=e->circuit;g->downhill=e->info.downhill;
+        g->allows_reverse=e->info.allows_reverse;g->flags=row_u32(b+148);
+        g->length_m=e->info.length>0?e->info.length:e->len100m*100;
+        snprintf(key,sizeof key,"TRACK_NAME_%d",id);g->name_key=ug_hash_upper(key);
+    }
 }
 
 int gcat_build(GameCatalog *c,const char *dataroot) {
@@ -30,19 +47,15 @@ int gcat_build(GameCatalog *c,const char *dataroot) {
         snprintf(w->neighborhood.rgn[w->neighborhood.nreg++].name,64,"%.63s",tl[k]);
     }
     world_load_events(w,troot);
-    for(int k=0;k<w->city.nev && c->nev<GC_MAX_EVENTS;k++) {
-        const WEvent *e=w->city.ev+k;
-        if(e->info.kind==N2_RACE_UNKNOWN)continue;
-        GcEvent *g=c->ev+c->nev++;
-        char key[32];
-        g->id=e->id;snprintf(g->region,sizeof g->region,"%s",e->reg);
-        g->area=e->info.area;g->kind=e->info.kind;g->circuit=e->circuit;g->downhill=e->info.downhill;
-        g->allows_reverse=e->info.allows_reverse;
-        g->length_m=e->info.length>0?e->info.length:e->len100m*100;
-        snprintf(key,sizeof key,"TRACK_NAME_%d",e->id);
-        g->name_key=ug_hash_upper(key);
+    char path[1024];long global_len=0;
+    snprintf(path,sizeof path,"%s/GLOBAL/GLOBALB.BUN",dataroot);
+    unsigned char *global=n2_read_file(path,&global_len);
+    if(global) {
+        N2Leaf leaves[8];int count=0;n2_find_leaves(global,0,global_len,0x34201u,leaves,&count,8);
+        EventRows rows={c,w};
+        for(int i=0;i<count;i++)event_rows(&rows,global+leaves[i].off,leaves[i].size);
+        free(global);
     }
-    qsort(c->ev,c->nev,sizeof c->ev[0],gcat_cmp);
     for(int k=0;k<c->nev;k++) {
         int r;
         for(r=0;r<c->nregion;r++)if(!strcmp(c->region[r].stem,c->ev[k].region))break;

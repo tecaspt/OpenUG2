@@ -762,15 +762,13 @@ static int traffic_edge_clear(const AiRoadNet *roads,const AiTrafficWorld *world
 }
 
 static int crosses_closure(const AiTrafficWorld *world,const float *a,const float *b) {
-    if(!world || !world->closed_bit)return 0;
-    float rx=b[0]-a[0],ry=b[1]-a[1];
+    if(!world)return 0;
+    if(world->career_roads && career_roads_cross(world->career_roads,a,b))return 1;
+    if(!world->closed || !world->closed_bit)return 0;
     for(int i=0;i<world->nclosed;i++) {
         const CdBarrier *l=&world->closed[i];
-        if(!(l->stages&world->closed_bit))continue;
-        float sx=l->x1-l->x0,sy=l->y1-l->y0,den=rx*sy-ry*sx;
-        if(den==0)continue;
-        float t=((l->x0-a[0])*sy-(l->y0-a[1])*sx)/den,u=((l->x0-a[0])*ry-(l->y0-a[1])*rx)/den;
-        if(t>=0 && t<=1 && u>=0 && u<=1)return 1;
+        float c[4]={l->x0,l->y0,l->x1,l->y1};
+        if((l->stages&world->closed_bit) && career_road_segments_cross(a,b,c))return 1;
     }
     return 0;
 }
@@ -1461,6 +1459,29 @@ static float roam_racer_limit(AiTraffic *route,const AiRoadNet *roads,
 void ai_traffic_step(AiCar *car, AiTraffic *route, const AiRoadNet *roads,
                      const AiTrafficWorld *world) {
     if(!car || !route || !roads)return;
+    int selection=0;unsigned revision=0;
+    if(route->racer && world) {
+        if(world->career_roads && (world->career_roads->count || world->career_roads->legacy_count))
+            { selection=world->career_roads->selection < -1 ? world->career_roads->selection : 0;
+              revision=world->career_roads->revision; }
+        else selection=(int)world->closed_bit;
+    }
+    if(route->closure_selection!=selection || route->closure_revision!=revision) {
+        route->closure_selection=selection;route->closure_revision=revision;
+        route->nplan=0;route->plan_end=-1;route->navoid=0;
+        route->preview_valid=0;route->clearance_valid=0;
+        if(route->stop_reason==9 && route->to<0) {
+            route->to=route->after;route->after=-1;route->stop_reason=0;
+        }
+        if(route->racer && route->from>=0 && route->from<roads->n && route->to>=0 && route->to<roads->n) {
+            if(crosses_closure(world,roads->xy+2*route->from,roads->xy+2*route->to)) {
+                int next=traffic_next(roads,world,car,route->from,route->prev,car->pos[2],3,NULL,0,
+                                      route->chase?route->goal:NULL,1);
+                if(next>=0) { route->to=next;route->after=route_next(route,roads,world,car,next,route->from,car->pos[2]); }
+                else {route->after=route->to;route->to=-1;route->stop_reason=9;}
+            } else route->after=route_next(route,roads,world,car,route->to,route->from,car->pos[2]);
+        }
+    }
     if(route->to<0 || route->from<0) {
         if(route->present)ai_vehicle_step(car,ai_throttle(0,car->spd),0,1,world);
         return;
@@ -2706,9 +2727,10 @@ static int race_grid_try(const WEvent *event,const WRace *race,const AiTrafficWo
         forward[k]=x*c+y*s;side[k]=-x*s+y*c;
         int row=k/columns,col=k%columns;
         /* Authored rows can be slightly skewed, but not a single-file queue. */
-        if(fabsf(forward[k]-forward[row*columns])>.75f ||
+        if(!(world->race_humans && (event->info.kind==N2_RACE_DRAG || (world->race_humans>4 && event->info.kind==N2_RACE_URL))) &&
+           (fabsf(forward[k]-forward[row*columns])>.75f ||
            (row && (forward[row*columns]>=forward[(row-1)*columns]-.75f ||
-                    fabsf(side[k]-side[col])>.75f)))return 0;
+                    fabsf(side[k]-side[col])>.75f))))return 0;
     }
     AiCar field[N_RACE_AI+1];
     /* Actor 0 is the player and actor a opponent a; field[] is in starting-slot order. */
@@ -2885,12 +2907,16 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
        (!rawcourse && !(race_reverse(world)?race_course_directed(root,event,&course,world):ai_race_course(root,event,&course)))) {
         free(course.xy);printf("race opponents: continuous course unavailable; route topology needs decoding\n");return 0;
     }
+    int humans=world->race_humans;
+    if(humans && (humans<2 || humans>N_RACE_AI+1 || !world->race_options ||
+       world->race_options->opponents!=humans-1 || world->race_options->traffic ||
+       !race->grid_named || race->ngrid<humans)) {free(course.xy);return 0;}
     int source_supported=rawcourse;
     float widest=race_lane_width(root,event,world);
     int wanted=event->info.downhill ? 0 : event->info.kind==N2_RACE_URL ? 5 :
         event->info.kind==N2_RACE_UNKNOWN ? N_AI : 3;
     if(world->race_options && world->race_options->opponents>=0) {
-        if(event->info.downhill && world->race_options->opponents>0){free(course.xy);return 0;}
+        if(event->info.downhill && !humans && world->race_options->opponents>0){free(course.xy);return 0;}
         wanted=rr_opponent_count_value(world->race_options,wanted,race->ngrid);
         if(wanted<0){free(course.xy);return 0;}
     }
@@ -2909,7 +2935,7 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
             free(course.xy);course=supported;source_supported=1;
         }
     }
-    if(event->info.downhill || wanted==0) {
+    if((event->info.downhill && !humans) || wanted==0) {
         *path=course;
         race_course_to_finish(event,race,world->scene,path);
         if(!world_race_bind_course(race,path,fmaxf(22,widest+player->half_width)) ||
@@ -2932,7 +2958,14 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
                 if(slot[a]>=1 && slot[a]<=total && !(seen&(1<<slot[a])))seen|=1<<slot[a];
                 else break;
             for(int a=0;a<total;a++)place[a]=seen==((1<<total)-1)<<1?slot[a]:a?a:total;
-            if((total<=4 && race_grid_search(event,race,world,&course,widest>0?widest:8,
+            if(humans && (event->info.kind==N2_RACE_DRAG || (world->race_humans>4 && event->info.kind==N2_RACE_URL))) {
+                /* A grid number owns that numbered lane, even for a short field.
+                 * Never substitute another supported formation for a network field. */
+                if(seen!=((1<<total)-1)<<1){free(course.xy);return 0;}
+                for(int k=0;k<total;k++)slots[k]=k;
+                if(race_grid_try(event,race,world,&course,widest>0?widest:8,
+                    cars,player,slots,total,total,place))count=wanted;
+            } else if((total<=4 && race_grid_search(event,race,world,&course,widest>0?widest:8,
                     cars,player,slots,total,4,0,0,place)) ||
                (total<=6 && race_grid_search(event,race,world,&course,widest>0?widest:8,
                     cars,player,slots,total,2,0,0,place)))count=wanted;
@@ -3022,7 +3055,7 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
             xy[2*path->n+1]=xy[2*last+1]+dy/len*safe;path->n++;
         }
     }
-    int source_profile=world && world->race_difficulty>=0 && world->race_difficulty<3
+    int source_profile=!humans && world && world->race_difficulty>=0 && world->race_difficulty<3
         ?race_ai_source_select_event(world->race_source,event->id,wanted,world->race_source_choice,
                                      world->race_source_exact,world->race_source_key):-1;
     for(int k=0;k<count;k++) {

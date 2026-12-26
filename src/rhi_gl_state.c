@@ -247,6 +247,83 @@ void glsDisableVertexAttribArray(GLuint index) {
     glDisableVertexAttribArray(index);
 }
 
+/* The RHI has already checked the complete layout and every resource/range.
+   Consult the tracker once per attribute, including the captured buffer id.
+   Ordinary GL shims above keep their unconditional command/error behaviour. */
+void gls_vertex_input(GLuint index,const GlsAttribPointer *want) {
+    GlsState *s=st();
+    if(index>=GLS_ATTRIBS)return;
+    if(!s->attrib[index]) { glEnableVertexAttribArray(index);s->attrib[index]=1; }
+    GlsAttribPointer *old=&s->aptr[index];
+    if(old->buffer==want->buffer && old->size==want->size && old->type==want->type &&
+       old->normalized==want->normalized && old->stride==want->stride && old->pointer==want->pointer)return;
+    if(s->array_buffer!=want->buffer) {
+        glBindBuffer(GL_ARRAY_BUFFER,(GLuint)want->buffer);s->array_buffer=want->buffer;
+    }
+    glVertexAttribPointer(index,want->size,(GLenum)want->type,want->normalized?GL_TRUE:GL_FALSE,
+                         want->stride,want->pointer);
+    *old=*want;
+}
+
+#ifdef RHI_SUBMISSION_COMPARE
+static int vertex_inputs_reference;
+void gls_vertex_inputs_reference(int enabled) { vertex_inputs_reference=enabled; }
+#endif
+
+void gls_vertex_inputs(const GlsVertexInput *inputs,unsigned count,unsigned used,unsigned limit,GLuint last_buffer) {
+#ifdef RHI_SUBMISSION_COMPARE
+    if(vertex_inputs_reference) {
+        for(unsigned i=0;i<count;i++) {
+            GLuint index=inputs[i].index;
+            if(!inputs[i].pointer.buffer) {
+                if(gls_attrib_enabled(index)) glsDisableVertexAttribArray(index);
+            } else gls_vertex_input(index,&inputs[i].pointer);
+        }
+        GLint bound=0;
+        gls_get_integerv(GL_ARRAY_BUFFER_BINDING,&bound);
+        if(last_buffer && (GLuint)bound!=last_buffer) glsBindBuffer(GL_ARRAY_BUFFER,last_buffer);
+        for(GLuint index=0;index<limit;index++)
+            if(!(used&(1u<<index)) && gls_attrib_enabled(index)) glsDisableVertexAttribArray(index);
+        return;
+    }
+#endif
+    GlsState *s=st();
+#ifdef GLS_VERIFY
+    /* Keep the same tracker checks as the separate getter path. */
+    for(unsigned i=0;i<count;i++)
+        if(!inputs[i].pointer.buffer) (void)gls_attrib_enabled(inputs[i].index);
+    for(GLuint index=0;index<limit;index++)
+        if(!(used&(1u<<index))) (void)gls_attrib_enabled(index);
+    if(last_buffer) { GLint bound; gls_get_integerv(GL_ARRAY_BUFFER_BINDING,&bound); }
+#endif
+    for(unsigned i=0;i<count;i++) {
+        GLuint index=inputs[i].index;
+        const GlsAttribPointer *want=&inputs[i].pointer;
+        if(!want->buffer) {
+            if(s->attrib[index]) { glDisableVertexAttribArray(index);s->attrib[index]=0; }
+            continue;
+        }
+        if(!s->attrib[index]) { glEnableVertexAttribArray(index);s->attrib[index]=1; }
+        GlsAttribPointer *old=&s->aptr[index];
+        if(old->buffer==want->buffer && old->size==want->size && old->type==want->type &&
+           old->normalized==want->normalized && old->stride==want->stride && old->pointer==want->pointer)continue;
+        if(s->array_buffer!=want->buffer) {
+            glBindBuffer(GL_ARRAY_BUFFER,(GLuint)want->buffer);s->array_buffer=want->buffer;
+        }
+        glVertexAttribPointer(index,want->size,(GLenum)want->type,want->normalized?GL_TRUE:GL_FALSE,
+                              want->stride,want->pointer);
+        /* Member by member: saved states are compared as bytes, so no stack bytes between members. */
+        old->size=want->size;old->type=want->type;old->stride=want->stride;old->buffer=want->buffer;
+        old->normalized=want->normalized;old->pointer=want->pointer;
+    }
+    if(last_buffer && (GLuint)s->array_buffer!=last_buffer) {
+        glBindBuffer(GL_ARRAY_BUFFER,last_buffer);s->array_buffer=(GLint)last_buffer;
+    }
+    for(GLuint index=0;index<limit;index++) {
+        if(!(used&(1u<<index)) && s->attrib[index]) { glDisableVertexAttribArray(index);s->attrib[index]=0; }
+    }
+}
+
 /* ---- uniform mirror ---- */
 static GlsProgram *find_program(GlsState *s, GLuint id, int create) {
     GlsProgram *free_slot = NULL;

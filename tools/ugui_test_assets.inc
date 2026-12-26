@@ -267,6 +267,11 @@ static void slot_check_mip(int level, int w, int h, const uint8_t *rgba) {
     for (int i = 0; i < w*h; i++)
         CHECK(!memcmp(rgba + 4*i, "\x11\x22\x33\x44", 4));
 }
+static void slot_check_opaque_mip(int level, int w, int h, const uint8_t *rgba) {
+    CHECK(level == ++slot_mip_count);
+    for (int i = 0; i < w*h; i++)
+        CHECK(!memcmp(rgba + 4*i, "\x11\x22\x33\xff", 4));
+}
 static void test_tpk_slot_palette(void) {
     /* Synthetic indexed image with two mip levels and a palette after the
      * indices. Moving the pack origin must not change any decoded pixels. */
@@ -310,6 +315,9 @@ static void test_tpk_slot_palette(void) {
                 CHECK(!memcmp(rgba + 4*i, "\x11\x22\x33\x44", 4));
             slot_mip_count = 0;
             CHECK(ug_tex_mips(lib.t, slot_check_mip) == 2);
+            CHECK(slot_mip_count == 2);
+            lib.t[0].opaque_mips = 1;slot_mip_count = 0;
+            CHECK(ug_tex_mips(lib.t, slot_check_opaque_mip) == 2);
             CHECK(slot_mip_count == 2);
         } else {
             CHECK(lib.t[0].failed);

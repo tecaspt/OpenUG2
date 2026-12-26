@@ -32,6 +32,18 @@ static int pixels_in(const unsigned char *px,int w,int h,int x0,int y0,int x1,in
 static void save(const char *path, int w, int h) {
     unsigned char *px = malloc((size_t)w * h * 3);
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
+    if(getenv("FE_TRACK_ONLY")) {
+        int green=0,blue=0;
+        int x0=(w-h*4/3)/2+42*h/720, x1=(w-h*4/3)/2+434*h/720;
+        for(int y=241*h/720;y<633*h/720;y++)for(int x=x0;x<x1;x++) {
+            size_t p=((size_t)y*w+x)*3;
+            green+=px[p+1]>px[p]+3 && px[p+1]>px[p+2]+2 && px[p+1]>20;
+            blue+=px[p+2]>px[p]+4 && px[p+2]>px[p+1]+2 && px[p+2]>20;
+        }
+        fprintf(stderr,"track map colored pixels: green=%d blue=%d\n",green,blue);
+        assert(green>50 && blue>50);
+        goto write_png;
+    }
     int back_pixels=0;
     /* QR Car Select and the car lot use the middle PC help-bar pill, scaled to 960x720. */
     int pc_back = strstr(path, "/lot") != NULL || strstr(path, "/car.png") != NULL ||
@@ -81,6 +93,7 @@ static void save(const char *path, int w, int h) {
         fprintf(stderr,"best lap %s: label=%d value=%d pixels\n",path,label,value);
         assert(label>100 && value>40);
     }
+write_png:;
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
     png_infop i = png_create_info_struct(p);
@@ -490,6 +503,8 @@ int main(int argc, char **argv) {
     /* FE_SMS_SIZE=WxH: only the SMS message check, on a surface of that size (pictures). */
     const char *sms_size = getenv("FE_SMS_SIZE");
     if (sms_size && sscanf(sms_size, "%dx%d", &W, &H) != 2) return 2;
+    const char *track_size=getenv("FE_TRACK_SIZE");
+    if(track_size && sscanf(track_size,"%dx%d",&W,&H)!=2)return 2;
     SDL_Window *win = SDL_CreateWindow("fe smoke", 0, 0, W, H, rhi_window_flags(RHI_BACKEND_DEFAULT) | SDL_WINDOW_HIDDEN);
     RhiDeviceDesc dev = { RHI_BACKEND_DEFAULT, 0, win };
     if (rhi_device_create(&dev) != RHI_OK) { printf("rhi fail\n"); return 1; }
@@ -504,6 +519,62 @@ int main(int argc, char **argv) {
         fem_set_current(one, "MIATA", "STREAML4RA");
         sms_check(one, win, argv[1]);
         fem_destroy(one); rhi_device_destroy();
+        return 0;
+    }
+    if (getenv("FE_TRACK_ONLY")) {
+        static GameCatalog track;
+        const char *cat_path=getenv("FE_TRACK_CATALOG");assert(cat_path);
+        FILE *file=fopen(cat_path,"rb");assert(file && fread(&track,sizeof track,1,file)==1);fclose(file);
+        CareerData *cd=calloc(1,sizeof *cd);assert(cd && cd_load(cd,argv[1]));
+        FeChoice check={0};check.cat=&track;check.track_career_data=cd;
+        static const int counts[]={0,31,23,10,17,8,11};
+        for(int network=0;network<2;network++)for(int split=0;split<2;split++)for(int mode=1;mode<=6;mode++) {
+            check.kind=mode;check.network=network;check.split=split;check.network_event=0;
+            assert(fet_build_events(&check));assert(check.nevents==counts[mode]);
+            assert(fet_selected_unlocked(&check));
+            if(mode==1)assert(track.ev[check.event_index].id==4014);
+        }
+        check.network=0;check.kind=1;check.remembered[1]=0;assert(fet_build_events(&check));
+        int locked_id=0,last_race=-1,matches=0;
+        for(int i=0;i<check.nevents && matches<2;i++)if(check.event_locked[i]) {
+            int id=track.ev[check.event_indices[i]].id;matches=0;last_race=-1;
+            for(int r=0;r<cd->nrace;r++)for(int h=0;h<cd->race[r].nheat;h++)
+                if(cd->race[r].heat[h].track==id){matches++;last_race=r;break;}
+            if(matches>=2)locked_id=id;
+        }
+        assert(matches>=2 && last_race>=0);
+        assert(locked_id);check.remembered[1]=locked_id;assert(fet_build_events(&check));
+        assert(track.ev[check.event_index].id==4014 && fet_selected_unlocked(&check));
+        CareerState *state=calloc(1,sizeof *state);assert(state);
+        state->rec[0].hash=cd->race[last_race].name_hash;state->rec[0].flags=CR_REC_WON;state->nrec=1;
+        assert(state->nrec);check.track_career_state=state;check.remembered[1]=locked_id;
+        assert(fet_build_events(&check));assert(track.ev[check.event_index].id==locked_id && fet_selected_unlocked(&check));
+        check.kind=3;check.remembered[3]=0;assert(fet_build_events(&check));
+        static const int drag[]={4201,4401,4402,4212,4213,4221,4222,4223,4404,4211};
+        for(int i=0;i<10;i++)assert(track.ev[check.event_indices[i]].id==drag[i]);
+        check.kind=1;assert(fet_build_events(&check));assert(track.ev[check.event_index].id==locked_id);
+        free(state);
+        puts("real event tables: all modes, network and split selection PASS");
+        FeMenu *one=fem_create(argv[1],&track,1);assert(one);
+        fem_set_track_data(one,cd,NULL,NULL);
+        if(getenv("FE_TRACK_DRAG")) {
+            fem_open(one,FEM_SCR_QR_MODE);frames(one,60,NULL);
+            key(one,SDLK_RIGHT);frames(one,20,NULL);key(one,SDLK_RIGHT);frames(one,20,NULL);
+            key(one,SDLK_RETURN);frames(one,30,NULL);assert(fem_screen(one)==FEM_SCR_QR_TRACK);
+        } else fem_open(one,FEM_SCR_QR_TRACK);
+        frames(one,60,"track.png");
+        assert(fem_visual_available(one));
+        FeChoice admission={0};admission.cat=&track;admission.track_career_data=cd;
+        admission.kind=getenv("FE_TRACK_DRAG")?N2_RACE_DRAG:N2_RACE_CIRCUIT;
+        assert(fet_build_events(&admission));
+        int locked_at=0;while(locked_at<admission.nevents && !admission.event_locked[locked_at])locked_at++;
+        assert(locked_at>0 && locked_at<admission.nevents);
+        for(int i=0;i<locked_at;i++){key(one,SDLK_RIGHT);frames(one,20,NULL);}
+        key(one,SDLK_RETURN);frames(one,30,NULL);assert(fem_screen(one)==FEM_SCR_QR_TRACK);
+        for(int i=0;i<locked_at;i++){key(one,SDLK_LEFT);frames(one,20,NULL);}
+        key(one,SDLK_RETURN);frames(one,30,NULL);assert(fem_screen(one)==FEM_SCR_QR_OPTIONS);
+        puts("real event tables: locked acceptance blocked, unlocked accepted PASS");
+        fem_destroy(one);free(cd);rhi_device_destroy();
         return 0;
     }
     track_icon_assets_check(argv[1]);
@@ -569,7 +640,7 @@ int main(int argc, char **argv) {
         key(fresh,SDLK_RETURN);frames(fresh,30,NULL);   /* No is the default */
         assert(!fem_boot_prompt_open(fresh));
         fem_boot_profile_resume(fresh);assert(fem_screen(fresh)==FEM_SCR_TITLE);
-        fem_open(fresh,FEM_SCR_MAIN);assert(!fem_showroom_car_ready(fresh,"MIATA"));
+        fem_open(fresh,FEM_SCR_MAIN);assert(fem_showroom_car_ready(fresh,"MIATA"));
         fem_destroy(fresh);
         if(keep){setenv("HOME",keep,1);free(keep);}
     }

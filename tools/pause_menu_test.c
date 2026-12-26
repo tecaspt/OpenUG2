@@ -130,7 +130,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "behavior-timeline")) { behavior_timeline(argc, argv); return 0; }
     if (!strcmp(argv[1], "behavior-blink")) { behavior_blink(argv[2]); return 0; }
     if (!strcmp(argv[1], "behavior-resume")) { behavior_resume(argv[2]); return 0; }
-    if (!strcmp(argv[1], "checks")) { focused_checks(); return 0; }
+    if (!strcmp(argv[1], "checks")) { focused_checks(); touch_back_checks(); return 0; }
     if (!strcmp(argv[1], "confirm")) {   /* M6: a lone confirmation dialog, no resources: logic only */
         PauseMenu *c = (PauseMenu *)calloc(1, sizeof *c);
         int fails = 0;

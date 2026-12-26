@@ -71,10 +71,7 @@ Static inspection of `speed2.nocd12.exe`, base `0x400000` (file offset = address
 
 ## 4. Current implementation
 
-- `src/main.c:16456..16476` draws every `cr_available` race within 120 m XY, including hidden races.
-  No nearest-per-family reduction; position is a named marker or zone centre, marker/queried ground +3 m.
-- `hud_engage_world` (`src/hud.c:203`) draws one orange icon: distance times 0.06,
-  clamped to 2–7 m, constant alpha. No ring, smoke, pulse or authored colour/size curves.
-  Icon `7 + race->kind` omits the SUV override; `cr_available` has no hidden-slot cap.
-- Port event flags (`src/career.h:22`) record won/paid, without the locator-visit byte.
-  Its hidden map exclusion agrees with `0x532c25`; discovery need not reveal hidden map icons.
+- In career free roam, `cr_available` races, including hidden ones, are selected strictly within 200 m XY of the car, with the nearest race per family retained. SUV takes precedence over URL category, followed by race kind.
+- `src/event_markers.h` reads event definitions and templates from the user's GLOBALB at runtime; `src/event_marker_draw.h` uses the shop particle emitter and renderer. Locator positions use a named marker or zone centre, with a ground query when no height is recorded. Missing icon or ring data or textures fall back to the orange sign.
+- `make event-markers-test` checks family precedence, nearest selection and the distance boundary; `make shop-markers-test` also checks event definitions and templates when game data is available. The port's `cr_available` has no hidden-slot cap.
+- Port event flags (`src/career.h:22`) record won/paid, without the locator-visit byte. Its hidden map exclusion agrees with `0x532c25`; discovery need not reveal hidden map icons.

@@ -15,7 +15,7 @@
 
 enum { SHOP_BODY, SHOP_SPECIALTIES, SHOP_GRAPHICS, SHOP_PERFORMANCE, SHOP_CARLOT, SHOP_GARAGE, SHOP_KINDS };
 enum { SHOP_FX_ICON, SHOP_FX_RING, SHOP_FX_SMOKEA, SHOP_FX_SMOKEB, SHOP_FX_PARTS };
-enum { SHOP_MAX_PLACEMENTS = 160, SHOP_MAX_DEFS = 64, SHOP_MAX_TEXTURES = 12,
+enum { SHOP_MAX_PLACEMENTS = 160, SHOP_MAX_DEFS = 64, SHOP_MAX_TEXTURES = 24,
        SHOP_PLACEMENT_BYTES = 0xd0, SHOP_DEF_BYTES = 0x220 };
 
 /* One effect definition. Angles in degrees, distances in metres, times in seconds. */
@@ -122,11 +122,8 @@ static inline int shop_fx_def_fields(const unsigned char *r, ShopFxDef *f) {
 }
 
 /* Reads one definition record; 0 when it is not a shop part or a value is out of range. */
-static inline int shop_fx_def_read(const unsigned char *r, ShopMarkers *m, ShopFxDef *f) {
-    char name[64], texture[32];
-    int part;
-    shop_text(r + 0x180, 0x40, name, sizeof name);
-    int kind = shop_effect_of(name, &part);
+static inline int shop_fx_def_read_kind(const unsigned char *r, ShopMarkers *m, ShopFxDef *f, int kind, int part) {
+    char texture[32];
     if (kind < 0 || !shop_fx_def_fields(r, f)) return 0;
     f->kind = (uint8_t)kind; f->part = (uint8_t)part;
     shop_text(r + 0x1c0, 0x30, texture, sizeof texture);
@@ -138,6 +135,13 @@ static inline int shop_fx_def_read(const unsigned char *r, ShopMarkers *m, ShopF
     }
     f->texture = (uint8_t)t;
     return 1;
+}
+
+static inline int shop_fx_def_read(const unsigned char *r, ShopMarkers *m, ShopFxDef *f) {
+    char name[64]; int part = 0;
+    shop_text(r + 0x180, 0x40, name, sizeof name);
+    int kind = shop_effect_of(name, &part);
+    return shop_fx_def_read_kind(r, m, f, kind, part);
 }
 
 /* The records of a chunk whose payload is [b, e) in the file, or NULL when the header does not fit it. */
@@ -158,17 +162,17 @@ static inline void shop_markers_walk(ShopMarkers *m, const unsigned char *d, lon
         long e = b + (long)size, n = 0;
         const unsigned char *r;
         if (tag & 0x80000000u) shop_markers_walk(m, d, b, e, defs);
-        else if (defs && tag == 0x35021u && (r = shop_records(d, b, e, 4, SHOP_DEF_BYTES, &n))) {
+        else if (defs == 1 && tag == 0x35021u && (r = shop_records(d, b, e, 4, SHOP_DEF_BYTES, &n))) {
             for (long i = 0; i < n && m->ndef < SHOP_MAX_DEFS; i++)
                 m->ndef += shop_fx_def_read(r + i * SHOP_DEF_BYTES, m, &m->def[m->ndef]);
-        } else if (!defs && tag == 0x35020u && (r = shop_records(d, b, e, 6, SHOP_PLACEMENT_BYTES, &n))) {
+        } else if (defs != 1 && tag == 0x35020u && (r = shop_records(d, b, e, 6, SHOP_PLACEMENT_BYTES, &n))) {
             for (long i = 0; i < n && m->nplacement < SHOP_MAX_PLACEMENTS; i++, r += SHOP_PLACEMENT_BYTES) {
                 ShopPlacement *s = &m->placement[m->nplacement];
                 uint32_t link = shop_u32(r + 0x0c);
                 int k = 0, ok = 1;
                 while (k < m->ndef && m->def[k].hash != link) k++;
                 /* +0x10 on, +0x14 no time limit: every shop placement is stored like that */
-                if (k == m->ndef || shop_u32(r + 0x10) != 1 || shop_u32(r + 0x14) != 0) continue;
+                if (k == m->ndef || shop_u32(r + 0x10) != (defs == 2 ? 3u : 1u) || shop_u32(r + 0x14) != 0) continue;
                 for (int a = 0; a < 3; a++) ok &= shop_floats(r + 0x40 + 16 * a, s->axis[a], 3);
                 ok &= shop_floats(r + 0x70, s->pos, 3);
                 if (!ok) continue;

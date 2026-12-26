@@ -108,7 +108,7 @@ static int pass(SpeedBlur *b, RhiTexture dst, RhiTexture src, const float dir[3]
     return 1;
 }
 
-int speed_blur_draw(SpeedBlur *b, int width, int height, RhiBackend backend,
+int speed_blur_draw_view(SpeedBlur *b, int x, int y, int width, int height, RhiBackend backend,
                     const SpeedBlurMotion *m, const float view[16]) {
     const float *v = m->vel;
     float speed = sqrtf(v[0]*v[0] + v[1]*v[1] + v[2]*v[2]);
@@ -118,7 +118,7 @@ int speed_blur_draw(SpeedBlur *b, int width, int height, RhiBackend backend,
     RhiSceneTarget target = {0};
     RhiTexture scene = {0};
     BlurParams *q;
-    if (!byte || width < 2 || height < 2) return 0;
+    if (!byte || x < 0 || y < 0 || width < 2 || height < 2) return 0;
     if (!b->copy) target = rhi_scene_target_selected();
     if (!prepare_programs(b, backend) || !prepare_textures(b, width, height, !target.id)) return 0;
     if (speed > 0) {
@@ -135,7 +135,7 @@ int speed_blur_draw(SpeedBlur *b, int width, int height, RhiBackend backend,
         else if (!prepare_textures(b, width, height, 1)) return 0;
     }
     RhiTexture source = scene.id ? scene : b->tex[0], mid = b->tex[1], out = b->tex[b->half ? 2 : 0];
-    int ok = (scene.id || rhi_cmd_copy_main_to_texture(source, 0, 0, width, height) == RHI_OK) &&
+    int ok = (scene.id || rhi_cmd_copy_main_to_texture(source, x, y, width, height) == RHI_OK) &&
              pass(b, mid, source, dir, k) && pass(b, out, mid, dir, 4.0f*k) &&
              (q = rhi_shader_params(b->shader, 0)) != NULL;
     if (scene.id) {
@@ -152,13 +152,18 @@ int speed_blur_draw(SpeedBlur *b, int width, int height, RhiBackend backend,
     } else {
         rhi_cmd_restore_state(&state);   /* back to the scene */
         if (!ok) return 0;
-        rhi_cmd_set_viewport(0, 0, width, height);
+        rhi_cmd_set_viewport(x, y, width, height);
         q->dir[3] = 0; q->scene = 0;
         q->alpha = byte / 255.0f;
         quad(b, b->blend, out);
     }
     rhi_cmd_restore_state(&state);
     return ok;
+}
+
+int speed_blur_draw(SpeedBlur *b, int width, int height, RhiBackend backend,
+                    const SpeedBlurMotion *m, const float view[16]) {
+    return speed_blur_draw_view(b, 0, 0, width, height, backend, m, view);
 }
 
 void speed_blur_destroy(SpeedBlur *b) {

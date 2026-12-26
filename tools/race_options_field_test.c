@@ -44,6 +44,41 @@ int main(void) {
         for(int k=0;k<got;k++)assert(drivers[k].entrant_id==k+1&&!drivers[k].eliminated&&cars[k].ride.contact_mask==15);
         free(path.xy);
     }
+    /* Each network owner must derive the same physical four-person URL field.
+       Slot zero is local; remote slots retain player-number order. */
+    for(int downhill=0;downhill<2;downhill++)
+    for(int own=0;own<4;own++)for(int laps=downhill?1:2;laps<=(downhill?1:10);laps+=8) {
+        RrOptions o=rr_options_default();o.opponents=3;o.traffic=0;
+        AiTrafficWorld world={.scene=&scene,.race_options=&o,.race_humans=4};
+        WEvent event=e;event.info.kind=downhill?N2_RACE_DRIFT:N2_RACE_URL;event.info.downhill=downhill;
+        WRace race={.active=1,.kind=event.info.kind,.maxlaps=laps,.ngate=3,.ngrid=8,.grid_named=1};
+        for(int k=0;k<3;k++)race.gate[k]=(WGate){.x=k*100,.dx=1,.half=22};
+        for(int k=0;k<8;k++){race.grid[k][0]=20-(k/2)*6;race.grid[k][1]=k%2?3:-3;}
+        AiCar player={.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
+        AiCar cars[N_RACE_AI];AiRace drivers[N_RACE_AI];N2Path path={0};
+        int slots[N_RACE_AI+1]={own+1},at=1;
+        for(int k=0;k<4;k++)if(k!=own)slots[at++]=k+1;
+        for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
+        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,slots)==3);
+        assert(path.n>=2 && race.maxlaps==laps && player.ride.contact_mask==15);
+        for(int k=0;k<4;k++) {
+            AiCar *car=k?&cars[k-1]:&player;
+            assert(car->ride.contact_mask==15 && car->pos[2]==0);
+            assert(car->pos[0]==race.grid[slots[k]-1][0] && car->pos[1]==race.grid[slots[k]-1][1]);
+            if(k)assert(drivers[k-1].progress.maxlaps==laps);
+            for(int j=0;j<k;j++)assert(!phys_ai_overlap(car,j?&cars[j-1]:&player));
+        }
+        free(path.xy);path=(N2Path){0};
+        if(downhill) {
+            WRace short_grid=race;short_grid.ngrid=1;
+            assert(!ai_race_prepare(root,&event,&short_grid,&world,&path,cars,drivers,&player,slots) && !path.n);
+            world.race_humans=0;
+            assert(!ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,slots) && !path.n);
+            o.opponents=0;
+            assert(!ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL) && path.n>=2);
+            free(path.xy);
+        }
+    }
     snprintf(file,sizeof file,"%s/Routes1B.bin",dir);assert(!unlink(file));
     for(int bad=0;bad<2;bad++) {
         if(bad){FILE *f=fopen(file,"wb");assert(f);fputs("invalid synthetic route",f);fclose(f);}
@@ -55,5 +90,5 @@ int main(void) {
     const char *names[]={"Paths1.bin","Routes1F.bin","Routes1B.bin"};
     for(int k=0;k<3;k++){snprintf(file,sizeof file,"%s/%s",dir,names[k]);assert(!unlink(file));}
     assert(!rmdir(dir)&&!rmdir(root));world_ground_grid_activate(NULL);world_ground_grid_free(&grid);
-    puts("race_options_field_test: PASS (0..5 opponents, source F/B orientation, supported grids, missing/corrupt B rejection)");return 0;
+    puts("race_options_field_test: PASS (0..5 opponents, source F/B orientation, supported grids, four human URL/downhill fields, solo downhill unchanged, short grid and missing/corrupt B rejection)");return 0;
 }

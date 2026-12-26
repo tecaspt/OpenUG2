@@ -73,6 +73,9 @@ int main(int argc, char **argv) {
     EXPECT(dw == W && dh == H, "drawable size %dx%d != window %dx%d", dw, dh, W, H);
 
     const RhiCaps *c = rhi_caps();
+    rhi_set_samples(8);
+    EXPECT(c->samples == 1 && c->max_samples == 1, "Vulkan remains single-sampled after an MSAA request");
+    rhi_set_samples(1);
     printf("caps: backend=%d max_viewport=%dx%d max_tex=%d bc1/2/3=%u/%u/%u wireframe=%u gpu_timer=%u aniso=%.1f\n",
            (int)c->backend, c->max_viewport[0], c->max_viewport[1], c->max_texture_size,
            c->tex_bc1, c->tex_bc2, c->tex_bc3, c->wireframe, c->gpu_timer, c->max_anisotropy);

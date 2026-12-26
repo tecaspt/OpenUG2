@@ -47,22 +47,27 @@ override CFLAGS += $(UGUI_CFLAGS)
 # engine modules: orchestrator + Renderer/Physics/AI/Audio/Resources/World
 GAME_UI_SRC := $(filter-out src/ugui/ugui_rhi.c,$(wildcard src/ugui/*.c)) src/pause_menu.c src/pause_screen.c src/pause_entries.c src/gui_view.c src/gui_carousel.c src/gui_dialog.c src/gui_layout.c src/gui_timing.c src/options_menu.c src/settings.c src/controls_bind.c src/controls_menu.c src/controls_store.c src/controls_sdl.c src/frontend/frontend.c src/frontend/frontend_draw.c
 SHOP_DOOR_SRC := src/shop_door.c src/door_anim.c
-SRC  := src/nitro_flame.c src/gps_graph.c src/gps_retail.c src/road_sectors.c src/main.c src/render.c src/render_params.c src/physics.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/tire_marks.c src/ai.c src/audio.c src/resource.c src/world.c src/world_instance.c src/world_resident.c src/world_mesh.c src/hud.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/route_guide.c src/rhi_gl_state.c src/rhi_gl.c src/camera.c src/tex_override.c $(GAME_UI_SRC)
+SRC  := src/nitro_flame.c src/gps_graph.c src/gps_retail.c src/road_sectors.c src/main.c src/split_view.c src/render.c src/render_params.c src/physics.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/tire_marks.c src/ai.c src/audio.c src/resource.c src/world.c src/world_instance.c src/world_resident.c src/world_mesh.c src/hud.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/route_guide.c src/rhi_gl_state.c src/rhi_gl.c src/camera.c src/tex_override.c $(GAME_UI_SRC)
 HDRS := src/scenery_cull.h src/gps_graph.h src/race_ai_source.h src/world_collision_rules.h src/world_collision.h src/race_log.h src/race.h src/traffic_heatmap.h src/asset_chunks.h src/car_config.h src/car_mod.h src/nfsu2.h src/render.h src/physics.h src/ai.h src/audio.h src/resource.h src/debug.h src/world.h src/world_instance.h src/world_resident.h src/world_mesh.h src/world_capture_policy.h src/world_group_reader.h src/world_scenery.h src/ground_motion.h src/hud.h src/hud_asset.h src/hud_texture.h src/hud_baseline.h src/hud_host.h src/rhi_gl_state.h src/rhi.h src/rhi_gl.h src/render_params.h src/camera.h src/tex_override.h
-HDRS += src/career_data.h src/career_closures.h src/car_region.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/shop_marker_draw.h
+HDRS += src/career_roads.h src/career_data.h src/career_closures.h src/car_region.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/shop_marker_draw.h src/event_markers.h src/event_marker_draw.h
 HDRS += src/options_menu.h src/settings.h src/controls_bind.h src/controls_menu.h src/controls_store.h src/controls_sdl.h src/pause_menu_binding.h src/pause_menu.h src/pause_menu_layout.h src/pause_screen.h src/pause_entries.h src/gui_view.h src/gui_carousel.h src/gui_dialog.h src/gui_layout.h src/gui_timing.h src/frontend/frontend.h src/frontend/frontend_draw.h $(wildcard src/ugui/*.h)
+
+HDRS += src/lan.h src/lan_race.h src/lan_event.h src/lan_outrun.h src/lan_outrun_game.h src/lan_outrun_world.h
+SRC += src/replay.c src/replay_screen.c src/replay_host.c
+HDRS += src/replay.h src/replay_screen.h src/replay_host.h src/replay_fx.h src/replay_effects.h
 
 # Pure (GL-free, SDL-free) building blocks of the authored-art screens, shared by the game and the tests.
 GUI_ART_SRC := src/fe_trace.c src/gui_timing.c src/pause_entries.c src/gui_carousel.c src/gui_dialog.c src/gui_layout.c src/pause_screen.c src/controls_bind.c src/controls_menu.c
 GUI_ART_HDR := src/fe_trace.h $(wildcard src/gui_*.h) src/pause_entries.h src/pause_screen.h src/controls_bind.h src/controls_menu.h
 
 HDRS += src/ug2_track_collision.h src/drivetrain.h src/braking.h src/resistance.h src/lateral.h src/drive_stage1.h src/contact.h src/body_response.h src/tire_marks.h src/tire_marks_drive.h
+HDRS += src/drift_drive.h
 HDRS += src/drive_trace.h src/drive_presentation.h src/drive_session.h src/road_reflection_plane.h src/nitro_flame.h
-SRC += src/hud_race.c
+SRC += src/hud_race.c src/lap_records.c
 SRC += src/sfx_bank.c src/sfx_play.c src/sfx_game.c   # M8: retail .abk banks -> in-game impact/skid/road/shift effects
 SRC += src/sfx_fe.c   # task AQ: retail FE banks -> menu navigation sounds (drained by the audio callback)
 SFX_FE_TEST_SRC := src/sfx_fe.c src/sfx_play.c src/sfx_bank.c
-SRC += src/fe_trace.c src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_trax.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c
+SRC += src/fe_trace.c src/boot_sequence.c src/game_catalog.c src/game_flow.c src/input_script.c src/touch_controls.c src/ui_flat.c src/fe_entries.c src/fe_screen.c src/fe_menu.c src/fe_track.c src/fe_trax.c src/fe_lan.c src/lan.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c
 HDRS += src/fe_trace.h src/postrace_stats.h src/race_rules.h
 SRC += src/nis_flyover.c
 SRC += src/race_intro.c
@@ -81,7 +86,7 @@ HDRS += src/car_lighting.h
 HDRS += src/tune_range.h
 SRC += src/car_rating.c
 HDRS += src/car_rating.h src/fe_rating_bars.h
-HDRS += src/contact_memory.h src/nos_purge.h src/nos_purge_draw.h src/opponent_sound.h src/traffic_sound.h src/opponent_audio.h src/shop_view.h src/pe_image.h src/car_lamp_flares.h src/lamp_flare_math.h src/fe_showroom.h src/fe_showroom_env.h src/fe_showroom_car.h src/nis_anim.h
+HDRS += src/contact_memory.h src/nos_purge.h src/nos_purge_draw.h src/exhaust_flame_draw.h src/opponent_sound.h src/traffic_sound.h src/opponent_audio.h src/shop_view.h src/pe_image.h src/car_lamp_flares.h src/lamp_flare_math.h src/fe_showroom.h src/fe_showroom_env.h src/fe_showroom_car.h src/nis_anim.h
 SRC += src/fe_sms.c
 SRC += src/fe_status.c src/fe_magazine.c src/fe_cover_art.c   # Task AS: career Status family + magazine covers
 SRC += src/fe_cover_store.c src/fe_cover_tex.c
@@ -91,7 +96,7 @@ SRC += src/career_data.c src/career.c src/career_host.c src/preset_car.c   # M6 
 SRC += src/race_rules.c src/drift_route_runtime.c src/hydraulic_input.c   # M7 race rules (task F)
 SRC += src/garage.c src/fe_garage.c   # Garage: Customize hub, kits, rims, saves (task J)
 SRC += src/fe_worldmap.c
-HDRS += src/fe_worldmap.h
+HDRS += src/fe_worldmap.h src/world_camera_index.h
 SRC += src/render_target.c src/post_chain.c   # scene target and post chain
 HDRS += src/render_target.h src/post_chain.h src/perf_ladder.h
 SRC += src/speed_blur.c   # retail speed motion blur
@@ -109,6 +114,7 @@ HDRS += src/hud_race.h src/dir_scan.h src/data_path.h
 HDRS += src/hud_neighbourhood.h
 HDRS += src/game_catalog.h src/game_flow.h src/input_script.h src/touch_controls.h src/ui_flat.h src/fe_entries.h src/fe_screen.h src/fe_menu.h
 HDRS += src/fe_lot.h src/fe_perf.h src/fe_paint.h src/fe_vinyl.h src/car_region.h
+HDRS += src/local_player.h src/split_view.h src/tyre_fx.h src/tyre_fx_draw.h
 HDRS += src/player_motion.h src/map_bake.h src/graphics_policy.h src/route_guide.h src/drift_route.h
 
 fe-showroom-car-test: tools/fe_showroom_car_test.c src/fe_showroom_car.h src/nfsu2.h src/career_data.c src/career_data.h src/nis_anim.c src/nis_anim.h
@@ -117,9 +123,9 @@ fe-showroom-car-test: tools/fe_showroom_car_test.c src/fe_showroom_car.h src/nfs
 	./build/fe_showroom_car_test
 
 .PHONY: fe-shoproom-test
-fe-shoproom-test: tools/fe_shoproom_test.c src/fe_showroom.c src/render_target.c src/post_chain.c src/render.c src/render_params.c src/tex_override.c src/car_lighting.c src/nis_anim.c src/career_data.c src/rhi_gl.c src/rhi_gl_state.c $(HDRS) src/generated_shaders.h src/generated_world_debug_shaders.h
+fe-shoproom-test: tools/fe_shoproom_test.c tools/fe_alloc_tracker.c tools/fe_alloc_tracker.h src/fe_showroom.c src/render_target.c src/post_chain.c src/render.c src/render_params.c src/tex_override.c src/car_lighting.c src/nis_anim.c src/career_data.c src/rhi_gl.c src/rhi_gl_state.c $(HDRS) src/generated_shaders.h src/generated_world_debug_shaders.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_shoproom_test.c src/render_target.c src/post_chain.c src/render.c src/render_params.c src/tex_override.c src/car_lighting.c src/nis_anim.c src/career_data.c src/rhi_gl.c src/rhi_gl_state.c -o build/fe_shoproom_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_shoproom_test.c tools/fe_alloc_tracker.c src/render_target.c src/post_chain.c src/render.c src/render_params.c src/tex_override.c src/car_lighting.c src/nis_anim.c src/career_data.c src/rhi_gl.c src/rhi_gl_state.c -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc -Wl,--wrap=free -o build/fe_shoproom_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm -pthread
 	SDL_VIDEODRIVER=offscreen ./build/fe_shoproom_test
 
 .PHONY: fe-showroom-paint-test
@@ -138,6 +144,20 @@ fe-showroom-env-test: tools/fe_showroom_env_test.c src/fe_showroom_env.h src/nfs
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/fe_showroom_env_test.c -o build/fe_showroom_env_test -lz -lm
 	./build/fe_showroom_env_test
+
+HDRS += src/shop.h src/shop_ui.h src/shop_cam.h
+
+shop-test: tools/shop_test.c src/shop.h src/shop_cam.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/shop_test.c -o build/shop_test -lm
+	./build/shop_test
+.PHONY: shop-test
+
+shop-bar-test: tools/shop_bar_test.c src/shop_ui.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/shop_bar_test.c -o build/shop_bar_test
+	./build/shop_bar_test
+.PHONY: shop-bar-test
 
 map-bake-test: tools/map_bake_test.c src/map_bake.h src/nfsu2.h
 	@mkdir -p build
@@ -225,8 +245,15 @@ hud-blend-test: tools/hud_blend_test.c src/hud_asset.c src/hud_asset.h
 	$(CC) -O2 -std=c99 -Wall -Wextra -Isrc tools/hud_blend_test.c src/hud_asset.c -o build/hud_blend_test -lm
 	./build/hud_blend_test
 
-tests: gps-route-test hud-blend-test
+# Keep the normal network coverage; restricted runs select the existing pure variants.
+TEST_NETWORK ?= 1
+tests: gps-route-test hud-blend-test shop-test shop-bar-test
 
+lap-records-test: tools/lap_records_test.c src/lap_records.c src/lap_records.h src/save_atomic.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/lap_records_test.c src/lap_records.c -o build/lap_records_test -lm
+	./build/lap_records_test build
+.PHONY: lap-records-test
 hud-race-test: tools/hud_race_test.c src/hud_race.c src/hud_race.h src/hud.h src/hud_asset.c src/hud_asset.h src/ugui/ugui_codec.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSDL_MAIN_HANDLED $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS)) -Isrc tools/hud_race_test.c src/hud_race.c src/hud_asset.c src/ugui/ugui_codec.c -o build/hud_race_test -lm
@@ -360,7 +387,7 @@ tire-marks-render-test: tools/tire_marks_render_test.c tools/test_json.h src/tir
 
 world-instance-test: tools/world_instance_test.c src/world_instance.c $(SHOP_DOOR_SRC) src/physics.c src/physics.h src/world_instance.h src/scenery_cull.h src/world_capture_policy.h src/nfsu2.h src/world_group_reader.h src/world_scenery.h
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -DWORLD_INSTANCE_TESTING -Isrc tools/world_instance_test.c src/world_instance.c $(SHOP_DOOR_SRC) src/physics.c -o build/world_instance_test -lm
+	$(CC) $(CFLAGS) '-DWINST_UNION_BYTES=(5*sizeof(N2Mesh))' -DWORLD_INSTANCE_TESTING -Isrc tools/world_instance_test.c src/world_instance.c $(SHOP_DOOR_SRC) src/physics.c -o build/world_instance_test -lm
 	./build/world_instance_test
 
 vinyl-census: tools/vinyl_census.c src/nfsu2.h
@@ -579,14 +606,14 @@ career-closures-test: tools/career_closures_test.c src/ai.c src/career_closures.
 .PHONY: career-closures-test
 tests: career-closures-test
 
-shop-markers-test: tools/shop_markers_test.c src/shop_markers.h src/shop_fx.h src/render_sprite.h src/nfsu2.h
+shop-markers-test: tools/shop_markers_test.c src/event_markers.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/nfsu2.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/shop_markers_test.c -o build/shop_markers_test -lz -lm
 	./build/shop_markers_test "$(OPENUG2_DATA)"
 .PHONY: shop-markers-test
 tests: shop-markers-test
 
-nos-purge-test: tools/nos_purge_test.c src/nos_purge.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/nfsu2.h
+nos-purge-test: tools/nos_purge_test.c src/nos_purge.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/nfsu2.h src/split_view.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/nos_purge_test.c -o build/nos_purge_test -lz -lm
 	./build/nos_purge_test "$(OPENUG2_DATA)"
@@ -657,7 +684,7 @@ light-state-test: tools/light_state_test.c tools/legacy_draw.h src/render.c src/
 
 world-texture-test: tools/world_texture_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/world_resident.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c $(HDRS) src/world.h src/generated_shaders.h
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/world_texture_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/world_resident.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c -o build/world_texture_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DWORLD_TEXTURE_TESTING -Isrc tools/world_texture_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/world_resident.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c -o build/world_texture_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
 	./build/world_texture_test
 
 world-cli-test: nfsu2
@@ -1330,7 +1357,7 @@ route-minimap-check: tools/route_minimap_check.c src/hud_asset.c src/hud_texture
 .PHONY: route-minimap-check
 
 # Retail front end / game flow / touch / scripted input (M1 Phase 3).
-.PHONY: split-view-test fe-screen-test game-flow-test input-script-test touch-controls-test game-catalog-check
+.PHONY: split-stream-audit split-view-test fe-screen-test game-flow-test input-script-test touch-controls-test game-catalog-check
 fe-screen-test: tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_carousel.c src/ugui/ugui_util.c $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/fe_screen_test.c src/fe_entries.c src/fe_screen.c src/gui_carousel.c src/ugui/ugui_util.c -o build/fe_screen_test -lm
@@ -1341,7 +1368,7 @@ fe-backdrop-test: tools/fe_backdrop_test.c src/fe_backdrop.h $(UGUI_SRC) $(HDRS)
 	$(CC) $(CFLAGS) -Isrc tools/fe_backdrop_test.c $(UGUI_SRC) -o build/fe_backdrop_test $(UGUI_IMAGE_LIBS) -lm
 	./build/fe_backdrop_test
 # M1 task B screens (docs/parity/M1-SCREENS-INTEGRATION.md)
-SCREENS_TEST_SRC = src/fe_dyno_math.c src/fe_dyno_nos.c src/fe_dyno_graph.c src/fe_dyno_scalar.c src/fe_dyno_gear.c src/career.c src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c src/race_rules.c src/fe_track.c src/fe_trax.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
+SCREENS_TEST_SRC = src/fe_dyno_math.c src/fe_dyno_nos.c src/fe_dyno_graph.c src/fe_dyno_scalar.c src/fe_dyno_gear.c src/career.c src/fe_sms.c src/garage.c src/fe_garage.c src/fe_menu.c src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c src/race_rules.c src/fe_track.c src/fe_trax.c src/fe_lan.c src/lan.c src/fe_credits.c src/fe_car.c src/postrace.c src/fe_profile.c src/fe_entries.c src/fe_screen.c src/gui_view.c $(GUI_ART_SRC) src/options_menu.c src/settings.c src/controls_store.c src/controls_sdl.c $(UGUI_SRC) src/ugui/ugui_gl.c src/rhi_gl.c src/rhi_gl_state.c
 SCREENS_TEST_SRC += src/car_rating.c src/fe_worldmap.c src/career_data.c src/pause_menu.c
 SCREENS_TEST_SRC += src/fe_status.c src/fe_magazine.c src/fe_cover_art.c   # career Status and cover presentation
 SCREENS_TEST_SRC += src/fe_cover_store.c src/fe_cover_tex.c
@@ -1418,6 +1445,10 @@ game-flow-test: tools/game_flow_test.c src/game_flow.c src/pause_entries.c $(HDR
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/game_flow_test.c src/game_flow.c src/pause_entries.c -o build/game_flow_test
 	./build/game_flow_test
+split-stream-audit: tools/split_stream_audit.c src/world_instance.c src/world_instance.h src/split_view.h src/world.c src/world.h src/resource.c src/physics.c $(SHOP_DOOR_SRC)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/split_stream_audit.c src/world.c src/resource.c src/physics.c $(SHOP_DOOR_SRC) -Wl,--gc-sections -o build/split_stream_audit $(SDL_LIBS) -lm
+
 split-view-test: tools/split_view_test.c src/split_view.c src/split_view.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/split_view_test.c src/split_view.c -o build/split_view_test -lm
@@ -1778,7 +1809,7 @@ sponsor-render-check: tools/sponsor_render_check.c $(SCREENS_TEST_SRC) $(HDRS)
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sponsor_render_check.c $(SCREENS_TEST_SRC) -o build/sponsor_render_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	SDL_VIDEODRIVER=offscreen ./build/sponsor_render_check "$(OPENUG2_DATA)" "$(or $(SPONSOR_SHOTS),build/scratch/sponsors)"
 
-gps-graph-test: tools/gps_graph_test.c src/gps_graph.c src/gps_graph.h src/ai.c src/ai.h
+gps-graph-test: tools/gps_graph_test.c src/gps_graph.c src/gps_graph.h src/career_roads.h src/ai.c src/ai.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/gps_graph_test.c src/gps_graph.c src/ai.c -Wl,--gc-sections -o build/gps_graph_test -lm
 	./build/gps_graph_test
@@ -1908,7 +1939,7 @@ car-lamp-socket-test: tools/car_lamp_socket_test.c src/fe_showroom_car.h src/nfs
 	./build/car_lamp_socket_test
 
 .PHONY: tests
-tests: fe-boot-prompt-test
+tests: fe-boot-prompt-test fe-menu-session-test
 
 tests: fe-sponsor-test fe-shoproom-test fe-showroom-camera-test car-lamp-socket-test lamp-flare-math-test nis-anim-test flyover-test car-lighting-test car-rating-test hud-race-test hud-minimap-test hud-host-map-test gps-marker-test \
        career-test career-data-test race-drag-rules-test race-drift-rules-test garage-test fe-garage-test fe-lot-test postrace-test \
@@ -2160,6 +2191,29 @@ fe-crib-save-menu-test: tools/fe_crib_save_menu_test.c $(SCREENS_TEST_SRC) $(HDR
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_crib_save_menu_test.c $(SCREENS_TEST_SRC) -o build/fe_crib_save_menu_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 	./build/fe_crib_save_menu_test
+.PHONY: fe-lan-test
+fe-lan-test: build/scratch/fe_lan_test
+	./build/scratch/fe_lan_test
+.PHONY: fe-lan-test-no-sockets
+fe-lan-test-no-sockets: build/scratch/fe_lan_test
+	./build/scratch/fe_lan_test --no-sockets
+build/scratch/fe_lan_test: tools/fe_lan_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -DLAN_TEST $(SDL_CFLAGS) -Isrc tools/fe_lan_test.c $(SCREENS_TEST_SRC) -o build/scratch/fe_lan_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+tests: $(if $(filter 0,$(TEST_NETWORK)),fe-lan-test-no-sockets,fe-lan-test)
+.PHONY: save-atomic-test
+save-atomic-test: tools/save_atomic_test.c src/save_atomic.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/save_atomic_test.c -o build/save_atomic_test
+	./build/save_atomic_test
+tests: save-atomic-test
+
+.PHONY: fe-save-question-test
+fe-save-question-test: tools/fe_save_question_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_save_question_test.c $(SCREENS_TEST_SRC) -o build/fe_save_question_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_save_question_test
+tests: fe-save-question-test
 tests: fe-crib-save-test fe-mc-locale-test fe-crib-save-view-test fe-crib-save-menu-test
 
 .PHONY: fe-cover-store-test
@@ -2233,6 +2287,18 @@ fe-cover-compose-test: tools/fe_cover_compose_test.c src/fe_cover_compose.h
 tests: fe-cover-compose-test
 
 .PHONY: fe-boot-prompt-test
+.PHONY: fe-menu-session-test
+fe-menu-session-test: tools/fe_menu_session_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_menu_session_test.c $(filter-out src/fe_menu.c,$(SCREENS_TEST_SRC)) -o build/fe_menu_session_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_menu_session_test
+
+.PHONY: fe-main-preview-check
+fe-main-preview-check: tools/fe_main_preview_check.c $(SRC) $(HDRS)
+	@mkdir -p build/scratch/menu4-home/.config build/scratch/menu4-home/.local/share
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/fe_main_preview_check.c $(filter-out src/main.c,$(SRC)) -Wl,--gc-sections -o build/scratch/fe_main_preview_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	XDG_CONFIG_HOME="$(CURDIR)/build/scratch/menu4-home/.config" XDG_DATA_HOME="$(CURDIR)/build/scratch/menu4-home/.local/share" SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy build/scratch/fe_main_preview_check "$(OPENUG2_DATA)" build/scratch/menu4-native.png
+
 fe-boot-prompt-test: tools/fe_boot_prompt_test.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_boot_prompt_test.c $(SCREENS_TEST_SRC) -o build/fe_boot_prompt_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
@@ -2291,3 +2357,141 @@ tests: flight-rec-test
 
 # Pure intro selectors and installed NIS stream decode (no game execution).
 tests: speech-test-run
+
+event-markers-test: tools/event_markers_test.c src/event_markers.h src/shop_markers.h src/race.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/event_markers_test.c -o build/event_markers_test -lm
+	./build/event_markers_test
+
+fng-shot: tools/fng_shot.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fng_shot.c $(SCREENS_TEST_SRC) -o build/fng_shot $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+.PHONY: lan-test
+lan-peer: tools/lan_peer.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan_outrun_game.h src/lan_outrun.h src/lan.c src/lan.h src/preset_car.c src/preset_car.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/lan_peer.c src/lan.c src/preset_car.c -o build/scratch/lan_peer -lm
+
+build/scratch/lan_visual_assets_test: tools/lan_visual_assets_test.c src/lan.c src/lan.h src/lan_visual.h src/car_mod.h src/preset_car.c src/career_data.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/lan_visual_assets_test.c src/lan.c src/preset_car.c src/career_data.c -o $@ -lm -lz
+
+lan-test: build/scratch/lan_test
+	build/scratch/lan_test
+.PHONY: lan-race-test
+lan-race-test: build/scratch/lan_race_test
+	build/scratch/lan_race_test
+.PHONY: lan-field-assets-test
+lan-field-assets-test: tools/lan_field_assets_test.c tools/lan_peer_grid.h src/ai.c $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DWORLD_INSTANCE_TESTING -ffunction-sections -fdata-sections -Isrc tools/lan_field_assets_test.c src/ai.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c -Wl,--gc-sections -o build/scratch/lan_field_assets_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+build/scratch/lan_race_test: tools/lan_race_test.c src/lan_race.h src/lan_event.h src/lan.c src/lan.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_race_test.c src/lan.c -Wl,--gc-sections -o $@ -lm
+build/scratch/lan_test: tools/lan_test.c src/lan.c src/lan.h src/lan_visual.h src/garage.h src/career_data.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -DLAN_TEST -Isrc tools/lan_test.c src/lan.c -o build/scratch/lan_test -lm
+tests: $(if $(filter 0,$(TEST_NETWORK)),lan-test-no-sockets,lan-test)
+.PHONY: replay-test replay-screen-check
+replay-test: tools/replay_test.c src/replay.c src/replay.h replay-host-test replay-audio-test
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/replay_test.c src/replay.c -o build/scratch/replay_test -lm
+	build/scratch/replay_test
+
+replay-screen-check: tools/replay_screen_check.c src/replay_screen.c src/gui_view.c src/fe_trace.c $(UGUI_SRC)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/replay_screen_check.c src/replay_screen.c src/gui_view.c src/fe_trace.c $(UGUI_SRC) -Wl,--gc-sections -o build/scratch/replay_screen_check $(UGUI_IMAGE_LIBS) -lz -lm
+	@build/scratch/replay_screen_check; status=$$?; if [ $$status -ne 77 ]; then exit $$status; fi
+
+tests: replay-test replay-screen-check
+
+.PHONY: fe-create-profile-test
+fe-create-profile-test: tools/fe_create_profile_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_create_profile_test.c $(SCREENS_TEST_SRC) -o build/fe_create_profile_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	./build/fe_create_profile_test
+tests: fe-create-profile-test
+
+.PHONY: tyre-fx-test lan-test-no-sockets
+tyre-fx-test: tools/tyre_fx_test.c src/tyre_fx.h src/nos_purge.h src/shop_fx.h src/pe_image.h src/nfsu2.h src/drive_stage1.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/tyre_fx_test.c -o build/tyre_fx_test -lz -lm
+	./build/tyre_fx_test "$(OPENUG2_DATA)"
+lan-test-no-sockets: build/scratch/lan_test
+	build/scratch/lan_test --no-sockets
+tests: tyre-fx-test
+
+.PHONY: fe-career-restart-test
+fe-career-restart-test: tools/fe_career_restart_test.c $(SCREENS_TEST_SRC) $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fe_career_restart_test.c $(SCREENS_TEST_SRC) -o build/fe_career_restart_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
+	SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy ./build/fe_career_restart_test
+
+.PHONY: lan-outrun-test
+lan-outrun-test: tools/lan_outrun_test.c src/lan_outrun.h build/scratch/lan_outrun_game_test
+	@mkdir -p build/scratch
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Isrc tools/lan_outrun_test.c -o build/scratch/lan_outrun_test -lm
+	build/scratch/lan_outrun_test
+	build/scratch/lan_outrun_game_test
+
+.PHONY: lan-outrun-game-test
+lan-outrun-game-test: build/scratch/lan_outrun_game_test
+	build/scratch/lan_outrun_game_test
+
+build/scratch/lan_outrun_game_test: tools/lan_outrun_game_test.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan_race.h src/lan_outrun_game.h src/lan_outrun_world.h src/lan.c src/lan.h src/lan_outrun.h src/hud_race.c src/hud_race.h src/hud.h src/game_flow.c src/game_flow.h src/postrace.h src/world.h src/ai.h src/pause_menu.h
+	@mkdir -p build/scratch
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=undefined -fno-sanitize-recover=all $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc -Itools tools/lan_outrun_game_test.c src/lan.c src/hud_race.c src/game_flow.c -Wl,--gc-sections -o $@ -lm
+
+.PHONY: replay-host-test replay-audio-test
+replay-host-test: tools/replay_host_test.c src/replay_host.c src/replay.c src/replay_fx.h src/replay_effects.h src/tire_marks.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/replay_host_test.c src/replay.c src/tire_marks.c -Wl,--gc-sections -o build/scratch/replay_host_test -lz -lm
+	build/scratch/replay_host_test
+
+replay-audio-test: tools/replay_audio_test.c src/audio.c src/sfx_game.c src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/replay_audio_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -Wl,--gc-sections -o build/scratch/replay_audio_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy build/scratch/replay_audio_test
+
+.PHONY: port-review-host-test
+port-review-host-test: tools/port_review_host_test.py src/main.c
+	python3 tools/port_review_host_test.py
+tests: port-review-host-test
+
+.PHONY: camera-index-test ground-sweep-index-test rhi-submission-test rhi-submission-gles-test
+camera-index-test: tools/camera_index_test.c src/world.c src/world.h src/world_camera_index.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc -ffunction-sections -fdata-sections tools/camera_index_test.c -Wl,--gc-sections -o build/camera_index_test -lm
+	./build/camera_index_test "$(OPENUG2_DATA)"
+ground-sweep-index-test: tools/ground_sweep_index_test.c src/world.c src/world.h src/world_camera_index.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc -ffunction-sections -fdata-sections tools/ground_sweep_index_test.c -Wl,--gc-sections -o build/ground_sweep_index_test -lm
+	./build/ground_sweep_index_test "$(OPENUG2_DATA)"
+SUBMISSION_TEST_SRC := tools/rhi_submission_test.c src/render.c src/render_params.c src/rhi_gl.c src/rhi_gl_state.c src/tex_override.c
+SUBMISSION_WRAPS := $(foreach f,glBindBuffer glEnableVertexAttribArray glDisableVertexAttribArray glVertexAttribPointer glBindTexture glDrawElements,-Wl,--wrap=$(f))
+rhi-submission-test: $(SUBMISSION_TEST_SRC) tools/legacy_draw.h $(HDRS) $(GEN)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DRHI_SUBMISSION_COMPARE -Isrc $(SUBMISSION_TEST_SRC) $(SUBMISSION_WRAPS) -o build/rhi_submission_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	SDL_VIDEODRIVER=offscreen ./build/rhi_submission_test
+rhi-submission-gles-test: $(SUBMISSION_TEST_SRC) tools/legacy_draw.h $(HDRS) $(GEN)
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DN2_GLES -DRHI_SUBMISSION_COMPARE -Isrc $(SUBMISSION_TEST_SRC) $(SUBMISSION_WRAPS) -o build/rhi_submission_gles_test $(SDL_LIBS) -lGLESv2 -lz -lm
+	SDL_VIDEODRIVER=offscreen ./build/rhi_submission_gles_test
+tests: camera-index-test ground-sweep-index-test rhi-submission-test rhi-submission-gles-test
+
+.PHONY: career-roads-test
+CAREER_ROADS_TEST_SRC := tools/career_roads_test.c src/ai.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c
+career-roads-test: $(CAREER_ROADS_TEST_SRC) $(HDRS) src/generated_shaders.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc $(CAREER_ROADS_TEST_SRC) -o build/career_roads_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	./build/career_roads_test "$(OPENUG2_DATA)"
+tests: career-roads-test
+
+.PHONY: replay-view-host-test
+replay-view-host-test: tools/replay_view_host_check.py src/main.c src/camera.c src/replay_host.h
+	python3 tools/replay_view_host_check.py
+tests: replay-view-host-test
+
+.PHONY: shop-loading-host-test
+shop-loading-host-test:
+	python3 tools/shop_loading_host_test.py
+tests: shop-loading-host-test

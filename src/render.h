@@ -242,6 +242,7 @@ int render_car_environment_retail(const RProg *r,CarEnvironment *s,const N2Batch
 int render_car_environment_rate(const RProg *r,CarEnvironment *s,const N2Batch *world,int count,
                                 const N2Batch *sky,int nsky,const float pos[3],int detail,int rate);
 void free_car_environment(CarEnvironment *s);
+void reset_car_environment(CarEnvironment *s);   /* new world: keep the resources */
 
 /* Retail's ground shadow (0x622103-0x622ed8): the car's <CAR>_SHADOWIG sheet
  * on a 4x4-vertex quad that follows the ground. */
@@ -262,6 +263,8 @@ float car_shadow_quad(const float model[16],const float box[4],float lift,
                       CarShadowGround ground,void *ctx,float ground_z,float out[16][3]);
 /* No-op while the same car is loaded. */
 void car_shadow_load(CarShadow *s,const char *dataroot,const char *car);
+void car_shadow_load_data(CarShadow *s,const char *car,const unsigned char *geometry,long geometry_len,
+                          const unsigned char *textures,long textures_len);
 /* Draws with depth test, no depth write, no fog. fallback_bb (min xyz, max xyz)
  * serves cars without authored boxes. ground_z is the road under the origin.
  * Returns draws; restores the uniforms and state it touches except uModel. */

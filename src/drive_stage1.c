@@ -491,6 +491,28 @@ int stage3_drive_brakes(Stage1Drive *s,const BrkCar *car,unsigned locks,int reli
     s->initial_lock_mask=locks;
     return 0;
 }
+void stage1_drive_controls(Stage1Drive *s,int manual,int up,int down) {
+    if(!s || !s->ready)return;
+    const Drivetrain *d=&s->drivetrain;
+    int held=(up?1:0)|(down?2:0),pressed=held&~s->shift_previous;
+    s->shift_previous=held;manual=!!manual;
+    if(manual!=s->transmission_manual) {
+        s->transmission_manual=manual;
+        s->manual_gear=d->gear==DRV_GEAR_N?2:d->gear;      /* the car's gear (0x4072b0); first from a standing start (0x40732f) */
+    }
+    if(!manual || s->start_hold || s->manual_gear==DRV_GEAR_R)return;       /* 0x408016, 0x4080fd */
+    if((pressed&1) && s->manual_gear<d->car.gear_count+1)s->manual_gear++;  /* 0x408010 */
+    if((pressed&2) && s->manual_gear>=2)s->manual_gear--;                   /* 0x4080f7: from first to neutral */
+}
+int stage1_drive_command(const Stage1Drive *s,int reverse) {
+    if(reverse)return DRV_GEAR_R;                                           /* 0x407cbe */
+    if(!s->transmission_manual)return DRV_CMD_AUTO;
+    return s->manual_gear==DRV_GEAR_R?2:s->manual_gear;                     /* forward again: first (0x407e4e, 0x407310) */
+}
+void stage1_drive_frame_begin(Stage1Drive *s,const DrvInput *input,float dt) {
+    if(s->transmission_manual)s->manual_gear=s->start_hold?2:input->gear_cmd;
+    drv_frame_begin(&s->drivetrain,input,dt,-1);
+}
 int stage1_drive_init(Stage1Drive *s,const DrvCar *car,const ResCar *resistance,float reduction) {
     if(!s || !valid_car(car) || !resistance || !isfinite(reduction)||reduction<0||reduction>1)return -1;
     const float fields[]={resistance->drag,resistance->front,resistance->rear,resistance->limit_mph};
@@ -531,6 +553,8 @@ void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
         stage5_drive_body(s,&previous.body_car,previous.inertia_selector,previous.body_race,previous.impulses_suppressed);
         s->session=previous.session;s->body_gravity=previous.body_gravity;s->body_observe=previous.body_observe;s->body_observe_user=previous.body_observe_user;
     }
+    s->transmission_manual=previous.transmission_manual;s->manual_gear=2;
+    s->shift_previous=previous.shift_previous;
     /* Preserve renderer event serial across resets, but restart shift history. */
     s->flame.count=previous.flame.count;s->flame.last_value=previous.flame.last_value;
     /* The bottle survives a respawn: no refill, no state change. */
@@ -540,6 +564,8 @@ void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
     memcpy(s->rolling_surface,previous.rolling_surface,sizeof s->rolling_surface);
     s->damage_mask=previous.damage_mask;s->state_code=previous.state_code;
     s->alternate_movement=previous.alternate_movement;s->disable_stabilize=previous.disable_stabilize;
+    s->drift_data=previous.drift_data;s->drift_base=previous.drift_base;s->drift_layout=previous.drift_layout;s->drift_difficulty=previous.drift_difficulty;
+    memcpy(s->drift_upgrade,previous.drift_upgrade,sizeof s->drift_upgrade);
     float v=(velocity[0]*cosf(heading)+velocity[1]*sinf(heading))*PHYS_TICKRATE;
     for(int k=0;k<4;k++) {
         s->drivetrain.wheel[k].omega=v/s->drivetrain.car.wheel_radius[k];
@@ -572,6 +598,14 @@ int stage1_drive_reconfigure(Stage1Drive *s,const DrvCar *car,const ResCar *resi
     memcpy(fresh.rolling_surface,s->rolling_surface,sizeof fresh.rolling_surface);
     fresh.damage_mask=s->damage_mask;fresh.state_code=s->state_code;
     fresh.alternate_movement=s->alternate_movement;fresh.disable_stabilize=s->disable_stabilize;
+    fresh.transmission_manual=s->transmission_manual;fresh.manual_gear=2;
+    fresh.shift_previous=s->shift_previous;
+    if(s->drift_data) {
+        fresh.resistance_input.alternate=s->drift_base.alternate;
+        DrvUpgrade mode={.weight=s->drift_upgrade[0],.mode_transmission=s->drift_upgrade[1],
+            .mode_suspension=s->drift_upgrade[2],.brakes=s->drift_upgrade[3],.tires=s->drift_upgrade[4],.mode_aero=s->drift_upgrade[5]};
+        stage1_drive_drift(&fresh,s->drift_data,&mode);fresh.drift_difficulty=s->drift_difficulty;
+    }
     stage1_drive_reset(&fresh,velocity,heading);
     *s=fresh;return 0;
 }
@@ -667,6 +701,68 @@ static void sample_contacts(Stage1Drive *s,DrvEnv *env,const ResBasis *basis) {
     }
 }
 static ContactCurves contact_curves;
+int stage1_drift_load(const char *root,DriftDriveData *out) {
+    char path[1024];const char *source=getenv("OPENUG2_DRIFT_EXE");
+    if(!root||!out)return 0;
+    int length=source&&*source?snprintf(path,sizeof path,"%s",source):snprintf(path,sizeof path,"%s/speed2.exe",root);
+    if(length<0||length>=(int)sizeof path)return 0;
+    FILE *f=n2_data_fopen(path,"rb");if(!f)return 0;
+    unsigned char *data=NULL;long n=0;int ok=0;
+    if(!fseek(f,0,SEEK_END)&&(n=ftell(f))>0&&n<64*1024*1024&&!fseek(f,0,SEEK_SET)&&(data=malloc((size_t)n)))
+        ok=fread(data,1,(size_t)n,f)==(size_t)n&&drift_drive_parse(data,(size_t)n,out);
+    free(data);fclose(f);return ok;
+}
+static double drift_lerp(const float *p,int i,float u) {
+    float level=(float)((double)u*3); /* category store, 0x5a681b */
+    double fraction=(double)level*(double)(1.0f/3); /* 0x786348, read at 0x5a753d */
+    return p[i]+((double)p[i+11]-p[i])*fraction;
+}
+void stage1_drive_drift(Stage1Drive *s,const DriftDriveData *data,const DrvUpgrade *up) {
+    if(!s||!s->ready||(!data&&!s->drift_data))return;
+    if(data&&!data->loaded)return;
+    float u[6]={0};
+    if(up){u[0]=unit(up->weight);u[1]=unit(up->mode_transmission);u[2]=unit(up->mode_suspension);
+        u[3]=unit(up->brakes);u[4]=unit(up->tires);u[5]=unit(up->mode_aero);}
+    if(data==s->drift_data&&!memcmp(u,s->drift_upgrade,sizeof u))return;
+    if(s->drift_data) {
+        s->drivetrain.car=s->drift_base.car;s->resistance_car=s->drift_base.resistance;
+        s->contacts.car=s->drift_base.contacts;s->body_car=s->drift_base.body;
+        s->drivetrain.brakes.car.rear_share=s->drift_base.brake_bias;
+        s->resistance_input.alternate=s->drift_base.alternate;
+    } else {
+        s->drift_base=(DriftDriveBase){s->drivetrain.car,s->resistance_car,s->contacts.car,s->body_car,s->drivetrain.brakes.car.rear_share,s->resistance_input.alternate};
+    }
+    s->drift_data=data;memcpy(s->drift_upgrade,u,sizeof u);
+    if(data) {
+        DrvCar *c=&s->drivetrain.car;CtCar *ct=&s->contacts.car;
+        s->resistance_input.alternate=1; /* 0x59e7cf: also on creation's first preparation */
+        /* Drive layout before the mode changes its share (0x5a7755-0x5a779a). */
+        s->drift_layout=drv_drive_class(c->rear_share);
+        const float *p=data->profile[s->drift_layout];
+        s->resistance_car.front*=drift_lerp(p,2,u[5]);s->resistance_car.rear*=drift_lerp(p,3,u[5]);
+        ct->yaw_scale*=drift_lerp(p,4,u[0]);c->mass*=drift_lerp(p,5,u[0]);ct->mass=c->mass;
+        ct->centre[2]=fmaxf(0,ct->centre[2]-drift_lerp(p,6,u[2])); /* 0x5a7678 */
+        for(int i=0;i<2;i++){c->mu_peak[i]*=drift_lerp(p,7+i,u[4]);c->mu_slide[i]*=drift_lerp(p,9+i,u[4]);}
+        s->drivetrain.brakes.car.rear_share=unit(s->drivetrain.brakes.car.rear_share+drift_lerp(p,0,u[3]));
+        c->rear_share+=drift_lerp(p,1,u[1]);
+        c->nos_capacity=0;s->nos_remaining=0;s->nos_on=0;s->drivetrain.nos_level=0;
+        float selected[3];ct_inertia(ct,s->body_car.inertia,selected);s->body_car.yaw_scale=ct->yaw_scale;
+        drv_car_finalize(c);
+    }
+    s->nos_capacity=s->drivetrain.car.nos_capacity;s->body.mass=s->drivetrain.car.mass;
+    if(s->lateral_ready)s->inverse_yaw_inertia=1/lat_inertia(s->body.mass,s->lateral_car.dimensions);
+    s->prepared=0;
+}
+/* 0x5ac260: applied along body up only while steering and slide have the same
+ * sign and at least two wheels touch. Values and knots belong to the executable. */
+float stage1_drift_yaw(const Stage1Drive *s,float sigma,float steer) {
+    const DriftDriveData *d=s->drift_data;
+    if(!d||sigma*steer<=0||s->resistance_input.contacts<2)return 0;
+    float share=s->drivetrain.car.rear_share;
+    int layout=drv_drive_class(share);
+    int difficulty=s->drift_difficulty<0?0:s->drift_difficulty>2?2:s->drift_difficulty;
+    return drift_yaw_curve(d,s->drivetrain.tune.is_player,fabsf(sigma))*d->yaw[layout][difficulty]*steer;
+}
 int stage1_contact_curves(const char *root) {
     char path[1024];
     if(!root || snprintf(path,sizeof path,"%s/speed2.exe",root)>=(int)sizeof path)return 0;
@@ -698,7 +794,8 @@ void stage1_steering_frame(Stage1Drive *s,float raw,const ResBasis *basis) {
         .latch=s->steering.latch,.speed=hypotf(s->body.velocity[0],s->body.velocity[1]),
         .throttle=s->drivetrain.throttle,.brake=s->drivetrain.brake,.handbrake=s->contact_ready?s->drivetrain.handbrake:0,
         .gain=s->lateral_car.gain,.dt=1/PHYS_TICKRATE,
-        .contact_cut=1-cm_steer_share(&contact_curves,s->contact_age,s->exported_forward,s->contact_top)};
+        .contact_cut=s->drift_data?0:1-cm_steer_share(&contact_curves,s->contact_age,s->exported_forward,s->contact_top),
+        .drift=s->drift_data};
     s->steering=lat_filter(&in);s->previous_mapped=mapped;
     s->input_history[s->input_cursor]=mapped;s->input_cursor=(s->input_cursor+1)%33;
     lat_geometry(s->steering.command,s->lateral_car.mount[0][0]-s->lateral_car.mount[3][0],
@@ -736,7 +833,7 @@ float stage1_drive_step(Stage1Drive *s,float pos[3],float vel[2],float *heading,
     int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
     DrvInput input={.throttle=braking||handbrake?0:fabsf(pedal),
         .brake=braking?fabsf(pedal):0,.handbrake=handbrake?1:0,
-        .gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
+        .gear_cmd=stage1_drive_command(s,reverse_now)};
     if(s->start_hold){s->reverse=0;input=stage1_start_hold_input(&s->drivetrain,pedal);}
     unsigned mask=ride?ride->contact_mask:0;
     ResInput *r=&s->resistance_input;
@@ -759,7 +856,7 @@ float stage1_drive_step(Stage1Drive *s,float pos[3],float vel[2],float *heading,
     if(!s->prepared)prepare(s,&env,&basis,handbrake);
     d->env=env;
     if(d->brakes.enabled)for(int i=0;i<4;i++)d->env.wheel[i].locked=d->brakes.locked[i];
-    drv_frame_begin(d,&input,1/PHYS_TICKRATE,-1);r->throttle=d->throttle;
+    stage1_drive_frame_begin(s,&input,1/PHYS_TICKRATE);r->throttle=d->throttle;
     if(s->lateral_ready)stage1_steering_frame(s,steer,&basis);
     float h;int n=drv_substep_count(1/PHYS_TICKRATE,&h);
     for(int k=0;k<n;k++){

@@ -262,6 +262,7 @@ int st_perf_level(int cpu_mhz, double gpu_score);           /* 4.5 */
 /* 4.2 auto-detect: resolution 0, preset for `level`, clamp; records level in PERF_LEVEL. */
 void st_gfx_autodetect(StGraphics *g, const StGfxCaps *c, int level, double gpu_score);
 /* Level Of Detail slider: records level, applies preset + clamp (resolution untouched). */
+void st_gfx_unset_values(StGraphics *g);                   /* no level chosen yet: what the built-in look shows */
 void st_gfx_set_level(StGraphics *g, const StGfxCaps *c, int level, double gpu_score);
 /* 4.1 steps 3, 6, 7. Returns 1 when this was a first run, 0 otherwise. Safe mode also saves. */
 int st_gfx_startup(StRegStore *s, StGraphics *g, const StGfxCaps *c, int safe_mode,

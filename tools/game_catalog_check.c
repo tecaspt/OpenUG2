@@ -17,5 +17,9 @@ int main(int argc,char **argv) {
     printf("\nREGIONS");
     for(int r=0;r<c->nregion;r++)printf(" %s %d",c->region[r].stem+2,c->region[r].nevents);
     printf("\n");
+    if(argc>2) {
+        FILE *f=fopen(argv[2],"wb");
+        if(!f || fwrite(c,sizeof *c,1,f)!=1 || fclose(f)!=0){fprintf(stderr,"catalogue output failed\n");return 1;}
+    }
     free(c);return 0;
 }

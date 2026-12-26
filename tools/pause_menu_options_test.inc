@@ -26,6 +26,66 @@ static FeAction settle_ms(PauseMenu *p, int ms) {
 }
 static const char *view_name(const PauseMenu *p) { return p->scr.loaded ? p->scr.name : "(none)"; }
 
+static void touch_back_checks(void) {
+    PauseMenu *p = calloc(1, sizeof *p); assert(p);
+    binding_fixture_init(p);
+    CbBindings bindings; cb_bindings_defaults(&bindings);
+    om_set_controls(&p->options, &bindings, NULL, 1);
+    int mouse_look = 1; pause_menu_set_mouse_look(p, &mouse_look);
+    SDL_setenv("SDL_VIDEODRIVER", "dummy", 0);
+    assert(SDL_InitSubSystem(SDL_INIT_VIDEO) == 0);
+    SDL_Window *win = SDL_CreateWindow("pause touch test", 0, 0, 640, 480, SDL_WINDOW_HIDDEN);
+    assert(win);
+    const int pages[] = {1, 2, OM_HUB_PAGE_CONTROLS};
+    const OmScreen screens[] = {OM_SCREEN_DISPLAY, OM_SCREEN_GAMEPLAY, OM_SCREEN_CONTROLS};
+    for (int page = 0; page < 3; page++) {
+        pause_menu_open(p); pause_open_hub(p); pause_views_update(p, 0);
+        assert(pause_pills_visible(p) && pause_menu_browse(p));
+        int i = 0;
+        while (i < om_hub_count(&p->options) && om_hub_entry_of(&p->options, i)->page != pages[page]) i++;
+        assert(i < om_hub_count(&p->options));
+        gc_snap_to(&p->options.hub, i); pause_key(p, PMK_ACCEPT); settle_ms(p, 350);
+        assert(om_screen(&p->options) == screens[page]);
+        assert(pause_pills_visible(p) && pause_menu_browse(p));
+        p->options.dialog.open = 1;
+        assert(!pause_pills_visible(p) && !pause_menu_browse(p));
+        p->options.dialog.open = 0;
+        if (screens[page] == OM_SCREEN_CONTROLS) {
+            pause_key(p, PMK_ACCEPT); assert(om_controls_capturing(&p->options));
+            assert(!pause_menu_browse(p));
+            SDL_Event touch = {0}; touch.type = SDL_FINGERDOWN; touch.tfinger.x = 104.0f/640; touch.tfinger.y = 459.0f/480;
+            pause_menu_event(p, &touch, win);
+            touch.type = SDL_FINGERUP; pause_menu_event(p, &touch, win);
+            assert(!om_controls_capturing(&p->options) && !p->options.exiting);
+            /* The controls screen unlocks two updates after capture ends. */
+            settle_ms(p, 30);
+        }
+        if (screens[page] == OM_SCREEN_DISPLAY) {
+            for (i = 0; i < p->options.nrows && p->options.rows[i].id != OM_ID_CUSTOMIZE; i++) {}
+            assert(i < p->options.nrows); p->options.list.focus = i;
+            pause_key(p, PMK_ACCEPT); settle_ms(p, 350);
+            assert(om_screen(&p->options) == OM_SCREEN_CUSTOMIZE);
+            pause_menu_pointer(p, 104, 459, 640, 480); settle_ms(p, 350);
+            assert(om_screen(&p->options) == OM_SCREEN_DISPLAY);
+        }
+        pause_menu_pointer(p, 104, 459, 640, 480); settle_ms(p, 350);
+        assert(om_screen(&p->options) == OM_SCREEN_HUB && p->open);
+        pause_menu_pointer(p, 104, 459, 640, 480); settle_ms(p, 350);
+        assert(p->view == PM_PAUSE && p->open && !om_is_open(&p->options));
+    }
+    pause_key(p, PMK_BACK); settle_ms(p, 350); assert(!p->open);
+    assert(pause_menu_confirm(p, GD_ENGAGE_RACE));
+    float bounds[4]; gd_button_extent(GD_ENGAGE_RACE, 0, bounds);
+    SDL_Event tap = {0}; tap.type = SDL_FINGERDOWN;
+    tap.tfinger.x = (320 + (bounds[0] + bounds[2]) / 2) / 640;
+    tap.tfinger.y = (240 + (bounds[1] + bounds[3]) / 2) / 480;
+    pause_menu_event(p, &tap, win); tap.type = SDL_FINGERUP; pause_menu_event(p, &tap, win);
+    settle_ms(p, 350); assert(pause_menu_take_confirm(p) == GD_RES_FIRST);
+    SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    fx_remove(p); free(p);
+    puts("pause touch: PASS (Back through options, capture cancel, modal ownership)");
+}
+
 static void options_checks(void) {
     /* without settings the catalogue has no Options entry: Return to Explore Mode, Replay, Quit */
     PauseMenu *plain = (PauseMenu *)calloc(1, sizeof *plain);
@@ -55,11 +115,11 @@ static void options_checks(void) {
     assert(pause_menu_options_open(p) && p->open && om_screen(pause_menu_options(p)) == OM_SCREEN_HUB);
     assert(pause_menu_options(p)->cfg.ctx == OM_CTX_INGAME);
     assert(p->view == PM_HUB && !strcmp(view_name(p), "UI_PauseOptionsMain.fng") && p->visual);
-    /* hub: Audio first, four entries, the header, no pills */
+    /* hub: Audio first, four entries, the header and touch Back */
     OptionsMenu *om = pause_menu_options(p);
     assert(om_hub_focus(om) == 0 && !strcmp(pause_menu_caption(p), "Audio"));
     assert(!strcmp(p->scr.scene.nodes[p->car_v.header].text_override, "PAUSE OPTIONS"));
-    assert(!pause_pills_visible(p));
+    assert(pause_pills_visible(p));
     key(p, SDLK_UP); key(p, SDLK_DOWN);
     assert(om_hub_focus(om) == 0);                                                       /* Up/Down ignored */
     key(p, SDLK_RIGHT);

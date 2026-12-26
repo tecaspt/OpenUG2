@@ -1,5 +1,6 @@
 /* [inferred] Results actions follow the M1 contract, not executable-derived behavior. */
 #include "postrace.h"
+#include "lan.h"
 #include "race_rules.h"
 #include "race.h"
 #include "gui_view.h"
@@ -45,6 +46,7 @@ int pr_flow(const PostRaceInfo *info,int screens[7]) {
     if(!info || !screens)return 0;
     int n=0;
     screens[n++]=info->have_url_standings?PR_SCREEN_TOURN_RESULTS:PR_SCREEN_RESULTS;
+    if(info->network)return n;
     if(info->have_url_standings)screens[n++]=PR_SCREEN_TOURN_STANDINGS;
     /* Career page list, 0x4f3f09-0x4f40ab: results (or round results and standings), the reward of a won
      * event, the menu. Race Stats is reached from the menu only. */
@@ -239,7 +241,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
     if(seconds>359999)seconds=359999;
     unsigned centis=(unsigned)floor(seconds*100+1e-6);
     snprintf(p->time,sizeof p->time,"%u:%02u.%02u",centis/6000,centis/100%60,centis%100);
-    if(info->kind==N2_RACE_DRIFT && info->have_drift_points) {
+    if((info->kind==N2_RACE_DRIFT && info->have_drift_points) || info->kind==LAN_RACE_OUTRUN) {
         uint32_t points=info->drift_points>(uint32_t)RR_SCORE_LIMIT?(uint32_t)RR_SCORE_LIMIT:info->drift_points;
         const char *title=gv_text(&p->assets,0x70802830u,NULL); /* PRR_POINTS_TITLE */
         if(!title || !*title){snprintf(p->result.status,sizeof p->result.status,"postrace: points caption unavailable");goto fail;}
@@ -255,7 +257,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
         for(int k=0;k<4;k++){char name[40];snprintf(name,sizeof name,"%s%d",prefix[k],row);
             int i=ug_scene_find_name(&p->result.scene,ug_hash_upper(name));if(i>=0)p->result.scene.nodes[i].app_hidden=1;}
     }
-    if(info->have_standings && !info->have_url_standings && info->kind!=N2_RACE_DRIFT) {
+    if(info->have_standings && !info->have_url_standings) {
         /* M7: the whole field in place order: finishers by time, then the cars still racing, then those out. */
         int count=info->standing_count;
         if(count<1 || count>RR_MAX_CARS) {
@@ -285,7 +287,8 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
             if(entry->status==PR_STAND_OUT){snprintf(p->row_places[row],sizeof p->row_places[row],"DNF");
                 snprintf(p->row_times[row],sizeof p->row_times[row],"DNF");}
             else {snprintf(p->row_places[row],sizeof p->row_places[row],"%d",entry->place);
-                if(entry->status==PR_STAND_FINISHED && c)snprintf(p->row_times[row],sizeof p->row_times[row],"%u:%02u.%02u",c/6000,c/100%60,c%100);
+                if(info->kind==N2_RACE_DRIFT || info->kind==LAN_RACE_OUTRUN)snprintf(p->row_times[row],sizeof p->row_times[row],"%u",entry->points);
+                else if(entry->status==PR_STAND_FINISHED && c)snprintf(p->row_times[row],sizeof p->row_times[row],"%u:%02u.%02u",c/6000,c/100%60,c%100);
                 else p->row_times[row][0]=0;}   /* still racing: no time yet */
             const char *value[]={entry->name,p->row_places[row],entry->car,p->row_times[row]};
             for(int k=0;k<4;k++) {
@@ -349,18 +352,18 @@ static int pointer_hit(const PostRace *p,float x,float y) {
  *   Race Stats     0xf82df37e/0x70bb9626  0x4befb1
  *   Replay         0x7840428a/0x84d1d864  a recorded replay exists, 0x4bf01c
  *   Quit           0xc7e1420c/0x4c9e34e6  0x4bf065
- * and centres the first entry (0x4d71e5 -> 0x538a30). OpenUG2 tracks neither a map-launched
- * race nor replays, so those two entries are absent (their retail conditions are false). */
-enum { PRE_NEXT, PRE_EXPLORE, PRE_RESTART, PRE_STATS, PRE_QUIT, PRE_COUNT };
+ * and centres the first entry (0x4d71e5 -> 0x538a30). Replay is left out with two players (0x4befd0).
+ * OpenUG2 tracks no map-launched race, so that entry is absent (its retail condition is false). */
+enum { PRE_NEXT, PRE_EXPLORE, PRE_RESTART, PRE_STATS, PRE_REPLAY, PRE_QUIT, PRE_COUNT };
 static int menu_entries(const PostRace *p,int kinds[6]) {
     int n=0;
     if(p->info.career && p->info.have_url_standings && p->info.url_round<p->info.url_rounds && !p->info.failed)kinds[n++]=PRE_NEXT;
     if(p->info.career)kinds[n++]=PRE_EXPLORE;
-    kinds[n++]=PRE_RESTART;kinds[n++]=PRE_STATS;kinds[n++]=PRE_QUIT;
+    kinds[n++]=PRE_RESTART;kinds[n++]=PRE_STATS;if(p->info.replay)kinds[n++]=PRE_REPLAY;kinds[n++]=PRE_QUIT;
     return n;
 }
 static int entry_action(int kind){
-    return kind==PRE_RESTART?PR_ACT_RESTART:kind==PRE_QUIT?PR_ACT_QUIT_MAIN:kind==PRE_STATS?PR_ACT_STATS:kind==PRE_NEXT?PR_ACT_NEXT:PR_ACT_CONTINUE;
+    return kind==PRE_RESTART?PR_ACT_RESTART:kind==PRE_QUIT?PR_ACT_QUIT_MAIN:kind==PRE_STATS?PR_ACT_STATS:kind==PRE_NEXT?PR_ACT_NEXT:kind==PRE_REPLAY?PR_ACT_REPLAY:PR_ACT_CONTINUE;
 }
 static int menu_actions(const PostRace *p,int actions[6]) {
     int kinds[6],n=menu_entries(p,kinds);
@@ -456,18 +459,10 @@ int pr_update(PostRace *p,float seconds) {
         return 0;
     }
     int action=p->pending;p->pending=0;
+    if(p->info.network && action)action=PR_ACT_QUIT_MAIN;
     if(action==PR_ACT_CONTINUE && p->phase==PR_SCREEN_MENU && p->info.save_prompt) {
-        GdSpec spec;gd_spec(&spec,GD_DEFAULTS,NULL);
-        spec.package="GenericDialog_LARGE.fng";spec.frame=gd_frame_by_package(spec.package);
-        /* Retail formats the localized profile-save prompt with the profile name. */
-        const char *fmt=gv_text(&p->assets,0x2a9ba6f9u,"Are you sure you want to save^the profile named %s?");
-        const char *slot=strstr(fmt,"%s");
-        if(slot)snprintf(p->title,sizeof p->title,"%.*s%s%s",(int)(slot-fmt),fmt,p->info.profile,slot+2);
-        else snprintf(p->title,sizeof p->title,"%s",fmt);
-        spec.message_key=0;spec.message=p->title;
-        spec.label_key[0]=0xf770u;spec.label[0]="Yes";
-        spec.label_key[1]=0x61cu;spec.label[1]="No";
-        spec.initial_focus=1;gd_open(&p->save_dialog,&spec);p->phase=PR_SCREEN_SAVE;
+        GdSpec spec;gv_save_question(&spec,&p->assets,p->info.profile,p->title,sizeof p->title);
+        gd_open(&p->save_dialog,&spec);p->phase=PR_SCREEN_SAVE;
         if(p->gl) {
             gv_dialog_close(&p->save_view);
             if(!gv_dialog_open(&p->save_view,&p->assets,&p->save_dialog)) {
@@ -530,14 +525,15 @@ int pr_update(PostRace *p,float seconds) {
         p->phase=PR_SCREEN_MENU;p->flow_at=p->flow_count-1;
         /* Art is authored per action, so it is looked up by action, never by row: the
          * Quick Race row takes the quit icon straight from the career third slot. */
-        static const uint32_t icons[PRE_COUNT]={0x12bb5ea2,0x62aa0df6,0xb295a6b6,0x70bb9626,0x4c9e34e6};
-        static const uint32_t labels[PRE_COUNT]={0x23f359b8,0xc3e5bcdc,0x80833fc2,0xf82df37e,0xc7e1420c};
-        static const char *fallback[PRE_COUNT]={"Next Race","Return to Explore Mode","Restart","Race Stats","Quit to Main Menu"};
+        static const uint32_t icons[PRE_COUNT]={0x12bb5ea2,0x62aa0df6,0xb295a6b6,0x70bb9626,0x84d1d864,0x4c9e34e6};
+        static const uint32_t labels[PRE_COUNT]={0x23f359b8,0xc3e5bcdc,0x80833fc2,0xf82df37e,0x7840428a,0xc7e1420c};
+        static const char *fallback[PRE_COUNT]={"Next Race","Return to Explore Mode","Restart","Race Stats","Replay","Quit to Main Menu"};
         for(int i=0;i<n;i++) {
             p->entries[i].tex=gv_texture(&p->assets,icons[kinds[i]]);
             p->entries[i].label=gv_text(&p->assets,labels[kinds[i]],fallback[kinds[i]]);
         }
     }
+    if(action==PR_ACT_REPLAY)return action;
     if(action){p->open=0;return action;}
     if(p->phase==PR_SCREEN_MENU && p->visual) {
         gc_update(&p->carousel,seconds);
@@ -569,6 +565,7 @@ int pr_update(PostRace *p,float seconds) {
         /* Restart stays a tap target; the way on is retail's Continue pill, so no "Next" caption. */
         int restart=ug_scene_find_name(&p->result.scene,ug_hash_upper("restart"));
         if(restart>=0){p->result.scene.nodes[restart].app_hidden=0;
+            if(p->info.network)p->result.scene.nodes[restart].text_override=gv_text(&p->assets,0xfe4b4cfau,"Quit Race");   /* 0x4e9731 */
             float alpha=255;ug_scene_app_write(&p->result.scene,restart,UG_P_COLOR+3,1,&alpha);
             ug_scene_app_set_world_pos(&p->result.scene,restart,-256,180);}
         int next=ug_scene_find_name(&p->result.scene,ug_hash_upper("next"));

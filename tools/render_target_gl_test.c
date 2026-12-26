@@ -101,6 +101,36 @@ static void multisample(SDL_Window *win,RenderTarget *rt) {
     SDL_SetWindowSize(win,320,180); SDL_PumpEvents();
     rhi_texture_destroy(copy); rhi_buffer_destroy(edge);
 }
+/* Main-only frames resolve for readback, mid-frame copies and presentation.
+ * Selecting a scene bypasses main MSAA so the post chain and UI stay single-sampled. */
+static void main_multisample(RenderTarget *rt) {
+    unsigned char p[4];
+    static const float red[4]={1,0,0,1};
+    RhiTexture copy=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_2D,RHI_FORMAT_RGBA8,320,180,RHI_TEXTURE_SAMPLED|RHI_TEXTURE_COPY_DST});
+    assert(copy.id);
+    for(int step=0;step<4;step++) {
+        rhi_set_samples(step & 1 ? 64 : 1);
+        assert(rhi_frame_begin(NULL)==RHI_OK);
+        assert(rhi_cmd_clear_main(red,1)==RHI_OK);
+        assert(rhi_caps()->samples==(step & 1 ? rhi_caps()->max_samples : 1));
+        glEnable(GL_SCISSOR_TEST); glScissor(0,0,1,1);
+        assert(rhi_read_pixels(160,90,1,1,RHI_READ_RGBA8,p,0)==RHI_OK);
+        assert(p[0]==255 && p[1]==0 && p[2]==0);
+        assert(glIsEnabled(GL_SCISSOR_TEST)); glDisable(GL_SCISSOR_TEST);
+        /* An unsampled GLES drawable may have no alpha (the existing copy contract). */
+        if (rhi_caps()->samples>1 || rhi_caps()->backend==RHI_BACKEND_GL)
+            assert(rhi_cmd_copy_main_to_texture(copy,0,0,320,180)==RHI_OK);
+        assert(glGetError()==GL_NO_ERROR);
+        assert(rhi_frame_end()==RHI_OK);
+    }
+    rhi_set_samples(4); rt->samples=4;
+    assert(rhi_frame_begin(NULL)==RHI_OK);
+    assert(render_target_begin(rt,320,180,1.f)); gradient(); render_target_present(rt);
+    assert(rhi_read_pixels(160,90,1,1,RHI_READ_RGBA8,p,0)==RHI_OK);
+    assert(p[2]>=62 && p[2]<=65);
+    assert(rhi_frame_end()==RHI_OK); assert(glGetError()==GL_NO_ERROR);
+    rt->samples=0; rhi_set_samples(1); rhi_texture_destroy(copy);
+}
 /* One presented frame of a uniform colour through the chain; returns a pixel. */
 static void chain_frame(RenderTarget *rt,int level,int w,int h,unsigned char p[4]) {
     float color[]={level/255.f,level/255.f,level/255.f,1};
@@ -161,6 +191,7 @@ int main(void) {
     assert(glGetError()==GL_NO_ERROR); assert(rhi_frame_end()==RHI_OK);
     six_colours(&rt);
     multisample(win,&rt);
+    main_multisample(&rt);
     transitions(&rt);
     render_target_destroy(&rt); rhi_buffer_destroy(vertices); rhi_shader_destroy(shader); i=glGetError(); assert(i==GL_NO_ERROR);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit(); puts("render_target GPU: OK"); return 0;

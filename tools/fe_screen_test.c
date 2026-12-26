@@ -23,6 +23,9 @@ static void test_entries(void) {
                                          "UI_MAIN_CUSTOMIZE", "UI_MAIN_PROFILE", "UI_MAIN_OPTIONS" };
     FeEntry e[GC_MAX];
     int n = fe_main_entries(e, 0xFFFFu);
+    CHECK(n == 8 && e[1].id == FE_MAIN_QUICK_RACE && e[2].id == FE_MAIN_SPLIT_SCREEN && !e[2].disabled && !e[2].inert);
+    CHECK(e[2].label_key == 0x6a2b93ebu && e[3].id == FE_MAIN_GO_ONLINE && e[7].id == FE_MAIN_OPTIONS);
+    n = fe_main_entries(e, 0xFFFFu & ~(1u << FE_MAIN_SPLIT_SCREEN));   /* the PC list */
     CHECK(n == 7);
     for (int i = 0; i < 7; i++) {
         CHECK(e[i].id == i);
@@ -32,12 +35,13 @@ static void test_entries(void) {
         CHECK(e[i].label && e[i].label[0]);
     }
     CHECK(!e[FE_MAIN_GO_ONLINE].disabled && !e[FE_MAIN_LAN].disabled);     /* focusable, as retail */
-    CHECK(e[FE_MAIN_GO_ONLINE].inert && e[FE_MAIN_LAN].inert && !e[FE_MAIN_CAREER].inert);
+    CHECK(e[FE_MAIN_GO_ONLINE].inert && !e[FE_MAIN_LAN].inert && !e[FE_MAIN_CAREER].inert);
     CHECK(!e[FE_MAIN_CAREER].disabled && !e[FE_MAIN_QUICK_RACE].disabled && !e[FE_MAIN_OPTIONS].disabled);
     n = fe_main_entries(e, 1u << FE_MAIN_QUICK_RACE);
     CHECK(n == 7);
     for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_QUICK_RACE && i != FE_MAIN_GO_ONLINE && i != FE_MAIN_LAN));
     fe_main_entries(e, 0);
+    CHECK(e[FE_MAIN_GO_ONLINE].inert && e[FE_MAIN_LAN].inert);
     for (int i = 0; i < 7; i++) CHECK(e[i].disabled == (i != FE_MAIN_GO_ONLINE && i != FE_MAIN_LAN));
     CHECK(fe_main_entries(NULL, 0) == 0);
 
@@ -53,7 +57,7 @@ static void test_entries(void) {
     fe_career_entries(e, 1, 0);
     CHECK(!e[0].disabled && e[1].label_key == ug_hash_upper("NEW_CAREER"));
     fe_career_entries(e, 1, 1);
-    CHECK(e[1].label_key == ug_hash_upper("CONFIRM_OVERWRITE_SAVED_GAME"));
+    CHECK(e[1].label_key == ug_hash_upper("NEW_CAREER"));
     fe_career_entries(e, 0, 1);   /* no save: nothing to confirm */
     CHECK(e[1].label_key == ug_hash_upper("NEW_CAREER"));
     CHECK(fe_career_entries(NULL, 1, 0) == 0);

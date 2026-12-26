@@ -1,3 +1,4 @@
+#include "split_view.h"
 #include "world_resident.h"
 
 #include <math.h>
@@ -46,6 +47,20 @@ int world_resident_target(const WResidentPolicy *policy,
     out_center[0] = target_x;
     out_center[1] = target_y;
     return 1;
+}
+
+int world_resident_can_move(const WorldResident *active, const WResidentPolicy *policy,
+                            const float pos[3], const float velocity[2]) {
+    if (!active || !world_resident_policy_valid(policy) ||
+        !isfinite(pos[0]) || !isfinite(pos[1])) return 0;
+    /* The existing safety margin covers the body and a tick's acceleration;
+     * include current travel explicitly, without relying on a speed cap. */
+    float travel = hypotf(velocity[0], velocity[1]);
+    float radius = policy->draw_radius - travel;
+    if (!isfinite(radius) || radius <= 0) return 0;
+    float bb[4] = {pos[0],pos[1],pos[0],pos[1]};
+    return sv_bounds_need(bb, active->center, radius) ||
+           (active->second && sv_bounds_need(bb, active->secondary, radius));
 }
 
 int world_resident_route_point(const WResidentPolicy *policy,
@@ -108,6 +123,7 @@ int world_resident_route_point(const WResidentPolicy *policy,
 
 void world_resident_resources_free(WorldResidentResources *resources) {
     if (!resources) return;
+    world_texture_stage_free(&resources->texture_stage);
     upload_world_batches_cancel(&resources->upload);
     /* World textures belong to the process-wide key cache in world.c and are
        shared with every other resident: this array only borrows them. The
@@ -258,7 +274,7 @@ static int resident_resources_step(WorldResidentResources *resources,
                                    WResidentBuildTiming *timing) {
     if (!resources || !neighborhood || neighborhood->scene.count <= 0 ||
         !neighborhood->scene.meshes || !neighborhood->mbb) return -1;
-    int mesh_count = neighborhood->scene.count;
+    int why = 0, mesh_count = neighborhood->scene.count;
     int texture_cap = mesh_count + neighborhood->vista.count +
                       (neighborhood->nlights > 0 ? 1 : 0);
 
@@ -276,11 +292,11 @@ static int resident_resources_step(WorldResidentResources *resources,
         resources->mesh_batch = (int *)malloc(
             (size_t)mesh_count * sizeof *resources->mesh_batch);
         resources->glow_batch = (int *)malloc((size_t)mesh_count * sizeof *resources->glow_batch);
-        if (!resources->glow_batch) goto fail;
+        if (!resources->glow_batch) { why = __LINE__; goto fail; }
         for (int i = 0; i < mesh_count; i++) resources->glow_batch[i] = -1;
         if (!resources->texture_keys || !resources->textures ||
             !resources->texture_modes || !resources->mesh_textures ||
-            !resources->mesh_modes || !resources->mesh_batch) goto fail;
+            !resources->mesh_modes || !resources->mesh_batch) { why = __LINE__; goto fail; }
         resources->mesh_count = mesh_count;
     }
 
@@ -289,6 +305,7 @@ static int resident_resources_step(WorldResidentResources *resources,
         World facade;
         memset(&facade, 0, sizeof facade);
         facade.neighborhood = *neighborhood;
+        resources->texture_binding.stage=resources->texture_stage;
         /* ponytail: eight uncached attempts, not a time deadline; split an
          * individual decode/upload only if one texture is a measured stall. */
         int bound = world_bind_textures_step(
@@ -296,14 +313,16 @@ static int resident_resources_step(WorldResidentResources *resources,
             resources->texture_modes, texture_cap, &resources->texture_binding,
             max_batches == INT_MAX ? INT_MAX : 8);
         *neighborhood = facade.neighborhood;
-        if (bound < 0) goto fail;
+        if (bound < 0) { why = __LINE__; goto fail; }
         if (!bound) {
             resources->texture_ticks += SDL_GetPerformanceCounter() - texture_begin;
             return 0;
         }
+        world_texture_stage_free(&resources->texture_stage);
+        resources->texture_binding.stage=NULL;
         resources->texture_count = resources->texture_binding.count;
         for (int i = 0; i < resources->texture_count; i++)
-            if (!resources->textures[i].id) goto fail;
+            if (!resources->textures[i].id) { why = __LINE__; goto fail; }
 
         for (int i = 0; i < mesh_count; i++) {
             resources->mesh_batch[i] = -1;
@@ -318,7 +337,7 @@ static int resident_resources_step(WorldResidentResources *resources,
         if (neighborhood->have_grass) {
             resources->terrain_texture = upload_tex_keyed(
                 0x5671B2B5u /* texture "TRN_GRASSC" */, NULL, &neighborhood->grass);
-            if (!resources->terrain_texture.id) goto fail;
+            if (!resources->terrain_texture.id) { why = __LINE__; goto fail; }
         }
         resources->texture_ticks += SDL_GetPerformanceCounter() - texture_begin;
         if (timing) timing->textures_ms = (uint32_t)(
@@ -331,12 +350,12 @@ static int resident_resources_step(WorldResidentResources *resources,
         resources->glow_count = upload_cat_batches_map(
             &neighborhood->scene, N2_GLOW, resources->mesh_textures,
             &resources->glow, NULL, resources->glow_batch);
-        if (resources->sky_count < 0 || resources->glow_count < 0) goto fail;
+        if (resources->sky_count < 0 || resources->glow_count < 0) { why = __LINE__; goto fail; }
         resources->upload = upload_world_batches_begin(
             &neighborhood->scene, (const float (*)[4])neighborhood->mbb,
             resources->mesh_textures, resources->terrain_texture,
             NULL, resources->mesh_modes);
-        if (!resources->upload) goto fail;
+        if (!resources->upload) { why = __LINE__; goto fail; }
         resources->batch_ticks += SDL_GetPerformanceCounter() - batch_begin;
         return 0; /* keep texture/partition work separate from ordinary uploads */
     }
@@ -346,19 +365,19 @@ static int resident_resources_step(WorldResidentResources *resources,
         int uploaded = upload_world_batches_step(&resources->upload, max_batches,
                             &resources->ordinary, &resources->ordinary_count,
                             resources->mesh_batch);
-        if (uploaded < 0) goto fail;
+        if (uploaded < 0) { why = __LINE__; goto fail; }
         if (!uploaded) {
             resources->batch_ticks += SDL_GetPerformanceCounter() - batch_begin;
             return 0;
         }
-        if (resources->ordinary_count <= 0 || !resources->ordinary) goto fail;
-        if (!resident_vista_batches(resources, neighborhood)) goto fail;
+        if (resources->ordinary_count <= 0 || !resources->ordinary) { why = __LINE__; goto fail; }
+        if (!resident_vista_batches(resources, neighborhood)) { why = __LINE__; goto fail; }
         if (!resident_scenery_batches(resources, neighborhood))
             fprintf(stderr, "scenery visibility: out of memory, drawing everything\n");
 
         resources->debug_batches = (WorldMeshBatch *)calloc(
             (size_t)resources->ordinary_count, sizeof *resources->debug_batches);
-        if (!resources->debug_batches) goto fail;
+        if (!resources->debug_batches) { why = __LINE__; goto fail; }
         for (int i = 0; i < resources->ordinary_count; i++) {
             resources->debug_batches[i].vbo = resources->ordinary[i].vbo;
             resources->debug_batches[i].ibo = resources->ordinary[i].ibo;
@@ -376,7 +395,7 @@ static int resident_resources_step(WorldResidentResources *resources,
         resources->obstacle_z = calloc((size_t)mesh_count, sizeof *resources->obstacle_z);
         resources->obstacle_src = calloc((size_t)mesh_count, sizeof *resources->obstacle_src);
         if (!resources->obstacles || !resources->obstacle_z ||
-            !resources->obstacle_src) goto fail;
+            !resources->obstacle_src) { why = __LINE__; goto fail; }
     }
     /* Use the same collector in source order on bounded mesh slices. The
      * candidate stays detached until every collision shape is ready.
@@ -400,6 +419,7 @@ static int resident_resources_step(WorldResidentResources *resources,
     return 1;
 
 fail:
+    fprintf(stderr, "resident: upload stopped at world_resident.c:%d, %d meshes\n", why, mesh_count);
     world_resident_resources_free(resources);
     return -1;
 }
@@ -407,7 +427,10 @@ fail:
 int world_resident_resources_build(WorldResidentResources *resources,
                                    WorldNeighborhood *neighborhood,
                                    WResidentBuildTiming *timing) {
+    WTextureStage *stage=resources->texture_stage;
+    resources->texture_stage=NULL;
     world_resident_resources_free(resources);
+    resources->texture_stage=stage;
     int status;
     do { status = resident_resources_step(resources, neighborhood, INT_MAX, timing); }
     while (!status);
@@ -429,7 +452,10 @@ int world_resident_validate_cpu(const WorldResident *resident,
         world->inst_stats.rejected_meshes != 0 ||
         world->center[0] != resident->center[0] ||
         world->center[1] != resident->center[1] ||
-        world->radius != resident->radius) return 0;
+        world->radius != resident->radius) {
+        fprintf(stderr, "resident: incomplete world, %ld rejected meshes\n", (long)world->inst_stats.rejected_meshes);
+        return 0;
+    }
 
     int ground_meshes = 0;
     for (int i = 0; i < scene->count; i++) {
@@ -448,8 +474,9 @@ int world_resident_validate_cpu(const WorldResident *resident,
     if (!ground_meshes) return 0;
 
     WGroundHit hit;
-    return world_ground_hit(scene, player_x, player_y, player_z, &hit) !=
-           WSURF_NONE;
+    if (world_ground_hit(scene, player_x, player_y, player_z, &hit) != WSURF_NONE) return 1;
+    fprintf(stderr, "resident: no ground at %.2f %.2f %.2f\n", player_x, player_y, player_z);
+    return 0;
 }
 
 int world_resident_prepare(WorldResident *candidate,
@@ -458,7 +485,8 @@ int world_resident_prepare(WorldResident *candidate,
                            WResidentBuildTiming *timing) {
     if (!candidate || !args || !args->track_root || !args->trackname ||
         !world_resident_policy_valid(&args->policy) ||
-        !isfinite(center_x) || !isfinite(center_y)) return 0;
+        !isfinite(center_x) || !isfinite(center_y) ||
+        (args->second && (!isfinite(args->secondary[0]) || !isfinite(args->secondary[1])))) return 0;
     if (timing) memset(timing, 0, sizeof *timing);
     candidate->center[0] = center_x;
     candidate->center[1] = center_y;
@@ -468,8 +496,11 @@ int world_resident_prepare(WorldResident *candidate,
 
     WLoadOptions options = {
         1, center_x, center_y, args->policy.resident_radius,
-        args->scenery_event, args->scenery_markers
+        args->scenery_event, args->scenery_markers, 0, {0,0}
     };
+    candidate->second = options.second = args->second;
+    memcpy(candidate->secondary, args->secondary, sizeof candidate->secondary);
+    memcpy(options.secondary, args->secondary, sizeof options.secondary);
     if (!world_neighborhood_load(&candidate->world, args->track_root,
                                  args->trackname, &options)) return 0;
     for (int i = 0; i < candidate->world.scene.count; i++)
@@ -536,8 +567,7 @@ int world_resident_build(WorldResident *candidate,
 }
 
 struct WResidentJob {
-    SDL_Thread *thread;
-    SDL_atomic_t done;
+    WLoaderTask *task;
     WResidentBuildArgs args;
     char *root, *track;
     WorldResident *candidate;
@@ -549,15 +579,48 @@ struct WResidentJob {
  * ownership until join, including completed-but-not-yet-consumed requests. */
 static SDL_atomic_t resident_loader_busy;
 
+struct WLoaderTask {
+    SDL_Thread *thread;
+    SDL_atomic_t done;
+    int (*run)(void *);
+    void *data;
+    int result;
+};
+static int loader_worker(void *data) {
+    WLoaderTask *task=data;
+    task->result=task->run(task->data);
+    SDL_AtomicSet(&task->done,1);
+    return 0;
+}
+int world_loader_task_start(WLoaderTask **slot,int (*run)(void *),void *data,const char *name) {
+    if(!slot || *slot || !run || !name)return 0;
+    if(!SDL_AtomicCAS(&resident_loader_busy,0,1))return 0;
+    WLoaderTask *task=calloc(1,sizeof *task);
+    if(!task){SDL_AtomicSet(&resident_loader_busy,0);return 0;}
+    task->run=run;task->data=data;
+    task->thread=SDL_CreateThread(loader_worker,name,task);
+    if(!task->thread){free(task);SDL_AtomicSet(&resident_loader_busy,0);return 0;}
+    *slot=task;return 1;
+}
+int world_loader_task_take(WLoaderTask **slot,int *result) {
+    if(!slot || !*slot || !result || !SDL_AtomicGet(&(*slot)->done))return 0;
+    WLoaderTask *task=*slot;SDL_WaitThread(task->thread,NULL);
+    *result=task->result;free(task);*slot=NULL;SDL_AtomicSet(&resident_loader_busy,0);return 1;
+}
+void world_loader_task_cancel(WLoaderTask **slot) {
+    if(!slot || !*slot)return;
+    WLoaderTask *task=*slot;SDL_WaitThread(task->thread,NULL);
+    free(task);*slot=NULL;SDL_AtomicSet(&resident_loader_busy,0);
+}
+
 static int resident_worker(void *data) {
     WResidentJob *job = data;
     job->ok = world_resident_prepare(job->candidate, &job->args,
                                      job->candidate->center[0],
                                      job->candidate->center[1], &job->timing);
-    /* SDL's atomic release/acquire publishes all candidate writes. No GL,
-     * active-scene queries or partial-output cleanup occurs on this thread. */
-    SDL_AtomicSet(&job->done, 1);
-    return 0;
+    if(job->ok)job->ok=world_texture_stage_prepare(job->candidate->resources.texture_stage,
+                                                   &job->candidate->world);
+    return job->ok;
 }
 
 static void resident_job_free(WResidentJob *job) {
@@ -584,14 +647,10 @@ int world_resident_job_start(WResidentJob **slot, const WResidentBuildArgs *args
     job->args.trackname = job->track;
     job->candidate->center[0] = center_x;
     job->candidate->center[1] = center_y;
-    SDL_AtomicSet(&job->done, 0);
-    if (!SDL_AtomicCAS(&resident_loader_busy, 0, 1)) {
-        free(job->candidate); resident_job_free(job); return 0;
-    }
-    job->thread = SDL_CreateThread(resident_worker, "world-prepare", job);
-    if (!job->thread) {
-        SDL_AtomicSet(&resident_loader_busy, 0);
-        free(job->candidate); resident_job_free(job); return 0;
+    job->candidate->resources.texture_stage=world_texture_stage_create();
+    if(!job->candidate->resources.texture_stage ||
+       !world_loader_task_start(&job->task,resident_worker,job,"world-prepare")) {
+        world_resident_free(job->candidate);resident_job_free(job);return 0;
     }
     *slot = job;
     return 1;
@@ -599,14 +658,14 @@ int world_resident_job_start(WResidentJob **slot, const WResidentBuildArgs *args
 
 int world_resident_job_take(WResidentJob **slot, WorldResident **candidate,
                             WResidentBuildTiming *timing) {
-    if (!slot || !*slot || !candidate || !SDL_AtomicGet(&(*slot)->done)) return 0;
+    if (!slot || !*slot || !candidate) return 0;
     WResidentJob *job = *slot;
-    SDL_WaitThread(job->thread, NULL);
+    int ok;
+    if(!world_loader_task_take(&job->task,&ok))return 0;
     *candidate = job->candidate;
     if (timing) *timing = job->timing;
-    int result = job->ok ? 1 : -1;
+    int result = ok ? 1 : -1;
     resident_job_free(job);
-    SDL_AtomicSet(&resident_loader_busy, 0);
     *slot = NULL;
     return result;
 }
@@ -614,10 +673,10 @@ int world_resident_job_take(WResidentJob **slot, WorldResident **candidate,
 void world_resident_job_cancel(WResidentJob **slot) {
     if (!slot || !*slot) return;
     WResidentJob *job = *slot;
-    SDL_WaitThread(job->thread, NULL);
+    world_texture_stage_cancel(job->candidate->resources.texture_stage);
+    world_loader_task_cancel(&job->task);
     world_resident_free(job->candidate);
     resident_job_free(job);
-    SDL_AtomicSet(&resident_loader_busy, 0);
     *slot = NULL;
 }
 

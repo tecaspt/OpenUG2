@@ -4,9 +4,24 @@
 #include "rhi_gl.h"
 #include <SDL2/SDL_opengl.h>
 #include <assert.h>
-#include <malloc.h>
 #include <stdio.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#include "fe_alloc_tracker.h"
+#include "../src/fe_showroom.h"
+static int tracked_reads,tracked_decodes;
+static unsigned char *tracked_read(const char *path,long *len) {
+    tracked_reads++;return n2_read_file(path,len);
+}
+static int tracked_decode(const unsigned char *data,long len,N2Tpk tpk,uint32_t key,N2Tex *tex) {
+    tracked_decodes++;return n2_tpk_decode(data,len,tpk,key,tex);
+}
+#define n2_read_file tracked_read
+#define n2_tpk_decode tracked_decode
 #include "../src/fe_showroom.c"
+#undef n2_read_file
+#undef n2_tpk_decode
 
 static const char *const rooms[] = {
     "Showroom.BIN", "CarLot01.BIN", "PartsShop01.BIN", "PaintShop01.BIN",
@@ -118,7 +133,10 @@ static void check_cycles(const char *root) {
     for (int i = 1; i < NROOMS; i++) {
         FeShowroomSlot slot = {0};
         Handles before = {0};
-        size_t bytes = 0;
+        FeAllocSnapshot allocations = {0};
+#ifdef __GLIBC__
+        size_t process_heap = 0;
+#endif
         /* The first two cycles warm the driver and the path cache. */
         for (int pass = 0; pass < 22; pass++) {
             FeShowroom *room = fe_showroom_slot_set(&slot, root, rooms[i]);
@@ -130,17 +148,27 @@ static void check_cycles(const char *root) {
             glFinish();
             if (pass == 1) {
                 before = live_handles();
-                bytes = mallinfo2().uordblks;
+                allocations = fe_alloc_snapshot();
+#ifdef __GLIBC__
+                process_heap = mallinfo2().uordblks;
+#endif
             }
         }
         Handles after = live_handles();
-        long long grown = (long long)mallinfo2().uordblks - (long long)bytes;
-        fprintf(stderr, "%s: textures %d->%d buffers %d->%d programs %d->%d heap %+lld bytes\n",
+        FeAllocSnapshot after_alloc = fe_alloc_snapshot();
+        long long grown = (long long)after_alloc.bytes - (long long)allocations.bytes;
+        fprintf(stderr, "%s: textures %d->%d buffers %d->%d programs %d->%d project allocations %+lld bytes, blocks %zu->%zu, untracked frees %zu->%zu\n",
                 rooms[i], before.textures, after.textures, before.buffers, after.buffers,
-                before.programs, after.programs, grown);
+                before.programs, after.programs, grown, allocations.blocks, after_alloc.blocks,
+                allocations.unknown_frees, after_alloc.unknown_frees);
+#ifdef __GLIBC__
+        fprintf(stderr, "  process heap (diagnostic): %+lld bytes\n",
+                (long long)mallinfo2().uordblks - (long long)process_heap);
+#endif
         assert(after.textures == before.textures && after.buffers == before.buffers &&
                after.programs == before.programs);
-        assert(grown < 512 * 1024);   /* 20 leaked rooms would be tens of MB */
+        assert(after_alloc.bytes == allocations.bytes && after_alloc.blocks == allocations.blocks);
+        assert(after_alloc.unknown_frees == allocations.unknown_frees);
     }
     /* A missing file leaves the slot empty, so the caller keeps its old view. */
     FeShowroomSlot slot = {0};
@@ -151,7 +179,87 @@ static void check_cycles(const char *root) {
     fe_showroom_free(showroom);
 }
 
+typedef struct {
+    const char *root, *file;
+    FeShowroomPrepared *prepared;
+} PrepareCheck;
+
+static int prepare_without_gl(void *data) {
+    PrepareCheck *check=data;
+    assert(SDL_GL_GetCurrentContext()==NULL);
+    check->prepared=fe_showroom_prepare_platform(check->root,check->file);
+    return 0;
+}
+
+static void check_prepared(const char *root) {
+    for(int i=0;i<NROOMS;i++) {
+        PrepareCheck check={root,rooms[i],NULL};
+        SDL_Thread *thread=SDL_CreateThread(prepare_without_gl,"room-prepare",&check);
+        assert(thread);SDL_WaitThread(thread,NULL);
+        FeShowroomPrepared *p=check.prepared;
+        assert(p && p->room && p->room->scene.count>0);
+        int reads=tracked_reads,decodes=tracked_decodes;
+        FeShowroom *room=fe_showroom_finish_platform(p);
+        assert(room && tracked_reads==reads && tracked_decodes==decodes);
+        fe_showroom_free(room);
+        p=fe_showroom_prepare_platform(root,rooms[i]);
+        assert(p);fe_showroom_prepared_free(p);
+        Handles before=live_handles();
+        p=fe_showroom_prepare_platform(root,rooms[i]);assert(p);
+        int steps=p->room->scene.count+9;
+        for(int step=0;step<steps;step++) {
+            FeShowroom *incomplete=NULL;
+            assert(fe_showroom_finish_step(&p,&incomplete)==0 && !incomplete);
+        }
+        fe_showroom_finish_cancel(p);
+        Handles after=live_handles();
+        assert(before.textures==after.textures && before.buffers==after.buffers &&
+               before.programs==after.programs);
+    }
+    assert(!fe_showroom_prepare_platform(root,"NoSuchRoom.BIN"));
+}
+
+static void check_shadow_data(const char *root) {
+    static const char *cars[]={"RSX","ECLIPSE","COROLLA"};
+    for(size_t i=0;i<sizeof cars/sizeof *cars;i++) {
+        char path[1024];long geometry_len=0,textures_len=0;
+        snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,cars[i]);
+        unsigned char *geometry=n2_read_file(path,&geometry_len);
+        snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",root,cars[i]);
+        unsigned char *textures=n2_read_file(path,&textures_len);
+        assert(geometry && textures && geometry_len>0 && textures_len>0);
+        CarShadow from_file={0},from_data={0};
+        car_shadow_load(&from_file,root,cars[i]);
+        car_shadow_load_data(&from_data,cars[i],geometry,geometry_len,textures,textures_len);
+        assert(!memcmp(from_file.box,from_data.box,sizeof from_file.box));
+        assert(from_file.tex.id && from_data.tex.id);
+        GLint old=0,width=0,height=0,other_width=0,other_height=0;
+        glGetIntegerv(GL_TEXTURE_BINDING_2D,&old);
+        glBindTexture(GL_TEXTURE_2D,rhi_texture_native_id(from_file.tex));
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&height);
+        assert(width>0 && height>0);
+        size_t bytes=(size_t)width*height*4;
+        unsigned char *a=malloc(bytes),*b=malloc(bytes);assert(a && b);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,a);
+        glBindTexture(GL_TEXTURE_2D,rhi_texture_native_id(from_data.tex));
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_WIDTH,&other_width);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D,0,GL_TEXTURE_HEIGHT,&other_height);
+        assert(width==other_width && height==other_height);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_UNSIGNED_BYTE,b);
+        assert(!memcmp(a,b,bytes));
+        glBindTexture(GL_TEXTURE_2D,(GLuint)old);
+        free(a);free(b);free(geometry);free(textures);
+        free_car_shadow(&from_file);free_car_shadow(&from_data);
+    }
+    CarShadow missing={0};
+    car_shadow_load_data(&missing,"NO_SUCH_CAR",NULL,0,NULL,0);
+    assert(!missing.tex.id && missing.box[0]==0 && missing.box[1]==0);
+    free_car_shadow(&missing);
+}
+
 int main(void) {
+    fe_alloc_self_test();
     char name[32];
     fe_showroom_light_name("CarLot01.BIN", name, sizeof name);
     assert(!strcmp(name, "CARLOT01"));
@@ -170,6 +278,8 @@ int main(void) {
     SDL_GLContext context = SDL_GL_CreateContext(window);
     assert(context);
     assert(rhi_device_create(&(RhiDeviceDesc){RHI_BACKEND_DEFAULT, 0, window}) == RHI_OK);
+    check_prepared(root);
+    check_shadow_data(root);
     check_rooms_stand(root);
     check_cycles(root);
     rhi_device_destroy();

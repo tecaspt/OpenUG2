@@ -20,7 +20,7 @@ int main(void) {
         cat.ev[i].name_key=ug_hash_upper(key);
     }
     strcpy(cat.car[0].name,"MIATA");strcpy(cat.car[1].name,"RX7");
-    FeChoice choice={0};GvScreen screen={0};choice.cat=&cat;choice.kind=3;choice.selected=1;
+    FeChoice choice={0};GvScreen screen={0};choice.cat=&cat;choice.kind=3;choice.remembered[3]=4202;
     assert(fet_open(&choice,&screen,&assets,0));
     assert(choice.track_name_keys[1]==cat.ev[0].name_key);
     assert(choice.track_map_ids[1]==cat.ev[0].id);
@@ -38,6 +38,7 @@ int main(void) {
     assert(fec_open(&choice,&screen,&assets));gv_screen_update(&screen,1000);fec_sync(&choice,&screen,.3f);
     int logo=guid(&screen,0xdcac7);assert(logo>=0 && screen.scene.nodes[logo].tex_override>0 && !screen.scene.nodes[logo].app_hidden);
     assert(!strcmp(choice.preview,cat.car[0].name));
+    int name=guid(&screen,0xdcc1b);assert(name>=0 && screen.scene.nodes[name].app_hidden);
     gv_screen_free(&screen);ug_assets_close(&assets);fet_free(&choice);
     puts("fe_polish_check: named layout alias, map, thumbnail and car badge PASS");return 0;
 }

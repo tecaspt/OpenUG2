@@ -38,7 +38,7 @@ static void build_data(void)
     memset(&cd, 0, sizeof cd);
     mk(0, "S1_A", H_A, CD_UNLOCK_STAGE,    CD_CAT_WORLD,   1, 0, 250, 10);
     mk(1, "S1_B", H_B, CD_UNLOCK_STAGE,    CD_CAT_WORLD,   1, 0, 300, 12);
-    mk(2, "S1_C", H_C, CD_UNLOCK_SCRIPTED, CD_CAT_INTRO,   1, 0, 100, 5);
+    mk(2, "S1_C", H_C, CD_UNLOCK_SCRIPTED, CD_CAT_WORLD,   1, 0, 100, 5);
     mk(3, "S1_U", H_D, CD_UNLOCK_URL,      CD_CAT_URL,     1, 1u << 16, 500, 20);   /* needs 1 stage win */
     mk(4, "S1_SPON", H_E, CD_UNLOCK_SPONSOR, CD_CAT_SPONSOR, 1, 0, 400, 15);
     mk(5, "S1_SUV", H_F, CD_UNLOCK_STAGE,  CD_CAT_WORLD,   1, 0, 999, 99);
@@ -51,6 +51,10 @@ static void build_data(void)
     cd.stage[0].index = 1; cd.stage[0].req_total = 2; cd.stage[0].req_url = 0; cd.stage[0].final_race = H_B;
     cd.stage[1].index = 2; cd.stage[1].req_total = 2; cd.stage[1].req_url = 1; cd.stage[1].nsponsors = 0;
     cd.nstage = 2;
+    for (int i = 0; i < cd.nstage; i++) {
+        memset(cd.stage[i].active_limit, -1, sizeof cd.stage[i].active_limit);
+        cd.stage[i].hidden_limit = -1;
+    }
     mkzone(0, H_A + 0x1000, 0, 0, 10, 10);
     mkzone(1, H_B + 0x1000, 100, 100, 110, 110);
     mkzone(2, H_H + 0x1000, 200, 200, 210, 210);
@@ -87,6 +91,7 @@ static void build_lot_data(void)
     cd.stage[1].index = 1; cd.stage[1].req_total = 1;
     cd.stage[2].index = 2; cd.stage[2].req_total = 9;
     cd.nstage = 3;
+    for (int i = 0; i < cd.nstage; i++) memset(cd.stage[i].active_limit, -1, sizeof cd.stage[i].active_limit);
     mkshop(0, "LOT1", H_LOT1, CD_SHOP_CAR_LOT, 0);
     mkshop(1, "CRIB", H_CRIB, CD_SHOP_CRIB, 0);
     mkshop(2, "LOT2", H_LOT2, CD_SHOP_CAR_LOT, 2);
@@ -108,6 +113,50 @@ static int lot_has(const CrLotCar *c, int n, const char *name)
     int i;
     for (i = 0; i < n; i++) if (!strcmp(c[i].name, name)) return i;
     return -1;
+}
+
+static void test_shop_height(void)
+{
+    static CareerState state;
+    float height = -999;
+    build_lot_data(); cr_new_stage0(&state, &cd, 0);
+    cd.nmarker = 1;
+    cd.marker[0] = (CdMarker){ H_LOT1, 105, 5, 10, 0 };
+    CHECK(cr_shop_height(&cd, 0, &height) && height == 10);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 10) == 0);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 17.99f) == 0);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 2.01f) == 0);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 18) == -1);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 2) == -1);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, NAN) == -1);
+    CHECK(cr_shop_hit(&state, &cd, 50, 50, 10) == -1);
+    cd.shop[0].hidden = 1;
+    CHECK(cr_shop_discover(&state, &cd, 105, 5, 30) == -1 && state.nshop_seen == 0);
+    CHECK(cr_shop_discover(&state, &cd, 105, 5, 10) == 0 && state.nshop_seen == 1);
+    CHECK(cr_shop_discover(&state, &cd, 105, 5, 10) == -1);
+    cd.shop[0].hidden = 0;
+    cd.marker[0].z = 0;
+    CHECK(cr_shop_height(&cd, 0, &height) && height == 0); /* sea level is a valid marker */
+    cd.marker[0].x = 100; cd.marker[0].y = 0;
+    CHECK(cr_shop_height(&cd, 0, &height)); /* edge marker */
+    cd.marker[0].z = NAN;
+    CHECK(!cr_shop_height(&cd, 0, &height));
+    cd.marker[0].z = 10;
+    cd.marker[0].x = 500;
+    CHECK(!cr_shop_height(&cd, 0, &height)); /* unrelated placement */
+    cd.nmarker = 0;
+    cd.zone[1].gps[0] = 105; cd.zone[1].gps[1] = 5; cd.zone[1].gps[2] = 10;
+    CHECK(cr_shop_height(&cd, 0, &height) && height == 10);
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 30) == -1);
+    cd.zone[1].gps[0] = 500; /* distant approach is not a height under this zone */
+    CHECK(!cr_shop_height(&cd, 0, &height));
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 30) == 0); /* missing safe height keeps XY behavior */
+    cd.nmarker = 1; cd.marker[0] = (CdMarker){ H_LOT1, 105, 5, 193, 0 };
+    cd.zone[1].gps[2] = 10;
+    CHECK(!cr_shop_height(&cd, 0, &height)); /* conflicting records */
+    CHECK(cr_shop_hit(&state, &cd, 105, 5, 10) == 0);
+    CHECK(!cr_shop_height(NULL, 0, &height) && !cr_shop_height(&cd, -1, &height));
+    CHECK(!cr_shop_height(&cd, cd.nshop, &height) && !cr_shop_height(&cd, 0, NULL));
 }
 
 static void test_lot(void)
@@ -135,13 +184,47 @@ static void test_lot(void)
     CHECK(n == 0);                                   /* no events before the car purchase (0x527d30) */
     CHECK(cr_shop_open(&s, &cd, 0) && cr_shop_open(&s, &cd, 1) && !cr_shop_open(&s, &cd, 2) && cr_shop_open(&s, &cd, 3));
     CHECK(!cr_shop_open(&s, &cd, -1) && !cr_shop_open(&s, &cd, 9));
-    CHECK(cr_shop_hit(&s, &cd, 105, 5) == 0 && cr_shop_hit(&s, &cd, 220, 20) == 1);
-    CHECK(cr_shop_hit(&s, &cd, 305, 5) == -1 && cr_shop_hit(&s, &cd, 405, 5) == 3 && cr_shop_hit(&s, &cd, 50, 50) == -1);
+    CHECK(cr_shop_hit(&s, &cd, 105, 5, 0) == 0 && cr_shop_hit(&s, &cd, 220, 20, 0) == 1);
+    CHECK(cr_shop_hit(&s, &cd, 305, 5, 0) == -1 && cr_shop_hit(&s, &cd, 405, 5, 0) == 3 && cr_shop_hit(&s, &cd, 50, 50, 0) == -1);
+    {   /* hidden shops: closed until their place is visited (0x51313A, 0x512ff0) */
+        static CareerState h, back;
+        static uint8_t file[65536];
+        size_t len = 0;
+        h = s; cd.shop[0].hidden = 1; cd.shop[2].hidden = 1;
+        CHECK(!cr_shop_open(&h, &cd, 0) && cr_shop_hit(&h, &cd, 105, 5, 0) == -1 && cr_shop_open(&h, &cd, 1));
+        CHECK(cr_shop_discover(&h, &cd, 50, 50, 0) == -1 && cr_shop_discover(&h, &cd, 305, 5, 0) == -1);   /* nowhere; later stage */
+        CHECK(cr_shop_discover(&h, &cd, 105, 5, 0) == 0 && cr_shop_discover(&h, &cd, 105, 5, 0) == -1);
+        CHECK(cr_shop_open(&h, &cd, 0) && cr_shop_hit(&h, &cd, 105, 5, 0) == 0);
+        len = cr_serialize(&h, file, sizeof file);
+        CHECK(len > 0 && cr_parse(&back, file, len) == ST_OK && state_eq(&h, &back));
+        h = s; h.shops_ready = 0; cr_refresh(&h, &cd);   /* a save without the record */
+        CHECK(h.shops_ready && h.nshop_seen == 1 && cr_shop_open(&h, &cd, 0));
+        cd.shop[0].hidden = 0; cd.shop[2].hidden = 0;
+    }
     /* lot inventory, region A */
     n = cr_lot_list(&s, &cd, inst, 4, lot, 16);
     CHECK(n == 2 && !strcmp(lot[0].name, "STARTER1") && !strcmp(lot[1].name, "CAR_V"));
     CHECK(lot[0].starter && lot[1].starter && !lot[0].owned && lot[0].price == 0 && cr_rule_car_price(&cd, "CAR_V") == 0);
     CHECK(cr_lot_list(&s, &cd, inst, 4, lot, 1) == 1);
+    {   /* Catalog costs affect later purchases, never the first starter or a failed purchase. */
+        CareerState priced = s;
+        cd.nstock_paint = 1;
+        cd.stock_paint[0].car = cd_hash("CAR_V");
+        cd.stock_paint[0].price = 18000;
+        CHECK(cr_rule_car_price(&cd, "CAR_V") == 18000);
+        CareerState first = s;
+        CHECK(cr_lot_list(&first, &cd, inst, 4, lot, 16) == 2 && lot[1].price == 0);
+        CHECK(cr_lot_buy(&first, &cd, inst, 4, "CAR_V", NULL) == CR_LOT_OK && first.bank == 0);
+        CHECK(cr_lot_buy(&priced, &cd, inst, 4, "STARTER1", NULL) == CR_LOT_OK && priced.bank == 0);
+        CHECK(cr_lot_list(&priced, &cd, inst, 4, lot, 16) == 2 && lot[1].price == 18000);
+        CareerState unchanged = priced;
+        CHECK(cr_lot_buy(&priced, &cd, inst, 4, "CAR_V", NULL) == CR_LOT_E_FUNDS && state_eq(&priced, &unchanged));
+        priced.bank = 18001;
+        CHECK(cr_lot_buy(&priced, &cd, inst, 4, "CAR_V", NULL) == CR_LOT_OK && priced.bank == 1 && cr_owns(&priced, "CAR_V"));
+        cd.stock_paint[0].price = -1;
+        CHECK(cr_rule_car_price(&cd, "CAR_V") == 0);
+        cd.nstock_paint = 0;
+    }
     CHECK(cr_lot_buy(&s, &cd, inst, 4, "CAR_U", &o) == CR_LOT_E_LOCKED);
     CHECK(cr_lot_buy(&s, &cd, inst, 4, "NOPE", &o) == CR_LOT_E_ARG);
     CHECK(cr_lot_buy(&s, &cd, inst, 4, NULL, &o) == CR_LOT_E_ARG);
@@ -332,6 +415,10 @@ static int state_eq(const CareerState *a, const CareerState *b)
         a->nowned != b->nowned || a->active != b->active || a->region != b->region ||
         strcmp(a->car, b->car) || memcmp(a->pose, b->pose, sizeof a->pose) || a->nextra != b->nextra ||
         memcmp(a->extra, b->extra, a->nextra)) return 0;
+    if (a->races_ready != b->races_ready || a->nactive != b->nactive || a->race_seed != b->race_seed ||
+        memcmp(a->active_race, b->active_race, (size_t)a->nactive * sizeof a->active_race[0])) return 0;
+    if (a->shops_ready != b->shops_ready || a->nshop_seen != b->nshop_seen ||
+        memcmp(a->shop_seen, b->shop_seen, sizeof a->shop_seen)) return 0;
     if (a->mag_mask != b->mag_mask || a->dvd_mask != b->dvd_mask || a->stars != b->stars) return 0;
     for (i = 0; i < a->nowned; i++) {
         if (strcmp(a->owned[i], b->owned[i]) || memcmp(&a->config[i], &b->config[i], sizeof a->config[i]) ||
@@ -648,7 +735,9 @@ static void test_retail_gates(void)
     d.nsponsor = 2; d.sponsor[0].hash = 0x800; d.sponsor[1].hash = 0x801; d.sponsor[1].reputation = 200;
     strcpy(d.sponsor[0].name, "A"); strcpy(d.sponsor[1].name, "B"); d.sponsor[0].race[0] = 1;
     d.dvd_stage[0] = 5; d.dvd_required = 1;
-    cr_new(&s, &d, "CAR_X"); s.stage = 5;
+    memset(d.stage[0].active_limit, -1, sizeof d.stage[0].active_limit);
+    d.stage[0].hidden_limit = -1;
+    cr_new(&s, &d, "CAR_X"); s.stage = 5; cr_refresh(&s, &d);
 #define WIN(h) cr_apply(&s, &d, &(CrResult){.race_hash = (h), .place = 1}, NULL, NULL, NULL)
     CHECK(cr_list(&s, &d, list, CD_MAX_RACES) == 2 && list[0] == 0 && list[1] == 1);   /* not the hidden and the last race */
     CHECK(cr_available(&s, &d, 2) && cr_zone_hit(&s, &d, 4, 4) == 2);                  /* but it is there (0x52804b) */
@@ -664,7 +753,7 @@ static void test_retail_gates(void)
     CHECK(!cr_available(&s, &d, 4));                         /* a sponsor win is not a world win (0x513510) */
     CHECK(WIN(W2) && cr_available(&s, &d, 4) && WIN(URL1));
     CHECK(!cr_available(&s, &d, 5) && WIN(HID) && !cr_available(&s, &d, 5));   /* the counts are there, the cover is not */
-    s.dvd_mask = 1;
+    s.dvd_mask = 1; cr_refresh(&s, &d);
     CHECK(cr_available(&s, &d, 5) && !cr_available(&s, &d, 6) && !cr_stage_complete(&s, &d));
     CHECK(WIN(URL2) && cr_list(&s, &d, list, CD_MAX_RACES) == 1 && list[0] == 6);       /* only the last race (0x527dce) */
     CHECK(!cr_stage_complete(&s, &d) && WIN(LAST) && cr_stage_complete(&s, &d));
@@ -684,6 +773,186 @@ static void test_retail_gates(void)
         s.stage = 4; CHECK(!cr_shop_open(&s, &d, 0));
     }
 #undef WIN
+}
+
+/* Active rotation on invented data: more events than slots in every discipline. */
+static int offered_range(const CareerState *s, const CareerData *d, int first, int count)
+{
+    int n = 0;
+    for (int i = first; i < first + count; i++) n += cr_available(s, d, i);
+    return n;
+}
+
+static void test_active_races(void)
+{
+    static CareerData d;
+    static CareerState s, t, before;
+    static uint8_t bytes[16384], other[16384], block[16384];
+    const int discipline[] = {0, 4, 5, 1, 2};
+    const int cap[] = {1, 1, 2, 1, 1, 2};
+    memset(&d, 0, sizeof d);
+    for (int i = 0; i < 42; i++) {
+        char name[32]; snprintf(name, sizeof name, "ROTATE_%d", i);
+        mk_in(&d, i, name, 0x9000u + i, CD_UNLOCK_STAGE, CD_CAT_WORLD, 1, 0, 0, 0);
+    }
+    for (int k = 0; k < 5; k++) {
+        for (int j = 0; j < 3; j++) {
+            d.race[3 * k + j].type = (uint8_t)discipline[k];
+            d.race[20 + 3 * k + j].category = CD_CAT_SPONSOR;
+            d.race[20 + 3 * k + j].type = (uint8_t)discipline[k];
+        }
+        d.race[15 + k].suv = 1; d.race[15 + k].type = (uint8_t)discipline[k];
+    }
+    for (int i = 35; i < 38; i++) { d.race[i].hidden = 1; d.race[i].type = (uint8_t)discipline[i - 35]; }
+    d.race[38].category = CD_CAT_URL; d.race[38].unlock_mode = CD_UNLOCK_URL; d.race[38].unlock_arg = 3u << 16;
+    d.race[39].category = CD_CAT_URL; d.race[39].unlock_mode = CD_UNLOCK_URL_FINAL;
+    d.race[39].unlock_arg = 1u << 24 | 4u << 16 | 18u << 8;
+    d.race[40].unlock_mode = CD_UNLOCK_SCRIPTED; d.race[40].unlock_arg = d.race[39].name_hash;
+    d.race[41].stage = 2;
+    d.nrace = 42; d.nstage = 2;
+    d.stage[0].index = 1; d.stage[0].final_race = d.race[40].name_hash;
+    d.stage[0].hidden_limit = 1; d.stage[0].nsponsors = 1; d.stage[0].sponsor[0] = 123;
+    for (int k = 0; k < 6; k++) d.stage[0].active_limit[k] = (int8_t)cap[k];
+    d.stage[1].index = 2; d.stage[1].final_race = d.race[41].name_hash; d.stage[1].active_limit[0] = 1;
+    d.nsponsor = 1; d.sponsor[0].hash = 123; strcpy(d.sponsor[0].name, "ROTATION");
+    d.sponsor[0].race[0] = d.sponsor[0].race[1] = 1;
+    d.sponsor[0].race[2] = 2; d.sponsor[0].race[3] = 3;
+    d.nstock_paint = 1; d.stock_paint[0].car = cd_hash("TRUCK"); d.stock_paint[0].type = 8;
+    cr_new(&s, &d, "ROAD");
+    cr_new(&t, &d, "ROAD");
+    CHECK(s.races_ready && state_eq(&s, &t));
+    for (int k = 0; k < 5; k++) CHECK(offered_range(&s, &d, 3 * k, 3) == cap[k]);
+    CHECK(offered_range(&s, &d, 15, 5) == 0 && offered_range(&s, &d, 20, 15) == 0);
+    CHECK(offered_range(&s, &d, 35, 3) == 1 && cr_available(&s, &d, 35)); /* table order */
+    CHECK(!cr_available(&s, &d, 38) && !cr_available(&s, &d, 40));
+    int withheld = 0;
+    for (int i = 0; i < 15; i++) withheld += cr_eligible(&s, &d, i) && !cr_available(&s, &d, i);
+    CHECK(withheld == 9);
+    before = s;
+    cr_refresh(&s, &d);
+    CHECK(state_eq(&s, &before)); /* querying/refreshing never rotates unfinished races */
+    int first = -1;
+    for (int i = 0; i < 15 && first < 0; i++) if (cr_available(&s, &d, i)) first = i;
+    CHECK(first >= 0);
+    if (first < 0) return;
+    CrResult r = res(d.race[first].name_hash, 2, 0, 0);
+    CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL));
+    CHECK(s.nactive == before.nactive && s.race_seed == before.race_seed &&
+          !memcmp(s.active_race, before.active_race, sizeof s.active_race));
+    r.place = 1; r.aborted = 1;
+    CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL));
+    CHECK(!memcmp(s.active_race, before.active_race, sizeof s.active_race));
+    r.aborted = 0;
+    CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL) && !cr_available(&s, &d, first));
+    for (int i = 0; i < before.nactive; i++) {
+        int at = cd_find(&d, before.active_race[i]);
+        CHECK(at == first || cr_available(&s, &d, at));
+    }
+    CHECK(offered_range(&s, &d, 3 * (first / 3), 3) + (first / 3 == 0) == cap[first / 3]); /* hidden counts in its discipline */
+    CHECK(cr_sponsor_choose(&s, &d, 0));
+    CHECK(offered_range(&s, &d, 20, 3) == 2 && offered_range(&s, &d, 23, 3) == 1 &&
+          offered_range(&s, &d, 26, 3) == 1 && offered_range(&s, &d, 29, 6) == 0);
+    /* The fourth contract selector also contributes; every sponsor discipline can be requested. */
+    for (int k = 0; k < 5; k++) {
+        memset(d.sponsor[0].race, 0, sizeof d.sponsor[0].race);
+        d.sponsor[0].race[3] = (uint8_t[]){1, 3, 2, 4, 5}[k];
+        cr_new(&t, &d, "ROAD"); CHECK(cr_sponsor_choose(&t, &d, 0));
+        CHECK(offered_range(&t, &d, 20 + 3 * k, 3) == 1 && offered_range(&t, &d, 20, 15) == 1);
+    }
+    d.sponsor[0].race[0] = d.sponsor[0].race[1] = 1;
+    d.sponsor[0].race[2] = 2; d.sponsor[0].race[3] = 3;
+    /* Buying an SUV replenishes its own quota without replacing road events. */
+    static const char *const installed[] = {"ROAD", "TRUCK"};
+    before = s;
+    CHECK(cr_lot_buy(&s, &d, installed, 2, "TRUCK", NULL) == CR_LOT_OK);
+    CHECK(offered_range(&s, &d, 15, 5) == 2);
+    for (int i = 0; i < before.nactive; i++) CHECK(cr_available(&s, &d, cd_find(&d, before.active_race[i])));
+    s.active = 0; strcpy(s.car, "ROAD"); cr_refresh(&s, &d);
+    CHECK(offered_range(&s, &d, 15, 5) == 0);
+    CHECK(s.nactive == before.nactive && !memcmp(s.active_race, before.active_race, sizeof s.active_race));
+    /* Full save round trip preserves order and the next random replacement. */
+    size_t n = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(n && cr_parse(&t, bytes, n) == ST_OK && state_eq(&s, &t));
+    int hidden = 35;
+    r = res(d.race[hidden].name_hash, 1, 0, 0);
+    CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL) && cr_apply(&t, &d, &r, NULL, NULL, NULL));
+    CHECK(state_eq(&s, &t) && cr_available(&s, &d, 36) && offered_range(&s, &d, 35, 3) == 1);
+    size_t m = cr_serialize(&t, other, sizeof other);
+    CHECK(m && cr_parse(&before, other, m) == ST_OK && state_eq(&t, &before));
+    /* Optional means absent, not a truncated new record. Load old saves through the data-aware path. */
+    StContainerView view;
+    CHECK(st_container_parse(bytes, n, &view) == ST_OK);
+    size_t pos = 0;
+    while (pos + 8 <= view.size_b && view.b[pos] != 17) {
+        uint32_t len = view.b[pos + 4] | (uint32_t)view.b[pos + 5] << 8 |
+                       (uint32_t)view.b[pos + 6] << 16 | (uint32_t)view.b[pos + 7] << 24;
+        pos += 8u + len;
+    }
+    CHECK(pos + 8 < view.size_b);
+    n = st_container_build(other, sizeof other, view.a, view.size_a, view.b, (uint32_t)pos);
+    CHECK(n && cr_parse(&t, other, n) == ST_OK && !t.races_ready && !t.nactive);
+    char root[] = "build/scratch/active_test_XXXXXX", profile[128];
+    CHECK(mkdtemp(root) != NULL);
+    snprintf(profile, sizeof profile, "%s/ROTATION", root); CHECK(mkdir(profile, 0700) == 0);
+    CHECK(cr_save_file(root, "ROTATION", &t) == ST_OK);
+    CHECK(cr_load_sync(root, "ROTATION", &t, &d) == ST_OK && t.races_ready && t.nactive > 0);
+    CHECK(offered_range(&t, &d, 35, 3) == 1);
+    /* Duplicate records, duplicate hashes, and an oversized count fail without changing the destination. */
+    memcpy(block, view.b, view.size_b); memcpy(block + view.size_b, view.b + pos, view.size_b - pos);
+    n = st_container_build(other, sizeof other, view.a, view.size_a, block, (uint32_t)(2 * view.size_b - pos));
+    before = t;
+    CHECK(n && cr_parse(&t, other, n) == ST_E_CORRUPT && state_eq(&t, &before));
+    memcpy(block, view.b, view.size_b); block[pos + 12] = CR_ACTIVE_MAX + 1;
+    n = st_container_build(other, sizeof other, view.a, view.size_a, block, view.size_b);
+    CHECK(n && cr_parse(&t, other, n) == ST_E_CORRUPT && state_eq(&t, &before));
+    memcpy(block, view.b, view.size_b); memcpy(block + pos + 20, block + pos + 16, 4);
+    n = st_container_build(other, sizeof other, view.a, view.size_a, block, view.size_b);
+    CHECK(n && cr_parse(&t, other, n) == ST_E_CORRUPT && state_eq(&t, &before));
+    /* A finite list must replenish through every prerequisite and leave a playable next stage. */
+    for (int guard = 0; guard < 100 && s.stage == 1; guard++) {
+        int next = -1;
+        for (int i = 0; i < d.nrace && next < 0; i++) if (cr_available(&s, &d, i)) next = i;
+        CHECK(next >= 0);
+        if (next < 0) break;
+        CHECK(offered_range(&s, &d, 35, 3) <= 1);
+        if (next == 40) CHECK(s.nactive == 1);
+        r = res(d.race[next].name_hash, 1, 0, 0);
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL));
+    }
+    CHECK(s.stage == 2 && s.nactive == 1 && cr_available(&s, &d, 41));
+    r = res(d.race[41].name_hash, 1, 0, 0);
+    CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL) && cr_stage_complete(&s, &d) && !s.nactive);
+    /* Zero forbids additions; -1 consumes the remaining pool, bounded by the list capacity. */
+    memset(d.stage[0].active_limit, 0, sizeof d.stage[0].active_limit); d.stage[0].hidden_limit = 0;
+    cr_new(&s, &d, "ROAD"); CHECK(s.nactive == 0);
+    d.stage[0].active_limit[0] = -1; d.stage[0].hidden_limit = -1;
+    cr_refresh(&s, &d);
+    CHECK(offered_range(&s, &d, 0, 3) == 3 && offered_range(&s, &d, 35, 3) == 3);
+    /* Different saved seeds select different subsets; repeated runs use no wall clock or global random state. */
+    d.stage[0].active_limit[0] = 1; d.stage[0].hidden_limit = 0;
+    uint32_t selected = 0; int varied = 0;
+    for (uint32_t seed = 0; seed < 16; seed++) {
+        cr_new(&s, &d, "ROAD"); s.nactive = 0; s.race_seed = seed; cr_refresh(&s, &d);
+        CHECK(s.nactive == 1);
+        if (!seed) selected = s.active_race[0]; else varied |= selected != s.active_race[0];
+    }
+    CHECK(varied);
+    /* Even an unlimited pool larger than the array must drain without starving its URL gate. */
+    memset(&d, 0, sizeof d);
+    for (int i = 0; i < 81; i++)
+        mk_in(&d, i, "CAPACITY", 0xA000u + i, CD_UNLOCK_STAGE, CD_CAT_WORLD, 1, 0, 0, 0);
+    d.nrace = 81; d.nstage = 1; d.stage[0].index = 1; d.stage[0].active_limit[0] = -1;
+    d.stage[0].final_race = d.race[80].name_hash;
+    d.race[80].category = CD_CAT_URL; d.race[80].unlock_mode = CD_UNLOCK_URL; d.race[80].unlock_arg = 80u << 16;
+    cr_new(&s, &d, "ROAD"); CHECK(s.nactive == CR_ACTIVE_MAX);
+    for (int step = 0; step < 81; step++) {
+        CHECK(s.nactive > 0 && s.nactive <= CR_ACTIVE_MAX);
+        int next = cd_find(&d, s.active_race[0]);
+        CHECK(next >= 0 && cr_available(&s, &d, next));
+        r = res(s.active_race[0], 1, 0, 0);
+        CHECK(cr_apply(&s, &d, &r, NULL, NULL, NULL));
+    }
+    CHECK(cr_stage_complete(&s, &d) && !s.nactive);
 }
 
 /* ---- career status: covers, star rating, req_dvd gate, progress (docs/parity/CAREER-STATUS.md) ---- */
@@ -1049,8 +1318,10 @@ static void test_sponsors(void)
     CHECK(state.bank == 1275 && cr_sponsor_current(&state, &data) == 0);
     CHECK(!cr_sponsor_choose(&state, &data, 1) && state.bank == 1275);
     CHECK(!cr_sponsor_pending(&state, &data));
-    CHECK(cr_available(&state, &data, 0) && cr_available(&state, &data, 1));
-    CHECK(!cr_available(&state, &data, 3)); /* only the three selected events */
+    CHECK(cr_eligible(&state, &data, 0) && cr_eligible(&state, &data, 1));
+    int active_sponsor = 0;
+    for (int i = 0; i < 4; i++) active_sponsor += cr_available(&state, &data, i);
+    CHECK(active_sponsor == 3); /* three randomly chosen circuit events */
     size_t length = cr_serialize(&state, bytes, sizeof bytes);
     CHECK(length && cr_parse(&loaded, bytes, length) == ST_OK);
     CHECK(loaded.sponsor[2] == 1001 && loaded.bank == 1275);
@@ -1077,8 +1348,15 @@ static void test_sponsors(void)
     StContainerView view;
     CHECK(st_container_parse(bytes, length, &view) == ST_OK);
     uint8_t header[8], oldbody[16384]; memcpy(header, view.a, 8); header[4] = 5;
-    memcpy(oldbody, view.b, view.size_b);
-    size_t oldlength = st_container_build(bytes, sizeof bytes, header, 8, oldbody, view.size_b - 40 - 24);   /* drop TLV 9 (sponsors, 8+32) and the trailing TLV 11 (covers, 8+16) */
+    size_t oldsize = 0;
+    for (size_t pos = 0; pos < view.size_b;) {
+        unsigned tag = view.b[pos] | (unsigned)view.b[pos + 1] << 8;
+        uint32_t len = view.b[pos + 4] | (uint32_t)view.b[pos + 5] << 8 |
+                       (uint32_t)view.b[pos + 6] << 16 | (uint32_t)view.b[pos + 7] << 24;
+        if (tag != 9 && tag != 11 && tag != 17) { memcpy(oldbody + oldsize, view.b + pos, 8u + len); oldsize += 8u + len; }
+        pos += 8u + len;
+    }
+    size_t oldlength = st_container_build(bytes, sizeof bytes, header, 8, oldbody, (uint32_t)oldsize);
     CHECK(oldlength && cr_parse(&loaded, bytes, oldlength) == ST_OK);
     CHECK(!loaded.sponsor[2] && loaded.bank == 1275 && cr_sponsor_pending(&loaded, &data));
 }
@@ -1521,6 +1799,7 @@ static void test_retail_visual_shop(const CareerData *cd)
     CHECK(offers[2].price == 300 && offers[3].price == 1000);
     int special = -1;
     for (int i = 0; i < cd->nshop; i++) if (cd->shop[i].type == CD_SHOP_SPECIALTY) special = i;
+    s.shops_ready = 0;   /* every shop counts as found: this test is about the parts */
     CHECK(cr_visual_buy(&s,cd,special,CR_VIS_AUDIO,34,offers[1].part->key) == CR_PERF_OK);
     cr_visual_config(&s,cd,&look);
     CHECK(look.car.parts[N2_PART_AUDIO] == 2);
@@ -1613,6 +1892,7 @@ static void test_retail_visual_parts(const CareerData *cd)
     CHECK(cr_install_visual_part(&t, cd, 39, 0) == ST_OK);
     CHECK(cr_visual_points(&t, cd) == 4940 && cr_dvd_won(&t, 9));
     const char *const installed[] = {"240SX", "COROLLA"};
+    t.bank += cr_rule_car_price(cd, "COROLLA"); /* Fund the second car; this check isolates per-car visual state. */
     CHECK(cr_lot_buy(&t, cd, installed, 2, "COROLLA", NULL) == CR_LOT_OK);
     CHECK(t.extra_visual[0][161] == s.extra_visual[0][161] && t.extra_visual[1][161] == 0 && cr_visual_points(&t, cd) == 0);
 }
@@ -1928,6 +2208,7 @@ int main(void)
     test_retail_payouts();
     test_sms();
     test_retail_gates();
+    test_active_races();
     test_aero_from_visual_parts();
     test_perf();
     test_vinyl();
@@ -2096,6 +2377,7 @@ int main(void)
     test_visual_shop();
     test_body_offers();
     test_sponsors();
+    test_shop_height();
     test_lot();
     test_save2();
     test_save3();
@@ -2158,6 +2440,7 @@ int main(void)
         rd.stage[0].index = 0; rd.stage[0].req_total = 1;
         rd.stage[0].final_race = rd.race[2].name_hash;   /* the crib closes Stage 0, as retail's DDAY_EVENT_B */
         rd.nstage = 1;
+        memset(rd.stage[0].active_limit, -1, sizeof rd.stage[0].active_limit);
         mkshop_in(&rd, 0, "CC_CAR_LOT_1", 0x900, CD_SHOP_CAR_LOT, 0);
         mkshop_in(&rd, 1, "CRIB_1", 0x901, CD_SHOP_CRIB, 0);
         rd.nshop = 2;
@@ -2201,7 +2484,7 @@ int main(void)
         /* The drive stays off the map on the hidden flag alone (not the scripted unlock). */
         s.nowned = 1;   /* stage 0 has no events at all before the purchase */
         CHECK(!cr_available(&s, &rd, 4));
-        rd.race[4].hidden = 0;
+        rd.race[4].hidden = 0; cr_refresh(&s, &rd);
         CHECK(cr_available(&s, &rd, 4));
         s.nowned = 0;
         CHECK(!cr_available(&s, &rd, 4));

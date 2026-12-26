@@ -24,11 +24,11 @@ LatCommand lat_filter(const LatFilter*i){
  if(!i->analog)limit*=1-(double)i->contact_cut;
  o.latch=i->latch;if(o.latch){if(fabsf(i->sigma)<5||i->speed<0)o.latch=0;}
  else if(fabsf(i->sigma)>15&&i->speed>=13.410818099975586f)o.latch=1;
- if(j*i->sigma<0&&(o.latch||fabs(i->sigma)>limit))limit=fmin(fabs(i->sigma),45)*(i->analog?1:lat_curve("C",(float)fabs(j)));
+ if(j*i->sigma<0&&(o.latch||fabs(i->sigma)>limit))limit=fmin(fabs(i->sigma),45)*(i->analog?1:i->drift?drift_curve(&i->drift->counter,(float)fabs(j)):lat_curve("C",(float)fabs(j)));
  else if(fabsf(i->history)>=.5f)limit=fmax(limit,i->previous_limit);
  o.previous_limit=i->previous_limit;if(!i->analog){limit=fmin(limit,45);o.previous_limit=(float)limit;}
  double angle=clamp(limit*i->gain*j,-45,45);
- if(!i->analog){double step=180*i->rate_history*response*lat_curve("T",fabsf(i->history))*i->gain*i->dt;angle=clamp(angle,i->old_degrees-step,i->old_degrees+step);}
+ if(!i->analog){double step=(i->drift?i->drift->rate_scale:180)*i->rate_history*response*lat_curve("T",fabsf(i->history))*i->gain*i->dt;angle=clamp(angle,i->old_degrees-step,i->old_degrees+step);}
  /* Two signed truncations are deliberate (S4-2). */
  int32_t units=(int32_t)(angle*65536);o.command=(uint16_t)(units/360);
  o.mapped=(float)j;o.limit=(float)limit;o.degrees=(float)angle;return o;

@@ -916,6 +916,7 @@ static void query_caps(RhiCaps *c) {
     c->scene_target = 1;
     /* One 2D image dimension bounds both the target and a texture. */
     c->max_viewport[0] = c->max_viewport[1] = (int32_t)lim->maxImageDimension2D;
+    c->samples = c->max_samples = 1;
     c->max_texture_size = (int32_t)lim->maxImageDimension2D;
     c->tex_bc1 = bc_supported(VK_FORMAT_BC1_RGBA_UNORM_BLOCK);   /* DXT1 */
     c->tex_bc2 = bc_supported(VK_FORMAT_BC2_UNORM_BLOCK);        /* DXT3 */
@@ -1726,7 +1727,11 @@ fail:
     s->color.id = 0; memset(t, 0, sizeof *t);
     return RHI_ERR_OUT_OF_MEMORY;
 }
-/* Multisampled scene targets are not implemented on this backend (caps.max_samples 0). */
+/* Vulkan stays single-sampled. */
+void rhi_set_samples(int samples) {
+    static int warned;
+    if (samples > 1 && !warned) { fprintf(stderr, "anti-aliasing: Vulkan draws at one sample\n"); warned = 1; }
+}
 RhiResult rhi_scene_target_set_samples(RhiSceneTarget h, int samples) { (void)h; (void)samples; return RHI_ERR_UNSUPPORTED; }
 int rhi_scene_target_is_selected(RhiSceneTarget h) { return h.id && h.id == g_vk.selected_scene.id && scene_find(h); }
 RhiTexture rhi_scene_target_color(RhiSceneTarget h) { VkScene *s = scene_find(h); return s ? s->color : (RhiTexture){0}; }

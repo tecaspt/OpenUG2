@@ -31,6 +31,7 @@ typedef struct {
 
 typedef struct {
     NosPurgePart part;
+    int plain;                              /* another car effect: stored colours, no mirrored side */
     int nemitter;
     NosPurgeEmitter emitter[NOS_PURGE_EMITTERS];
 } NosPurge;
@@ -138,11 +139,9 @@ static inline void nos_purge_recolour(ShopFxDef *f, const float shift[3]) {
     }
 }
 
-/* d is a whole GLOBALB. 0: this key is no purge part or its emitters are missing. */
-static inline int nos_purge_read(NosPurge *g, const unsigned char *d, long len, uint32_t key) {
+/* The emitters of g->part.effect. d is a whole GLOBALB. */
+static inline int nos_purge_emitters(NosPurge *g, const unsigned char *d, long len) {
     long at, size, ndef = 0, nplace = 0;
-    memset(g, 0, sizeof *g);
-    if (!nos_purge_part_read(d, len, key, &g->part)) return 0;
     const unsigned char *def = NULL, *place = NULL;
     if (nos_purge_chunk(d, 0, len, 0x35021u, &at, &size)) def = shop_records(d, at, at + size, 4, SHOP_DEF_BYTES, &ndef);
     if (nos_purge_chunk(d, 0, len, 0x35020u, &at, &size)) place = shop_records(d, at, at + size, 6, SHOP_PLACEMENT_BYTES, &nplace);
@@ -159,7 +158,7 @@ static inline int nos_purge_read(NosPurge *g, const unsigned char *d, long len, 
             if (!shop_fx_def_fields(r, &e->def) || !shop_floats(r + 0x54, &e->inherit, 1)) continue;
             for (int a = 0; a < 3; a++) ok &= shop_floats(place + 0x40 + 16 * a, e->axis[a], 3);
             if (!ok) continue;
-            nos_purge_recolour(&e->def, g->part.hsl[p]);
+            if (!g->plain) nos_purge_recolour(&e->def, g->part.hsl[p]);
             e->inherit = fminf(fmaxf(e->inherit, 0), 1);
             e->place = (uint8_t)p;
             shop_text(r + 0x1c0, 0x30, e->texture, sizeof e->texture);
@@ -168,13 +167,24 @@ static inline int nos_purge_read(NosPurge *g, const unsigned char *d, long len, 
     }
     return g->nemitter;
 }
+/* 0: this key is no purge part or its emitters are missing. */
+static inline int nos_purge_read(NosPurge *g, const unsigned char *d, long len, uint32_t key) {
+    memset(g, 0, sizeof *g);
+    return nos_purge_part_read(d, len, key, &g->part) ? nos_purge_emitters(g, d, len) : 0;
+}
+/* Another effect of the car by its CARFX name, with positions in place 0. */
+static inline int nos_purge_read_effect(NosPurge *g, const unsigned char *d, long len, const char *name) {
+    memset(g, 0, sizeof *g);
+    g->plain = 1; g->part.effect[0] = nos_purge_hash(name); g->part.nozzle[0][0] = g->part.nozzle[0][1] = 1;
+    return nos_purge_emitters(g, d, len);
+}
 
-/* One call of the effect: retail hands each emitter one second of emitter time, so `rate` is the number of particles
- * per call (0x615de0, 0x491fa1). nozzle: positions in the car's axes [place][left, right]; have: which exist.
+/* One call of the effect: retail hands each emitter `seconds` of emitter time, one for the purge, so `rate` times that is
+ * the number of particles per call (0x615de0, 0x491fa1). nozzle: positions in the car's axes [place][left, right]; have: which exist.
  * car: column-major model matrix of the body; velocity in m/s. */
 static inline void nos_purge_emit(NosPurgeFx *fx, const NosPurge *g, const float nozzle[NOS_PURGE_PLACES][2][3],
                                   const uint8_t have[NOS_PURGE_PLACES][2], const float car[16], const float velocity[3],
-                                  const float cam[3]) {
+                                  const float cam[3], float seconds) {
     ShopEmitter one = { .rng = fx->rng ? fx->rng : 2654435761u };
     for (int i = 0; i < g->nemitter; i++) for (int side = 0; side < 2; side++) {
         const NosPurgeEmitter *e = &g->emitter[i];
@@ -185,12 +195,12 @@ static inline void nos_purge_emit(NosPurgeFx *fx, const NosPurge *g, const float
             for (int k = 0; k < 3; k++) {
                 at.pos[a] += nozzle[e->place][side][k] * car[4 * k + a];
                 /* the marked side mirrors the car's y column (0x615eb2): the wheel's left, the hood's right */
-                float sign = k == 1 && side == (e->place == NOS_PURGE_HOOD) ? -1.0f : 1.0f;
+                float sign = !g->plain && k == 1 && side == (e->place == NOS_PURGE_HOOD) ? -1.0f : 1.0f;
                 for (int row = 0; row < 3; row++) at.axis[row][a] += sign * e->axis[row][k] * car[4 * k + a];
             }
         }
         if (!shop_fx_near(&at, cam, e->def.reach)) continue;
-        float left = 1, wait = 0;
+        float left = seconds, wait = 0;
         while (left >= wait) {
             left -= wait;
             one.n = 0;
@@ -213,5 +223,15 @@ static inline int nos_purge_step(NosPurgeFx *fx, const NosPurge *g, float dt) {
         if (fx->live[i].emitter < g->nemitter && shop_fx_move(&fx->live[i].p, &g->emitter[fx->live[i].emitter].def, dt))
             fx->live[kept++] = fx->live[i];
     return fx->n = kept;
+}
+/* Simulation calls owed by one frame, independent of how many views draw it. */
+static inline void nos_purge_update(NosPurgeFx *fx, const NosPurge *g,
+                                    const float nozzle[NOS_PURGE_PLACES][2][3],
+                                    const uint8_t have[NOS_PURGE_PLACES][2], const float car[16],
+                                    const float velocity[3], const float eye[3], int purging, int ticks, float dt) {
+    for (int t = 0; t < ticks; t++) {
+        if (purging) nos_purge_emit(fx, g, nozzle, have, car, velocity, eye, 1);
+        nos_purge_step(fx, g, dt);
+    }
 }
 #endif

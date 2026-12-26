@@ -24,9 +24,11 @@ int main(int argc,char **argv) {
      * when a career is newly started, never on a load. Funding the saved state here is what
      * lets the buy land and the debit persist into the cold restart that has to prove it. */
     if(argc>6)st.bank=(int32_t)want_bank;
-    if(sh<0||!cr_shop_open(&st,&cd,sh))return 1;
-    int z=cd_find_zone(&cd,cd.shop[sh].zone_hash),m=cd_find_marker(&cd,cd.shop[sh].hash);
+    int z=sh<0?-1:cd_find_zone(&cd,cd.shop[sh].zone_hash),m=sh<0?-1:cd_find_marker(&cd,cd.shop[sh].hash);
     if(z<0||m<0)return 1;
+    float shop_height=cd.marker[m].z; cr_shop_height(&cd,sh,&shop_height);
+    cr_shop_discover(&st,&cd,cd.zone[z].cx,cd.zone[z].cy,shop_height);
+    if(!cr_shop_open(&st,&cd,sh))return 1;
     for(int i=0;i<4;i++){st.pose[0]+=cd.zone[z].poly[i][0]*.25f;st.pose[1]+=cd.zone[z].poly[i][1]*.25f;}
     st.pose[2]=cd.marker[m].z;st.pose[3]=cd.marker[m].heading;
     st_profile_defaults(&profile,0);

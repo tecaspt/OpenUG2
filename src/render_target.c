@@ -119,12 +119,13 @@ int render_target_begin(RenderTarget *rt, int w, int h, float scale)
     const RhiCaps *caps;
     RhiSceneTarget replacement = {0};
     int sw, sh, samples;
+    static int warned;
     if (!rt) return 0;
     if (!isfinite(scale)) scale = 1.f;
     if (scale < 0.5f) scale = 0.5f;
     if (scale > 1.f) scale = 1.f;
     samples = rt->samples > 1 ? rt->samples : 1;
-    if (scale == 1.f && !rt->tint_enabled && samples == 1) { rt->active = 0; rt->effective_scale = 1.f; return 0; }
+    if (scale == 1.f && !rt->tint_enabled && samples == 1 && !rt->partial) { rt->active = 0; rt->effective_scale = 1.f; return 0; }
     if (rt->active) {
         if (rhi_scene_target_is_selected(rt->target)) return 0;
         rt->active = 0;
@@ -142,12 +143,17 @@ int render_target_begin(RenderTarget *rt, int w, int h, float scale)
         if (sh > 2) sh &= ~1;
     }
     if (rt->failed_w == sw && rt->failed_h == sh) return 0;
+    if (samples > 1 && caps->max_samples < 2 && !warned) {
+        fprintf(stderr, "anti-aliasing: scene target unavailable; drawing without\n"); warned = 1;
+    }
     if (samples > caps->max_samples) samples = caps->max_samples > 1 ? caps->max_samples : 1;
     if (!rt->target.id || rt->scene_w != sw || rt->scene_h != sh || rt->scene_samples != samples) {
         if (rhi_scene_target_create(sw, sh, &replacement) != RHI_OK) goto failed;
         /* A refused multisample allocation leaves a usable single-sample target. */
-        if (samples > 1 && rhi_scene_target_set_samples(replacement, samples) != RHI_OK)
-            fprintf(stderr, "render target: %dx multisampling unavailable at %dx%d\n", samples, sw, sh);
+        if (samples > 1 && rhi_scene_target_set_samples(replacement, samples) != RHI_OK && !warned) {
+            fprintf(stderr, "render target: %dx multisampling unavailable at %dx%d; drawing without\n", samples, sw, sh);
+            warned = 1;
+        }
     }
     if (!prepare_compositor(rt, caps->backend)) goto failed;
     if (rt->tint_enabled && !post_chain_prepare(&rt->post, sw, sh, caps->backend)) goto failed;
@@ -234,14 +240,15 @@ void render_target_present(RenderTarget *rt)
     if (rhi_cmd_unselect_scene_target() == RHI_OK) {
         rhi_gpu_mark(scene.id ? RHI_GPU_GLOW : RHI_GPU_SCENE);
         /* Every path below covers the drawable, so nothing of it is loaded. */
-        rhi_cmd_discard_main();
+        if (!rt->partial) rhi_cmd_discard_main();
         rhi_cmd_save_state(&state);
-        rhi_cmd_set_viewport(0, 0, rt->drawable_w, rt->drawable_h);
+        rhi_cmd_set_viewport(rt->view_x, rt->view_y, rt->drawable_w, rt->drawable_h);
         if (!scene.id) scene = rhi_scene_target_color(rt->target);
         if (rt->tint_enabled) {
             PostInputs in = {0};
             post_inputs(rt, &in);
             in.streaks = layer;
+            in.view_x = rt->view_x; in.view_y = rt->view_y;
             if (post_chain_draw(&rt->post, scene, rt->vertices,
                                 rt->drawable_w, rt->drawable_h, &in)) {
                 rhi_cmd_restore_state(&state);

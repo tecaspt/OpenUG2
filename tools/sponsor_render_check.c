@@ -44,6 +44,11 @@ int main(int argc,char **argv) {
     CK(win);RhiDeviceDesc dev={RHI_BACKEND_DEFAULT,0,win};CK(rhi_device_create(&dev)==RHI_OK);
     static CareerData cd;CareerState state;CK(cd_load(&cd,argv[1]));
     cr_new(&state,&cd,"GOLF");state.stage=2;state.bank=1250;
+    /* Contracts open after a stage world win; zero average reputation keeps Eurolite locked. */
+    for (int i=0;i<cd.nrace;i++) if (cd.race[i].stage==2 && cd.race[i].category==CD_CAT_WORLD && !cd.race[i].suv) {
+        state.rec[0]=(CrRaceRec){.hash=cd.race[i].name_hash,.flags=CR_REC_WON};state.nrec=1;state.won=1;break;
+    }
+    CK(state.nrec==1 && cr_sponsor_eligible(&state,&cd,0) && !cr_sponsor_eligible(&state,&cd,1));
     FeMenu *menu=fem_create(argv[1],NULL,0);CK(menu);
     fem_open_sponsor(menu,&cd,&state);draw(menu,argv[2],"render-popup");
     CK(tap(menu,win,773,451).kind==FEM_REQ_NONE);draw(menu,argv[2],"render-choice");

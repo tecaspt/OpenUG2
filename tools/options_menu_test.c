@@ -197,6 +197,11 @@ static void test_tvg04(void) {
             CHECK(fabsf(om_row_fill(&f.m, lod) - (float)jnum(ex, "initial_fill_fraction", -1)) < 1e-5f, "%s: fill", id);
             CHECK(f.g.v[ST_GFX_PERF_LEVEL] == (int)stored->num, "%s: stored setting rewritten on build", id);
             CHECK(!om_apply_pending(&f.m), "%s: build requested an apply", id);
+            if ((int)stored->num == 0) {          /* port: the host names the look of a store without a level */
+                f.cfg.unset_level = 5;
+                om_open(&f.m, &f.cfg, &f.g, &f.caps, &f.store, 0);
+                CHECK(om_row_value(&f.m, find_row(&f.m, "Level Of Detail")) == 5 && f.g.v[ST_GFX_PERF_LEVEL] == 0, "unset level shown");
+            }
             fx_close(&f);
             continue;
         }
@@ -695,6 +700,51 @@ static void hub_open(Fx *f) {
     om_config_default(&f->cfg, OM_CTX_INGAME);
     om_open_hub(&f->m, &f->cfg, &f->g, &f->caps, &f->store);
 }
+/* The front-end hub (main menu, Options): its own package and timing, Display returns to it, Back leaves to
+ * the main menu, Start does nothing. */
+static void test_frontend_hub(void) {
+    Fx f;
+    hub_open(&f);
+    om_open_frontend_hub(&f.m, &f.cfg, &f.g, &f.caps, &f.store);
+    CHECK(om_screen(&f.m) == OM_SCREEN_HUB && !strcmp(om_package_name(f.m.cfg.ctx, OM_SCREEN_HUB), "UI_OptionsMain.fng") &&
+          om_package_key(f.m.cfg.ctx, OM_SCREEN_HUB) == 0x1E74C936u, "front-end hub package");
+    CHECK(om_exit_ms(OM_CTX_FRONTEND, OM_SCREEN_HUB) == 140, "front-end hub exit 140 ms");
+    uint32_t k; const char *t = om_header(OM_CTX_FRONTEND, OM_SCREEN_HUB, 0, &k);
+    CHECK(k == OM_KEY_TITLE_OPTIONS && t && !strcmp(t, "Options"), "front-end hub header");
+    om_input(&f.m, OM_IN_START);
+    CHECK(!f.m.exiting && om_is_open(&f.m), "Start does nothing on the front-end hub");
+    /* With no profile the unavailable Audio entry is skipped at open. */
+    CHECK(om_hub_focus(&f.m) == 1, "front-end hub opens on the available Display entry");
+    om_input(&f.m, OM_IN_ACCEPT);
+    om_update(&f.m, 0.139f);
+    CHECK(om_screen(&f.m) == OM_SCREEN_HUB, "switch waits for the 140 ms exit");
+    om_update(&f.m, 0.002f);
+    CHECK(om_screen(&f.m) == OM_SCREEN_DISPLAY && !strcmp(om_package_name(f.m.cfg.ctx, OM_SCREEN_DISPLAY), "UI_Options.fng"), "front-end Display");
+    om_input(&f.m, OM_IN_START);
+    CHECK(!f.m.exiting, "Start does nothing on the front-end Display");
+    om_input(&f.m, OM_IN_BACK);
+    om_update(&f.m, 0.2f);
+    CHECK(om_screen(&f.m) == OM_SCREEN_HUB && om_hub_focus(&f.m) == 1 && f.m.registry_writes == 1, "Display Back writes and returns to the front-end hub");
+    CHECK(om_poll_event(&f.m) == OM_EV_LEAVE_TO_HUB, "leave-to-hub event");
+    om_input(&f.m, OM_IN_BACK);
+    om_update(&f.m, 0.2f);
+    CHECK(!om_is_open(&f.m) && om_poll_event(&f.m) == OM_EV_LEAVE_TO_PAUSE && f.m.registry_writes == 1, "hub Back leaves to the main menu");
+    /* the plain front-end Display still closes on Back: the hub flag does not linger */
+    om_open(&f.m, &(OmConfig){ .ctx = OM_CTX_FRONTEND }, &f.g, &f.caps, &f.store, 0);
+    om_input(&f.m, OM_IN_BACK);
+    om_update(&f.m, 0.2f);
+    CHECK(!om_is_open(&f.m) && om_poll_event(&f.m) == OM_EV_LEAVE_TO_HUB, "Display opened alone closes");
+    /* The existing frontend hub has always treated Start as resume. */
+    f.cfg.ctx = OM_CTX_FRONTEND;
+    om_open_hub(&f.m, &f.cfg, &f.g, &f.caps, &f.store);
+    om_input(&f.m, OM_IN_ACCEPT);
+    om_update(&f.m, 0.001f);
+    CHECK(om_screen(&f.m) == OM_SCREEN_DISPLAY, "existing front-end hub transitions immediately");
+    om_open_hub(&f.m, &f.cfg, &f.g, &f.caps, &f.store);
+    om_input(&f.m, OM_IN_START);
+    om_update(&f.m, 0.2f);
+    CHECK(!om_is_open(&f.m) && om_poll_event(&f.m) == OM_EV_RESUME_GAME, "existing front-end hub Start resumes");
+}
 static void test_hub(void) {
     Fx f;
     hub_open(&f);
@@ -816,6 +866,30 @@ static void test_mouse_look_setting(void) {
     fx_close(&f);
 }
 
+static void test_host_rows(void) {   /* Quick Race's option screens */
+    static const OmText word[3] = { { 0x1A84D5E7u, "Easy" }, { 0x632B8DA7u, "Medium" }, { 0xDBBCF37Cu, "Hard" } }, num[2] = { { 0, "1" }, { 0, "2" } };
+    int a = 1, b = 7;
+    const OmHostRow rows[2] = { { 1, "Difficulty", word, 3, &a }, { 2, "Laps", num, 2, &b } };
+    OptionsMenu m; memset(&m, 0, sizeof m);
+    uint32_t key;
+    om_open_host(&m, OM_SCREEN_QR_MODE, rows, 2);
+    CHECK(om_row_count(&m) == 2 && om_focus(&m) == 0 && !strcmp(om_package_name(OM_CTX_FRONTEND, OM_SCREEN_QR_MODE), "UI_QRModeOptions.fng"), "host rows open on row 1");
+    CHECK(!strcmp(om_row_value_text(&m, 0, &key), "Medium") && key == 0x632B8DA7u, "value text and key");
+    CHECK(!strcmp(om_row_value_text(&m, 1, &key), "2") && key == 0, "a value outside its range shows the nearest one");
+    om_input(&m, OM_IN_RIGHT); om_input(&m, OM_IN_RIGHT);
+    CHECK(a == 0, "past the last value comes the first");
+    om_input(&m, OM_IN_LEFT);
+    CHECK(a == 2, "and back");
+    om_input(&m, OM_IN_DOWN); om_input(&m, OM_IN_LEFT);
+    CHECK(om_focus(&m) == 1 && b == 0 && a == 2, "only the focused row changes");
+    GlAnchors g = om_anchors(OM_CTX_FRONTEND, OM_SCREEN_QR_MODE);
+    GlPt r = gl_right_arrow_tl(&g, 1);
+    om_pointer_click(&m, r.x + 3, r.y + 3);
+    CHECK(b == 1, "a click on the arrow steps");
+    om_input(&m, OM_IN_ACCEPT); om_input(&m, OM_IN_BACK); om_input(&m, OM_IN_START); om_update(&m, 1.0f);
+    CHECK(om_screen(&m) == OM_SCREEN_QR_MODE && a == 2 && b == 1 && om_poll_event(&m) == OM_EV_NONE && !om_apply_pending(&m), "Accept and Back are the host's");
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) g_dir = argv[1];
     test_tvg01();
@@ -826,7 +900,9 @@ int main(int argc, char **argv) {
     test_tvg06();
     test_behaviour();
     test_hub();
+    test_frontend_hub();
     test_mouse_look_setting();
+    test_host_rows();
     printf("options_menu_test: %d checks, %d failed -> %s\n", g_checks, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

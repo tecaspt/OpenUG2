@@ -82,9 +82,11 @@ typedef struct RhiCaps {
     uint8_t    scene_target;     /* RGBA8 + packed depth/stencil scene targets */
     uint8_t    gpu_timer;        /* RhiTimer measurements work (profiling) */
     int32_t    max_texture_size; /* largest texture width/height, pixels */
+    int32_t    samples;          /* effective scene/main samples used by this frame */
     int32_t    max_samples;      /* scene-target multisampling limit; <= 1 = none */
 } RhiCaps;
 
+void rhi_set_samples(int samples); /* main target; <= 1 disables, applied on the next main frame */
 const RhiCaps *rhi_caps(void);   /* valid after rhi_device_create */
 
 /* ------------------------------------------------------------------------------ */

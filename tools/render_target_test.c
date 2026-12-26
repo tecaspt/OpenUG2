@@ -23,7 +23,6 @@ RhiResult rhi_scene_target_create(int32_t w, int32_t h, RhiSceneTarget *out) {
 RhiResult rhi_scene_target_set_samples(RhiSceneTarget t,int samples) { CALL(); (void)t;(void)samples; return RHI_ERR_UNSUPPORTED; }
 void rhi_scene_target_destroy(RhiSceneTarget t) { CALL(); if (t.id) ++destroys; }
 RhiTexture rhi_scene_target_color(RhiSceneTarget t) { RhiTexture x = {t.id}; CALL(); return x; }
-RhiTexture rhi_scene_target_flip(RhiSceneTarget t) { RhiTexture x = {t.id}; CALL(); return x; }
 int rhi_scene_target_is_selected(RhiSceneTarget t) { CALL(); return t.id && selected; }
 RhiResult rhi_cmd_select_scene_target(RhiSceneTarget t) { CALL(); assert(t.id && !selected); if (fail_select) return RHI_ERR_INVALID; selected=1; return RHI_OK; }
 RhiResult rhi_cmd_unselect_scene_target(void) { CALL(); assert(selected); selected=0; step=1; return RHI_OK; }

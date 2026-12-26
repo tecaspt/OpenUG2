@@ -543,3 +543,12 @@ at file offset `0x747cc0` confirms the hashes, attachment index 10, rate,
 lifetime, position box and coefficient vectors documented above. This
 verification does not add a level-dependent size factor or a world-space
 motion model to the local sprite API.
+
+## In OpenUG2 (2026-12-25)
+`src/exhaust_flame_draw.h` draws the effect with the emitter routine of the nitrous purge (`src/nos_purge.h`, the same `0x491e50`): record, texture
+and blend mode (additive, from the texture) come from the user's files, positions from the two exhaust markers of the car. A burst of strength
+v/3.5 emits 1 + floor(8 v/3.5) particles per tip: 5 at turbo level 2, 7 at level 3. The record's axis turns its "up" to the rear of the car, so
+the particles leave the tip backwards at 2.4 to 6 m/s plus the car's velocity.
+`make nos-purge-test` checks count, place, direction and life against the installed data; `--dev-flame V` fires a burst of strength V every half
+second. [assumed] A burst starts at the car's drawn position of that frame, not at the position of the simulation tick.
+Open: opponents, the second player, network players, Instant Replay; the four other marker names of list 10.

@@ -46,8 +46,7 @@ void fec_sync(FeChoice *c,GvScreen *s,float seconds) {
     c->car_status[0]=0;
     for(int i=0;i<s->scene.n;i++) {
         UgNode *n=&s->scene.nodes[i];
-        /* [inferred] Runtime car name replaces the authored default-string field. */
-        if(n->obj->guid==0xdcc1b){n->text_override=name;n->app_hidden=0;float alpha=255;ug_scene_app_write(&s->scene,i,UG_P_COLOR+3,1,&alpha);}
+        if(n->obj->guid==0xdcc1b)n->app_hidden=1;
         if(n->obj->guid==0xe694b)n->text_override=c->owned_filter ? "Owned Cars" : gv_text(s->assets,0x6b68362cu,"All Cars");
         /* Unimplemented stats: hide the whole group rather than show authored example values. */
         if(n->obj->guid==0xe12b4)n->app_hidden=!c->cat->car[c->car_index].rated;
@@ -63,9 +62,15 @@ void fec_sync(FeChoice *c,GvScreen *s,float seconds) {
             n->tex_override=tex;n->app_hidden=!tex;
             if(!tex)snprintf(c->car_status,sizeof c->car_status,"car model logo unavailable: %.31s",name);
         }
-        if(n->obj->guid==0xe1e52)n->text_override=c->owned_filter ? "Car Select" :
+        if(n->obj->guid==0xddf04 && c->split) {
+            snprintf(c->split_title,sizeof c->split_title,"%s - %d",gv_text(s->assets,0xf221d7edu,"Split-Screen Car Select"),c->split);
+            n->text_override=c->split_title;
+        } else if(n->obj->guid==0xddf04)n->text_override=c->network ? gv_text(s->assets,0xc0bedf15u,"Select Car") : c->owned_filter ? "Car Select" :
             c->customize ? gv_text(s->assets,0x61032ce5u,"Customize Car Select") : gv_text(s->assets,ug_hash_upper("QR_CAR_SELECT_TITLE"),"Quick Race Car Select");
     }
     if(c->cat->car[c->car_index].rated)fe_rating_bars(s,c->cat->car[c->car_index].rating);
+    int place=0;
+    for(int i=0;i<c->ncars;i++)if(c->cars[i]==c->car_index)place=i;
+    fet_rail(s,c->ncars,place);
     ug_scene_relayout(&s->scene);
 }

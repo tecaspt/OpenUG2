@@ -27,6 +27,7 @@
 
 struct SfxGame {
     SfxPlayer *mix;
+    struct SfxGame *present;
     uint32_t rate;
     SfxBank bimpact, bskid, broad, bshift;
     int have_impact, have_skid, have_road, have_shift;
@@ -34,9 +35,28 @@ struct SfxGame {
     float impact_gain[SFG_MAX_IMPACTS];
     int light[SFG_MAX_IMPACTS], nlight, medium[SFG_MAX_IMPACTS], nmedium, heavy[SFG_MAX_IMPACTS], nheavy;
     SfxClip skid, road, up, down;
-    int vskid, vroad, last_gear, skid_quiet;
+    int vskid[2], vroad, last_gear, skid_quiet[2];
     uint32_t since_impact, seed;
 };
+
+int sfg_replay(SfxGame *g, int mode) {
+    if (!g) return 1;
+    if (mode == 1 && !g->present) {
+        SfxGame *save = malloc(sizeof *save);
+        SfxPlayer *mix = sfx_player_create(g->rate);
+        if (!save || !mix) { free(save); sfx_player_destroy(mix); return 0; }
+        *save = *g; g->present = save; g->mix = mix;
+    }
+    if (mode && g->present) {
+        sfx_stop_all(g->mix); g->vskid[0] = g->vskid[1] = g->vroad = g->last_gear = 0;
+        g->skid_quiet[0] = g->skid_quiet[1] = 0; g->since_impact = g->rate;
+    }
+    if (!mode && g->present) {
+        SfxGame *save = g->present;
+        sfx_player_destroy(g->mix); *g = *save; free(save);
+    }
+    return 1;
+}
 
 static int open_bank(SfxBank *b, const char *root, const char *rel)
 {
@@ -87,6 +107,7 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate)
 void sfg_destroy(SfxGame *g)
 {
     if (!g) return;
+    sfg_replay(g, 0);
     sfx_player_destroy(g->mix);   /* voices first: they borrow the clips */
     for (int i = 0; i < g->nimpact; i++) sfx_clip_free(&g->impact[i]);
     sfx_clip_free(&g->skid); sfx_clip_free(&g->road); sfx_clip_free(&g->up); sfx_clip_free(&g->down);
@@ -119,17 +140,16 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
         sfx_play(g->mix, c, master * g->impact_gain[k] * (0.25f + 0.55f * s), 1.0f, 0);
         g->since_impact = 0;
     }
-    /* tyre slide: one loop, level and pitch follow the slide */
-    if (g->have_skid) {
-        float s = clamp01(in->skid / SFG_SKID_FULL);
+    /* Each local car uses the same loop and slide rules in the shared mixer. */
+    if (g->have_skid) for (int i = 0; i < 2; i++) {
+        float s = clamp01((i ? in->skid2 : in->skid) / SFG_SKID_FULL);
         if (s > 0.02f) {
-            if (!sfx_active(g->mix, g->vskid)) g->vskid = sfx_play(g->mix, &g->skid, 0.0f, 1.0f, 1);
-            sfx_set(g->mix, g->vskid, master * in->skid_gain * SFG_PAN * s, 0.9f + 0.2f * s);
-            g->skid_quiet = 0;
-        } else if (sfx_active(g->mix, g->vskid)) {
-            /* release: ramp to silence (SFX_GAIN_RAMP_MS), stop once a whole callback has passed */
-            if (g->skid_quiet++ == 0) sfx_set(g->mix, g->vskid, 0.0f, 1.0f);
-            else { sfx_stop(g->mix, g->vskid); g->vskid = 0; g->skid_quiet = 0; }
+            if (!sfx_active(g->mix, g->vskid[i])) g->vskid[i] = sfx_play(g->mix, &g->skid, 0.0f, 1.0f, 1);
+            sfx_set(g->mix, g->vskid[i], master * in->skid_gain * SFG_PAN * s, 0.9f + 0.2f * s);
+            g->skid_quiet[i] = 0;
+        } else if (sfx_active(g->mix, g->vskid[i])) {
+            if (g->skid_quiet[i]++ == 0) sfx_set(g->mix, g->vskid[i], 0.0f, 1.0f);
+            else { sfx_stop(g->mix, g->vskid[i]); g->vskid[i] = 0; g->skid_quiet[i] = 0; }
         }
     }
     /* road noise: always-on loop, level and pitch follow speed */
@@ -152,5 +172,5 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
 
 int sfg_voices(const SfxGame *g)
 {
-    return g ? (sfx_active(g->mix, g->vskid) + sfx_active(g->mix, g->vroad)) : 0;
+    return g ? (sfx_active(g->mix, g->vskid[0]) + sfx_active(g->mix, g->vskid[1]) + sfx_active(g->mix, g->vroad)) : 0;
 }

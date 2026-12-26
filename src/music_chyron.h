@@ -13,6 +13,8 @@ typedef struct {
 } MusicChyron;
 /* Retail 0x4ac7d0 selects by the longest byte length. */
 int chyron_length_class(const char *title, const char *artist, const char *album);
+/* A unique complete text-pool group, mapped in reverse order. */
+int chyron_parse_songs(ChyronSong *songs, const unsigned char *data, size_t size);
 int chyron_load_songs(ChyronSong songs[CHYRON_SONGS], const char *root);
 int chyron_init(MusicChyron *c, const UgAssets *assets, const char *root);
 void chyron_free(MusicChyron *c);

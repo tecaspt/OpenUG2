@@ -23,7 +23,7 @@ typedef enum {
     FEL_MSG_NONE = 0,        /* CAREER_CAR_LOT_TITLE 0x7edc9715 "Car Lot" */
     FEL_MSG_MUST_BUY,        /* CAR_LOT_MUST_BUY 0x272ebeba */
     FEL_MSG_SAME_CAR,        /* CAR_SELECT_SAME_CAR 0x7ee84e4e, %s = car display name */
-    FEL_MSG_FULL
+    FEL_MSG_FULL, FEL_MSG_NO_FUNDS
 } FelMsg;
 typedef enum { FEL_EV_NONE = 0, FEL_EV_BUY, FEL_EV_LEAVE } FelEvent;
 

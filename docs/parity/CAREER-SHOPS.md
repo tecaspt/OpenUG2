@@ -16,8 +16,19 @@ in 0x34A12, each 160 bytes. Type at +0x50 correlates with platform at +0x40:
 | 6 | Uniques (name THE_UNIQUES_SHOP) | PARTSSHOP01.BIN | 10: 1 |
 
 [data] All except THE_UNIQUES_SHOP have a zone and marker. Stage values
-are the byte at +0x9D. [inferred] Open means stage >= that value; discoveries
-and messages do not add an additional gate. The career has stages 0..5.
+are the byte at +0x9D. The career has stages 0..5.
+
+**Finding shops.** A shop whose byte +0x51 is set is closed and off both maps
+until it has been found (`0x51313A`, `0x533153`, `0x533424`). In the 1.2 data
+that is every graphics, body and specialty shop and four of the five performance
+shops; the garage, the car lots and CC_MEGALOW are on the map from their stage.
+Driving into the shop's zone finds it (`0x532b90` to `0x512ff0`): the stage must
+have been reached, its other condition (+0x9C) need not be met yet, the icon is
+added and no message is shown. No text message or award finds a shop. Parts with
+unlock type 1 therefore open when the shop is found. Retail keeps up to one
+8-byte record per shop (career +0x7afc); the port saves the hashes in the
+optional record 18. A save without it keeps every shop of the stages reached so
+far [port choice].
 
 [data] tools/fng_dump.py locates these packages in FRONTEND/FrontB.lzc:
 UI_ChooseCustomizeCategory, UI_GenericParts_Browser, UI_ChooseRimBrand,

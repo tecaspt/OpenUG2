@@ -72,8 +72,17 @@ int main(void) {
     /* The +2 attribute byte is exposed as stored, not translated (S5-11). */
     assert(out.polygons[0].attribute==data[72+2] && out.polygons[1].attribute==data[104+2]);
     assert(out.polygons[1].attribute==(unsigned char)0x34 && out.polygons[1].metadata[2]==out.polygons[1].attribute);
+    /* Flag 4: the stored heights are placeholders, the barrier has no limit (0x5d7fcf). */
+    memcpy(bad,data,size);bad[104+3]|=4;assert(ug2_track_collision_read(bad,size,&activation,NULL,&out));
+    {const float tall[]={-2048,2048,2048,-2048};for(int v=0;v<4;v++)assert(out.polygons[1].corners[v][2]==tall[v] && out.polygons[0].corners[v][2]<=11);}
+    assert(ug2_track_collision_read(data,size,&activation,NULL,&out));
     float bounds[]={1.9f,-.2f,2.1f,.2f};assert(ug2_track_collision_read(data,size,&activation,bounds,&out));
     assert(out.count==1 && out.total==3 && out.polygons[0].source_offset==104);
+    float second_bounds[]={-2,-1,-1.9f,-.9f};
+    assert(ug2_track_collision_read_union(data,size,&activation,bounds,second_bounds,&out));
+    assert(out.count==2 && out.polygons[0].source_offset==72 && out.polygons[1].source_offset==104);
+    assert(ug2_track_collision_read_union(data,size,&activation,bounds,bounds,&out) && out.count==1);
+    assert(ug2_track_collision_read(data,size,&activation,bounds,&out));
     UG2TrackPolygon *saved=out.polygons;
     assert(!ug2_track_collision_read(data,size-1,&activation,NULL,&out) && out.polygons==saved);
     memcpy(bad,data,size);memcpy(bad+size,data,size);

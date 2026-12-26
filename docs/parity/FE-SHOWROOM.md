@@ -244,3 +244,35 @@ The corrected frame is on the right in `build/fe-showroom/continuation/compare.p
 - Light-set records (chunk 0x3B700, 0x74 bytes) are loaded by 0x48a280 into [0x82dadc]/[0x82dae0]. In the installed data, only FRONTEND/FrontB.lzc carries the chunk (10 sets). GlobalB, InGameCommon, GLOBAL/*.BUN and the L4R* track bundles have none.
 - Lookup 0x48a2d0 (falls back to 0x7f3e10) has three callers, all front-end platforms: 0x4eae82 (showroom), 0x4a726f (platform table 0x7f60e8: NONE, SHOWROOM, AUDIOSHOP01, CARLOT01, CRIB01, MEGALOSHOP01, PAINTSHOP01, PARTSSHOP01, PERFSHOP01) and 0x4a79a9 (by hash). All three store the result at render object +0x904, with a float at +0x900.
 - Car-light builder 0x600a2f reads +0x904/+0x900 only while byte [0x88f2be] is set. Otherwise it derives the light from [esi+0x2c]+0xc via 0x401b20, which is the in-game path. Next step: trace 0x401b20 and the 0x600a2f tail to identify the driving light source (world-light gather 0x48e3d0) before porting IDI_CAR_FX to main.c's driving draw (currently tuned values near main.c:13237).
+
+## Car behind the menus without an owned career car (2026-12-26)
+
+### Selection in the original
+
+UI_Main.fng registration at 0x7f7dc8 names factory 0x4ed6b0; its call at 0x4ed6ea constructs Main through 0x4df140. Main sets front-end mode 2 at 0x4df18b and tests career owns-car byte 0x86347d at 0x4df1d7–0x4df1e6. When clear, 0x4df1fd–0x4df20f hashes literal DDAY_PLAYER_CAR (0x797500) and assembles it through 0x637270. Thus no profile AND a profile without an owned career car both select this preset.
+
+When set, 0x4df1e8–0x4df1f6 assembles the selected database record through 0x515d00. In mode 2, 0x515d36 reads front-end selected key 0x83aab8. Only mode 1 reads career selected key 0x863480. Owning a career car therefore enables the selected front-end record, which can be a previously browsed Quick Race car; it does not invariably force the career's current car. Main copies the result to shared appearance 0x8371b0 at 0x4df264–0x4df269, then updates GarageMain through 0x4d8c70 at 0x4df285. Quick Race browsing replaces that same assembly; its Car Select retains independent selection.
+
+There is no stable no-profile/no-career empty-turntable branch. Generic hide event 0x0a110b22 at 0x4d8d68 clears both slot draw enables; paired show event 0x0c330d44 at 0x4d8d8e restores them. These contain no profile check. The render gate at 0x630e40–0x630e57 also skips absent/pending car instances before renderer call 0x631229.
+
+### Appearance
+
+DDAY_PLAYER_CAR is the 350Z: KITW02 over KIT00, carbon STYLE07 hood, SPOILER_STYLE02, STYLE02 headlights, STYLE04 taillights, STYLE08 exhaust, RACINGHART STYLE07 CP-FTUNE R wheels, METAL_L2_COLOR10 body paint, ART_F_6 vinyl. Vinyl colour words are zero: REMAP0 uses the authored magenta/grey palette. Rim paint is zero, retaining authored chrome. No guessed recolour or stance constant is needed.
+
+Preset hood word 0x117e4a59 resolves at GLOBALB 0x7132e4; exhaust 0x5306e1a1 at 0x731360; matching front/rear rim words 0x025f1121 at 0x72d968, model RACINGHART_STYLE07_20_26. Widebody overrides bumpers/skirt through 0x635790–0x6357e5. Existing ch_preset_look, preset decoding, vinyl composition, rim loading and fitted-car seating own these conversions. tools/preset_car_check.c already checks the decoded parts.
+
+### Empty reference frames
+
+../reports/parity/retail-emu/FE-CAR.md diagnoses missing RSX textures in the capture installation: busy word 0x8a329c stays set, later requests wait, showroom instances remain null/disabled. Ready chain: 0x61ca10 to 0x610910; normal callback: 0x610a30; missing-file path: 0x4933f0; manager enqueue: 0x63a820. Restoring files rendered RSX and Eclipse.
+
+ref-retail-mainmenu-career.png (Player, empty platform) is consistent with that diagnosed resource failure, not evidence for a profile-based empty rule. A screenshot cannot prove its exact live queue state. The same limitation applies to retail-vm/r02-main.png. The Main constructor establishes selection and the earlier No Profile green 350Z capture agrees; the known queue failure explains how a selected car can be invisible.
+
+### Customization without a profile
+
+Accept updates an in-memory car record independently of disk saving. Body acceptance at 0x561837–0x561847 calls 0x55c230. That function installs the selected slot with 0x631d20, copies the kept appearance, updates the shared scene, and serializes the configuration into the selected record at 0x55c34a through 0x503950. The latter copies car identity, 170 part slots and additional configuration bytes into memory at 0x503950–0x5039cb, with no profile-name check or disk I/O. Rim acceptance likewise reaches record serialization at 0x55f2db–0x55f2ec.
+
+Save prompting belongs to outer navigation/dirty handling (0x55bdf0, dirty check 0x52a4c0, save flow 0x4a3100), separate from per-part acceptance. A missing profile must not reject a successfully applied part or restore its old configuration. Kept choices need session storage per car to survive leaving/reopening Customize and browsing another car.
+
+Existing language key 0xa959b6be supplies “Save Failed”. Numeric storage codes must remain internal rather than interpolated into player-visible status text.
+
+Disassembly excerpts are in build/scratch/menu4-evidence/. Investigation was read-only; no original executable was launched. ../re-venv/bin/python -P ../re-tools/dis.py avoids the tool filename shadowing Python's standard dis module.

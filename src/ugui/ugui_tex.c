@@ -360,7 +360,11 @@ int ug_tex_mips(const UgTexture *t, UgTexMipFn upload) {
         uint8_t *rgba = malloc((size_t)w * h * 4);
         if (!rgba) break;
         int decoded = ug_tex_decode(t->fmt, w, h, src + offset, bytes, pal, rgba);
-        if (decoded) upload(++level, w, h, rgba);
+        if (decoded) {
+            if (t->opaque_mips)
+                for (size_t i=0;i<(size_t)w*h;i++) rgba[i*4+3]=255;
+            upload(++level, w, h, rgba);
+        }
         free(rgba);
         if (!decoded) break;
         offset += bytes;

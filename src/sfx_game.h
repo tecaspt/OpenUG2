@@ -14,6 +14,7 @@ typedef struct SfxGame SfxGame;
 
 typedef struct SfgInput {
     float hit;      /* new collision this callback, game units 0..~0.45 (0 = none) */
+    float skid2;    /* second local car tyre slide */
     float skid;     /* tyre slide level 0..0.35 (0 = gripping) */
     float road;     /* road noise level 0..0.35 */
     float speed;    /* road speed, m/s: the pitch of the road noise */
@@ -32,5 +33,7 @@ unsigned sfg_groups(const SfxGame *g);
 /* Starts/stops/retunes voices from the input, then ADDS the mix into out[0..n) (mono s16, saturating). */
 void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n);
 /* Voices currently playing (tests). */
+/* mode 1 enters private replay voices, 2 clears them, 0 restores the live voices. */
+int sfg_replay(SfxGame *g, int mode);
 int sfg_voices(const SfxGame *g);
 #endif

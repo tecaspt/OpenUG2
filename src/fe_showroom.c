@@ -33,6 +33,34 @@ struct FeShowroom {
     const ClLightSet *light_set;/* Platform light set or retail fallback */
 };
 
+struct FeShowroomPrepared {
+    FeShowroom *room;
+    N2Tex *textures;
+    unsigned char *decoded;
+    N2Tex effects[5];
+    unsigned char effect_decoded[5];
+    unsigned char *environment;
+    int environment_side;
+    int finish_stage, finish_index;
+};
+
+static void prepared_tex_free(N2Tex *tex) {
+    free(tex->rgb); free(tex->alpha); free(tex->dxt);
+}
+
+void fe_showroom_prepared_free(FeShowroomPrepared *p) {
+    if(!p)return;
+    if(p->textures && p->room)
+        for(int i=0;i<p->room->scene.count;i++)prepared_tex_free(&p->textures[i]);
+    for(int i=0;i<5;i++)prepared_tex_free(&p->effects[i]);
+    free(p->textures);free(p->decoded);free(p->environment);
+    if(p->room) {
+        cl_free(&p->room->light);n2_free_scene(&p->room->scene);
+        free(p->room->textures);free(p->room->mode);free(p->room);
+    }
+    free(p);
+}
+
 /* FE flare types 0 and 1 at 0x7f3cc8 select the records at 0x7f3a30,
  * 0x7f3a5c and 0x7f3a88. Texture indices resolve through 0x7f39cc. */
 static const struct {
@@ -347,29 +375,24 @@ RhiTexture fe_showroom_select_paint_atlas(FeShowroomPaintAtlas *cache,
 /* The retail reflection pack stores BGRA8 cube faces, a format the generic
    world TPK reader deliberately does not decode. A missing or invalid pack
    leaves the room usable without the optional reflections. */
-static RhiTexture showroom_environment(const unsigned char *data,long len,N2Tpk tpk) {
-    FeShowroomEnvFaces faces;
-    RhiTexture cube={0};unsigned char *rgba=NULL;int valid=fe_showroom_env_faces(data,len,tpk,&faces);
+static RhiTexture showroom_environment(const FeShowroomPrepared *p) {
+    RhiTexture cube={0};
+    if(!p->environment)return cube;
+    int side=p->environment_side,valid=1;
+    size_t bytes=(size_t)side*side*4;
+    cube=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_CUBE,RHI_FORMAT_RGBA8,
+                                              side,side,RHI_TEXTURE_SAMPLED});
+    if(!cube.id)valid=0;
+    for(int f=0;f<6 && valid;f++)
+        if(rhi_texture_upload(cube,f,0,p->environment+(size_t)f*bytes,0)!=RHI_OK)valid=0;
     if(valid) {
-        size_t pixels=(size_t)faces.side*faces.side;
-        rgba=malloc(pixels*4);
-        cube=rhi_texture_create(&(RhiTextureDesc){RHI_TEXTURE_CUBE,RHI_FORMAT_RGBA8,
-                                                  faces.side,faces.side,RHI_TEXTURE_SAMPLED});
-        if(!rgba || !cube.id)valid=0;
-        for(int f=0;f<6 && valid;f++) {
-            fe_showroom_env_rgba(rgba,faces.bgra[f],pixels);
-            if(rhi_texture_upload(cube,f,0,rgba,0)!=RHI_OK)valid=0;
-        }
-        if(valid) {
-            RhiSamplerDesc desc={RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,RHI_MIP_NONE,
-                                 RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1};
-            RhiSampler sampler=rhi_sampler_create(&desc);
-            if(!sampler.id || rhi_texture_set_sampler(cube,sampler)!=RHI_OK)valid=0;
-        }
+        RhiSamplerDesc desc={RHI_FILTER_LINEAR,RHI_FILTER_LINEAR,RHI_MIP_NONE,
+                             RHI_WRAP_CLAMP,RHI_WRAP_CLAMP,1};
+        RhiSampler sampler=rhi_sampler_create(&desc);
+        if(!sampler.id || rhi_texture_set_sampler(cube,sampler)!=RHI_OK)valid=0;
     }
-    free(rgba);
     if(!valid){if(cube.id)rhi_texture_destroy(cube);return (RhiTexture){0};}
-    fprintf(stderr,"showroom: loaded six %dx%d reflection faces\n",faces.side,faces.side);
+    fprintf(stderr,"showroom: loaded six %dx%d reflection faces\n",side,side);
     return cube;
 }
 
@@ -377,36 +400,18 @@ FeShowroom *fe_showroom_load(const char *root) {
     return fe_showroom_load_platform(root,"Showroom.BIN");
 }
 
-static void load_showroom_textures(FeShowroom *r, const char *root) {
+static void prepare_showroom_textures(FeShowroomPrepared *p,const char *root) {
     char path[1024];
     int written=snprintf(path,sizeof path,"%s/GLOBAL/GLOBALB.BUN",root);
     if(written<0 || (size_t)written>=sizeof path)return;
-    long len=0;
-    unsigned char *data=n2_read_file(path,&len);
+    long len=0;unsigned char *data=n2_read_file(path,&len);
     if(!data)return;
     N2Tpk tpk=n2_tpk_open(data,len);
-    for(int i=0;i<3;i++) {
-        N2Tex tex={0};
-        if(n2_tpk_decode(data,len,tpk,lamp_flare[i].texture,&tex)) {
-            r->lamp_flare[i]=upload_tex(&tex);
-            if(r->lamp_flare[i].id)render_texture_clamp_edges(r->lamp_flare[i]);
-        }
-        free(tex.rgb);free(tex.alpha);free(tex.dxt);
-    }
-    N2Tex neon={0};
-    if(n2_tpk_decode(data,len,tpk,0x04f54c24u,&neon)) {
-        r->neon_blur=upload_tex(&neon);
-        render_texture_clamp_edges(r->neon_blur);
-    }
-    free(neon.rgb);free(neon.alpha);free(neon.dxt);
-    /* The stock glass slot resolves to GLOBALB WINDOW. The rear defroster
-       has its own texture and is resolved by the car loader. */
-    N2Tex window={0};
-    if(n2_tpk_decode(data,len,tpk,0x834b8017u,&window))
-        r->window=upload_tex(&window);
-    free(window.rgb);free(window.alpha);free(window.dxt);
-    free(tpk.blk);
-    free(data);
+    const uint32_t keys[5]={lamp_flare[0].texture,lamp_flare[1].texture,
+                            lamp_flare[2].texture,0x04f54c24u,0x834b8017u};
+    for(int i=0;i<5;i++)p->effect_decoded[i]=(unsigned char)
+        !!n2_tpk_decode(data,len,tpk,keys[i],&p->effects[i]);
+    free(tpk.blk);free(data);
 }
 
 static int create_room_programs(void) {
@@ -476,14 +481,17 @@ static int room_solid_chunk(const unsigned char *data,uint32_t tag,long off,long
     return 0;
 }
 
-FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
+FeShowroomPrepared *fe_showroom_prepare_platform(const char *root, const char *file) {
     const char *dir="/FRONTEND/PLATFORMS/";
     size_t n=strlen(root)+strlen(dir)+strlen(file)+1;
     char *path=malloc(n); if(!path)return NULL;
     snprintf(path,n,"%s%s%s",root,dir,file);
     long len=0; unsigned char *data=n2_read_file(path,&len); free(path);
     if(!data)return NULL;
-    FeShowroom *r=calloc(1,sizeof *r); if(!r){free(data);return NULL;}
+    FeShowroomPrepared *p=calloc(1,sizeof *p);
+    FeShowroom *r=calloc(1,sizeof *r);
+    if(!p || !r){free(p);free(r);free(data);return NULL;}
+    p->room=r;
     r->is_lot=n2_path_equal(file,"CarLot01.BIN");
     r->car_effects=!r->is_lot;
     r->showroom=n2_path_equal(file,"Showroom.BIN");
@@ -524,17 +532,75 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
         if(pass==0)break;
     }
     if(!have_disc){fprintf(stderr,"platform %s: no flat DISC01 receiving plane\n",file);goto fail;}
+    p->textures=calloc((size_t)r->scene.count,sizeof *p->textures);
+    p->decoded=calloc((size_t)r->scene.count,1);
+    if(!p->textures || !p->decoded)goto fail;
     for(int i=0;i<r->scene.count;i++) {
-        N2Tex tex={0};
-        if(n2_tpk_decode(data,len,tpk,r->scene.meshes[i].texkey,&tex))
-            r->textures[i]=upload_tex(&tex);
-        r->mode[i]=(unsigned char)n2_tex_mode(&tex);
-        free(tex.rgb);free(tex.alpha);free(tex.dxt);
+        N2Tex *tex=&p->textures[i];
+        p->decoded[i]=(unsigned char)!!n2_tpk_decode(data,len,tpk,r->scene.meshes[i].texkey,tex);
+        r->mode[i]=(unsigned char)n2_tex_mode(tex);
     }
-    r->environment=showroom_environment(data,len,tpk);
+    FeShowroomEnvFaces faces;
+    if(fe_showroom_env_faces(data,len,tpk,&faces)) {
+        size_t pixels=(size_t)faces.side*faces.side, bytes=pixels*4;
+        p->environment=malloc(bytes*6);
+        if(p->environment) {
+            p->environment_side=faces.side;
+            for(int f=0;f<6;f++)fe_showroom_env_rgba(p->environment+(size_t)f*bytes,faces.bgra[f],pixels);
+        }
+    }
     free(tpk.blk);free(data);data=NULL;tpk.blk=NULL;
-    if(r->car_effects)load_showroom_textures(r,root);
-    r->gpu=upload_scene(&r->scene);
+    if(r->car_effects)prepare_showroom_textures(p,root);
+    return p;
+fail:
+    free(tpk.blk);free(data);fe_showroom_prepared_free(p);return NULL;
+}
+
+void fe_showroom_finish_cancel(FeShowroomPrepared *p) {
+    if(!p)return;
+    FeShowroom *r=p->room;
+    for(int i=0;i<r->scene.count;i++)prepared_tex_free(&p->textures[i]);
+    p->room=NULL;fe_showroom_prepared_free(p);fe_showroom_free(r);
+}
+
+/* Each call performs at most one texture or mesh upload. */
+int fe_showroom_finish_step(FeShowroomPrepared **prepared,FeShowroom **out) {
+    FeShowroomPrepared *p=*prepared;
+    if(!p){*out=NULL;return -1;}
+    FeShowroom *r=p->room;
+    if(p->finish_stage==0) {
+        int i=p->finish_index++;
+        if(p->decoded[i])r->textures[i]=upload_tex(&p->textures[i]);
+        if(p->finish_index==r->scene.count){p->finish_stage++;p->finish_index=0;}
+        return 0;
+    }
+    if(p->finish_stage==1) {
+        r->environment=showroom_environment(p);p->finish_stage++;return 0;
+    }
+    if(p->finish_stage==2) {
+        int i=p->finish_index++;
+        if(r->car_effects && p->effect_decoded[i]) {
+            RhiTexture tex=upload_tex(&p->effects[i]);
+            if(i<3){r->lamp_flare[i]=tex;if(tex.id)render_texture_clamp_edges(tex);}
+            else if(i==3){r->neon_blur=tex;render_texture_clamp_edges(tex);}
+            else r->window=tex;
+        }
+        if(p->finish_index==5){p->finish_stage++;p->finish_index=0;}
+        return 0;
+    }
+    if(p->finish_stage==3) {
+        if(!r->gpu) {
+            r->gpu=calloc((size_t)r->scene.count,sizeof *r->gpu);
+            if(!r->gpu)goto fail;
+        }
+        int i=p->finish_index++;
+        N2Scene one={&r->scene.meshes[i],1,1};
+        GpuMesh *mesh=upload_scene(&one);
+        if(!mesh)goto fail;
+        r->gpu[i]=mesh[0];free(mesh);
+        if(p->finish_index==r->scene.count){p->finish_stage++;p->finish_index=0;}
+        return 0;
+    }
     if(!room_shared.users && !create_room_programs())goto fail;
     room_shared.users++; r->shared=1;
     r->program=room_shared.program;
@@ -556,9 +622,22 @@ FeShowroom *fe_showroom_load_platform(const char *root, const char *file) {
     if(!r->gpu || !r->program.shader.id || !r->program.p || !r->pipeline.id || !r->additive.id ||
        !r->contact.id || !r->contact_quad.vbo.id || !r->contact_quad.nbo.id || !r->contact_quad.ibo.id)goto fail;
     fprintf(stderr,"showroom: loaded %d material ranges\n",r->scene.count);
-    return r;
+    p->room=NULL;
+    for(int i=0;i<r->scene.count;i++)prepared_tex_free(&p->textures[i]);
+    fe_showroom_prepared_free(p);*prepared=NULL;*out=r;
+    return 1;
 fail:
-    free(tpk.blk);free(data);fe_showroom_free(r);return NULL;
+    fe_showroom_finish_cancel(p);*prepared=NULL;*out=NULL;return -1;
+}
+
+FeShowroom *fe_showroom_finish_platform(FeShowroomPrepared *p) {
+    FeShowroom *room=NULL;
+    while(p && fe_showroom_finish_step(&p,&room)==0) {}
+    return room;
+}
+
+FeShowroom *fe_showroom_load_platform(const char *root,const char *file) {
+    return fe_showroom_finish_platform(fe_showroom_prepare_platform(root,file));
 }
 
 static void contact_quad(FeShowroom *r,UG2Params *p,const float vp[16],
@@ -1430,6 +1509,10 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             if(r->light_set && (c==N2_CAR_GLASS || (r->window.id && gpu[i].car_material==N2_MAT_WINDOWMASK)))continue;   /* blended pass below */
             RhiTexture tex={0};int has_alpha=0;
             for(int j=0;j<ntextures;j++)if(keys[j]==gpu[i].texkey){tex=textures[j];has_alpha=alpha[j];break;}
+            /* In shops, textured stock decals are drawn over the body below.
+               Keep the existing showroom and mirrored passes unchanged. */
+            if(!r->showroom && !mirrored && m->car_mount!=N2_MOUNT_WHEEL && tex.id &&
+               n2_car_blended_decal(c,gpu[i].car_material))continue;
             int body=c==N2_CAR_BODY || c==N2_CAR_MISC;
             int dark=n2_car_dark_trim(gpu[i].car_material), metal=n2_car_metal_trim(gpu[i].car_material);
             const CdPaint *part_paint=m->car_part && m->car_part<=N2_PART_COUNT ?
@@ -1525,6 +1608,34 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                     render_draw_gpumesh(rim_gpu+i);p->uCarModel=0;
                 }
             }
+        }
+        if(!r->showroom && !mirrored) {
+            UG2Params before_decals=*p;
+            RhiStateSnapshot before_decal_state;
+            rhi_cmd_save_state(&before_decal_state);
+            rhi_cmd_bind_pipeline(r->contact);
+            p->uSoft=0;p->uUseTex=1;p->uTextureAlpha=1;p->uAlpha=1;
+            p->uDecal=0;p->uAlphaTest=0;p->uVColor=0;p->uPaintMask=0;
+            p->uSpec=0;p->uEnv=0;p->uFresnel=0;
+            ug2_vec3(p->uColor,1,1,1);ug2_vec3(p->uEmissive,0,0,0);
+            for(int i=0;i<car->count;i++) {
+                const N2Mesh *m=&car->meshes[i];
+                if(!n2_car_blended_decal(gpu[i].cat,gpu[i].car_material))continue;
+                if(m->car_mount==N2_MOUNT_WHEEL)continue;
+                if(m->car_mount==N2_MOUNT_FRONT_BRAKE || m->car_mount==N2_MOUNT_REAR_BRAKE)continue;
+                RhiTexture tex={0};
+                for(int j=0;j<ntextures;j++)if(keys[j]==gpu[i].texkey){tex=textures[j];break;}
+                if(!tex.id)continue;
+                rhi_cmd_bind_texture(0,tex);
+                int panel=mesh_panel[i];
+                const float *world=panel<0?model:panel_model[panel];
+                ug2_copy(p->uModel,world,16);
+                ug2_copy(p->uMVP,panel<0?mvp:panel_mvp[panel],16);
+                car_light_setup(r,p,view,world,eye,gpu[i].car_material,gpu[i].car_material_flags);
+                render_draw_gpumesh(gpu+i);p->uCarModel=0;
+            }
+            *p=before_decals;
+            rhi_cmd_restore_state(&before_decal_state);
         }
         if(mirrored)return;   /* its glass, neon and decals are too faint to see */
         if(look->neon_enabled && geometry)

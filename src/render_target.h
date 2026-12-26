@@ -15,6 +15,8 @@ typedef struct RenderTarget {
     RhiBuffer vertices;
     int drawable_w, drawable_h, scene_w, scene_h, active;
     int failed_w, failed_h;
+    int view_x, view_y, partial;    /* split screen: lower-left corner of the view on the drawable; partial = the rest
+                                     * of the drawable belongs to other views, so it is kept and no bypass is taken */
     float effective_scale;
     int tint_enabled;
     float tint[4], gain;

@@ -19,8 +19,9 @@ typedef struct { uint32_t key; char *name; uint8_t *data; size_t len; int source
 typedef struct UgAssets {
     char dir[512];
     char language[32];
-    UgBuf files[8]; int nfiles;
-    char file_names[8][64];
+    UgBuf files[12]; int nfiles;
+    char file_names[12][64];
+    UgBuf *extra; int nextra; /* texture files added after opening */
     UgTexLib tex;
     UgAssetPackage *pk; int npk, pk_cap;
     UgFace *face; int nface, face_cap;
@@ -53,6 +54,9 @@ const UgAssetPackage *ug_assets_package(const UgAssets *a, const char *file_name
 const UgAssetPackage *ug_assets_package_by_key(const UgAssets *a, uint32_t key);
 int  ug_assets_package_count(const UgAssets *a);
 const UgAssetPackage *ug_assets_package_at(const UgAssets *a, int i);               /* sorted by name */
+/* Adds the texture packs of one more file under the data directory ("TRACKS/TRACKMAP4001.BIN"). Indices
+ * handed out before stay valid. Returns the number of textures added. */
+int  ug_assets_add_textures(UgAssets *a, const char *rel);
 /* Font by resource name ("ConduitMdITC_TT21i.ffn"); NULL when the requested original face is unavailable. */
 const UgFace *ug_assets_face(const UgAssets *a, const char *res_name);
 const UgFace *ug_assets_main_face(const UgAssets *a);

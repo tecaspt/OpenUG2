@@ -128,7 +128,7 @@ int gps_graph_nearest_layer(const GpsGraph *g,float x,float y,float z,float max_
     return found;
 }
 typedef struct {int node;float cost;} Entry;
-int gps_graph_route(const GpsGraph *g,int start,int goal,int *path,int capacity,float *distance) {
+static int gps_graph_search(const GpsGraph *g,const CareerRoads *roads,int start,int goal,int *path,int capacity,float *distance) {
     if(!g || !g->head || !path || start<0 || goal<0 || start>=g->roads.n || goal>=g->roads.n || capacity<=0)return 0;
     int n=g->roads.n,*prev=malloc((size_t)n*sizeof *prev),*heap_pos=malloc((size_t)n*sizeof *heap_pos);
     float *dist=malloc((size_t)n*sizeof *dist);Entry *heap=malloc((size_t)n*sizeof *heap);
@@ -140,7 +140,9 @@ int gps_graph_route(const GpsGraph *g,int start,int goal,int *path,int capacity,
         if(count){heap[0]=heap[count];heap_pos[heap[0].node]=0;int k=0;for(;;){int l=2*k+1,r=l+1,b=k;if(l<count && heap[l].cost<heap[b].cost)b=l;if(r<count && heap[r].cost<heap[b].cost)b=r;if(b==k)break;Entry t=heap[k];heap[k]=heap[b];heap[b]=t;heap_pos[heap[k].node]=k;heap_pos[heap[b].node]=b;k=b;}}
         if(u==goal)break;
         for(int e=g->head[u];e>=0;e=g->next[e]) {
-            int v=g->to[e];if(heap_pos[v]==-2)continue;float d=dist[u]+gap(g,u,v);
+            int v=g->to[e];if(heap_pos[v]==-2)continue;
+            if(roads && career_roads_cross(roads,g->roads.xy+2*u,g->roads.xy+2*v))continue;
+            float d=dist[u]+gap(g,u,v);
             if(d>=dist[v])continue;
             dist[v]=d;prev[v]=u;int k=heap_pos[v];if(k<0){k=count++;heap_pos[v]=k;}heap[k]=(Entry){v,d};
             while(k>0){int p=(k-1)/2;if(heap[p].cost<=heap[k].cost)break;Entry t=heap[k];heap[k]=heap[p];heap[p]=t;heap_pos[heap[k].node]=k;heap_pos[heap[p].node]=p;k=p;}
@@ -150,4 +152,12 @@ int gps_graph_route(const GpsGraph *g,int start,int goal,int *path,int capacity,
     for(int i=0;i<length/2;i++){int t=path[i];path[i]=path[length-1-i];path[length-1-i]=t;}
     if(distance)*distance=length?dist[goal]:0;
     free(prev);free(heap_pos);free(dist);free(heap);return length;
+}
+
+int gps_graph_route_closed(const GpsGraph *g,const CareerRoads *roads,int start,int goal,int *path,int capacity,float *distance) {
+    int n=gps_graph_search(g,roads,start,goal,path,capacity,distance);
+    return n || !roads ? n : gps_graph_search(g,NULL,start,goal,path,capacity,distance);
+}
+int gps_graph_route(const GpsGraph *g,int start,int goal,int *path,int capacity,float *distance) {
+    return gps_graph_search(g,NULL,start,goal,path,capacity,distance);
 }

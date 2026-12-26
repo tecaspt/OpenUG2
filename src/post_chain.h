@@ -32,6 +32,7 @@ typedef struct PostInputs {
     RhiTexture streaks;
     /* 60 Hz frames this one stands for: 0 = one, negative = hold the history. */
     float frames;
+    int view_x, view_y;          /* lower-left corner of the output on the main target */
 } PostInputs;
 
 int post_chain_prepare(PostChain *, int width, int height, RhiBackend);

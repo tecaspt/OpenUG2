@@ -47,9 +47,16 @@ typedef struct {
     int regions_total;
     int regions_selected;
     int home_region;
+    int union_limited;        /* detached union exceeded secondary geometry allowance */
+    size_t primary_bytes, union_bytes;
     char bundle[64];
 } WInstStats;
 
+/* Split screen: most mesh payload of both players' areas together [our choice, docs/parity/SPLIT-SCREEN.md]. The installed courses need at
+ * most 302 MiB for two players and 230 MiB for one, before identical meshes are shared. */
+#ifndef WINST_UNION_BYTES   /* the test uses a small one */
+#define WINST_UNION_BYTES (320u << 20)
+#endif
 int  winst_parse_regions(const unsigned char *data, long len,
                          WInstRegion **out, int *count);
 void winst_free_regions(WInstRegion *regions, int count);
@@ -91,6 +98,15 @@ int world_instance_build_records(N2Scene *scene, N2Scene *vista,
                          const unsigned char *shared, long shared_len,
                          WInstStats *stats, int scenery_event, int scenery_markers,
                          SceneryRecords *records);
+/* Two discs, primary pass first, shared placements emitted once. NULL secondary
+ * calls the original path. Secondary geometry may use at most the primary's
+ * geometry bytes; overflow fails the detached build, preserving the active world. */
+int world_instance_build_union(N2Scene *scene, N2Scene *vista,
+                         const char *track_root, const char *const *bundles, int bundle_count,
+                         float focus_x, float focus_y, float view_radius,
+                         const unsigned char *shared, long shared_len,
+                         WInstStats *stats, int scenery_event, int scenery_markers,
+                         SceneryRecords *records, const float secondary[2]);
 /* Zones of a companion bundle: each 0x34152 polygon with its 0x34153 section list. */
 int winst_parse_zones(const unsigned char *data, long len, SceneryRecords *records);
 

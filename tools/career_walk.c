@@ -21,7 +21,7 @@ static const char *const walk_name[] = {"everything", "shortest", "visible first
 static CareerData cd;
 static CareerState st;
 static const char *data_dir;
-static uint8_t opened[CD_MAX_RACES], offered[CD_MAX_RACES], shop_seen[CD_MAX_SHOPS];
+static uint8_t opened[CD_MAX_RACES], offered[CD_MAX_RACES], shop_seen[CD_MAX_SHOPS], shop_found[CD_MAX_SHOPS];
 
 static int is_done(uint32_t hash)
 {
@@ -66,8 +66,32 @@ static void check_offers(void)
     int final_race = row && row->final_race ? cd_find(&cd, row->final_race) : -1;
     if (final_race >= 0 && cd.race[final_race].category == CD_CAT_WORLD && is_done(cd.race[final_race].unlock_arg) &&
         !is_done(row->final_race)) only_final = final_race;   /* 0x527dce */
+    CHECK(st.races_ready && st.nactive <= CR_ACTIVE_MAX, "active list is not initialized or exceeds capacity");
+    int counts[6] = {0}, hidden = 0;
+    static const int discipline[] = {0, 4, 5, 1, 2};
+    for (int i = 0; i < st.nactive; i++) {
+        int at = cd_find(&cd, st.active_race[i]);
+        CHECK(at >= 0, "unknown active event");
+        for (int j = 0; j < i; j++) CHECK(st.active_race[j] != st.active_race[i], "duplicate active event");
+        if (at < 0) continue;
+        const CdRace *r = &cd.race[at];
+        CHECK(r->stage == st.stage && !is_done(r->name_hash), "stale active event %s", r->name);
+        hidden += r->hidden != 0;
+        if (r->hidden || at == only_final) continue;
+        if (r->suv == 1) counts[5]++;
+        else if (r->category == CD_CAT_WORLD)
+            for (int k = 0; k < 5; k++) counts[k] += r->type == discipline[k];
+    }
+    if (row && only_final < 0) {
+        for (int k = 0; k < 6; k++)
+            CHECK(row->active_limit[k] == -1 || counts[k] <= row->active_limit[k], "stage %d active type %d exceeds limit", st.stage, k);
+        CHECK(row->hidden_limit == -1 || hidden <= row->hidden_limit, "stage %d hidden cap exceeded", st.stage);
+    }
     for (int i = 0; i < cd.nrace; i++) {
         const CdRace *r = &cd.race[i];
+        int member = 0;
+        for (int j = 0; j < st.nactive; j++) member |= st.active_race[j] == r->name_hash;
+        CHECK(cr_available(&st, &cd, i) == (member && cr_eligible(&st, &cd, i)), "%s differs from active list", r->name);
         if (!cr_available(&st, &cd, i)) continue;
         if (!offered[i] && verbose) printf("    offered %s\n", r->name);
         offered[i] = 1;
@@ -102,6 +126,16 @@ static void check_offers(void)
 
 static void check_shops(void)
 {
+    /* The player drives around: every hidden shop is closed until its place has been visited. */
+    for (int i = 0; i < cd.nshop; i++) {
+        int z = cd_find_zone(&cd, cd.shop[i].zone_hash);
+        if (!cd.shop[i].hidden || cd.shop[i].open_stage > st.stage || z < 0 || shop_found[i]) continue;
+        CHECK(!cr_shop_open(&st, &cd, i), "shop %s open before it was found", cd.shop[i].name);
+        float shop_z = 0; cr_shop_height(&cd, i, &shop_z);
+        CHECK(cr_shop_discover(&st, &cd, cd.zone[z].cx, cd.zone[z].cy, shop_z) == i, "shop %s cannot be found", cd.shop[i].name);
+        CHECK(cr_shop_discover(&st, &cd, cd.zone[z].cx, cd.zone[z].cy, shop_z) == -1, "shop %s found twice", cd.shop[i].name);
+        shop_found[i] = 1;
+    }
     for (int i = 0; i < cd.nshop; i++) {
         if (!cr_shop_open(&st, &cd, i)) continue;
         if (!shop_seen[i] && verbose) printf("    shop open %s\n", cd.shop[i].name);
@@ -122,6 +156,10 @@ static void save_reload(const char *tmp)
     CHECK(na == nb && !memcmp(a, b, na), "stage %d save differs after loading", st.stage);
     int l1[CD_MAX_RACES], l2[CD_MAX_RACES], n1 = cr_list(&st, &cd, l1, CD_MAX_RACES), n2 = cr_list(&back, &cd, l2, CD_MAX_RACES);
     CHECK(n1 == n2 && !memcmp(l1, l2, (size_t)n1 * sizeof *l1), "stage %d events differ after loading", st.stage);
+    CHECK(st.shops_ready == back.shops_ready && st.nshop_seen == back.nshop_seen &&
+          !memcmp(st.shop_seen, back.shop_seen, sizeof st.shop_seen), "found shops lost in the save");
+    CHECK(st.nactive == back.nactive && st.race_seed == back.race_seed &&
+          !memcmp(st.active_race, back.active_race, sizeof st.active_race), "stage %d active state differs after loading", st.stage);
     CHECK(cr_sponsor_pending(&st, &cd) == cr_sponsor_pending(&back, &cd), "stage %d sponsor offer differs after loading", st.stage);
     st = back;
 }
@@ -299,6 +337,7 @@ static int drive_suv(int suv)
             if ((type >= 8 && type <= 10) != suv) continue;
             st.active = (uint8_t)i;
             snprintf(st.car, sizeof st.car, "%s", st.owned[i]);
+            cr_refresh(&st, &cd);
             return 1;
         }
         CrOutcome o;
@@ -340,7 +379,7 @@ static void walk(int mode, const char *tmp)
 {
     int stage = -1, finished = 0, lost = 0;
     int crib = cd_find_shop(&cd, cd_hash("CRIB_1"));
-    memset(opened, 0, sizeof opened); memset(offered, 0, sizeof offered); memset(shop_seen, 0, sizeof shop_seen);
+    memset(opened, 0, sizeof opened); memset(offered, 0, sizeof offered); memset(shop_seen, 0, sizeof shop_seen); memset(shop_found, 0, sizeof shop_found);
     new_messages = 0;
     printf("walk: %s\n", walk_name[mode]);
     begin();
@@ -373,10 +412,14 @@ static void walk(int mode, const char *tmp)
         if (mode == WALK_ALL) answer_invitations(stage);
         if (mode == WALK_ALL && stage >= 2 && drive_suv(1)) {
             check_offers();
-            for (int i = 0; i < cd.nrace; i++) if (cd.race[i].suv == 1 && cr_available(&st, &cd, i)) {
+            for (int guard = 0; guard < cd.nrace; guard++) {
+                int next = -1;
+                for (int i = 0; i < cd.nrace && next < 0; i++)
+                    if (cd.race[i].suv == 1 && cr_available(&st, &cd, i)) next = i;
+                if (next < 0) break;
                 int world = wins(stage, CD_CAT_WORLD);
-                race(i, 0);
-                CHECK(wins(stage, CD_CAT_WORLD) == world && st.stage == stage, "%s counts as a world win", cd.race[i].name);
+                race(next, 0);
+                CHECK(wins(stage, CD_CAT_WORLD) == world && st.stage == stage, "%s counts as a world win", cd.race[next].name);
             }
             drive_suv(0);
         }
@@ -441,6 +484,7 @@ int main(int argc, char **argv)
     verbose = argc > 3 && !strcmp(argv[3], "-v");
     if (argc > 4 && !strcmp(argv[3], "-s")) fixtures = argv[4];
     data_dir = argv[1];
+    if (getenv("WALK_SEED")) cr_race_seed((uint32_t)strtoul(getenv("WALK_SEED"), NULL, 0));
     if (!cd_load(&cd, argv[1])) { printf("SKIP: %s\n", cd.error); return 77; }
     snprintf(f, sizeof f, "%s/WALK", argv[2]); mkdir(f, 0700);
     for (int mode = WALK_ALL; mode <= WALK_VISIBLE; mode++) walk(mode, argv[2]);

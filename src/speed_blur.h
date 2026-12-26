@@ -79,5 +79,9 @@ typedef struct SpeedBlur {
  * is the column-major view matrix. Returns 1 when it drew. */
 int speed_blur_draw(SpeedBlur *, int width, int height, RhiBackend,
                     const SpeedBlurMotion *, const float view[16]);
+/* The origin applies to direct main-target copies and composites. A selected
+ * scene target already contains only this view and uses its local origin. */
+int speed_blur_draw_view(SpeedBlur *, int x, int y, int width, int height, RhiBackend,
+                         const SpeedBlurMotion *, const float view[16]);
 void speed_blur_destroy(SpeedBlur *);
 #endif

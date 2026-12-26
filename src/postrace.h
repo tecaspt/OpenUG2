@@ -19,6 +19,8 @@ typedef struct PostRaceInfo {
     int have_url_standings,standing_count,url_round,url_rounds;
     int have_standings; /* the whole field, ordered by place (Circuit/Sprint/Drag/Lap KO) */
     PostRaceStanding standing[RR_MAX_CARS];
+    int network; /* a race against others on the network: one page, and the only way on is out (0x4e9acb) */
+    int replay;  /* a recording of this race exists */
     int career, stage_before, stage_after, save_prompt;
     float player_x,player_y,heading;
     double top_speed_kmh,average_speed_kmh,best_lap;
@@ -30,7 +32,8 @@ typedef struct PostRaceInfo {
 } PostRaceInfo;
 enum { PR_STAND_FINISHED=0, PR_STAND_RUNNING, PR_STAND_OUT };
 enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS, PR_ACT_SAVE,
-       PR_ACT_NEXT /* the next heat of a career event */ };
+       PR_ACT_NEXT /* the next heat of a career event */,
+       PR_ACT_REPLAY /* leaves the menu open underneath */ };
 enum { PR_SCREEN_RESULTS, PR_SCREEN_TOURN_RESULTS, PR_SCREEN_TOURN_STANDINGS,
        PR_SCREEN_REWARD, PR_SCREEN_STATS, PR_SCREEN_WORLD_MAP, PR_SCREEN_MENU, PR_SCREEN_SAVE };
 /* Pure flow and copied presentation state, also available without a renderer. */

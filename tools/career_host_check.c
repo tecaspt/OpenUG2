@@ -329,14 +329,17 @@ int main(int argc, char **argv)
     float zx = 0.0f, zy = 0.0f;
     if (lz >= 0)
         for (int k = 0; k < 4; k++) { zx += 0.25f * ch.cd.zone[lz].poly[k][0]; zy += 0.25f * ch.cd.zone[lz].poly[k][1]; }
-    int lotidx = ch_shop_zone(&ch, zx, zy, 0.0f), cribidx = ch_shop_zone(&ch, cx, cy, 0.0f);
+    float lot_height=0, cz=0;
+    cr_shop_height(&ch.cd,ch.at_shop,&lot_height);
+    cr_shop_height(&ch.cd,cd_find_shop(&ch.cd,cd_hash("CRIB_1")),&cz);
+    int lotidx = ch_shop_zone(&ch, zx, zy, lot_height, 0.0f), cribidx = ch_shop_zone(&ch, cx, cy, cz, 0.0f);
     CHECK(lz >= 0 && lotidx >= 0 && !strcmp(ch.cd.shop[lotidx].name, "CC_CAR_LOT_1"), "lot zone hit");
     CHECK(fabsf(zx - lx) < 10.0f && fabsf(zy - ly) < 10.0f, "lot marker near its zone (%.1f %.1f vs %.1f %.1f)", lx, ly, zx, zy);
     CHECK(cribidx >= 0 && !strcmp(ch.cd.shop[cribidx].name, "CRIB_1"), "crib marker inside its zone");
-    CHECK(ch_shop_zone(&ch, cx, cy, 80.0f) == cribidx, "shop entry remains visible at speed");
+    CHECK(ch_shop_zone(&ch, cx, cy, cz, 80.0f) == cribidx, "shop entry remains visible at speed");
     {
         char buf[96];
-        CHECK(ch_prompt(&ch, cx, cy, 0.0f, NULL, buf, sizeof buf) && strstr(buf, "CRIB_1"), "crib prompt");
+        CHECK(ch_prompt(&ch, cx, cy, cz, 0.0f, NULL, buf, sizeof buf) && strstr(buf, "CRIB_1"), "crib prompt");
     }
     /* optional stage-0 races must not end stage 0 */
     {
@@ -361,7 +364,7 @@ int main(int argc, char **argv)
     for (int k = 0; k < nicon; k++) nshopicon += ic[k].kind == HMI_SHOP;
     CHECK(nicon - nshopicon == 5, "stage 1 event icons %d (want 5)", nicon - nshopicon);
 
-    CHECK(nshopicon == 8, "stage 1 open shop icons %d",nshopicon);
+    CHECK(nshopicon == 3, "stage 1 shop icons before any was found %d",nshopicon);
     /* All retail stage boundaries, including the normally unreachable uniques shop. */
     {
         const int counts[]={2,8,13,15,20,23};
@@ -369,6 +372,11 @@ int main(int argc, char **argv)
         int saved_stage=ch.st.stage;
         for(int stage=0;stage<6;stage++) {
             ch.st.stage=(uint8_t)stage;
+            for(int i=0;i<ch.cd.nshop;i++) {
+                int zone=cd_find_zone(&ch.cd,ch.cd.shop[i].zone_hash);
+                if(zone>=0) { float height=0; cr_shop_height(&ch.cd,i,&height);
+                    cr_shop_discover(&ch.st,&ch.cd,ch.cd.zone[zone].cx,ch.cd.zone[zone].cy,height); }
+            }
             int total=ch_icons(&ch,all,CD_MAX_RACES+CD_MAX_SHOPS),shops=0;
             for(int i=0;i<total;i++)if(all[i].kind==HMI_SHOP)shops++;
             CHECK(shops==counts[stage],"stage %d shop icons %d expected %d",stage,shops,counts[stage]);
@@ -377,8 +385,13 @@ int main(int argc, char **argv)
                 if(zone<0)continue;
                 const CdZone *q=&ch.cd.zone[zone];float x=0,y=0;
                 for(int j=0;j<4;j++){x+=q->poly[j][0]*.25f;y+=q->poly[j][1]*.25f;}
-                CHECK(ch_shop_zone(&ch,x,y,0)==shop,"stage %d enterable shop %s",stage,ch.cd.shop[shop].name);
-                CHECK(ch_shop_zone(&ch,x,y,80)==shop,"stage %d visible shop at speed %s",stage,ch.cd.shop[shop].name);
+                float height=0; int safe_height=cr_shop_height(&ch.cd,shop,&height);
+                CHECK(ch_shop_zone(&ch,x,y,height,0)==shop,"stage %d enterable shop %s",stage,ch.cd.shop[shop].name);
+                CHECK(ch_shop_zone(&ch,x,y,height,80)==shop,"stage %d visible shop at speed %s",stage,ch.cd.shop[shop].name);
+                if(safe_height) {
+                    CHECK(ch_shop_zone(&ch,x,y,height+8.25f,0)==-1,"bridge above shop %s",ch.cd.shop[shop].name);
+                    CHECK(ch_shop_zone(&ch,x,y,height-8.25f,0)==-1,"road below shop %s",ch.cd.shop[shop].name);
+                }
                 CHECK(ch_zone(&ch,x,y,0)<0,"stage %d shop %s not masked by race",stage,ch.cd.shop[shop].name);
             }
         }
@@ -405,8 +418,8 @@ int main(int argc, char **argv)
         int r = list[k]; float x, y; char buf[96];
         CHECK(zone_of(&ch, r, &x, &y), "zone for %s", ch.cd.race[r].name);
         CHECK(ch_zone(&ch, x, y, 50.0f) < 0, "too fast must not engage");
-        CHECK(ch_prompt(&ch, x, y, 0.0f, NULL, buf, sizeof buf) != NULL, "prompt in zone %s", ch.cd.race[r].name);
-        CHECK(ch_prompt(&ch, x + 500.0f, y + 500.0f, 0.0f, NULL, buf, sizeof buf) == NULL, "no prompt far away");
+        CHECK(ch_prompt(&ch, x, y, 0.0f, 0.0f, NULL, buf, sizeof buf) != NULL, "prompt in zone %s", ch.cd.race[r].name);
+        CHECK(ch_prompt(&ch, x + 500.0f, y + 500.0f, 0.0f, 0.0f, NULL, buf, sizeof buf) == NULL, "no prompt far away");
         /* Retail copies the vehicle pose (0x5411dc), so supply a nonzero vehicle height at this data event. */
         const float vehicle_z = 37.25f, vehicle_heading = 1.0f;
         int e = ch_engage(&ch, x, y, vehicle_z, vehicle_heading, 0.0f, "GOLF", &gl);

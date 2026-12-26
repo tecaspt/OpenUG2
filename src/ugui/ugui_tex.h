@@ -30,6 +30,7 @@ typedef struct {
     const uint8_t *comp; size_t comp_len; uint32_t dec_size;
     /* decoded RGBA8, w*h*4 (lazy) */
     uint8_t *rgba;
+    int opaque_mips;
     int failed;
 } UgTexture;
 

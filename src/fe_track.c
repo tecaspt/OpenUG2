@@ -2,6 +2,8 @@
 #include "fe_menu.h"
 #include "fe_binding.h"
 #include "race.h"
+#include "lan_event.h"
+#include "lap_records.h"
 #include <stdio.h>
 #include <string.h>
 #include <ctype.h>
@@ -36,30 +38,31 @@ static int load_nodes(const UgAssets *a,const GcEvent *e,UgBuf *buffer,FeNodes *
     if(!ug_bundle_read(path,buffer,error,sizeof error))return 0;
     return ug_chunks_walk(buffer->data,buffer->len,find_nodes,nodes,error,sizeof error) && nodes->count==1;
 }
-static void resolve_names(FeChoice *c,const UgAssets *a) {
-    for(int k=0;k<c->nevents;k++) {
-        const GcEvent *e=&c->cat->ev[c->event_indices[k]];
-        c->track_name_keys[k]=0;c->track_map_ids[k]=0;
-        const char *own=ug_strtab_get(&a->strings,e->name_key);
-        if(fet_name_is_real(own)){c->track_name_keys[k]=e->name_key;c->track_map_ids[k]=e->id;continue;}
-        UgBuf source={0};FeNodes nodes;
-        if(!load_nodes(a,e,&source,&nodes)){ug_buf_free(&source);continue;}
-        const char *match=NULL;uint32_t key=0;int map=0,ambiguous=0;
-        for(int j=0;j<c->cat->nev;j++) {
-            const GcEvent *candidate=&c->cat->ev[j];
-            const char *name=ug_strtab_get(&a->strings,candidate->name_key);
-            if(candidate->kind!=e->kind || strcmp(candidate->region,e->region) || !fet_name_is_real(name))continue;
-            UgBuf other={0};FeNodes other_nodes;
-            if(load_nodes(a,candidate,&other,&other_nodes) &&
-               fet_same_layout(nodes.bytes,nodes.len,other_nodes.bytes,other_nodes.len)) {
-                if(match && strcmp(match,name))ambiguous=1;
-                else if(!match){match=name;key=candidate->name_key;map=candidate->id;}
-            }
-            ug_buf_free(&other);
+uint32_t fet_event_name(const GameCatalog *cat,const UgAssets *a,const GcEvent *e,int *map_id) {
+    if(map_id)*map_id=0;
+    if(fet_name_is_real(ug_strtab_get(&a->strings,e->name_key))){if(map_id)*map_id=e->id;return e->name_key;}
+    UgBuf source={0};FeNodes nodes;
+    if(!load_nodes(a,e,&source,&nodes)){ug_buf_free(&source);return 0;}
+    const char *match=NULL;uint32_t key=0;int map=0,ambiguous=0;
+    for(int j=0;j<cat->nev;j++) {
+        const GcEvent *candidate=&cat->ev[j];
+        const char *name=ug_strtab_get(&a->strings,candidate->name_key);
+        if(candidate->kind!=e->kind || strcmp(candidate->region,e->region) || !fet_name_is_real(name))continue;
+        UgBuf other={0};FeNodes other_nodes;
+        if(load_nodes(a,candidate,&other,&other_nodes) &&
+           fet_same_layout(nodes.bytes,nodes.len,other_nodes.bytes,other_nodes.len)) {
+            if(match && strcmp(match,name))ambiguous=1;
+            else if(!match){match=name;key=candidate->name_key;map=candidate->id;}
         }
-        ug_buf_free(&source);
-        if(!ambiguous){c->track_name_keys[k]=key;c->track_map_ids[k]=map;}
+        ug_buf_free(&other);
     }
+    ug_buf_free(&source);
+    if(ambiguous)return 0;
+    if(map_id)*map_id=map;
+    return key;
+}
+static void resolve_names(FeChoice *c,const UgAssets *a) {
+    for(int k=0;k<c->nevents;k++)c->track_name_keys[k]=fet_event_name(c->cat,a,&c->cat->ev[c->event_indices[k]],&c->track_map_ids[k]);
 }
 typedef struct {UgTexLib lib;int failed;} FeMapLoad;
 static int map_chunk(void *user,const UgChunkRef *chunk) {
@@ -97,7 +100,7 @@ static void load_maps(FeChoice *c,UgAssets *a) {
         }
         if(tex) {
             UgTexture *map=&a->tex.t[tex-1];
-            if(map->fmt==UG_PF_DXT3)fet_map_opaque(map->rgba,(size_t)map->w*map->h);
+            if(map->fmt==UG_PF_DXT3 && fet_map_opaque(map->rgba,(size_t)map->w*map->h))map->opaque_mips=1;
         }
         c->map_textures[k]=tex;
     }
@@ -114,16 +117,58 @@ static int validate(GvScreen *s,int set) {
         }
     return 1;
 }
+static int event_unlocked(const FeChoice *c,int id) {
+    const CareerData *cd=c->track_career_data;
+    const CareerState *state=c->track_career_state;
+    if(!cd)return 1;
+    for(int i=0;i<cd->nrace;i++) {
+        const CdRace *race=&cd->race[i];
+        for(int j=0;j<race->nheat && j<4;j++) if(race->heat[j].track==id) {
+            if(race->heat[j].dir&2)return 1;
+            if(state)for(int k=0;k<state->nrec;k++)
+                if(state->rec[k].hash==race->name_hash && (state->rec[k].flags&CR_REC_WON))return 1;
+            break;
+        }
+    }
+    return 0;
+}
+int fet_selected_unlocked(const FeChoice *c) {
+    return c && c->selected>=0 && c->selected<c->nevents && !c->event_locked[c->selected];
+}
+int fet_build_events(FeChoice *c) {
+    static const uint32_t flags[]={0,1,4,2,8,0x800,0x2000};
+    if(!c || !c->cat)return 0;
+    c->nevents=0;
+    for(int locked=0;locked<2;locked++)for(int i=0;i<c->cat->nev;i++) {
+        const GcEvent *e=&c->cat->ev[i];int outrun=c->network && c->kind==LAN_RACE_OUTRUN;
+        int match=outrun?(e->id>=4091 && e->id<=4094):
+            c->kind>=1 && c->kind<=6 && (c->cat->retail_events ? !!(e->flags&flags[c->kind]) : e->kind==c->kind);
+        int is_locked=!outrun && !event_unlocked(c,e->id);
+        if(match && is_locked==locked && (!c->network || (e->id!=4000 && e->id!=4801))) {
+            int n=c->nevents++;c->event_indices[n]=i;c->event_locked[n]=(uint8_t)is_locked;
+        }
+    }
+    if(!c->nevents)return 0;
+    int remembered=c->network?c->network_event:(c->kind>=1 && c->kind<=6?c->remembered[c->kind]:0);
+    c->selected=0;
+    for(int k=0;k<c->nevents;k++)if(c->cat->ev[c->event_indices[k]].id==remembered &&
+        (c->network || !c->event_locked[k])){c->selected=k;break;}
+    if(c->network && c->kind==LAN_RACE_OUTRUN){
+        uint32_t district=lor_district(c->outrun_seed,LOR_NONE);
+        for(int k=0;k<c->nevents;k++)if((uint32_t)c->cat->ev[c->event_indices[k]].id==district)c->selected=k;
+    }
+    c->event_index=c->event_indices[c->selected];
+    if(c->network)c->network_event=c->cat->ev[c->event_index].id;
+    else if(c->kind>=1 && c->kind<=6)c->remembered[c->kind]=c->cat->ev[c->event_index].id;
+    return 1;
+}
 int fet_open(FeChoice *c,GvScreen *s,UgAssets *a,int options) {
     if(!c->cat){snprintf(s->status,sizeof s->status,"event catalogue unavailable");return 0;}
-    c->nevents=0;
-    for(int i=0;i<c->cat->nev;i++)if(c->cat->ev[i].kind==c->kind)c->event_indices[c->nevents++]=i;
-    if(!c->nevents){snprintf(s->status,sizeof s->status,"no events for race kind %d",c->kind);return 0;}
-    if(c->selected<0 || c->selected>=c->nevents)c->selected=0;
-    c->event_index=c->event_indices[c->selected];
-    if(c->resolved_kind!=c->kind){resolve_names(c,a);load_maps(c,a);c->resolved_kind=c->kind;}
+    if(!fet_build_events(c)){snprintf(s->status,sizeof s->status,"no events for race kind %d",c->kind);return 0;}
+    if(c->kind!=LAN_RACE_OUTRUN){resolve_names(c,a);load_maps(c,a);c->resolved_kind=c->kind;c->resolved_network=c->network;}
     const char *pkg=options?"UI_QRModeOptions.fng":"UI_QRTrackSelect.fng";
     if(!gv_screen_load(s,a,pkg) || !validate(s,options?2:0))return 0;
+    if(c->network && c->cat->ev[c->event_index].circuit && c->laps<lan_event_min_laps(c->kind))c->laps=lan_event_min_laps(c->kind);
     if(options)return gv_list_bind_rows(&c->list,s);
     return 1;
 }
@@ -131,7 +176,7 @@ int fet_open(FeChoice *c,GvScreen *s,UgAssets *a,int options) {
  * sprint 0x4cd2d0, drag 0x4cd530, drift 0x4cd7a0, street cross and URL 0x4b47b0. A row that does not
  * apply is left out. Rows held by Lap KO stay listed but disabled (0x4b3e02, 0x4b38f1). An option value
  * of -1 uses the default of the selected event. */
-enum { ROW_LAPS, ROW_DIR, ROW_KO, ROW_DIFF, ROW_OPP, ROW_TRAFFIC, ROW_CATCH, ROW_MAX };
+enum { ROW_LAPS, ROW_DIR, ROW_KO, ROW_DIFF, ROW_OPP, ROW_TRAFFIC, ROW_CATCH, ROW_LOCK, ROW_PASSWORD, ROW_CONFIRM, ROW_POINTS, ROW_TIME, ROW_MAX };
 static const GcEvent *current_event(const FeChoice *c) {
     return c->cat && c->event_index>=0 && c->event_index<c->cat->nev
         ? &c->cat->ev[c->event_index] : NULL;
@@ -211,13 +256,24 @@ int fet_opponent_car(const GameCatalog *catalog,const char *player,int row_regio
 
 /* Lap KO sets three laps and a full field and holds both rows (0x4b4066..0x4b4081). */
 static int row_enabled(const FeChoice *c,int id) {
-    int held=c->kind==N2_RACE_CIRCUIT && c->rules.lap_knockout;
+    int held=!c->network && c->kind==N2_RACE_CIRCUIT && c->rules.lap_knockout;
     return !(held && (id==ROW_LAPS || id==ROW_OPP));
 }
 static int row_ids(const FeChoice *c,int *ids) {
     const GcEvent *event=current_event(c);
     int n=0,downhill=c->kind==N2_RACE_DRIFT && cur_downhill(c);
+    if(c->network && c->lan_create) {
+        ids[n++]=ROW_LOCK;
+        if(c->password_on){ids[n++]=ROW_PASSWORD;ids[n++]=ROW_CONFIRM;}
+    }
+    if(c->network && c->kind==LAN_RACE_OUTRUN){
+        ids[n++]=ROW_POINTS;ids[n++]=ROW_TIME;return n; /* 0x4b4320..0x4b43df */
+    }
     if(event && event->allows_reverse)ids[n++]=ROW_DIR;
+    if(c->network) {        /* 0x4b41c0: no traffic, difficulty or computer opponents; no lap row on point-to-point courses */
+        if(c->kind==N2_RACE_CIRCUIT || c->kind==N2_RACE_URL || c->kind==N2_RACE_STREETX || (c->kind==N2_RACE_DRIFT && !downhill))ids[n++]=ROW_LAPS;
+        return n;
+    }
     switch(c->kind) {
     case N2_RACE_CIRCUIT: ids[n++]=ROW_KO;ids[n++]=ROW_LAPS;ids[n++]=ROW_TRAFFIC;break;
     case N2_RACE_SPRINT: ids[n++]=ROW_TRAFFIC;break;
@@ -233,6 +289,15 @@ static int row_ids(const FeChoice *c,int *ids) {
     else if(downhill)ids[n++]=ROW_TRAFFIC;
     return n;
 }
+int fet_password_entry(const FeChoice *c) {
+    int ids[ROW_MAX], n=row_ids(c,ids);
+    if(c->option<0 || c->option>=n)return 0;
+    return ids[c->option]==ROW_PASSWORD?1:ids[c->option]==ROW_CONFIRM?2:0;
+}
+int fet_password_valid(const FeChoice *c) {
+    return !c->password_on || (lan_text_valid(c->password,LAN_PASSWORD-1) && strlen(c->password)>=3 &&
+        !strcmp(c->password,c->confirmation));
+}
 int fet_row_count(const FeChoice *c){int ids[ROW_MAX];return row_ids(c,ids);}
 int fet_row_enabled(const FeChoice *c,int row){
     int ids[ROW_MAX],n=row_ids(c,ids);return row>=0&&row<n&&row_enabled(c,ids[row]);
@@ -244,7 +309,18 @@ static int wrapi(int v,int lo,int hi){return v<lo?hi:v>hi?lo:v;}
 static void row_change(FeChoice *c,int id,int dir) {
     RrOptions *r=&c->rules;
     switch(id) {
-    case ROW_LAPS: c->laps=wrapi(c->laps+dir,1,10);break;
+    case ROW_LOCK: c->password_on=!c->password_on;break;
+    case ROW_POINTS: {
+        static const uint8_t values[]={10,20,30,40,50,100,0};int k=0;
+        while(k<6 && values[k]!=c->outrun_target)k++;
+        c->outrun_target=values[(k+dir+7)%7];break;
+    }
+    case ROW_TIME: {
+        static const uint8_t values[]={0,2,5,8,10};int k=0;
+        while(k<4 && values[k]!=c->outrun_minutes)k++;
+        c->outrun_minutes=values[(k+dir+5)%5];break;
+    }
+    case ROW_LAPS: c->laps=wrapi(c->laps+dir,c->network?lan_event_min_laps(c->kind):1,10);break;
     case ROW_DIFF: c->difficulty=wrapi(c->difficulty+dir,0,2);break;
     case ROW_DIR: r->reverse=!r->reverse;break;
     case ROW_KO: r->lap_knockout=!r->lap_knockout;if(r->lap_knockout){r->opponents=3;c->laps=3;}break;
@@ -277,6 +353,8 @@ void fet_move(FeChoice *c,int dir,int vertical,int options) {
         if(c->selected>=c->nevents)c->selected=c->nevents-1;
         if(c->selected>=0)c->event_index=c->event_indices[c->selected];
         if(c->event_index!=previous)c->rules.reverse=0;
+        if(c->network)c->network_event=c->cat->ev[c->event_index].id;
+        else if(c->kind>=1 && c->kind<=6)c->remembered[c->kind]=c->cat->ev[c->event_index].id;
     }
 }
 static const char *caption(FeChoice *c,const GvScreen *s,const char *key) {
@@ -284,6 +362,25 @@ static const char *caption(FeChoice *c,const GvScreen *s,const char *key) {
     if(t)return t;
     snprintf(c->track_status,sizeof c->track_status,"caption %s unavailable",key);   /* no guessed label */
     return "";
+}
+/* Points for drifting, else the time, truncated to hundredths; "0.00" without a record (0x577240). */
+static void best_text(FeChoice *c,const GcEvent *e) {
+    int drift=c->kind==N2_RACE_DRIFT;
+    double best=lap_record(c->records,e->id,c->rules.reverse && e->allows_reverse,drift);
+    unsigned cs=(unsigned)(best*100+.0001);
+    if(drift)snprintf(c->best,sizeof c->best,"%.0f",best);
+    else if(cs<6000)snprintf(c->best,sizeof c->best,"%u.%02u",cs/100,cs%100);
+    else snprintf(c->best,sizeof c->best,"%u:%02u.%02u",cs/6000,cs/100%60,cs%100);
+}
+/* Scroll dot and arrows of the track and car rows. The packages author them at sample places; the original
+ * shows the place in the list and hides the arrow at its end (retail captures r04-trackselect, r06-carselect). */
+void fet_rail(GvScreen *s,int count,int current) {
+    int rail=ug_scene_find_name(&s->scene,ug_hash_upper("ScrollBar_Backing"));
+    if(rail<0)return;
+    const UgNode *n=&s->scene.nodes[rail];
+    GuiCarousel all;gc_init(&all,n->obj->size[0]);
+    all.rail_cx=n->we;all.rail_cy=n->wf;all.n=count;all.cur=current;
+    gv_carousel_rail(s,&all);
 }
 void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     if(options) {
@@ -301,6 +398,17 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
             const RrOptions *r=&rules;
             rows[i].enabled=row_enabled(c,ids[i]);rows[i].value="";
             switch(ids[i]) {
+            case ROW_POINTS: /* 0x4b3646, 0x4b3661 */
+                rows[i].label=gv_text(s->assets,0x81caa8e6u,"Number of Points to Win");
+                snprintf(c->outrun_points,sizeof c->outrun_points,"%u",c->outrun_target);
+                rows[i].value=c->outrun_target?c->outrun_points:gv_text(s->assets,0x2f8344eau,"Unlimited");break;
+            case ROW_TIME: /* 0x4b36f6, 0x4b3710, 0x4b3726 */
+                rows[i].label=gv_text(s->assets,0xfe407a18u,"Time Limit");
+                snprintf(c->outrun_time,sizeof c->outrun_time,"%u %s",c->outrun_minutes,gv_text(s->assets,0x542110c3u,"minutes"));
+                rows[i].value=c->outrun_minutes?c->outrun_time:gv_text(s->assets,0x53b157fcu,"None");break;
+            case ROW_LOCK: rows[i].label=gv_text(s->assets,0x744a80a7u,"Password Protection");rows[i].value=gv_text(s->assets,c->password_on?0xf770u:0x61cu,c->password_on?"Yes":"No");break;
+            case ROW_PASSWORD: rows[i].label=gv_text(s->assets,0x9953843bu,"Password");rows[i].value=c->password[0]?"*******":gv_text(s->assets,0xbb298a80u,"");break;
+            case ROW_CONFIRM: rows[i].label=gv_text(s->assets,0x97cb518bu,"Confirm Password");rows[i].value=c->confirmation[0]?"*******":gv_text(s->assets,0xbb298a80u,"");break;
             case ROW_LAPS: rows[i].label=caption(c,s,"QR_OPT_LAPS");rows[i].value=c->laps_text;break;
             case ROW_DIR: rows[i].label=caption(c,s,"TRACK_DIRECTION");
                 rows[i].value=caption(c,s,r->reverse?"TRACK_DIRECTION_REVERSE":"TRACK_DIRECTION_FORWARD");break;
@@ -327,9 +435,10 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     const char *caption=ug_strtab_get(&s->assets->strings,c->track_name_keys[c->selected]);
     if(!fet_name_is_real(caption))caption="";
     c->track_status[0]=0;
-    if(!*caption)snprintf(c->track_status,sizeof c->track_status,"track name unavailable for event %d: no unambiguous named layout",e->id);
-    else if(!c->map_textures[c->selected])snprintf(c->track_status,sizeof c->track_status,"track map unavailable for event %d",e->id);
+    if(!*caption || !c->map_textures[c->selected])
+        snprintf(c->track_status,sizeof c->track_status,"%s",gv_text(s->assets,0xc1ed97cfu,"Load Failed"));
     /* 0x4ce336: miles or kilometres by the profile's speedometer units. */
+    best_text(c,e);
     snprintf(c->distance,sizeof c->distance,"%.2f %s",e->length_m/1000.0*(c->metric?1.0:0.6213712),
              c->metric?gv_text(s->assets,0xb5d640b1u,"km"):gv_text(s->assets,0xac3a4f4cu,"mi"));
     static const char *modes[]={"","QR_CIRCUIT","QR_SPRINT","QR_DRAG","QR_DRIFT","QR_STREET_CROSS","QR_URL"};
@@ -343,9 +452,11 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
         if(n->obj->guid==0xddfc3 && n->obj->name_hash==0x1cf6f873u)n->app_hidden=1;
         if(n->obj->guid==0xe231b)n->text_override=gv_text(s->assets,ug_hash_upper(modes[c->kind]),"");
         if(n->obj->guid==0xe231c){n->text_override=c->distance;n->app_hidden=e->length_m<=0;}
-        /* [data] Previous Time label (0xe2103, "Best Lap:") and value (0xe231d). Retail 1.2 shows
-         * "0.00" with no stored lap (reports/parity/retail-vm/r04-trackselect.png); no lap storage exists here. */
-        if(n->obj->guid==0xe231d)n->text_override="0.00";
+        /* The best line (0x4ce3b4..0x4ce49f): caption 0xe2103 by kind of race, value 0xe231d. Retail 1.2 shows
+         * "0.00" with no stored lap (reports/parity/retail-vm/r04-trackselect.png). */
+        if(n->obj->guid==0xe2103)n->text_override=gv_text(s->assets,c->kind==N2_RACE_DRIFT?0x3b7b9567u:
+            c->kind==N2_RACE_SPRINT || c->kind==N2_RACE_DRAG?0xdb0c5efdu:0x3b4a1ecbu,"");
+        if(n->obj->guid==0xe231d)n->text_override=c->best;
         /* [inferred] 0xe4ee6 is a parentless 256x256 U2_Menu_Box authored at (175,256), half below the
          * frame; retail 1.2 draws nothing over the info panel there (same capture). */
         if(n->obj->guid==0xe4ee6)n->app_hidden=1;
@@ -355,7 +466,7 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
             int offset=pool_slot++-1, entry=c->selected+offset, tex=0;
             if(entry>=0 && entry<c->nevents) {
                 const GcEvent *item=&c->cat->ev[c->event_indices[entry]];
-                tex=gv_texture(s->assets,gcat_track_icon(item->area,item->kind));
+                tex=gv_texture(s->assets,c->event_locked[entry]?0xf05704acu:gcat_track_icon(item->area,c->kind));
                 if(!tex)tex=gv_texture(s->assets,0x74ce8c0bu); /* retail 0x4cdf62 */
             }
             n->app_hidden=offset < -1 || offset > 1 || !tex || backing<0;
@@ -371,5 +482,6 @@ void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
             n->tex_override=tex;n->app_hidden=!tex;
         }
     }
+    fet_rail(s,c->nevents,c->selected);
     ug_scene_relayout(&s->scene);
 }

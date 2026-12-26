@@ -282,7 +282,7 @@ static int merged_draw(PostChain *p,RhiTexture source,RhiBuffer vertices,int dw,
         int direct=program==POST_COPY || (dw==p->width && dh==p->height);
         if(!direct && !draw_merged(p,program,p->full[0],inputs,count,&m,vertices))goto fail;
         rhi_gpu_mark(RHI_GPU_GLOW);
-        rhi_cmd_restore_state(&state);rhi_cmd_set_viewport(0,0,dw,dh);
+        rhi_cmd_restore_state(&state);rhi_cmd_set_viewport(in->view_x,in->view_y,dw,dh);
         if(!(direct?draw_merged(p,program,none,inputs,count,&m,vertices)
                    :draw_merged(p,POST_COPY,none,&p->full[0],1,&m,vertices)))goto fail;
     }
@@ -323,7 +323,7 @@ int post_chain_draw(PostChain *p,RhiTexture source,RhiBuffer vertices,int dw,int
         PASS(p->full[1],p->full[0],p->history[p->history_index],9,0,0);
         out=p->full[1];
     } else p->history_valid=0;
-    rhi_cmd_restore_state(&state);rhi_cmd_set_viewport(0,0,dw,dh);
+    rhi_cmd_restore_state(&state);rhi_cmd_set_viewport(in->view_x,in->view_y,dw,dh);
     q->mode=10;q->other=1;rhi_cmd_bind_pipeline(p->pipeline);rhi_cmd_bind_vertex_buffer(0,vertices,0);
     rhi_cmd_bind_texture(0,out);rhi_cmd_bind_texture(1,p->history[p->history_index]);rhi_cmd_draw(3,0);
     rhi_cmd_restore_state(&state);

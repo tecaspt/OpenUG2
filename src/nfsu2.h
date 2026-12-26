@@ -104,6 +104,7 @@ typedef struct {
     unsigned char showroom_panel; /* explicit moving panel + 1 for a showroom attachment */
     unsigned char car_kit_skin; /* paint on body-kit trim: the part a carbon kit covers */
     unsigned char car_under; /* hood underside, retained beneath replacement skins */
+    unsigned char car_door;  /* 1 left, 2 right: a door, its inner panel or the mirror on it (not the sill) */
     /* Optional gameplay boundary derived after world placement. Rendering and
        ground queries retain the original mesh. Owned by this scene member. */
     float *wall_verts;
@@ -126,6 +127,14 @@ typedef struct {
     int scenery_node; /* placements this mesh stands for (scenery_cull.h); 0 = always drawn */
 } N2Mesh;
 
+/* Which door a car part belongs to, from its name: DOOR_LEFT, DOOR_PANEL_LEFT and LEFT_SIDE_MIRROR
+   swing with the left door (likewise right); DOOR_SILL stays on the body. */
+static unsigned char n2_car_door_of(const char *part) {
+    if (!part || strstr(part, "_DOOR_SILL")) return 0;
+    if (strstr(part, "_DOOR_LEFT") || strstr(part, "_DOOR_PANEL_LEFT") || strstr(part, "_LEFT_SIDE_MIRROR")) return 1;
+    if (strstr(part, "_DOOR_RIGHT") || strstr(part, "_DOOR_PANEL_RIGHT") || strstr(part, "_RIGHT_SIDE_MIRROR")) return 2;
+    return 0;
+}
 static int n2_world_body_disabled(const N2Mesh *m) {
     return m->wall_policy == 1 || (m->wall_policy == 2 && !m->wall_verts);
 }
@@ -410,8 +419,25 @@ static int n2_event_info(const unsigned char *data,long len,int id,N2EventInfo *
             info.downhill=info.kind==N2_RACE_DRIFT && n2_u32(b+128)==1;
             /* The retail FE looks up the signed track ID at +0x8a and tests +0x86. */
             info.allows_reverse=b[134]==1 && (b[138] | b[139]<<8)==id;
-            info.intro_type=(signed char)b[246];   /* race-intro selector 0x436d20 */
+            info.hidden=b[136]!=0; info.intro_type=(signed char)b[246];   /* race-intro selector 0x436d20 */
             *out=info;return 1;
+        }
+    }
+    return 0;
+}
+
+/* The region ("L4RA") named by an event's GLOBALB row; 0 when there is no such row. */
+#define N2_EVENT_REGION 8
+static int n2_event_region(const unsigned char *data,long len,int id,char out[N2_EVENT_REGION]) {
+    if(!data || len<8)return 0;
+    N2Leaf leaves[8];int count=0;
+    n2_find_leaves(data,0,len,0x34201u,leaves,&count,8);
+    for(int l=0;l<count;l++) {
+        if(leaves[l].size%296)continue;
+        for(long at=leaves[l].off;at<leaves[l].off+leaves[l].size;at+=296) {
+            const char *name=(const char *)data+at+64;
+            if(n2_u32(data+at+140)!=(uint32_t)id || !name[0] || !memchr(name,0,N2_EVENT_REGION))continue;
+            memcpy(out,name,N2_EVENT_REGION);return 1;
         }
     }
     return 0;
@@ -2322,6 +2348,12 @@ static int n2_mesh_matslots(const unsigned char *d, long beg, long end,
 static int n2_car_cutout(int cat, int texmode,uint32_t material) {
     return material==N2_MAT_DECAL || (cat==N2_CAR_INTERIOR && texmode!=N2_DRAW_OPAQUE);
 }
+/* Decal slices (panel gaps, fuel cap, handles, badges) lie on the paint as soft-edged artwork: they are blended
+ * over the finished body with their own alpha. Cutting them at half alpha loses every thin line and breaks the
+ * rest into dots. */
+static int n2_car_blended_decal(int cat,uint32_t material) {
+    return material==N2_MAT_DECAL && cat!=N2_CAR_INTERIOR;
+}
 /* Unresolved material name. It is the only lens on Miata, but coexists
  * with BRAKELIGHT on Golf and also occurs in Supra headlights. Its role
  * cannot be inferred globally from the hash alone. */
@@ -2571,6 +2603,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     scene->meshes[before].car_source = ds;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
+                    scene->meshes[before].car_door=n2_car_door_of(part);
                     /* The dominant slice keeps the plain family key so it
                        still dedupes against LOD tiers that never split
                        (a lower tier can lack the badge slot entirely, so
@@ -2606,6 +2639,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     scene->meshes[before].car_source = ds;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
+                    scene->meshes[before].car_door=n2_car_door_of(part);
                     scene->meshes[before].namekey = nk2;
                     scene->meshes[before].vkind = vkind;
                     scene->meshes[before].vnum = vnum;
@@ -3178,6 +3212,7 @@ typedef struct {
     float track_f;       /* DERIVED from body width */
     float track_r;       /* DERIVED from body width */
     float clearance;     /* EXACT once ride is known: ride + body z0 */
+    float fender_drop;   /* DERIVED: body lowering that leaves FENDER_GAP over the tyres (car_fender_drop) */
 } N2CarProfile;
 
 /* Fallback ratios, used ONLY by the 2 of 31 cars that ship no tyre mesh.

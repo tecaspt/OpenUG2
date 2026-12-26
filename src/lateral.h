@@ -3,6 +3,7 @@
 #ifndef OPENUG2_LATERAL_H
 #define OPENUG2_LATERAL_H
 #include <stdint.h>
+#include "drift_drive.h"
 typedef struct {
  float mount[4][3],angle[2],reference[2],factor[2],dimensions[3],gain;
 } LatCar;
@@ -11,6 +12,7 @@ typedef struct {
  float raw,vctl,history,rate_history,old_degrees,previous_limit,sigma,speed;
  float throttle,brake,handbrake,gain,dt;
  float contact_cut; /* share of the limit lost to a recent bump, contact_memory.h */
+ const DriftDriveData *drift;
 } LatFilter;
 typedef struct {
  uint16_t command;int latch;float mapped,limit,degrees,previous_limit;

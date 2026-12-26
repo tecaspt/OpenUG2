@@ -163,6 +163,7 @@ static float ug2_tc_f32(const unsigned char *p){uint32_t bits=asset_chunk_u32(p)
 typedef struct {
     UG2TrackCollision result;
     const float *bounds;
+    const float *second_bounds;
     size_t capacity;
     int valid;
 } UG2TCRead;
@@ -212,7 +213,13 @@ static int ug2_tc_group(const unsigned char *bytes,long begin,long end,UG2TCRead
             for(int k=0;k<3;k++)if(q[k]<low[k]-.001f || q[k]>high[k]+.001f)return 0;
             x0=fminf(x0,q[0]);x1=fmaxf(x1,q[0]);y0=fminf(y0,q[1]);y1=fmaxf(y1,q[1]);
         }
-        if(read->bounds && (x1<read->bounds[0] || y1<read->bounds[1] || x0>read->bounds[2] || y0>read->bounds[3]))continue;
+        /* Flag 4: a barrier without a height of its own (stored as -127..127). The original puts
+           its corners at -2048, 2048, 2048, -2048 (0x5d7fcf-0x5d7fe6), so it also holds on the
+           mountain roads, which lie above 300. */
+        if(poly.metadata[3]&4)for(int v=0;v<4;v++)poly.corners[v][2]=v==1 || v==2?2048.f:-2048.f;
+        if(read->bounds && (x1<read->bounds[0] || y1<read->bounds[1] || x0>read->bounds[2] || y0>read->bounds[3]) &&
+           (!read->second_bounds || x1<read->second_bounds[0] || y1<read->second_bounds[1] ||
+            x0>read->second_bounds[2] || y0>read->second_bounds[3]))continue;
         if(read->result.count==read->capacity) {
             size_t cap=read->capacity?read->capacity*2:256;
             if(cap<read->capacity || cap>SIZE_MAX/sizeof poly)return 0;
@@ -232,14 +239,20 @@ static int ug2_tc_visit(const unsigned char *bytes,uint32_t id,long begin,long e
 }
 /* bounds is optional XY min/max; success replaces an initialized owner.
    Failure retains the previous owner, including after a malformed valid prefix. */
-static int ug2_track_collision_read(const unsigned char *bytes,size_t size,
-                                    const UG2TrackGroups *activation,const float bounds[4],UG2TrackCollision *out) {
+static int ug2_track_collision_read_union(const unsigned char *bytes,size_t size,
+                                    const UG2TrackGroups *activation,const float bounds[4],
+                                    const float second_bounds[4],UG2TrackCollision *out) {
     if(!bytes || !out || !activation || !activation->count || activation->count>256 || size>LONG_MAX || sizeof(float)!=4)return 0;
     if(bounds) {
         for(int k=0;k<4;k++)if(!isfinite(bounds[k]))return 0;
         if(bounds[0]>bounds[2] || bounds[1]>bounds[3])return 0;
     }
-    UG2TCRead read={0};read.bounds=bounds;read.valid=1;
+    if(second_bounds) {
+        if(!bounds)return 0;
+        for(int k=0;k<4;k++)if(!isfinite(second_bounds[k]))return 0;
+        if(second_bounds[0]>second_bounds[2] || second_bounds[1]>second_bounds[3])return 0;
+    }
+    UG2TCRead read={0};read.bounds=bounds;read.second_bounds=second_bounds;read.valid=1;
     read.result.activation=*activation;
     int valid=asset_chunks_walk(bytes,0,(long)size,ug2_tc_visit,&read) && read.valid && read.result.groups;
     /* The S5-11 lookup index is part of a ready collision set; failing to
@@ -247,6 +260,11 @@ static int ug2_track_collision_read(const unsigned char *bytes,size_t size,
     if(valid && !ug2_track_collision_index_build(&read.result))valid=0;
     if(!valid){ug2_track_collision_free(&read.result);return 0;}
     ug2_track_collision_free(out);*out=read.result;return 1;
+}
+
+static int ug2_track_collision_read(const unsigned char *bytes,size_t size,
+                                    const UG2TrackGroups *activation,const float bounds[4],UG2TrackCollision *out) {
+    return ug2_track_collision_read_union(bytes,size,activation,bounds,NULL,out);
 }
 
 /* S5-11 attribute lookup. Returns the one-byte surface attribute stored by the

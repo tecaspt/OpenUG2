@@ -1,4 +1,4 @@
-# S2: Main -> Quick Race -> Drag -> race -> gas -> pause (touch) -> Quit to Main -> Quick Race -> Free Run -> quit (v2: Track, Options, Car pages, one Return each; launch at 300)
+# S2: Main -> Quick Race -> Drag -> race -> gas -> pause (touch) -> Quit to Main -> Quick Race -> Free Run -> quit (v2: Track, Options, Car pages, one Return each; launch at 300; Instant Replay stands before Quit)
 10:key=Return
 24:key=Right
 27:key=Right
@@ -14,6 +14,7 @@
 625:key=Right
 635:key=Right
 645:key=Right
+650:key=Right
 655:key=Return
 670:shot=s2_confirm.png
 673:key=Left

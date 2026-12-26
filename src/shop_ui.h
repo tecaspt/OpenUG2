@@ -1,0 +1,58 @@
+/* shop_ui.h -- the shop screens: the retail authored packages evaluated through ugui, as the pause
+ * menu does (pause_menu.c), never a native substitute.
+ *
+ * Flow, as the packages are named and wired in the original:
+ *   UI_EngageShopDialog.fng                      "Would you like to enter the Shop?"  Enter Shop / Resume
+ *   category carousel                            UI_ChooseCustomizeCategory (Body Shop, Car Specialties),
+ *                                                UI_ChoosePaintCategory (Graphics), UI_ChoosePerformanceCategory
+ *                                                (Performance), UI_CareerCrib (Safe House)
+ *   item browser                                 UI_Rims_Browser.fng: icon carousel, PART_NAME and PRICE
+ * The car lot and a shop with a single category go straight to the browser. Left/Right move along a
+ * carousel, Enter chooses, Escape goes back one screen and leaves from the first.
+ *
+ * The content (categories, items, prices, ownership) is the ShopMenu of shop.h; this adapter only shows
+ * it and reports which item was chosen. If a package, its art or its font is missing nothing is drawn and
+ * input keeps working. */
+#ifndef OPENUG2_SHOP_UI_H
+#define OPENUG2_SHOP_UI_H
+#include <stdint.h>
+#include "shop.h"
+
+/* The button bar is hidden while a screen fills the bottom strip itself: not drawn, and not clickable. */
+static inline int shop_bar_visible(int loaded, int inside, int strip) {
+    return loaded && inside && !strip;
+}
+
+typedef struct ShopUi ShopUi;
+enum { SHOP_UI_LEFT, SHOP_UI_RIGHT, SHOP_UI_UP, SHOP_UI_DOWN, SHOP_UI_ACCEPT, SHOP_UI_BACK };
+
+ShopUi *shop_ui_create(const char *dataroot);      /* needs a current GL context */
+void shop_ui_destroy(ShopUi *u);
+/* Shows the engage dialog for `menu` (borrowed until the shop closes). */
+void shop_ui_open(ShopUi *u, ShopMenu *menu);
+int  shop_ui_is_open(const ShopUi *u);
+int  shop_ui_inside(const ShopUi *u);                /* past the engage dialog: in the shop proper */
+int  shop_ui_focus_item(const ShopUi *u);            /* item under the cursor in a browser, else -1 */
+int  shop_ui_open_cat(const ShopUi *u);              /* the category whose items are shown, else -1 */
+void shop_ui_close(ShopUi *u);
+void shop_ui_key(ShopUi *u, int key);
+/* Advances the screens. Returns the item index (into menu->item) the player chose, or -1. `bank` is
+ * shown in the cash box; owned(item) and fitted(item) decide what the PRICE field says. */
+int  shop_ui_update(ShopUi *u, float seconds, int64_t bank,
+                    int (*owned)(const ShopItem *), int (*fitted)(const ShopItem *));
+void shop_ui_draw(ShopUi *u, int width, int height);
+/* Brief line shown in the browser's part-name field (a purchase result), cleared on the next move. */
+void shop_ui_notice(ShopUi *u, const char *text);
+/* Pointer in top-left virtual units (640 x 480): hover lights a PC bar button, a click presses it (Back,
+ * Continue, or Quit Game, which asks the in-game quit confirmation). */
+void shop_ui_pointer(ShopUi *u, float x, float y, int click);
+/* The race offer: UI_EngageEventDialog with this subject and, as its message, the language text of
+ * `name_key` (`name` where the table lacks it) followed by `suffix`; Accept / Decline. */
+void shop_ui_open_race(ShopUi *u, const char *subject, uint32_t name_key, const char *name, const char *suffix);
+/* 1 once the player accepted the offered race (the dialog has closed). */
+int  shop_ui_take_race(ShopUi *u);
+/* 1 once the player confirmed Quit Game. */
+int  shop_ui_take_quit(ShopUi *u);
+const char *shop_ui_status(const ShopUi *u);
+
+#endif

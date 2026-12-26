@@ -48,7 +48,7 @@ static void logf_(UgAssets *a, const char *fmt, const char *s1, int n1) {
 }
 
 static int add_file(UgAssets *a, const char *rel_for_log, UgBuf *b) {
-    if (a->nfiles >= 8) { ug_buf_free(b); return -1; }
+    if (a->nfiles >= (int)(sizeof a->files / sizeof a->files[0])) { ug_buf_free(b); return -1; }
     a->files[a->nfiles] = *b;
     snprintf(a->file_names[a->nfiles], sizeof a->file_names[0], "%s", rel_for_log);
     return a->nfiles++;
@@ -212,7 +212,7 @@ static int assets_open(UgAssets *a, const char *dir, const char *language, char 
     }
 
     if(ingame) {
-        /* Three race bundles share one retained buffer, staying within files[8].
+        /* Three race bundles share one retained buffer, leaving room for optional UI bundles.
          * Texture records borrow their compressed pixel bytes until assets_close. */
         UgBuf race={0};
         const char *names[]={"InGameRace","InGameDrag","InGameDrift"};
@@ -275,6 +275,28 @@ int ug_assets_load_tuning(UgAssets *a) {
     return a->npk > before && ug_assets_package(a, "UI_PerformanceDyno_MAIN.fng") != NULL;
 }
 
+static int visit_textures(void *u, const UgChunkRef *c) {
+    UgAssets *a = (UgAssets *)u;
+    char err[128];
+    if (c->id != 0xB3300000u) return 0;
+    if (!ug_texpack_parse(&a->tex, c, err, sizeof err)) logf_(a, "warning: texture pack: %s\n", err, 0);
+    return 1;
+}
+int ug_assets_add_textures(UgAssets *a, const char *rel) {
+    char path[1100], err[160];
+    UgBuf b;
+    if (!resolve_ci(a->dir, rel, path, sizeof path) || !ug_bundle_read(path, &b, err, sizeof err)) return 0;
+    UgBuf *ne = (UgBuf *)realloc(a->extra, sizeof(UgBuf) * (size_t)(a->nextra + 1));
+    if (!ne) { ug_buf_free(&b); return 0; }
+    a->extra = ne;
+    a->extra[a->nextra++] = b;                 /* the library points into it: it lives as long as the assets */
+    int before = a->tex.n;
+    ug_chunks_walk(b.data, b.len, visit_textures, a, err, sizeof err);
+    for (int i = before; i < a->tex.n; i++) snprintf(a->tex.t[i].source, sizeof a->tex.t[i].source, "%s/%s", a->dir, rel);
+    if (a->tex.n > before) ug_texlib_index(&a->tex);
+    return a->tex.n - before;
+}
+
 void ug_assets_close(UgAssets *a) {
     for (int i = 0; i < a->npk; i++) { free(a->pk[i].name); free(a->pk[i].data); }
     free(a->pk);
@@ -283,6 +305,8 @@ void ug_assets_close(UgAssets *a) {
     ug_texlib_free(&a->tex);
     ug_strtab_free(&a->strings);
     for (int i = 0; i < a->nfiles; i++) ug_buf_free(&a->files[i]);
+    for (int i = 0; i < a->nextra; i++) ug_buf_free(&a->extra[i]);
+    free(a->extra);
     memset(a, 0, sizeof *a);
 }
 

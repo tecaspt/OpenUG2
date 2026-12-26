@@ -7,6 +7,7 @@ typedef struct FeProfile {
     StRegStore *store;
     char root[1024],names[FEP_MAX_PROFILES][ST_NAME_MAX+1];
     int count,current,valid,persisted,last_error;
+    int unsaved;            /* the player kept changes for this session only: do not read the file over them */
     char status[160];
 } FeProfile;
 FeProfile *fep_create(const char *root,StRegStore *store);

@@ -301,6 +301,12 @@ static void synthetic_checks(void) {
     CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.msg == FEL_MSG_SAME_CAR && !l.purchase.open, "owned car: SAME_CAR");
     CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE, "owned car never buys");
     cars[0].owned = 0;
+    cars[0].price = 15000;
+    fel_open(&l, cars, 4, 0, 14999);
+    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.msg == FEL_MSG_NO_FUNDS && !l.purchase.open, "priced car refuses insufficient funds before confirmation");
+    fel_open(&l, cars, 4, 0, 15000);
+    CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && l.purchase.open, "priced car confirms when affordable");
+    cars[0].price = 0;
     fel_open(&l, NULL, 0, 1, 0);
     CK(fel_input(&l, FES_IN_ACCEPT) == FEL_EV_NONE && !fel_selected(&l)[0], "empty lot");
 

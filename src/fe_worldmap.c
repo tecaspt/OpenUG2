@@ -157,11 +157,11 @@ int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
   v->car=ug_assets_texture_for(a,"Minimap_Icon_Car.tga")+1;
  }
  if(!v->map||!v->mini||!v->highlight||!v->car) {
-  char message[180];snprintf(message,sizeof message,"world map retail texture unavailable (map=%d mini=%d highlight=%d player=%d)",v->map,v->mini,v->highlight,v->car);
-  return fail(m,s,message);
+  fprintf(stderr,"world map retail texture unavailable (map=%d mini=%d highlight=%d player=%d)\n",v->map,v->mini,v->highlight,v->car);
+  return fail(m,s,gv_text(a,0xc1ed97cfu,"Load Failed"));
  }
  int ids[]={v->map,v->mini,v->highlight,v->car};for(unsigned i=0;i<4;i++)if(!ug_texlib_pixels(&a->tex,ids[i]-1))return fail(m,s,"world map required retail texture undecodable");
- UgTexture *map=&a->tex.t[v->map-1];if(map->fmt==UG_PF_DXT3){int zero=1;size_t count=(size_t)map->w*map->h;for(size_t i=0;i<count;i++)if(map->rgba[4*i+3]){zero=0;break;}if(zero)for(size_t i=0;i<count;i++)map->rgba[4*i+3]=255;}
+ UgTexture *map=&a->tex.t[v->map-1];if(map->fmt==UG_PF_DXT3){int zero=1;size_t count=(size_t)map->w*map->h;for(size_t i=0;i<count;i++)if(map->rgba[4*i+3]){zero=0;break;}if(zero){for(size_t i=0;i<count;i++)map->rgba[4*i+3]=255;map->opaque_mips=1;}}
  int node=find_name(s,WM_MAP);if(node<0)return fail(m,s,"world map node missing");s->scene.nodes[node].tex_override=v->map;
  v->mini_node=find_name(s,WM_ICON);v->highlight_node=find_name(s,WM_SELECTOR);v->accept_node=-1;
  if(v->mini_node<0||v->highlight_node<0)return fail(m,s,"world map icon templates missing");

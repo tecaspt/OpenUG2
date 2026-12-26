@@ -5,6 +5,7 @@
 #include <windows.h>
 #endif
 #include "fe_profile.h"
+#include "save_atomic.h"
 #include "controls_store.h"
 #include <dirent.h>
 #include <stdio.h>
@@ -13,7 +14,7 @@
 static int result(FeProfile *p,int rc) {
     p->last_error=rc;
     if(rc==ST_OK)p->status[0]=0;
-    else snprintf(p->status,sizeof p->status,"Profile operation failed (%d)",rc);
+    else snprintf(p->status,sizeof p->status,"Save Failed");
     return rc;
 }
 static int activate_name(FeProfile *p,const char *name) {
@@ -40,8 +41,13 @@ FeProfile *fep_create(const char *root,StRegStore *store) {
     int rc=root?(snprintf(p->root,sizeof p->root,"%s",root)>=(int)sizeof p->root?ST_E_ARG:ST_OK):st_default_profile_root(p->root,sizeof p->root);
     if(rc!=ST_OK){result(p,rc);return p;}
     char name[ST_NAME_MAX+1];
-    if(!store || !st_reg_get_string(store,"ActiveProfile",name,sizeof name))snprintf(name,sizeof name,"%s",CS_PROFILE_NAME);
+    int stored=store && st_reg_get_string(store,"ActiveProfile",name,sizeof name);
+    if(!stored)snprintf(name,sizeof name,"%s",CS_PROFILE_NAME);
     rc=st_profile_load(p->root,name,&p->value);
+    if(rc==ST_E_NOTFOUND && !stored) {   /* settings lost, profiles still there: the menu names the first one, so use that one */
+        fep_refresh(p);
+        if(p->count){snprintf(name,sizeof name,"%s",p->names[0]);rc=st_profile_load(p->root,name,&p->value);}
+    }
     if(rc==ST_E_NOTFOUND){st_profile_defaults(&p->value,0);snprintf(p->value.name,sizeof p->value.name,"%s",name);p->valid=st_profile_name_valid(name);}
     else if(rc==ST_OK){p->valid=1;p->persisted=1;}
     fep_refresh(p);if(rc!=ST_OK && rc!=ST_E_NOTFOUND)result(p,rc);
@@ -53,9 +59,11 @@ int fep_load(FeProfile *p,const char *name) {
     int rc=st_profile_load(p->root,name,next);
     int loaded=rc==ST_OK;
     if(loaded)rc=activate_name(p,next->name);
-    if(rc==ST_OK){p->value=*next;p->valid=p->persisted=1;}
+    if(rc==ST_OK){p->value=*next;p->valid=p->persisted=1;p->unsaved=0;}
     else if(loaded && p->valid)active(p);
-    free(next);fep_refresh(p);return result(p,rc);
+    free(next);fep_refresh(p);result(p,rc);
+    if(rc!=ST_OK)snprintf(p->status,sizeof p->status,"Load Failed");
+    return rc;
 }
 int fep_new(FeProfile *p,const char *name) {
     if(!p->root[0] || !st_profile_name_valid(name) || st_profile_status(p->root,name)!=ST_E_NOTFOUND)return result(p,ST_E_ARG);
@@ -64,7 +72,7 @@ int fep_new(FeProfile *p,const char *name) {
     int rc=st_profile_save(p->root,next);
     if(rc==ST_OK){
         rc=activate_name(p,next->name);
-        if(rc==ST_OK){p->value=*next;p->valid=p->persisted=1;}
+        if(rc==ST_OK){p->value=*next;p->valid=p->persisted=1;p->unsaved=0;}
         else {st_profile_delete(p->root,next->name);if(p->valid)active(p);}
     }
     free(next);fep_refresh(p);return result(p,rc);
@@ -72,7 +80,7 @@ int fep_new(FeProfile *p,const char *name) {
 int fep_save(FeProfile *p) {
     if(!p || !p->valid)return ST_E_CORRUPT;
     int rc=st_profile_save(p->root,&p->value);
-    if(rc==ST_OK){p->persisted=1;rc=active(p);}return result(p,rc);
+    if(rc==ST_OK){p->persisted=1;p->unsaved=0;rc=active(p);}return result(p,rc);
 }
 int fep_persist(FeProfile *p) {
     if(!p||!p->valid)return ST_E_ARG;
@@ -99,13 +107,13 @@ static int carry_aux(const char *root,const char *from,const char *to,const char
     if(!S_ISREG(info.st_mode))return 0;
 #endif
     FILE *in=fopen(src,"rb");if(!in)return 0;
-    FILE *out=fopen(dst,"wb");if(!out){fclose(in);return 0;}
+    SaveAtomic save;if(!save_atomic_begin(&save,dst)){fclose(in);return 0;}
+    FILE *out=save.file;
     char buf[4096];size_t n;int ok=1;
     while((n=fread(buf,1,sizeof buf,in))>0)if(fwrite(buf,1,n,out)!=n){ok=0;break;}
     if(ferror(in))ok=0;
     if(fclose(in)!=0)ok=0;
-    if(fclose(out)!=0)ok=0;
-    if(!ok)remove(dst);
+    ok=save_atomic_end(&save,dst,ok);
     return ok;
 }
 /* Preserve opaque regular auxiliary files; refuse directories/special files before mutation. */
@@ -144,7 +152,7 @@ int fep_rename(FeProfile *p,const char *name) {
         if(rc!=ST_OK) {
             /* Cleanup may already have removed old children. Preserve the complete new copy. */
             p->persisted=1;fep_refresh(p);result(p,rc);
-            snprintf(p->status,sizeof p->status,"Renamed; old profile cleanup failed (%d)",rc);
+            snprintf(p->status,sizeof p->status,"Save Failed");
             return rc;
         }
     }

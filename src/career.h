@@ -19,6 +19,7 @@
 #define CR_REGION_UNKNOWN 0xFFu       /* car-unlock column not chosen yet (schema 1 saves) */
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
+#define CR_ACTIVE_MAX 64
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
 
 /* One graphics-shop vinyl layer of an owned car (docs/parity/VINYLS.md). */
@@ -60,6 +61,10 @@ typedef struct CareerState {
     uint32_t unique_done[CD_UNIQUE_OPPORTUNITIES];
     uint16_t unique_perf[CR_MAX_OWNED];
     uint8_t tuning[CR_MAX_OWNED][5][41]; /* retail normalized tuning records, neutral = 100 */
+    uint32_t active_race[CR_ACTIVE_MAX], race_seed; /* optional TLV 17: hashes and repeatable PRNG state */
+    uint8_t nactive, races_ready;
+    uint32_t shop_seen[CD_MAX_SHOPS];   /* optional TLV 18: hashes of the shops the player has found */
+    uint8_t nshop_seen, shops_ready;
 } CareerState;
 
 /* Physics-facing snapshot; consumers remain untraced (docs/parity/CRIB-DYNO.md). */
@@ -123,12 +128,18 @@ int  cr_intro_spawn(const CareerData *cd, const CdZone *zone, int nzone, float o
 /* [inferred] car-unlock column for the installed cars (car folder names): the column whose every unlockable car
  * (non-zero race) is installed; both or neither -> 0 (A). */
 int  cr_region_pick(const CareerData *cd, const char *const *inst, int n);
-/* The events of the current stage that can be entered (0x527d30, 0x513510): not won yet, SUV events only in an SUV,
+/* Active events of the current stage that can be entered (0x527d30, 0x513510): not won yet, SUV events only in an SUV,
  *   mode URL after arg >> 16 world wins, mode URL_FINAL also after the required covers and the sponsor and URL wins in
  *   its argument, mode SCRIPTED after the race of the same stage it names. When the last race of the career is open it
  *   is the only event. Sponsor events require a signed contract. Hidden events count too: cr_list leaves them out.
  * Scripted story events (type CD_TYPE_SCRIPTED, DDAY_EVENT_A/B) are objectives (cr_objective), never map races. */
 int  cr_available(const CareerState *s, const CareerData *cd, int race);
+/* Entry conditions alone; availability also requires membership in the saved active list. */
+int  cr_eligible(const CareerState *s, const CareerData *cd, int race);
+/* Retain unfinished current-stage events and replenish the retail type/hidden limits. */
+void cr_refresh(CareerState *s, const CareerData *cd);
+/* Start value of the race choice for careers without one yet. 0 (the default) gives the same races every time. */
+void cr_race_seed(uint32_t seed);
 int  cr_list(const CareerState *s, const CareerData *cd, int *out, int cap);          /* available race indices for the map, without the hidden ones */
 /* Race whose locator zone contains (x, y) and that is available, or -1. Inside = point in the zone's 4-point polygon. */
 int  cr_zone_hit(const CareerState *s, const CareerData *cd, float x, float y);
@@ -167,8 +178,8 @@ int cr_stage_completion_step(const CdStage *stage, const CdRace *events, size_t 
 
 /* Sponsors: index into cd->sponsor, -1 when unsigned. A stage offers only its own hashes.
  * [inferred] reputation is the average earned points per entered race; no style field was found.
- * Race selectors 1..5 map to circuit/drift/drag/sprint/Street X, selecting the first three matching
- * sponsor events in table order. Signing is paid once per stage. */
+ * Race selectors 1..5 map to circuit/drift/drag/sprint/Street X. Each contract selector requests
+ * one active race; completed sponsor races reduce that discipline's request. Signing is paid once per stage. */
 int cr_sponsor_current(const CareerState *, const CareerData *);
 int cr_sponsor_eligible(const CareerState *, const CareerData *, int sponsor);
 int cr_sponsor_pending(const CareerState *, const CareerData *);
@@ -182,10 +193,14 @@ int  cr_objective(const CareerState *s, const CareerData *cd);
  * (CR_REC_WON | CR_REC_PAID, no reward, not counted in won/entered), then advances stages like cr_apply.
  * 1 when an objective was completed. out (may be NULL) gets first_win=1 and stage_before/after. */
 int  cr_objective_done(CareerState *s, const CareerData *cd, int shop, CrOutcome *out);
-/* [inferred] shop open = supported type and open_stage <= s->stage. */
+/* Shop of an open stage, found by the player if the data hides it (0x51313A), and its own condition met (0x512870). */
 int  cr_shop_open(const CareerState *s, const CareerData *cd, int shop);
-/* Open shop whose zone contains (x, y), or -1. */
-int  cr_shop_hit(const CareerState *s, const CareerData *cd, float x, float y);
+/* Safe height from the linked in-zone marker or GPS goal; 0 when absent/ambiguous. */
+int  cr_shop_height(const CareerData *cd, int shop, float *height);
+/* Marks the hidden shop whose zone contains (x, y, z) as found; its index when it is new, else -1. */
+int  cr_shop_discover(CareerState *s, const CareerData *cd, float x, float y, float z);
+/* Open shop at (x, y, z), within 8 m vertically when a safe height exists; else XY-only. */
+int  cr_shop_hit(const CareerState *s, const CareerData *cd, float x, float y, float z);
 
 /* Supported geometry categories, independent of yet-undecoded retail unlock tiers. */
 int cr_shop_slot(int type, int slot);
@@ -199,7 +214,7 @@ unsigned cr_race_tuning_slot(unsigned type);
 
 /* ---- performance shop (docs/parity/PERF-PAINT.md) ---- */
 enum { CR_PERF_OK = 0, CR_PERF_E_ARG = -1, CR_PERF_E_LOCKED = -2, CR_PERF_E_FUNDS = -3, CR_PERF_E_OWNED = -4 };
-/* Unlock record 0x34A1C `id`, level 1..3: type 6 start, 0 never, 1 shop open [inferred: retail unlocks on discovery],
+/* Unlock record 0x34A1C `id`, level 1..3: type 6 start, 0 never, 1 shop open (found by the player),
  * 2/3/4 {u16 count, u16 stage}: past that stage, or in it with count wins / sponsor wins / URL wins [inferred]. */
 int  cr_unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lvl);
 int  cr_perf_unlock_id(int cat);                                           /* category -> 0x34A1C id [inferred] */
@@ -367,7 +382,7 @@ int cr_sms_deliver(CareerState *, const CareerData *, int shop, double elapsed, 
 /* ---- car lot ---- */
 typedef struct CrLotCar { char name[32]; int32_t price; uint8_t owned, starter; } CrLotCar;
 enum { CR_LOT_OK = 0, CR_LOT_E_SAME = -1, CR_LOT_E_LOCKED = -2, CR_LOT_E_FUNDS = -3, CR_LOT_E_ARG = -4, CR_LOT_E_FULL = -5 };
-/* [inferred] lot price of a stock car. No price exists in the data: 0 (free stock-car choice). */
+/* Stock-car cost from GLOBAL 0x34600 +0x87c; 0 when absent/invalid. The first lot choice is free. */
 int32_t cr_rule_car_price(const CareerData *cd, const char *car);
 int  cr_owns(const CareerState *s, const char *car);
 /* Cars on sale (same inventory at every lot): installed cars (inst, car folder names, in that order) that are
@@ -385,13 +400,14 @@ int  cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, i
  * n x char[32]} (schema 2); unknown tags kept in extra[] and rewritten. Schema 1 (or a missing TLV 5) migrates to
  * owned = {car} (none when car is empty), active 0, region CR_REGION_UNKNOWN. Schema > CR_SCHEMA -> INCOMPATIBLE.
  * TLV 8 = ordered SMS receipts (schema 5); TLV 11 = {u32 mag_mask, u32 dvd_mask, u32 stars, u32 0}.
- * Schema 8 stores earned masks. Older saves are reconciled by cr_load_sync with career data. */
+ * Schema 8 stores earned masks. Optional TLV 17 = {u32 seed, u32 count, count x u32 race hash}.
+ * An absent active record is rebuilt by cr_load_sync or the host's Continue refresh using career data. */
 size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap);   /* 0 if cap too small */
 int  cr_parse(CareerState *s, const uint8_t *buf, size_t len);         /* ST_OK / ST_E_CORRUPT / ST_E_INCOMPATIBLE */
 /* Files live at <root>/<profile>/CR_FILE_NAME. Save writes a temp file then renames it (atomic replace). */
 int  cr_save_file(const char *root, const char *profile, const CareerState *s);   /* ST_OK or ST_E_* */
 int  cr_load_file(const char *root, const char *profile, CareerState *s);         /* ST_E_NOTFOUND = no career yet */
-/* Loads and reconciles older cover state with the career data. cd NULL -> plain load. */
+/* Loads, reconciles older cover state, and refreshes the active races. cd NULL -> plain load. */
 int  cr_load_sync(const char *root, const char *profile, CareerState *s, const CareerData *cd);
 int  cr_copy_file(const char *root, const char *from, const char *to);            /* for profile rename; NOTFOUND ok */
 #endif

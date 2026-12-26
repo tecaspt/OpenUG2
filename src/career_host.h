@@ -142,10 +142,11 @@ void ch_suspend(CareerHost *ch, float x, float y, float z, float heading);
 int  ch_icons(const CareerHost *ch, HudMapIcon *out, int cap);
 /* Notice text when the player is in an engageable race zone ("<label>: <name>  $purse") or open shop zone
  * ("<label>: <shop name>"), else NULL. */
-const char *ch_prompt(const CareerHost *ch, float x, float y, float kmh, const char *label, char *buf, int cap);
-/* Open shop (index into ch->cd.shop) whose zone contains (x, y), not while racing; else -1.
+const char *ch_prompt(const CareerHost *ch, float x, float y, float z, float kmh, const char *label, char *buf, int cap);
+/* Open shop (index into ch->cd.shop) at (x, y, z), not while racing; else -1.
+ * Uses the safe shop height when present (cr_shop_height).
  * Speed does not hide shop entry; kmh is retained for caller compatibility. */
-int  ch_shop_zone(const CareerHost *ch, float x, float y, float kmh);
+int  ch_shop_zone(const CareerHost *ch, float x, float y, float z, float kmh);
 /* Lot inventory (cr_lot_list over the installed cars). Count. ch is const, so the log line comes from ch_lot_line. */
 int  ch_lot_list(const CareerHost *ch, CrLotCar *out, int cap);
 /* Formats "career: lot N cars: A B* ..." (* = owned) into buf (truncated to cap) for the host to print. */
@@ -163,7 +164,7 @@ int ch_shop_install(CareerHost *,const char *car,const GarageConfig *);
 /* Roam delivery/discovery and transactional read + save. */
 int ch_sponsor_choose(CareerHost *, int sponsor);
 int ch_award_confirm(CareerHost *, CrAwardFlow *, int choice);
-int ch_sms_tick(CareerHost *, float x, float y, double seconds);
+int ch_sms_tick(CareerHost *, float x, float y, float z, double seconds);
 int ch_sms_read(CareerHost *, uint32_t hash);
 /* Takes a pending spawn (1) and clears it. */
 int  ch_take_spawn(CareerHost *ch, float spawn[4]);

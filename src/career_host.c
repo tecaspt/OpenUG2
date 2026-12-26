@@ -651,12 +651,12 @@ int ch_icons(const CareerHost *ch, HudMapIcon *out, int cap)
     return k;
 }
 
-const char *ch_prompt(const CareerHost *ch, float x, float y, float kmh, const char *label, char *buf, int cap)
+const char *ch_prompt(const CareerHost *ch, float x, float y, float z, float kmh, const char *label, char *buf, int cap)
 {
     int r = ch_zone(ch, x, y, kmh);
     if (!buf || cap <= 0) return NULL;
     if (r < 0) {
-        int sh = ch_shop_zone(ch, x, y, kmh);
+        int sh = ch_shop_zone(ch, x, y, z, kmh);
         if (sh < 0) return NULL;
         snprintf(buf, (size_t)cap, "%s: %s", label && *label ? label : "Enter Shop", ch->cd.shop[sh].name);
         return buf;
@@ -682,11 +682,11 @@ int ch_peek_spawn(const CareerHost *ch, float spawn[4])
     return 1;
 }
 
-int ch_shop_zone(const CareerHost *ch, float x, float y, float kmh)
+int ch_shop_zone(const CareerHost *ch, float x, float y, float z, float kmh)
 {
     (void)kmh; /* Shop entry remains discoverable while driving through the zone. */
     if (!ch || !ch->active || ch->race >= 0) return -1;
-    return cr_shop_hit(&ch->st, &ch->cd, x, y);
+    return cr_shop_hit(&ch->st, &ch->cd, x, y, z);
 }
 
 int ch_lot_list(const CareerHost *ch, CrLotCar *out, int cap)
@@ -740,7 +740,7 @@ int ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out)
     free_roam_launch(ch->st.car, out);
     spawn_at_shop(ch, lot);
     snprintf(ch->last, sizeof ch->last, "career: bought %s for $%d at %s, bank %lld stage %d%s", ch->st.car,
-             cr_rule_car_price(&ch->cd, ch->st.car), lot >= 0 ? ch->cd.shop[lot].name : "?", (long long)ch->st.bank,
+             (int)(previous.bank - ch->st.bank), lot >= 0 ? ch->cd.shop[lot].name : "?", (long long)ch->st.bank,
              ch->st.stage, ch->outcome.first_win ? (before == 0 ? " (DDAY_A done)" : " (objective done)") : "");
     return 1;
 }
@@ -793,13 +793,13 @@ int ch_shop_install(CareerHost *ch,const char *car,const GarageConfig *cfg)
 }
 
 
-int ch_sms_tick(CareerHost *ch, float x, float y, double seconds)
+int ch_sms_tick(CareerHost *ch, float x, float y, float z, double seconds)
 {
     if (!ch || !ch->active || ch->race >= 0) return 0;
     if (seconds > 0 && seconds < 1) ch->sms_elapsed += seconds;
     CareerState before = ch->st;
     int first = ch->st.nsms;
-    int n = cr_sms_deliver(&ch->st, &ch->cd, ch_shop_zone(ch,x,y,0), ch->sms_elapsed, 0);
+    int n = cr_sms_deliver(&ch->st, &ch->cd, ch_shop_zone(ch,x,y,z,0), ch->sms_elapsed, 0);
     if (n && !ch_save(ch)) { ch->st = before; return 0; }
     for (int i = first; i < ch->st.nsms; i++) {
         int at = cd_find_sms(&ch->cd, ch->st.sms[i].hash);

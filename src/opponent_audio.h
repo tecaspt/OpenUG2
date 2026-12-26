@@ -6,7 +6,11 @@
 #include "ai.h"
 #include "audio.h"
 
-typedef struct { const char *name; const AiCar *car; int present; } OpponentCar;
+/* transmitted: real remote drivetrain targets, with the usual opponent spatial mix. */
+typedef struct { const char *name; const AiCar *car; int present, transmitted; float revs, load; } OpponentCar;
+/* Split screen: cars[index] is player two's own car. It is heard as a player's engine: at the player's level, without
+ * distance, and with the revs and load of its real drivetrain. NULL or index -1 = no second player. */
+typedef struct { int index; float revs, load, skid; } OpponentLocal;
 
 static inline float opponent_revs(OpsDrive *d, const AiCar *c, float dt) {
     float top[6], idle = 1 / 8.0f; int gears = 6;
@@ -23,8 +27,10 @@ static inline float opponent_revs(OpsDrive *d, const AiCar *c, float dt) {
 }
 /* look: the camera's view direction. player: the player's car position. */
 static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *dataroot, const OpponentCar *cars, int n,
-                                        const float cam[3], const float look[3], const float player[3], float dt) {
+                                        const float cam[3], const float look[3], const float player[3], float dt,
+                                        const OpponentLocal *local) {
     static OpsDrive drive[OPS_VOICES];
+    g_skid2 = local && local->index >= 0 && dt > 0 ? local->skid : 0;
     const char *name[OPS_VOICES];
     if (n > OPS_VOICES) n = OPS_VOICES;
     for (int k = 0; k < n; k++) name[k] = cars[k].name;
@@ -37,14 +43,21 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
             if (!cars[k].present) { drive[k] = (OpsDrive){0}; audio_opponent_set(k, 0, 0, 0, 1, OPS_CUTOFF_OPEN); }
             continue;
         }
+        if (local && local->index == k) {
+            drive[k] = (OpsDrive){0};
+            audio_opponent_set(k, fminf(1, fmaxf(0, local->revs)), local->load, 1, 1, OPS_CUTOFF_OPEN);
+            continue;
+        }
         float dx = c->pos[0] - cam[0], dy = c->pos[1] - cam[1], camera_m = hypotf(dx, dy);
         float from = mix->from_player ? hypotf(c->pos[0] - player[0], c->pos[1] - player[1]) : camera_m;
         float bearing = atan2f(look[0] * dy - look[1] * dx, look[0] * dx + look[1] * dy);
         /* Poses move in whole ticks, so one frame's change is noisy; retail filters it as well. */
         if (drive[k].started) drive[k].opening += ((camera_m - drive[k].last_m) / dt - drive[k].opening) * (1 - expf(-dt / .15f));
-        float revs = opponent_revs(&drive[k], c, dt);
+        float revs = cars[k].transmitted ? cars[k].revs : opponent_revs(&drive[k], c, dt);
+        float load = cars[k].transmitted ? cars[k].load : drive[k].load;
+        if (cars[k].transmitted) drive[k].started = 1;
         drive[k].last_m = camera_m;
-        audio_opponent_set(k, revs, drive[k].load, level * ops_distance_gain(mix, from, fabsf(bearing)),
+        audio_opponent_set(k, revs, load, level * ops_distance_gain(mix, from, fabsf(bearing)),
                            ops_doppler(drive[k].opening), ops_cutoff(camera_m));
     }
 }

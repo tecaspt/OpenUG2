@@ -61,16 +61,20 @@ float om_slider_fill(int v, int min, int max);
 /* ---- identifiers and data keys ------------------------------------------------------------------ */
 typedef enum { OM_CTX_FRONTEND = 0, OM_CTX_INGAME } OmContext;           /* SPEC_GUI 1.2 */
 typedef enum { OM_SCREEN_CLOSED = 0, OM_SCREEN_DISPLAY, OM_SCREEN_CUSTOMIZE, OM_SCREEN_HUB, OM_SCREEN_CONTROLS, OM_SCREEN_GAMEPLAY, OM_SCREEN_AUDIO, OM_SCREEN_PLAYER,
-               OM_SCREEN_TRAX, OM_SCREEN_CREDITS } OmScreen;   /* the host presents these two (fe_trax.h, fe_credits.h) */
+               OM_SCREEN_TRAX, OM_SCREEN_CREDITS, OM_SCREEN_QR_MODE, OM_SCREEN_QR_TRACK } OmScreen;
 typedef enum { OM_ROW_CHOICE = 0, OM_ROW_SLIDER, OM_ROW_BUTTON, OM_ROW_SPACER } OmRowKind;  /* 2.1 */
 typedef enum {                   /* what the row does */
     OM_ID_OPTION = 0,            /* an ordinary graphics option, `gfx` names its slot */
-    OM_ID_RESOLUTION, OM_ID_LEVEL, OM_ID_CUSTOMIZE, OM_ID_DEFAULTS, OM_ID_SPACER, OM_ID_MOUSE_LOOK, OM_ID_PROFILE,
+    OM_ID_RESOLUTION, OM_ID_LEVEL, OM_ID_CUSTOMIZE, OM_ID_DEFAULTS, OM_ID_SPACER, OM_ID_MOUSE_LOOK, OM_ID_PROFILE, OM_ID_HOST,
     OM_ID_N                      /* count of ids (task AQ: the view keeps one value memo per id) */
 } OmRowId;
 typedef enum {                   /* how the value text is produced (SPEC_GUI 3.1, 4.1) */
     OM_VT_NONE = 0, OM_VT_RESOLUTION, OM_VT_ONOFF, OM_VT_LOWHIGH, OM_VT_VSYNC
 } OmValueText;
+
+/* A choice the host lends: `value` counts 0..ntext-1 through `text`, stepping past an end comes round. */
+typedef struct OmText { uint32_t key; const char *text; } OmText;   /* key 0: the literal text */
+typedef struct OmHostRow { uint32_t label_key; const char *label; const OmText *text; int ntext; int *value; } OmHostRow;
 
 typedef struct OmRow {
     OmRowKind kind;
@@ -82,6 +86,7 @@ typedef struct OmRow {
     int gfx;                     /* ST_GFX_* slot edited, or -1 */
     int min, max;                /* sliders */
     OmValueText vt;
+    const OmHostRow *host;       /* OM_ID_HOST */
     int needs_reinit;            /* a change raises the display re-init request (SPEC 4.4) */
 } OmRow;
 
@@ -99,8 +104,9 @@ typedef struct OmRow {
 #define OM_KEY_YES 0x0000F770u
 #define OM_KEY_NO 0x0000061Cu
 
-/* Package lookup names and keys (SPEC_GUI 1.2); NULL/0 when the screen is closed. The hub exists only
- * in game (its front-end counterpart UI_OptionsMain.fng is not modelled). */
+#define OM_KEY_TITLE_OPTIONS 0xC7CA52EDu   /* "Options", the label the header of UI_OptionsMain.fng carries */
+
+/* Package lookup names and keys (SPEC_GUI 1.2); NULL/0 when the screen is closed. */
 const char *om_package_name(OmContext ctx, OmScreen screen);
 uint32_t om_package_key(OmContext ctx, OmScreen screen);
 const char *om_hub_package_name(OmContext ctx);          /* Back target of Display */
@@ -116,7 +122,7 @@ typedef enum {                   /* exactly-once events for the host */
     OM_EV_NONE = 0,
     OM_EV_LEAVE_TO_HUB,          /* Display left with Back: values were written (5.1). Front end: the screens close and the
                                     host goes to the options hub. In game the hub screen of this menu becomes current. */
-    OM_EV_LEAVE_TO_PAUSE,        /* in-game hub left with Back: the pause screen is next (SPEC_GUI_ART 2.5) */
+    OM_EV_LEAVE_TO_PAUSE,        /* hub left with Back: the pause screen is next (SPEC_GUI_ART 2.5), in the front end the main menu */
     OM_EV_RESUME_GAME,           /* Start (in-game hub or Display): leave and resume, nothing written (5.2) */
     OM_EV_CONTROLS_CHANGED       /* Controls left with changed bindings: the host persists them (D4) */
 } OmEvent;
@@ -126,6 +132,7 @@ typedef struct OmConfig {
     int row1_label_has_caret;    /* localized "Car Reflection Update Rate" contains '^' (4.1) */
     int cpu_mhz;                 /* inputs of the performance level (SPEC 4.5) */
     double gpu_score;
+    int unset_level;             /* port: level whose look a store without a chosen level gets; 0 = the original's rule (0 shows as 1) */
     int *mouse_look;             /* optional OpenUG2 setting; host owns persistence */
     int free_roam;               /* in-game pages leave out the race rows */
     StProfile *profile;         /* optional FE profile; NULL preserves legacy pause behavior */
@@ -179,6 +186,7 @@ typedef struct OptionsMenu {
     ControlsMenu cm;
     int hub_remembered;          /* 1-based remembered entry, 0 = none (SPEC_GUI_ART 2.5) */
     int page;                    /* page index chosen in the hub */
+    int from_hub;                /* front end: opened through the hub, which Display goes back to */
     /* presentation state polled by the view */
     unsigned build_serial;       /* bumped whenever a screen is (re)built */
     unsigned blink_serial;       /* bumped on Left/Right on a row or hub entry */
@@ -200,6 +208,9 @@ void om_open(OptionsMenu *m, const OmConfig *cfg, StGraphics *gfx, const StGfxCa
 void om_open_hub(OptionsMenu *m, const OmConfig *cfg, StGraphics *gfx, const StGfxCaps *caps,
                  StRegStore *store);
 int om_take_profile_request(OptionsMenu *m);
+void om_open_frontend_hub(OptionsMenu *m, const OmConfig *cfg, StGraphics *gfx, const StGfxCaps *caps,
+                          StRegStore *store);
+void om_open_host(OptionsMenu *m, OmScreen screen, const OmHostRow *rows, int n);
 void om_close(OptionsMenu *m);                    /* drops everything without writing anything */
 /* Lends the bindings and platform names and states whether the Controls screen may be offered. Without
  * `available` (or without bindings) the hub keeps its four baseline entries (CONTROLS_SPEC R3). Survives

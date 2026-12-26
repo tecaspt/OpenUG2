@@ -10,6 +10,7 @@ typedef struct Proto { int id; const char *icon, *label_name, *label; } Proto;
 static const Proto k_main[] = {
     { FE_MAIN_CAREER,     "MAIN_ICON_CAREER",        "UI_MAIN_CAREER",     "Career" },
     { FE_MAIN_QUICK_RACE, "MAIN_ICON_QUICK_RACE",    "UI_MAIN_QUICK_RACE", "Quick Race" },
+    { FE_MAIN_SPLIT_SCREEN, "MAIN_ICON_SPLIT_SCREEN", "UI_MAIN_SPLIT_SCREEN", "2 Player Split-Screen" },
     { FE_MAIN_GO_ONLINE,  "MAIN_ICON_GO_ONLINE",     "UI_MAIN_ONLINE",     "Online" },
     { FE_MAIN_LAN,        "MAIN_ICON_LAN",           "UI_MAIN_ONLINE_LAN", "Online LAN" },
     { FE_MAIN_CUSTOMIZE,  "MAIN_ICON_CUSTOMIZE_CAR", "UI_MAIN_CUSTOMIZE",  "Customize" },
@@ -43,13 +44,15 @@ static void fill(FeEntry *e, const Proto *p, int disabled) {
 }
 
 int fe_main_entries(FeEntry out[GC_MAX], unsigned enabled_mask) {
-    int n = (int)(sizeof k_main / sizeof k_main[0]);
+    int n = 0;
     if (!out) return 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < (int)(sizeof k_main / sizeof k_main[0]); i++) {
         int net = k_main[i].id == FE_MAIN_GO_ONLINE || k_main[i].id == FE_MAIN_LAN;
-        fill(&out[i], &k_main[i], !net && !(enabled_mask >> k_main[i].id & 1u));
-        out[i].inert = net;
-        if (k_main[i].id == FE_MAIN_PROFILE) out[i].label_key = 0xbcb18f38u;   /* 0x4aefd2 */
+        if (k_main[i].id == FE_MAIN_SPLIT_SCREEN && !(enabled_mask >> FE_MAIN_SPLIT_SCREEN & 1u)) continue;
+        fill(&out[n], &k_main[i], !net && !(enabled_mask >> k_main[i].id & 1u));
+        out[n].inert = net && !(k_main[i].id == FE_MAIN_LAN && (enabled_mask >> FE_MAIN_LAN & 1u));
+        if (k_main[i].id == FE_MAIN_PROFILE) out[n].label_key = 0xbcb18f38u;   /* 0x4aefd2 */
+        n++;
     }
     return n;
 }
@@ -58,10 +61,7 @@ int fe_career_entries(FeEntry out[GC_MAX], int has_save, int confirm_new) {
     if (!out) return 0;
     fill(&out[0], &k_career[0], !has_save);
     fill(&out[1], &k_career[1], 0);
-    if (confirm_new && has_save) {   /* [data] key CONFIRM_OVERWRITE_SAVED_GAME (CONFIRM_CAREER_RESTART is a race prompt); [inferred] shown as the label */
-        out[1].label_key = ug_hash_upper("CONFIRM_OVERWRITE_SAVED_GAME");
-        out[1].label = "Overwrite the saved career? Choose again to confirm";
-    }
+    (void)confirm_new;   /* confirmation belongs to the modal dialog */
     return 2;
 }
 
@@ -69,6 +69,15 @@ int fe_mode_entries(FeEntry out[GC_MAX]) {
     int n = (int)(sizeof k_mode / sizeof k_mode[0]);
     if (!out) return 0;
     for (int i = 0; i < n; i++) fill(&out[i], &k_mode[i], 0);
+    return n;
+}
+
+int fe_lan_mode_entries(FeEntry out[GC_MAX]) {
+    int n=fe_mode_entries(out);
+    if(!n)return 0;
+    /* 0x4b2f5e..0x4b2f6f, immediately after URL. Network-only entry. */
+    out[n-1]=(FeEntry){.id=FE_MODE_OUTRUN,.icon_key=0x086c74cbu,
+        .label_key=0x613d3106u,.icon_name="0x086c74cb",.label="Outrun"};
     return n;
 }
 

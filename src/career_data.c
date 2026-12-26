@@ -99,7 +99,7 @@ static void parse_shops(CareerData *cd, const uint8_t *buf, size_t co, size_t cs
         fixed_str(r + 0x20, 0x18, d->movie, sizeof d->movie);
         d->hash = rd32(r + 0x38); d->zone_hash = rd32(r + 0x3C);
         fixed_str(r + 0x40, 0x10, d->platform, sizeof d->platform);
-        d->type = r[0x50]; d->known = r[0x9C]; d->open_stage = r[0x9D]; d->known_arg = rd32(r + 0x74);
+        d->type = r[0x50]; d->hidden = r[0x51]; d->known = r[0x9C]; d->open_stage = r[0x9D]; d->known_arg = rd32(r + 0x74);
     }
     cd->nshop = (int)n;
 }
@@ -196,7 +196,7 @@ static void parse_sponsors(CareerData *cd, const uint8_t *buf, size_t co, size_t
         CdSponsor *d = &cd->sponsor[cd->nsponsor++];
         memset(d, 0, sizeof *d); memcpy(d->raw, r, CD_SPONSOR_BYTES);
         blob_str(buf + bo, bs, rd16(r), d->name, sizeof d->name);
-        d->race_purse = rd16(r + 2); memcpy(d->race, r + 4, 3);
+        d->race_purse = rd16(r + 2); memcpy(d->race, r + 4, sizeof d->race);
         d->hash = rd32(r + 8); d->signing = rd16(r + 12); d->reputation = rd16(r + 14);
     }
 }
@@ -552,6 +552,8 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
             cd->stock_paint[at].suspension[0] = rdf(row + 0x714);
             cd->stock_paint[at].suspension[1] = rdf(row + 0x718);
             cd->stock_paint[at].paint = rd32(row + 0x84c);
+            uint32_t price = rd32(row + 0x87c);
+            cd->stock_paint[at].price = price > 0 && price < 10000000 ? (int32_t)price : 0;
         }
     }
     cd->nvisual_part = 0;
@@ -813,6 +815,9 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         d->req_total = r[0x42];
         d->opponent_threshold = (int16_t)rd16(r + 0x42);
         d->opponent_low = rdf(r + 0x44); d->opponent_high = rdf(r + 0x48);
+        static const unsigned limit_offset[] = {0x30, 0x31, 0x33, 0x34, 0x32, 0x37};
+        for (k = 0; k < 6; k++) d->active_limit[k] = (int8_t)r[limit_offset[k]];
+        d->hidden_limit = (int8_t)r[0x41];
     }
     cd->nrace = (int)nr; cd->nstage = (int)ns;
     parse_shops(cd, buf, co, cs);

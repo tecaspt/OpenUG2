@@ -41,10 +41,11 @@ typedef struct {
     int road_reflections, road_reflection_quality;
     int road_reflection_level;   /* retail g_RoadReflectionEnable 0..3 (0x870cd4): 1 lamps only,
                                     2 adds scenery and cars (0x5cab54), 3 the blur (0x5cac3c) */
+    int room_reflections;        /* shop floors mirror the room at Road Reflection Detail 1 and up */
 } DetailPolicy;
 
 static DetailPolicy detail_policy(const StGraphics *g) {
-    DetailPolicy p = { 0, 3, 0, 1, 0, 1, 3 };
+    DetailPolicy p = { 0, 3, 0, 1, 0, 1, 3, 1 };
     int level = g ? g->v[ST_GFX_PERF_LEVEL] : 0;
     if (level <= 0) return p;
     int rate = g->v[ST_GFX_CAR_ENV_MAP], road = g->v[ST_GFX_ROAD_REFLECTION];
@@ -55,6 +56,7 @@ static DetailPolicy detail_policy(const StGraphics *g) {
     p.road_reflections = road >= 2;
     p.road_reflection_quality = road >= 3 ? 2 : 1;
     p.road_reflection_level = road < 0 ? 0 : road > 3 ? 3 : road;
+    p.room_reflections = road >= 1;
     return p;
 }
 
@@ -62,8 +64,8 @@ static DetailPolicy detail_policy(const StGraphics *g) {
  * (g_BleachByPassEnable) gates the grade and Over Bright the glow; with no
  * saved level both stay on. Motion Blur and Light Streaks follow their own
  * bytes and are on with no saved level; streaks also need Light Glow.
- * Multisampling (4x) is on by default only on iOS with no saved level or at
- * the highest one, until its device cost is known. ladder_floor is the lowest
+ * Anti-aliasing follows its row (1 = 4 samples, 2 = 8). With no saved level
+ * iOS draws 4 samples and everything else 1. ladder_floor is the lowest
  * rung of perf_ladder.h the saved level asks for, used only where the ladder
  * is on. */
 typedef struct { int grade, glow, samples, streaks, blur, ladder_floor; } PostPolicy;
@@ -71,8 +73,8 @@ typedef struct { int grade, glow, samples, streaks, blur, ladder_floor; } PostPo
 static PostPolicy post_policy(const StGraphics *g, int ios) {
     PostPolicy p = { 1, 1, 1, 1, 1, 0 };
     int level = g ? g->v[ST_GFX_PERF_LEVEL] : 0;
-    if (ios && (level <= 0 || level >= 5)) p.samples = 4;
-    if (level <= 0) return p;
+    if (level <= 0) { p.samples = ios ? 4 : 1; return p; }
+    p.samples = g->v[ST_GFX_FSAA] <= 0 ? 1 : g->v[ST_GFX_FSAA] == 1 ? 4 : 8;
     p.ladder_floor = level <= 2 ? 2 : level == 3 ? 1 : 0;
     p.grade = g->v[ST_GFX_BLEACH_BYPASS] != 0;
     p.glow = g->v[ST_GFX_OVER_BRIGHT] != 0;

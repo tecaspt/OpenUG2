@@ -27,6 +27,7 @@ static const ShaderPipelines *pipelines_of(const RProg *r);
 static RhiPipelineDesc car_pipeline(const RProg *r, RhiCullMode cull, int depth_write,
                                     int blend, RhiBlendFactor dst);
 static RhiPipelineDesc world_pipeline_desc(RhiShader shader);   /* below */
+static void pipelines_forget(RhiShader shader);                  /* below */
 
 /* World glows use world coordinates, never the preceding car/smoke matrix.
    Additive fog fades to black so sprite rectangles cannot add fog colour. */
@@ -538,6 +539,7 @@ void free_road_reflection_target(RoadReflectionTarget *s) {
     if(!s)return;
     for(int i=0;i<2;i++)rhi_texture_destroy(s->color[i]);
     rhi_texture_destroy(s->depth);rhi_buffer_destroy(s->quad);
+    pipelines_forget(s->capture.shader);
     rhi_shader_destroy(s->capture.shader);
     memset(s,0,sizeof *s);
 }
@@ -787,32 +789,38 @@ void free_car_shadow(CarShadow *s) {
     memset(s,0,sizeof *s);
 }
 
-void car_shadow_load(CarShadow *s,const char *dataroot,const char *car) {
+void car_shadow_load_data(CarShadow *s,const char *car,const unsigned char *geometry,long geometry_len,
+                          const unsigned char *textures,long textures_len) {
     if(!strncmp(s->car,car,sizeof s->car-1))return;
     free_car_shadow(s);
     snprintf(s->car,sizeof s->car,"%s",car);
-    char path[1024];long len=0;
-    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",dataroot,car);
-    unsigned char *data=n2_read_file(path,&len);
     float box[4]={1e30f,-1e30f,1e30f,-1e30f};
-    if(data && n2_car_header_box(data,0,len,box))memcpy(s->box,box,sizeof box);
-    free(data);
-    snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",dataroot,car);
-    data=n2_read_file(path,&len);
-    if(data && len==0) {   /* traffic cars keep theirs in the shared pack */
-        free(data);snprintf(path,sizeof path,"%s/CARS/TEXTURES.BIN",dataroot);
-        data=n2_read_file(path,&len);
-    }
+    if(geometry && n2_car_header_box(geometry,0,geometry_len,box))memcpy(s->box,box,sizeof box);
     uint32_t key=0xFFFFFFFFu;
     char name[64];snprintf(name,sizeof name,"%s_SHADOWIG",car);
     for(const char *p=name;*p;p++)key=key*33+(unsigned char)toupper((unsigned char)*p);
     N2Tex tex={0};
-    if(data && n2_load_car_tex_by_key(data,len,key,&tex)) {
+    if(textures && n2_load_car_tex_by_key(textures,textures_len,key,&tex)) {
         s->tex=upload_tex(&tex);
         if(s->tex.id)render_texture_clamp(s->tex);
     }
-    free(tex.rgb);free(tex.alpha);free(tex.dxt);free(data);
+    free(tex.rgb);free(tex.alpha);free(tex.dxt);
     if(!s->tex.id)fprintf(stderr,"car shadow: %s not found, using the soft footprint\n",name);
+}
+
+void car_shadow_load(CarShadow *s,const char *dataroot,const char *car) {
+    if(!strncmp(s->car,car,sizeof s->car-1))return;
+    char path[1024];long geometry_len=0,textures_len=0;
+    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",dataroot,car);
+    unsigned char *geometry=n2_read_file(path,&geometry_len);
+    snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",dataroot,car);
+    unsigned char *textures=n2_read_file(path,&textures_len);
+    if(textures && textures_len==0) {
+        free(textures);snprintf(path,sizeof path,"%s/CARS/TEXTURES.BIN",dataroot);
+        textures=n2_read_file(path,&textures_len);
+    }
+    car_shadow_load_data(s,car,geometry,geometry_len,textures,textures_len);
+    free(geometry);free(textures);
 }
 
 int render_car_shadow(const RProg *r,CarShadow *s,const float fallback_bb[6],const float model[16],
@@ -862,8 +870,16 @@ int render_car_shadow(const RProg *r,CarShadow *s,const float fallback_bb[6],con
 void free_car_environment(CarEnvironment *s) {
     rhi_texture_destroy(s->depth);
     for(int t=0;t<2;t++)rhi_texture_destroy(s->cube[t]);
+    pipelines_forget(s->capture.shader);
     rhi_shader_destroy(s->capture.shader);
     memset(s,0,sizeof *s);
+}
+
+/* New world around the car: the old picture is not shown again, the cubes, the
+   shader and its pipelines stay (compiling them again costs a frame). */
+void reset_car_environment(CarEnvironment *s) {
+    s->ready=s->covered=s->face=s->failed=0;
+    s->flares=NULL;s->nflares=0;   /* belonged to the old world */
 }
 
 int render_car_environment(const RProg *r,CarEnvironment *s,const N2Batch *world,int count,
@@ -2273,12 +2289,18 @@ void render_effect_pipelines(const RProg *r, UG2EffectPipelines *p) {
 }
 
 /* Two shaders use helpers (main view and environment capture). */
+static ShaderPipelines shader_pipelines[8];   /* shader 0 = free entry */
 static const ShaderPipelines *pipelines_of(const RProg *r) {
-    static ShaderPipelines cache[4];
-    static int count, next;
-    for (int i = 0; i < count; i++)
+    ShaderPipelines *cache = shader_pipelines;
+    enum { N = sizeof shader_pipelines / sizeof *shader_pipelines };
+    int slot = -1;
+    for (int i = 0; i < N; i++) {
         if (cache[i].shader == r->shader.id) return &cache[i];
-    int slot = count < 4 ? count++ : (next++ & 3);
+        if (slot < 0 && !cache[i].shader) slot = i;
+    }
+    /* Callers keep pointers to an entry, so a live one is never reused before
+       its shader is gone (pipelines_forget). Entry 0 is the main shader. */
+    if (slot < 0) { slot = N - 1; fprintf(stderr, "render: pipeline table full\n"); }
     cache[slot].shader = r->shader.id;
     render_world_pipelines(r, &cache[slot].world);
     render_car_pipelines(r, &cache[slot].car);
@@ -2290,6 +2312,12 @@ static const ShaderPipelines *pipelines_of(const RProg *r) {
     d.depth_test = 0;
     cache[slot].overlay.screen_blend = rhi_pipeline_create(&d);
     return &cache[slot];
+}
+
+/* The shader is about to be destroyed: its entry is free again. */
+static void pipelines_forget(RhiShader shader) {
+    for (size_t i = 0; i < sizeof shader_pipelines / sizeof *shader_pipelines; i++)
+        if (shader.id && shader_pipelines[i].shader == shader.id) shader_pipelines[i].shader = 0;
 }
 
 const UG2OverlayPipelines *render_overlay_pipelines(const RProg *r) {
@@ -2494,6 +2522,14 @@ float g_tex_aniso     = 1.0f;
 static RhiTexture *g_tex_all; static int g_tex_all_n, g_tex_all_cap;
 static void tex_track(RhiTexture id) {
     if (!id.id) return;
+    if (g_tex_all_n == g_tex_all_cap) {
+        /* Destroyed residents leave handles behind; reclaim those slots before
+           expanding the registry, while keeping the live handles in order. */
+        int live = 0;
+        for (int i = 0; i < g_tex_all_n; i++)
+            if (rhi_texture_is_live(g_tex_all[i])) g_tex_all[live++] = g_tex_all[i];
+        g_tex_all_n = live;
+    }
     if (g_tex_all_n == g_tex_all_cap) {
         int cap = g_tex_all_cap ? g_tex_all_cap * 2 : 256;
         RhiTexture *t = (RhiTexture *)realloc(g_tex_all, (size_t)cap * sizeof *t);

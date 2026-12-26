@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include "nfsu2.h"
 #include "shop_fx.h"
+#include "event_markers.h"
 
 static int checks, failures;
 #define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %d: ", __LINE__); printf(__VA_ARGS__); putchar('\n'); } } while (0)
@@ -68,6 +69,16 @@ static void synthetic(void) {
     CHECK(shop_markers_read(&m, region, rl, stream, sl) == 1, "a placement that is not a number is dropped");
     wf(region + 32 + 0x3c, 0);
     CHECK(shop_markers_read(&m, region, rl, stream, sl) == 0 && m.ndef == 1, "a definition without a life is dropped");
+    static unsigned char global[32 + 2 * SHOP_DEF_BYTES + 32 + 2 * SHOP_PLACEMENT_BYTES];
+    long a = wrap(global, 0x35021, 4, 2, SHOP_DEF_BYTES);
+    make_def(global + 32, "XEE_Event_Circuit_IconA_01", "EVENT_ICON", 101);
+    make_def(global + 32 + SHOP_DEF_BYTES, "XEE_Event_Circuit_RingA_01", "EVENT_RING", 102);
+    long b = wrap(global + a, 0x35020, 6, 2, SHOP_PLACEMENT_BYTES);
+    make_placement(global + a + 32, 102, 0, 3);
+    make_placement(global + a + 32 + SHOP_PLACEMENT_BYTES, 101, 0, 4);
+    w32(global + a + 32 + 0x10, 3); w32(global + a + 32 + SHOP_PLACEMENT_BYTES + 0x10, 3);
+    CHECK(event_markers_read(&m, global, a + b) == 2 && m.ndef == 2 && m.ntexture == 2, "event definitions and templates");
+    CHECK(m.def[m.placement[0].def].part == SHOP_FX_RING && m.def[m.placement[1].def].part == SHOP_FX_ICON, "event templates link by hash");
 }
 
 static ShopFx fx, fx2;
@@ -235,6 +246,22 @@ static int data(const char *root) {
         }
     }
     free(region); free(stream);
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
+    long gl = 0; unsigned char *global = n2_read_file(path, &gl);
+    CHECK(global != NULL, "GLOBALB available");
+    if (global) {
+        event_markers_read(&m, global, gl);
+        for (int family = 0; family < EVENT_FAMILIES; family++) {
+            int parts = 0;
+            for (int i = 0; i < m.nplacement; i++) {
+                ShopFxDef *f = &m.def[m.placement[i].def];
+                if (f->kind == family) parts |= 1 << f->part;
+            }
+            CHECK((parts & 3) == 3, "event family %d has icon and ring templates (parts %x)", family, parts);
+            if (family == EVENT_SUV) CHECK(parts & (1 << SHOP_FX_SMOKEA), "SUV smoke template");
+        }
+        free(global);
+    }
     return 1;
 }
 

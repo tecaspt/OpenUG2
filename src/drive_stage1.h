@@ -32,10 +32,13 @@
 #define DRV_REST_REVERSE_S 0.25f
 struct Stage1Drive;
 typedef void (*StageBodyObserve)(void *user,const struct Stage1Drive *state,float h,int preparation);
+typedef struct {
+    DrvCar car;ResCar resistance;CtCar contacts;BodyCar body;float brake_bias;int alternate;
+} DriftDriveBase;
 typedef struct Stage1Drive {
     Drivetrain drivetrain;
     NitroFlameState flame; /* renderer can observe count and last_value */
-    int flame_mode; /* 0 uninitialized, 1 automatic, 2 manual drag */
+    int flame_mode; /* 0 uninitialized, 1 ordinary gearbox, 2 manual drag */
     int dynamic_body,dynamic_initialized;BodyCar body_car;BodyMotion motion;BodyMode body_mode;
     unsigned inertia_selector;int body_race,impulses_suppressed;float body_gravity;int body_rest;float body_awake_s;
     DriveSession session; /* body_race retains the resolved lifecycle status, not event family. */
@@ -54,6 +57,7 @@ typedef struct Stage1Drive {
      * forces neutral and the full service brake and leaves the throttle alone, so the engine revs
      * freely. The first tick without it selects first gear through the ordinary automatic. */
     int start_hold;
+    int transmission_manual,manual_gear,shift_previous; /* option, selected gear index, held shift bits */
     ResCar resistance_car;
     ResInput resistance_input;
     ResBody body;
@@ -74,9 +78,11 @@ typedef struct Stage1Drive {
     float wheel_travel; /* mean signed angular travel during the last host tick */
     float wheel_angular_travel[4]; /* output-only per-wheel travel, including phase wraps */
     float nos_capacity,nos_remaining;int nos_on; /* nitrous bottle in seconds (filled at build/race start) */
+    const DriftDriveData *drift_data;
+    DriftDriveBase drift_base;float drift_upgrade[6];int drift_layout,drift_difficulty;
 } Stage1Drive;
 int drv_upgrade_level(float u);
-/* The playable stage-1 selector is automatic (including direct reverse).
+/* The ordinary stage-1 selector supports automatic and manual (including direct reverse).
  * Sample once before its first step and after each advancing physics tick. */
 static inline int stage1_flame_tick(Stage1Drive *s, float turbo, double dt) {
     if (s->flame_mode != 1) { s->flame.initialized = 0; s->flame_mode = 1; }
@@ -107,6 +113,7 @@ typedef struct DrvUpgrade {
     float engine; int ecu_level; int gear_level; float tires; float suspension;
     float weight,turbo,brakes,ecu,nitrous,sway,steer; int governor_off;
     float aero_front,aero_rear;
+    float mode_transmission,mode_suspension,mode_aero; /* category means, 0x5a663c */
     unsigned unique;
     /* Career tuning (docs/parity/TUNING-PHYSICS.md): one 41-byte record (neutral byte 100) and the
      * 0x34A1A descriptors already filtered to installed parts. NULL/0 = untuned. */
@@ -114,6 +121,10 @@ typedef struct DrvUpgrade {
 } DrvUpgrade;
 /* Same layout as CdTuneDesc (career_data.h). */
 typedef struct DrvTuneDesc { unsigned part; signed char grade; unsigned char id, rule; float a, b; } DrvTuneDesc;
+int stage1_drift_load(const char *root,DriftDriveData *out);
+/* NULL restores the ordinary composed parameters. No IO/allocation, safe each frame. */
+void stage1_drive_drift(Stage1Drive *state,const DriftDriveData *data,const DrvUpgrade *up);
+float stage1_drift_yaw(const Stage1Drive *state,float sigma,float steer);
 void drv_tune_lowering(const unsigned char *row,const DrvUpgrade *up,float mount[4][3]);
 /* Retail level rounding (int)(clamp(u,0,1)*3+0.5), not cr_perf_level_of. */
 int drv_upgrade_has_tuning(const DrvUpgrade *up);
@@ -187,6 +198,12 @@ static inline DrvInput stage1_start_hold_input(Drivetrain *d,float pedal) {
 float stage1_drive_step(Stage1Drive *state,float position[3],float velocity[2],
     float *heading,float *speed,float pedal,float steer,int handbrake,
     const PhysSurface *surface,const PhysVehicle *vehicle,const PhysRideState *ride);
+/* Sample device levels; each car owns its edges. The option is live, including
+ * while paused. docs/parity/MANUAL-GEARS.md. */
+void stage1_drive_controls(Stage1Drive *state,int manual,int up,int down);
+/* Shared ordinary/contact driver boundary. */
+int stage1_drive_command(const Stage1Drive *state,int reverse);
+void stage1_drive_frame_begin(Stage1Drive *state,const DrvInput *input,float dt);
 float stage1_drive_rpm(const Stage1Drive *state);
 int stage1_drive_gear(const Stage1Drive *state); /* HUD: R=-1,N=0,forward=1..6 */
 /* Nitrous bottle: refill to capacity (car build, race start; respawn/reset keeps the state). */

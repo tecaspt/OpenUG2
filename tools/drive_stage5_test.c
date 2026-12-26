@@ -206,6 +206,96 @@ static void start_hold5(void){
  assert(d->gear>DRV_GEAR_N&&t.s>.05f);
  printf("Stage5 start hold: idle %.0f, limiter %.0f..%.0f, no movement before GO\n",idle,low,top);
 }
-int main(void){direction_handoff5();start_hold5();components_extra();parser5();integration5();clock5();reconfigure_nitrous5();reconfigure5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
+/* Exercise the contact path, with and without the dynamic body. */
+static void manual5(void){
+ for(int dynamic=0;dynamic<2;dynamic++){
+  Trace t;contact_init(&t,0);PhysRideState ride={.contact_mask=15};
+  if(dynamic){BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};assert(!stage5_drive_body(&t.drive,&body,1,0,0));}
+  Stage1Drive *s=&t.drive;Drivetrain *d=&s->drivetrain;
+  stage1_drive_controls(s,1,0,0);s->start_hold=1;
+  for(int i=0;i<60;i++)tick5(&t,1,0,0,&ride);
+  assert(d->gear==DRV_GEAR_N);
+  s->start_hold=0;
+  for(int i=0;i<180;i++)tick5(&t,.2f,0,0,&ride);
+  assert(d->gear==2);
+  stage1_drive_controls(s,1,1,0);
+  for(int i=0;i<120 && d->gear!=3;i++)tick5(&t,.2f,0,0,&ride);
+  assert(d->gear==3);stage1_drive_controls(s,1,0,0);
+  /* The pause option changes the next contact frame's selector as well. */
+  stage1_drive_controls(s,0,0,0);tick5(&t,.2f,0,0,&ride);assert(d->sel_gear==-1);
+  stage1_drive_controls(s,1,0,0);assert(s->manual_gear==d->gear);
+  for(int i=0;i<900;i++)tick5(&t,-1,0,0,&ride);
+  assert(d->gear==DRV_GEAR_R&&t.s<0);
+  for(int i=0;i<900;i++)tick5(&t,1,0,0,&ride);
+  assert(d->gear>=2&&t.s>0);
+ }
+}
+static void automatic_trace5(void){
+ Trace t;contact_init(&t,0);PhysRideState ride={.contact_mask=15};uint32_t hash=2166136261u;
+ for(int i=0;i<1800;i++){
+  tick5(&t,i<900?1:i<1200?0:-1,0,i>=1500,&ride);
+  float values[]={t.p[0],t.p[1],t.v[0],t.v[1],t.s,t.drive.drivetrain.omega_e,
+   t.drive.drivetrain.engage,t.drive.drivetrain.wheel[0].omega,t.drive.drivetrain.wheel[2].omega};
+  for(unsigned j=0;j<sizeof values/sizeof *values;j++){
+   uint32_t bits;memcpy(&bits,&values[j],4);hash=(hash^bits)*16777619u;
+  }
+  hash=(hash^(unsigned)t.drive.drivetrain.gear)*16777619u;
+  hash=(hash^(unsigned)t.drive.drivetrain.target_gear)*16777619u;
+ }
+ assert(hash==0x4a06bb44u);
+}
+static void drift5(void) {
+ Trace ordinary,drift;PhysRideState ride={.contact_mask=15};DriftDriveData data=drift_fixture();
+ contact_init(&ordinary,20);ordinary.v[1]=10/60.0f;
+ ordinary.drive.contacts.car.bonus[0]=ordinary.drive.contacts.car.bonus[1]=0;
+ stage1_drive_reset(&ordinary.drive,ordinary.v,0);drift=ordinary;
+ stage1_drive_drift(&drift.drive,&data,NULL);
+ /* The synthetic half-grip car takes twice as long to shed lateral speed.
+  * Compare after 1.25 s: between the two constant-friction stopping times. */
+ for(int i=0;i<75;i++){tick5(&ordinary,0,0,0,&ride);tick5(&drift,0,0,0,&ride);}
+ float a=fabsf(60*(ordinary.v[1]*cosf(ordinary.h)-ordinary.v[0]*sinf(ordinary.h)));
+ float b=fabsf(60*(drift.v[1]*cosf(drift.h)-drift.v[0]*sinf(drift.h)));
+ printf("Stage5 synthetic drift: lateral ordinary %.5f drift %.5f m/s\n",a,b);
+ assert(a<.1f&&b>1);
+ assert(drift.drive.resistance_input.alternate==1);
+ assert(drift.drive.contacts.grip_front==1&&drift.drive.contacts.grip_rear==1);
+ /* No contact-memory steering cut or rear bonus in drift, including a bump. */
+ drift.drive.contact_age=.1f;drift.drive.contact_top=20;
+ stage1_steering_frame(&drift.drive,.5f,&drift.drive.contact_pose.axes);
+ Stage1Drive bumped=drift.drive;drift.drive.contact_age=-1;
+ drift.drive.steering=bumped.steering; /* compare from identical history and command */
+ Stage1Drive clean=bumped;clean.contact_age=-1;
+ stage1_steering_frame(&bumped,.5f,&bumped.contact_pose.axes);
+ stage1_steering_frame(&clean,.5f,&clean.contact_pose.axes);
+ assert(!memcmp(&bumped.steering,&clean.steering,sizeof clean.steering));
+ for(int i=0;i<3;i++){drift.drive.drift_difficulty=i;assert(stage1_drift_yaw(&drift.drive,.5f,.25f)==-.0625f*(i+1));}
+ assert(stage1_drift_yaw(&drift.drive,-.5f,.25f)==0);
+ /* Actual manual gearbox state advances on the drift contact path. */
+ contact_init(&drift,20);stage1_drive_drift(&drift.drive,&data,NULL);
+ stage1_drive_controls(&drift.drive,1,0,0);
+ for(int i=0;i<240;i++)tick5(&drift,.6f,0,0,&ride);
+ assert(drift.drive.drivetrain.gear==2);
+ stage1_drive_controls(&drift.drive,1,1,0);
+ for(int i=0;i<240;i++)tick5(&drift,.6f,0,0,&ride);
+ assert(drift.drive.drivetrain.gear==3);
+ /* Reconfiguration builds from ordinary data, then applies the mode once. */
+ DrvCar c=car(1.2f);CtCar ct=contact_car();LatCar lat=lateral_car();BodyCar body={.inertia={1,2,3},.yaw_scale=1};
+ assert(!stage1_drive_reconfigure(&drift.drive,&c,&resistance,&brakes,&lat,&ct,&body,drift.v,drift.h));
+ assert(drift.drive.drift_data==&data&&drift.drive.drivetrain.car.mu_peak[0]==c.mu_peak[0]*.5f);
+ stage1_drive_drift(&drift.drive,NULL,NULL);assert(!drift.drive.resistance_input.alternate);
+ assert(!memcmp(&drift.drive.drivetrain.car,&c,sizeof c));
+ /* The gameplay dynamic body retains its ordinary state/lifecycle selectors;
+  * drift changes aero alignment and wheel grip, including on authored ID 3. */
+ contact_init(&drift,20);surface_id=3;data.rear.value[0]=data.rear.value[1]=.75f;
+ assert(!stage5_drive_body(&drift.drive,&body,1,0,0));
+ drift.drive.session=drive_session_local(1,0);stage1_drive_drift(&drift.drive,&data,NULL);
+ stage1_drive_controls(&drift.drive,1,0,0);
+ for(int i=0;i<120;i++)tick5(&drift,.6f,0,0,&ride);
+ assert(drift.drive.dynamic_initialized&&drift.drive.motion.adjusted&&drift.drive.body_mode.curve);
+ assert(drift.drive.body_race==4&&drift.drive.drivetrain.gear==2);
+ assert(drift.drive.drivetrain.env.wheel[2].peak_scale==.75f&&drift.drive.drivetrain.env.wheel[0].peak_scale==1);
+ assert(drift.drive.contacts.wheel[0].surface==3);
+}
+int main(void){automatic_trace5();manual5();direction_handoff5();start_hold5();components_extra();parser5();integration5();clock5();reconfigure_nitrous5();reconfigure5();drift5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
 
 #endif

@@ -12,6 +12,26 @@
 static int nearf(float a, float b) {
     return fabsf(a - b) < 0.001f;
 }
+typedef struct { SDL_atomic_t release,finished; } LoaderFixture;
+static int loader_fixture(void *data) {
+    LoaderFixture *f=data;
+    assert(SDL_GL_GetCurrentContext()==NULL);
+    while(!SDL_AtomicGet(&f->release))SDL_Delay(1);
+    SDL_AtomicSet(&f->finished,1);return 73;
+}
+static void test_shared_loader(void) {
+    LoaderFixture f={0};WLoaderTask *first=NULL,*second=NULL;
+    assert(world_loader_task_start(&first,loader_fixture,&f,"loader-test"));
+    assert(!world_loader_task_start(&second,loader_fixture,&f,"loader-test-2"));
+    SDL_AtomicSet(&f.release,1);
+    while(!SDL_AtomicGet(&f.finished))SDL_Delay(1);
+    assert(!world_loader_task_start(&second,loader_fixture,&f,"loader-test-2"));
+    int result=-1;
+    while(!world_loader_task_take(&first,&result))SDL_Delay(1);
+    assert(!first && result==73);
+    assert(world_loader_task_start(&second,loader_fixture,&f,"loader-test-2"));
+    world_loader_task_cancel(&second);assert(!second);
+}
 
 static void test_policy(void) {
     WResidentPolicy p = {1400.0f, 933.0f, 67.0f, 400.0f};
@@ -23,6 +43,18 @@ static void test_policy(void) {
     assert(nearf(center[0], 400.0f) && nearf(center[1], 0.0f));
     assert(!world_resident_target(&p, 400.1f, 0.0f,
                                   center[0], center[1], center));
+
+    WorldResident active={0};
+    const float stopped[2]={0,0}, moving[2]={10,0};
+    float pos[3]={930,0,0};
+    assert(world_resident_can_move(&active,&p,pos,stopped));
+    assert(!world_resident_can_move(&active,&p,pos,moving));
+    pos[0]=3000;
+    assert(!world_resident_can_move(&active,&p,pos,stopped));
+    active.second=1;active.secondary[0]=3000;
+    assert(world_resident_can_move(&active,&p,pos,moving));
+    pos[0]=1500;
+    assert(!world_resident_can_move(&active,&p,pos,stopped));
 
     p.resident_radius = 1200.0f;
     assert(!world_resident_policy_valid(&p));
@@ -238,7 +270,7 @@ static void test_cpu_owner_cleanup(void) {
 
 static void test_mapped_master_cleanup(void) {
     char path[128];
-    snprintf(path, sizeof path, "/tmp/openug2-master-%ld.bin", (long)getpid());
+    snprintf(path, sizeof path, "build/world-resident-master-%ld.bin", (long)getpid());
     FILE *file = fopen(path, "wb");
     assert(file);
     assert(fwrite("master", 1, 6, file) == 6);
@@ -378,11 +410,13 @@ static void test_background_job(void) {
 /* Optional retail-data integration: no GL context, identical CPU geometry,
  * active ground queries remain usable throughout preparation. */
 static void test_background_scene(const char *root, const char *track) {
+    for(int second=0;second<2;second++) {
     WorldResident *active = fixture_resident(1, 0, 0, 2, 1);
     world_ground_grid_activate(&active->world.grid);
     WResidentBuildArgs args = {0};
     args.track_root = root; args.trackname = track;
     args.policy = (WResidentPolicy){1400, 933, 67, 400};
+    args.second=second;args.secondary[0]=800;
     WorldResident *sync = calloc(1, sizeof *sync), *prepared = NULL;
     assert(sync);
     WResidentBuildTiming a = {0}, b = {0};
@@ -403,6 +437,7 @@ static void test_background_scene(const char *root, const char *track) {
     for (int i = 0; i < sync->world.scene.count; i++)
         assert(n2_mesh_same_content(&sync->world.scene.meshes[i],
                                     &prepared->world.scene.meshes[i]));
+    assert(prepared->second==second && prepared->secondary[0]==800);
     assert(prepared->resources.texture_count == 0);
     /* Fresh support validation rejects a player who has left the scene, before
        any GL upload (this entire test runs without a GL context). */
@@ -412,6 +447,7 @@ static void test_background_scene(const char *root, const char *track) {
            track, prepared->world.scene.count, polls, b.neighborhood_ms);
     world_resident_free(prepared); world_resident_free(sync);
     world_resident_free(active);
+    }
 }
 
 int main(int argc, char **argv) {
@@ -423,6 +459,7 @@ int main(int argc, char **argv) {
     test_mapped_master_cleanup();
     test_transactional_activation();
     test_background_job();
+    test_shared_loader();
     if (argc == 3) test_background_scene(argv[1], argv[2]);
     puts("world_resident_test: PASS");
     return 0;

@@ -1,13 +1,49 @@
 /* split_view_test -- the pure two-player helpers of src/split_view.c. */
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "split_view.h"
 
 static int g_checks, g_fail;
 #define CHECK(cond) do { g_checks++; if (!(cond)) { g_fail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
 
+static void smoke_players(void) {
+    for (int ticks = 0; ticks <= 3; ticks++) {
+        CHECK(sv_effect_ticks(0, ticks) + sv_effect_ticks(1, ticks) == ticks);
+        CHECK(sv_effect_age_ticks(0, 2, ticks) == 0);
+        CHECK(sv_effect_age_ticks(1, 2, ticks) == ticks);
+        CHECK(sv_effect_age_ticks(0, 1, ticks) == ticks);
+    }
+}
+
+static void section_union(void) {
+    const float first[2]={0,0}, second[][2]={{0,0},{5,0},{100,0},{-100,0}};
+    const float sections[][4]={{-1,-1,1,1},{4,-1,6,1},{99,-1,101,1},{-101,-1,-99,1}};
+    const int expected[][4]={{0,1,-1,-1},{0,1,-1,-1},{0,1,2,-1},{0,1,3,-1}};
+    for(int k=0;k<4;k++) {
+        int order[4]={-1,-1,-1,-1}, n=0;
+        for(int pass=0;pass<2;pass++)for(int i=0;i<4;i++)
+            if(sv_union_pass(sections[i],first,second[k],10,pass))order[n++]=i;
+        CHECK(!memcmp(order,expected[k],sizeof order));
+        /* One view executes precisely the original pass, with no second pass. */
+        for(int i=0;i<4;i++) {
+            CHECK(sv_union_pass(sections[i],first,NULL,10,0)==sv_bounds_need(sections[i],first,10));
+            CHECK(!sv_union_pass(sections[i],first,NULL,10,1));
+        }
+    }
+    size_t bytes=12;
+    CHECK(sv_budget_take(&bytes,8) && bytes==4);
+    CHECK(!sv_budget_take(&bytes,5) && bytes==4);
+    CHECK(sv_budget_take(&bytes,4) && bytes==0);
+    CHECK(!sv_budget_take(&bytes,(size_t)-1) && bytes==0);
+    const float edge[4]={10,0,10,0};
+    CHECK(sv_bounds_need(edge,first,10));
+}
+
 int main(void) {
+    smoke_players();
+    section_union();
     SvRect r[2];
     CHECK(sv_layout(1, 1280, 720, r) == 1 && r[0].x == 0 && r[0].y == 0 && r[0].w == 1280 && r[0].h == 720);
     CHECK(sv_layout(2, 1280, 720, r) == 2);

@@ -8,6 +8,7 @@
 
 #include "nfsu2.h"
 #include "world_instance.h"
+#include "split_view.h"
 #include "physics.h"
 #include "world_capture_policy.h"
 
@@ -22,6 +23,7 @@
 #define winst_place_mesh winst_place_mesh_test_copy
 #define world_instance_build world_instance_build_test_copy
 #define world_instance_build_for_event world_instance_build_for_event_test_copy
+#define world_instance_build_union world_instance_build_union_test_copy
 #define world_instance_build_records world_instance_build_records_test_copy
 #define winst_parse_zones winst_parse_zones_test_copy
 #define winst_test_collect_placements winst_test_collect_placements_test_copy
@@ -34,6 +36,7 @@
 #undef world_instance_build
 #undef world_instance_build_for_event
 #undef world_instance_build_records
+#undef world_instance_build_union
 #undef winst_parse_zones
 #undef winst_place_mesh
 #undef winst_decode_placement
@@ -1125,6 +1128,30 @@ static void test_builder_uses_bounds_across_unmapped_sections(void) {
     assert(strcmp(scene.meshes[1].aname, "XB_DECK") == 0);
     free_scene(&scene);
     free_scene(&vista);
+
+    /* Union appends distant placements and never duplicates overlap. NULL
+     * secondary retains every old counter and the primary mesh order. */
+    const float positions[][2]={{0,0},{1,1},{51,51},{-51,-51}};
+    for(int k=0;k<4;k++) {
+        assert(world_instance_build_union(&scene,&vista,root,requested,1,0,0,5,
+            NULL,0,&stats,0,WG_MARKERS_NONE,NULL,positions[k]));
+        assert(scene.count==(k==2?3:2));
+        assert(!strcmp(scene.meshes[0].aname,"XO_CAR"));
+        assert(!strcmp(scene.meshes[1].aname,"XB_DECK"));
+        if(k==2)assert(scene.meshes[2].placement_id!=scene.meshes[1].placement_id);
+        free_scene(&scene);free_scene(&vista);
+    }
+    /* Three extra copies exceed the test's five-mesh limit (Makefile). The caller's
+     * sentinel scene is retained, including when a valid prefix fitted. */
+    unsigned char extras[3*64];
+    for(int k=0;k<3;k++)make_instance_record(extras+k*64,0,50,50,52,52);
+    stream_len=add_section(stream,stream_len,24,"XB_DECK",extras,3);
+    assert(write_fixture_file("build/scratch/world_instance_cross_section_fixture/STREAML4RD.BUN",stream,stream_len));
+    scene.count=7;
+    assert(!world_instance_build_union(&scene,&vista,root,requested,1,0,0,5,
+        NULL,0,&stats,0,WG_MARKERS_NONE,NULL,positions[2]));
+    assert(scene.count==7 && !scene.meshes && !vista.meshes && stats.union_limited);
+    scene.count=0;
 
     remove("build/scratch/world_instance_cross_section_fixture/L4RD.BUN");
     remove("build/scratch/world_instance_cross_section_fixture/STREAML4RD.BUN");

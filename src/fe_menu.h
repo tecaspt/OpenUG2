@@ -9,6 +9,7 @@
 #ifndef OPENUG2_FE_MENU_H
 #define OPENUG2_FE_MENU_H
 #include "fe_garage.h"
+#include "lan.h"
 
 #include <SDL.h>
 #include "race_rules.h"
@@ -43,10 +44,11 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
                FEM_REQ_PROFILE_DELETE /* profile manager: the retail three-button question answered Delete;
                                        * name carries the profile; the host calls fem_profile_delete_result */
 } FemReqKind;
-typedef struct FemRequest { FemReqKind kind; int event_id; char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
+typedef struct FemRequest { FemReqKind kind; int event_id; char car2[32];   /* split screen: player two's car, else empty */
+                            char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
 struct ChyronSong;                       /* music_chyron.h */
-typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO, FEM_SCR_TITLE } FemScreen;
+typedef enum { FEM_SCR_NONE = 0, FEM_SCR_MAIN, FEM_SCR_QR_MODE, FEM_SCR_QR_TRACK, FEM_SCR_QR_OPTIONS, FEM_SCR_QR_CAR, FEM_SCR_LOADING, FEM_SCR_OPTIONS, FEM_SCR_PROFILE, FEM_SCR_CAREER, FEM_SCR_GARAGE, FEM_SCR_CAREER_LOT, FEM_SCR_WORLD_MAP, FEM_SCR_CAREER_PERF, FEM_SCR_CAREER_PAINT, FEM_SCR_SMS, FEM_SCR_SPONSOR, FEM_SCR_CAREER_VINYL, FEM_SCR_CAREER_STATUS, FEM_SCR_MAGAZINE, FEM_SCR_AWARD, FEM_SCR_CRIB, FEM_SCR_CRIB_REWARDS, FEM_SCR_DYNO, FEM_SCR_TITLE, FEM_SCR_LAN, FEM_SCR_LAN_ROOM } FemScreen;
 typedef struct FeMenu FeMenu;
 void fem_open_award(FeMenu *, const CrAwardFlow *, const CareerState *, const CareerData *);
 void fem_award_back_draw(FeMenu *, const CrAwardFlow *, const CareerData *, int width, int height);
@@ -73,6 +75,8 @@ void fem_close(FeMenu *m);
 /* Reopens QR_TRACK and exposes the launch failure through fem_status(). */
 void fem_show_error(FeMenu *m, const char *message);
 int fem_is_open(const FeMenu *m);
+/* Whether finger gestures can navigate the current list without crossing a modal. */
+int fem_browse(const FeMenu *m);
 FemScreen fem_screen(const FeMenu *m);
 /* A career shop screen: its own retail room shows behind it. */
 int fem_in_career_shop(const FeMenu *m);
@@ -144,6 +148,7 @@ void fem_set_controls(FeMenu *, const FemControls *);
  * host has run the deletion (rc 0 = deleted; non-zero reopens the manager with `msg` shown).
  * Without a `del` hook the manager falls back to the historic second-press confirm. */
 int fem_set_profile_delete(FeMenu *, int (*del)(FeMenu *, const char *name));
+int fem_save_question(const FeMenu *);       /* 1 while "Save the profile named ...?" is up (leaving Options) */
 FeProfile *fem_profile_handle(FeMenu *);      /* the menu's profile handle for host hooks (NULL-safe) */
 int fem_profile_delete_pending(const FeMenu *);   /* waiting on the host (no-hook path) */
 int fem_profile_delete_question(const FeMenu *);
@@ -156,6 +161,13 @@ void fem_profile_delete_result(FeMenu *, int rc, const char *msg);
 /* M6: enables Main > Career (career data loaded) and says whether the current profile has a save.
  * Choosing Career returns FEM_REQ_CAREER with event_id 1 = new career, 0 = continue, car = current car. */
 void fem_set_career(FeMenu *, int available, int has_save);
+void fem_set_track_data(FeMenu *, const CareerData *, const CareerState *, const char *profile);
+/* Two players can race on this machine: shows "2 Player Split-Screen" on the main menu. */
+void fem_set_split(FeMenu *, int available);
+struct LapRecords_;
+void fem_set_records(FeMenu *, const struct LapRecords_ *);   /* borrowed: the player's best per track */
+struct Lan;
+void fem_set_lan(FeMenu *, struct Lan *);   /* borrowed; the host updates it every frame. NULL: LAN on Main does nothing */
 /* M6 Car Lot (UI_CareerCarLot.fng): left/right browse `cars` (previewed through fem_preview_car), Accept asks
  * CAR_SELECT_CONFIRM_CHOOSE_CAR and a second Accept returns FEM_REQ_LOT_BUY (car = name). Back returns
  * FEM_REQ_CAREER_ROAM unless `must_buy` (then the CAR_LOT_MUST_BUY caption). An owned car shows
@@ -256,22 +268,39 @@ typedef struct FeChoice {
     int kind, event_index, car_index, laps, difficulty, option;
     RrOptions rules;
     int event_indices[GC_MAX_EVENTS], nevents;
+    uint8_t event_locked[GC_MAX_EVENTS];
+    int remembered[7], network_event;
+    const CareerData *track_career_data;
+    const CareerState *track_career_state;
     int cars[64], ncars, selected;
     uint32_t make_logo[64];
     float preview_wait;
-    char preview[32], label[96], laps_text[16], distance[32];
+    char preview[32], label[96], laps_text[16], distance[32], best[64];
+    const struct LapRecords_ *records;   /* the player's best per track; NULL = none */
     GvList list;
     uint32_t track_name_keys[GC_MAX_EVENTS];
     int track_map_ids[GC_MAX_EVENTS], map_textures[GC_MAX_EVENTS];
     UgBuf map_buffers[GC_MAX_EVENTS]; int nmap_buffers;
+    int split;                           /* split screen: whose car is being chosen (1 or 2), 0 = one player */
+    char split_title[96];
+    int lan_create, password_on;
+    uint8_t outrun_target, outrun_minutes;
+    uint32_t outrun_seed;
+    char outrun_points[16], outrun_time[48];
+    char password[LAN_PASSWORD], confirmation[LAN_PASSWORD];
+    int network;                         /* the event is for a network game */
     int customize;                       /* the page before the car shop: "Customize Car Select" (0x4b2524) */
-    int resolved_kind, metric;           /* metric: km, else miles */
+    int resolved_kind, resolved_network, metric;           /* metric: km, else miles */
     char track_status[160],car_status[160];
 
 } FeChoice;
 int fet_open(FeChoice *, GvScreen *, UgAssets *, int options);
+int fet_build_events(FeChoice *);
+int fet_selected_unlocked(const FeChoice *);
 void fet_free(FeChoice *);
+void fet_rail(GvScreen *,int count,int current);
 int fet_name_is_real(const char *);
+uint32_t fet_event_name(const GameCatalog *,const UgAssets *,const GcEvent *,int *map_id /* or NULL */);   /* language key, 0 = unnamed */
 int fet_map_opaque(uint8_t *,size_t pixels);
 int fet_same_layout(const void *,size_t,const void *,size_t);
 void fet_sync(FeChoice *, GvScreen *, float ms, int options);
@@ -279,6 +308,8 @@ void fet_move(FeChoice *, int direction, int vertical, int options);
 RrOptions fet_race_options(RrOptions,int kind,int id,int downhill,int allows_reverse);
 int fet_opponent_car(const GameCatalog *,const char *player,int row_region,uint32_t *seed);
 int fet_row_count(const FeChoice *);
+int fet_password_entry(const FeChoice *);
+int fet_password_valid(const FeChoice *);
 int fet_row_enabled(const FeChoice *, int row);
 int fec_open(FeChoice *, GvScreen *, const UgAssets *);
 void fec_sync(FeChoice *, GvScreen *, float seconds);
@@ -305,5 +336,10 @@ void fem_dyno_graph_setup(FeMenu *m, int slot, int id, const float base[9], cons
                           const float high[9], const float value[9]);
 void fem_dyno_set_curve_source(FeMenu *m, int (*source)(void *, const uint8_t *, float *));
 void fem_dyno_start(FeMenu *m, const float torque[9], float min_rpm, float max_rpm);
+
+/* Profile name-entry inspection: the modal and the shared keyboard-page text. */
+int fem_create_profile_dialog(const FeMenu *);
+const char *fem_profile_edit_name(const FeMenu *);
+int fem_name_tap(const FeMenu *);
 
 #endif

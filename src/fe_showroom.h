@@ -194,6 +194,16 @@ FeShowroom *fe_showroom_load(const char *root);
 int fe_showroom_load_views(const char *root, ShopViews *out);
 /* Height of the body origin of the car last drawn. */
 float fe_showroom_car_height(const FeShowroom *room);
+typedef struct FeShowroomPrepared FeShowroomPrepared;
+/* Preparation and synchronous loads must not overlap another showroom preparation. */
+FeShowroomPrepared *fe_showroom_prepare_platform(const char *root, const char *file);
+/* Finishing runs on the render thread. Step consumes on completion/failure;
+ * cancellation of a partially finished object must use finish_cancel. */
+int fe_showroom_finish_step(FeShowroomPrepared **prepared,FeShowroom **room);
+void fe_showroom_finish_cancel(FeShowroomPrepared *prepared);
+/* Finish consumes the prepared object and must run on the render thread. */
+FeShowroom *fe_showroom_finish_platform(FeShowroomPrepared *prepared);
+void fe_showroom_prepared_free(FeShowroomPrepared *prepared);
 FeShowroom *fe_showroom_load_platform(const char *root, const char *file);
 void fe_showroom_free(FeShowroom *room);
 /* The one shop, crib or lot room: loaded on entry, freed on exit. */

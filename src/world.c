@@ -8,6 +8,7 @@
 #include <ctype.h>
 #include <math.h>
 #include <limits.h>
+#include <SDL.h>
 
 #include "world.h"
 #include "physics.h"
@@ -528,13 +529,16 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     if (instance_world) {
         const char *bundle_names[WORLD_MAXREG];
         for (int r = 0; r < nreg; r++) bundle_names[r] = regs[r];
-        if (!world_instance_build_records(&w->neighborhood.scene, &w->neighborhood.vista, troot,
+        if (!world_instance_build_union(&w->neighborhood.scene, &w->neighborhood.vista, troot,
                                   bundle_names, nreg,
                                   options->focus_x, options->focus_y,
                                   options->view_radius,
                                   w->neighborhood.loc4, w->neighborhood.loc4len, &w->neighborhood.inst_stats,
                                   options->scenery_event, options->scenery_markers,
-                                  &w->neighborhood.scenery)) {
+                                  &w->neighborhood.scenery, options->second ? options->secondary : NULL)) {
+            if(w->neighborhood.inst_stats.union_limited)
+                fprintf(stderr,"split union: geometry needs %zu bytes, budget %zu; retain active world\n",
+                        w->neighborhood.inst_stats.union_bytes, (size_t)WINST_UNION_BYTES);
             fprintf(stderr, "instance world: no complete home district at "
                             "(%.1f, %.1f)\n",
                     options->focus_x, options->focus_y);
@@ -611,13 +615,20 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
         int groups_valid=companion && ug2_track_groups_read(companion,(size_t)companion_len,&activation);
         free(companion);
         if(!groups_valid){fprintf(stderr,"invalid or missing BUN collision groups in %s\n",path);return 0;}
-        float bounds[4];const float *selection=NULL;
+        float bounds[4],second_bounds[4];const float *selection=NULL,*second_selection=NULL;
         if(options && options->enabled && options->view_radius>0) {
             bounds[0]=options->focus_x-options->view_radius;bounds[1]=options->focus_y-options->view_radius;
             bounds[2]=options->focus_x+options->view_radius;bounds[3]=options->focus_y+options->view_radius;
+            if (options->second) {
+                second_bounds[0]=options->secondary[0]-options->view_radius;
+                second_bounds[1]=options->secondary[1]-options->view_radius;
+                second_bounds[2]=options->secondary[0]+options->view_radius;
+                second_bounds[3]=options->secondary[1]+options->view_radius;
+                second_selection=second_bounds;
+            }
             selection=bounds;
         }
-        if(!region->data || !ug2_track_collision_read(region->data,(size_t)region->len,&activation,selection,&w->neighborhood.track_collision)) {
+        if(!region->data || !ug2_track_collision_read_union(region->data,(size_t)region->len,&activation,selection,second_selection,&w->neighborhood.track_collision)) {
             fprintf(stderr,"invalid or missing BUN track collision data in %s\n",trackname);return 0;
         }
         uint32_t bundle=wce_bundle_hash(trackname);
@@ -719,17 +730,45 @@ int world_load(World *w, const char *troot, const char *trackname) {
 }
 
 int g_world_texaudit = 0, g_world_texnoise = 0, g_world_texmiss = 0;
+#ifdef WORLD_TEXTURE_TESTING
+static void (*world_texture_observer)(void *);
+static void *world_texture_observer_data;
+static uint64_t (*world_texture_clock)(void *);
+static void *world_texture_clock_data;
+static uint64_t world_texture_clock_frequency;
+void world_texture_test_observer(void (*observer)(void *),void *data) {
+    world_texture_observer=observer;world_texture_observer_data=data;
+}
+void world_texture_test_clock(uint64_t (*clock_fn)(void *),void *data,uint64_t frequency) {
+    world_texture_clock=clock_fn;world_texture_clock_data=data;world_texture_clock_frequency=frequency;
+}
+#endif
+static uint64_t world_texture_now(void) {
+#ifdef WORLD_TEXTURE_TESTING
+    if(world_texture_clock)return world_texture_clock(world_texture_clock_data);
+#endif
+    return SDL_GetPerformanceCounter();
+}
+static uint64_t world_texture_frequency(void) {
+#ifdef WORLD_TEXTURE_TESTING
+    if(world_texture_clock)return world_texture_clock_frequency;
+#endif
+    return SDL_GetPerformanceFrequency();
+}
 /* One source order for ordinary meshes, vistas and authored light textures.
    The shared fallback cannot replace a successful existing resolution.
    *pack (optional) receives the resolving source's stem for override lookup
    (NULL for the shared master region). */
 static int world_texture_decode(const World *w, const WRegion *g,
                                 uint32_t key, N2Tex *tex, int common_only,
-                                const char **pack) {
+                                const char **pack, int audit) {
+#ifdef WORLD_TEXTURE_TESTING
+    if(world_texture_observer)world_texture_observer(world_texture_observer_data);
+#endif
     if (common_only) {
         if (pack) *pack = "INGAMECOMMON";
         int ok = n2_tpk_decode(w->neighborhood.common, w->neighborhood.commonlen, w->neighborhood.commontpk, key, tex);
-        if (ok && g_world_texaudit)
+        if (ok && audit && g_world_texaudit)
             printf("TEXSOURCE key %08x  GLOBAL/InGameCommon.bun\n", key);
         return ok;
     }
@@ -805,6 +844,160 @@ void world_texture_cache_clear(void) {
     g_texbind_build = g_texbind_pass = 0;
 }
 
+typedef struct {
+    uint32_t key;
+    unsigned char snapshot, resolved;
+} WStageKey;
+typedef struct {
+    uint32_t key;
+    unsigned source;
+    int ok, noise, has_pack;
+    char pack[64];
+    N2Tex tex;
+} WStageAttempt;
+struct WTextureStage {
+    SDL_atomic_t cancelled;
+    WStageKey *keys;
+    size_t key_cap, key_count;
+    WStageAttempt *attempts;
+    size_t attempt_cap, attempt_count;
+};
+void world_texture_stage_cancel(WTextureStage *s) {
+    if(s)SDL_AtomicSet(&s->cancelled,1);
+}
+#ifdef WORLD_TEXTURE_TESTING
+static int stage_fail_after=-1;
+void world_texture_test_fail_allocation_after(int n) { stage_fail_after=n; }
+#endif
+static void *stage_calloc(size_t count,size_t size) {
+#ifdef WORLD_TEXTURE_TESTING
+    if(stage_fail_after==0)return NULL;
+    if(stage_fail_after>0)stage_fail_after--;
+#endif
+    return calloc(count,size);
+}
+
+static size_t stage_hash(uint32_t key,unsigned source,size_t cap) {
+    uint32_t h=key*2654435761u ^ source*2246822519u;
+    h ^= h>>16;
+    return (size_t)h & (cap-1);
+}
+static WStageKey *stage_key(WTextureStage *s,uint32_t key,int create) {
+    if(create && (!s->key_cap || (s->key_count+1)*4>=s->key_cap*3)) {
+        size_t cap=s->key_cap?s->key_cap*2:2048;
+        WStageKey *next=stage_calloc(cap,sizeof *next);if(!next)return NULL;
+        for(size_t i=0;i<s->key_cap;i++)if(s->keys[i].key) {
+            size_t j=stage_hash(s->keys[i].key,0,cap);
+            while(next[j].key)j=(j+1)&(cap-1);
+            next[j]=s->keys[i];
+        }
+        free(s->keys);s->keys=next;s->key_cap=cap;
+    }
+    if(!s->key_cap)return NULL;
+    size_t i=stage_hash(key,0,s->key_cap);
+    while(s->keys[i].key && s->keys[i].key!=key)i=(i+1)&(s->key_cap-1);
+    if(!s->keys[i].key) { if(!create)return NULL;s->keys[i].key=key;s->key_count++; }
+    return &s->keys[i];
+}
+static WStageAttempt *stage_attempt(WTextureStage *s,uint32_t key,unsigned source,int create) {
+    if(create && (!s->attempt_cap || (s->attempt_count+1)*4>=s->attempt_cap*3)) {
+        size_t cap=s->attempt_cap?s->attempt_cap*2:2048;
+        WStageAttempt *next=stage_calloc(cap,sizeof *next);if(!next)return NULL;
+        for(size_t i=0;i<s->attempt_cap;i++)if(s->attempts[i].key) {
+            size_t j=stage_hash(s->attempts[i].key,s->attempts[i].source,cap);
+            while(next[j].key)j=(j+1)&(cap-1);
+            next[j]=s->attempts[i];
+        }
+        free(s->attempts);s->attempts=next;s->attempt_cap=cap;
+    }
+    if(!s->attempt_cap)return NULL;
+    size_t i=stage_hash(key,source,s->attempt_cap);
+    while(s->attempts[i].key && (s->attempts[i].key!=key || s->attempts[i].source!=source))
+        i=(i+1)&(s->attempt_cap-1);
+    if(!s->attempts[i].key) {
+        if(!create)return NULL;
+        s->attempts[i].key=key;s->attempts[i].source=source;s->attempt_count++;
+    }
+    return &s->attempts[i];
+}
+WTextureStage *world_texture_stage_create(void) {
+    WTextureStage *s=stage_calloc(1,sizeof *s);if(!s)return NULL;
+    for(int i=0;i<g_texcache_cap;i++)if(g_texcache[i].state && g_texcache[i].key) {
+        WStageKey *k=stage_key(s,g_texcache[i].key,1);
+        if(!k){world_texture_stage_free(&s);return NULL;}
+        k->snapshot=k->resolved=1;
+    }
+    return s;
+}
+void world_texture_stage_free(WTextureStage **stage) {
+    if(!stage || !*stage)return;
+    WTextureStage *s=*stage;
+    for(size_t i=0;i<s->attempt_cap;i++) {
+        N2Tex *t=&s->attempts[i].tex;free(t->rgb);free(t->alpha);free(t->dxt);
+    }
+    free(s->attempts);free(s->keys);free(s);*stage=NULL;
+}
+int world_texture_stage_prepare(WTextureStage *s,WorldNeighborhood *neighborhood) {
+    if(!s || !neighborhood || SDL_AtomicGet(&s->cancelled))return 0;
+    World facade={0};facade.neighborhood=*neighborhood;
+    int npass=neighborhood->common?2:1;
+    for(int pass=0;pass<npass;pass++)for(int region=0;region<neighborhood->nreg;region++) {
+        WRegion *g=&facade.neighborhood.rgn[region];if(!g->data)continue;
+        unsigned source=(unsigned)(pass*WORLD_MAXREG+region+1);
+        int meshes=g->mesh1-g->mesh0,light=neighborhood->nlights>0;
+        for(int i=0;i<meshes+light+neighborhood->vista.count;i++) {
+            const N2Mesh *owner=i<meshes?&neighborhood->scene.meshes[g->mesh0+i]:
+                i<meshes+light?NULL:&neighborhood->vista.meshes[i-meshes-light];
+            uint32_t key=owner?owner->texkey:N2_TEX_SFX_FLARE_GLOWA;
+            if(!key)continue;
+            if(SDL_AtomicGet(&s->cancelled))return 0;
+            WStageKey *k=stage_key(s,key,1);if(!k)return 0;
+            if(k->resolved || stage_attempt(s,key,source,0))continue;
+            WStageAttempt *a=stage_attempt(s,key,source,1);if(!a)return 0;
+            const char *pack=NULL;
+            a->ok=world_texture_decode(&facade,g,key,&a->tex,pass,&pack,0);
+            a->noise=a->ok && n2_tex_noise(&a->tex);
+            if(pack){a->has_pack=1;snprintf(a->pack,sizeof a->pack,"%s",pack);}
+            if(a->ok && !a->noise) k->resolved=1;
+            else if(!a->ok) memset(&a->tex,0,sizeof a->tex);
+        }
+    }
+    return !SDL_AtomicGet(&s->cancelled);
+}
+#ifdef WORLD_TEXTURE_TESTING
+size_t world_texture_stage_bytes(const WTextureStage *s) {
+    if(!s)return 0;
+    size_t n=sizeof *s+s->key_cap*sizeof *s->keys+s->attempt_cap*sizeof *s->attempts;
+    for(size_t i=0;i<s->attempt_cap;i++) {
+        const N2Tex *t=&s->attempts[i].tex;
+        size_t pixels=(size_t)t->w*(size_t)t->h;
+        if(t->rgb)n+=pixels*3;
+        if(t->alpha)n+=pixels;
+        if(t->dxt && t->dxtlen>0)n+=(size_t)t->dxtlen;
+    }
+    return n;
+}
+size_t world_texture_stage_attempts(const WTextureStage *s) { return s?s->attempt_count:0; }
+int world_texture_stage_inspect(WTextureStage *s,uint32_t key,int region,int pass,
+                                const N2Tex **tex,int *noise,const char **pack) {
+    WStageAttempt *a=stage_attempt(s,key,(unsigned)(pass*WORLD_MAXREG+region+1),0);
+    if(!a)return -1;
+    if(tex)*tex=&a->tex;
+    if(noise)*noise=a->noise;
+    if(pack)*pack=a->has_pack?a->pack:NULL;
+    return a->ok;
+}
+int world_texture_test_decode(WorldNeighborhood *n,uint32_t key,int region,int pass,
+                              N2Tex *tex,int *noise,char *pack,size_t pack_size) {
+    World facade={0};facade.neighborhood=*n;
+    const char *name=NULL;memset(tex,0,sizeof *tex);
+    int ok=world_texture_decode(&facade,&facade.neighborhood.rgn[region],key,tex,pass,&name,0);
+    *noise=ok && n2_tex_noise(tex);
+    if(pack && pack_size)snprintf(pack,pack_size,"%s",name?name:"");
+    return ok;
+}
+#endif
+
 /* Bind one requested key from one source, honouring the cache. `last` marks
  * the final source this key will ever be offered, so a failure there -- and
  * only there -- is what gets remembered as unresolvable. `owner` supplies the
@@ -831,10 +1024,34 @@ static int world_bind_key(World *w, const WRegion *g, uint32_t tk, int pass,
     if (e) { e->key = tk; e->pass = binding->source; }
     N2Tex tt = {0};   /* zero-init: n2_tpk_decode leaves dxt untouched */
     const char *pack = NULL;
-    int ok = world_texture_decode(w, g, tk, &tt, pass, &pack);
-    if (ok && !n2_tex_noise(&tt)) {   /* noise gate stays on the original */
+    int ok, noise;
+    if(binding->stage) {
+        unsigned source=(unsigned)(binding->pass*WORLD_MAXREG+binding->region+1);
+        WStageAttempt *a=stage_attempt(binding->stage,tk,source,0);
+        if(a) {
+            ok=a->ok;noise=a->noise;tt=a->tex;memset(&a->tex,0,sizeof a->tex);
+            pack=a->has_pack?a->pack:NULL;
+            if(pass && ok && g_world_texaudit)
+                printf("TEXSOURCE key %08x  GLOBAL/InGameCommon.bun\n",tk);
+        } else {
+            WStageKey *k=stage_key(binding->stage,tk,0);
+            if(!k || !k->snapshot) {
+                fprintf(stderr,"world: missing prepared texture attempt\n");
+                *n=-1;return 0;
+            }
+            /* A cache reset after the snapshot invalidates this skipped key. */
+            fprintf(stderr,"world: texture cache changed during preparation; decoding on frame thread\n");
+            ok=world_texture_decode(w,g,tk,&tt,pass,&pack,1);
+            noise=ok && n2_tex_noise(&tt);
+        }
+    } else {
+        ok=world_texture_decode(w,g,tk,&tt,pass,&pack,1);
+        noise=ok && n2_tex_noise(&tt);
+    }
+    if (ok && !noise) {   /* noise gate stays on the original */
         RhiTexture id = upload_tex_keyed(tk, pack, &tt);
         if (!id.id) {
+            fprintf(stderr, "world: texture %08x (%dx%d) of %s could not be uploaded, %d in use\n", tk, tt.w, tt.h, pack ? pack : "?", *n);
             free(tt.rgb); free(tt.alpha); free(tt.dxt);
             *n = -1;
             return 1; /* do not cache a failed upload */
@@ -874,6 +1091,8 @@ int world_bind_textures_step(World *w, uint32_t *keys, RhiTexture *texs,
                              WTextureBind *binding, int max_decodes) {
     if (binding->pass == 2) return binding->count < 0 ? -1 : 1;
     if (max_decodes <= 0) return 0;
+    uint64_t started=binding->stage?world_texture_now():0;
+    uint64_t budget=binding->stage?(world_texture_frequency()+249)/250:0;
     if (!binding->build) binding->build = ++g_texbind_build;
     int npass = w->neighborhood.common ? 2 : 1;
     /* Finish the original binding order across ALL regions first. Only then
@@ -906,6 +1125,10 @@ int world_bind_textures_step(World *w, uint32_t *keys, RhiTexture *texs,
                     keys, texs, modes, cap, binding, owner);
                 if (binding->count < 0) goto done;
                 if (decoded && --max_decodes == 0) return 0;
+                /* Staged data needs only GL work here. Leave the remainder to
+                   a later frame after one costly upload, without splitting an
+                   individual upload or changing the existing attempt quota. */
+                if(decoded && binding->stage && world_texture_now()-started>=budget)return 0;
             }
         }
         binding->request = 0;
@@ -1017,10 +1240,13 @@ static void wg_tri_index_build(WTriIndex *ix, const float *verts, const uint16_t
         for (int k = 0; k < 4; k++) {
             if (!isfinite(q[k])) { free(box); return; }   /* scan this mesh */
             q[k] += (k < 2 ? -1.0f : 1.0f) * (fabsf(q[k])*1e-5f + 1e-3f);
+            if (!isfinite(q[k])) { free(box); return; }
         }
         gx0=fminf(gx0,q[0]); gy0=fminf(gy0,q[1]); gx1=fmaxf(gx1,q[2]); gy1=fmaxf(gy1,q[3]);
     }
-    float w = gx1-gx0, h = gy1-gy0, cs = sqrtf(w*h/(float)ntri);
+    float w = gx1-gx0, h = gy1-gy0;
+    if (!isfinite(w) || !isfinite(h) || !(w > 0) || !(h > 0)) { free(box); return; }
+    float cs = sqrtf(w) * sqrtf(h / (float)ntri);
     if (!(cs > .25f)) cs = .25f;
     int nx = (int)fminf(128.0f, w/cs + 1.0f), ny = (int)fminf(128.0f, h/cs + 1.0f);
     float sx = (float)nx / w, sy = (float)ny / h;
@@ -1053,128 +1279,62 @@ static void wg_tri_index_build(WTriIndex *ix, const float *verts, const uint16_t
     ix->x0 = gx0; ix->y0 = gy0; ix->sx = sx; ix->sy = sy; ix->nx = nx; ix->ny = ny;
     ix->start = start; ix->list = list;
 }
-/* Triangles of grid mesh `src` whose box can meet [x0,x1]x[y0,y1], ascending
-   and without repeats, or -1: scan them all. A multi-bucket result lives in a
-   scratch buffer that the next call reuses (ground queries are single-threaded). */
-static int wg_int_cmp(const void *a, const void *b) {
-    int x = *(const int *)a, y = *(const int *)b;
-    return (x > y) - (x < y);
+/* In-place integer sort: no library sorting scratch allocation on the frame. */
+static void wg_int_sort(int *v,int n) {
+    for(int gap=n/2;gap;gap/=2)for(int i=gap;i<n;i++) {
+        int value=v[i],j=i;
+        while(j>=gap && v[j-gap]>value){v[j]=v[j-gap];j-=gap;}
+        v[j]=value;
+    }
 }
-static int wg_tri_span_ix(const WTriIndex *ix, const float *verts, const uint16_t *idx, int nidx,
-                          float x0, float y0, float x1, float y1, const int **out) {
-    static int *buf; static long cap;
-    if (!ix->list || ix->verts != verts || ix->idx != idx || ix->ntri != nidx/3 ||
-        !isfinite(x0) || !isfinite(y0) || !isfinite(x1) || !isfinite(y1)) return -1;
-    int cx0 = wg_tri_cell(x0,ix->x0,ix->sx,ix->nx), cx1 = wg_tri_cell(x1,ix->x0,ix->sx,ix->nx);
-    int cy0 = wg_tri_cell(y0,ix->y0,ix->sy,ix->ny), cy1 = wg_tri_cell(y1,ix->y0,ix->sy,ix->ny);
-    if (cx0 == cx1 && cy0 == cy1) {
-        int c = cy0*ix->nx + cx0;
-        *out = ix->list + ix->start[c];
-        return ix->start[c+1] - ix->start[c];
+/* Ascending, unique candidates under an XY span. Buckets contain every face
+   whose widened box overlaps them. Keep the exact tests and tie order below.
+   A bounded single-thread scratch buffer avoids allocation during a query;
+   wide spans and stale/unavailable indexes use the original full scan. */
+static int wg_tri_span_ix(const WTriIndex *ix,const float *verts,const uint16_t *idx,int nidx,
+                            float x0,float y0,float x1,float y1,const int **out) {
+    static int buf[4096];
+    if (!ix || !ix->list || ix->verts != verts || ix->idx != idx ||
+        ix->ntri != nidx/3 || !isfinite(x0) || !isfinite(y0) ||
+        !isfinite(x1) || !isfinite(y1)) return -1;
+    int cx0=wg_tri_cell(x0,ix->x0,ix->sx,ix->nx),cx1=wg_tri_cell(x1,ix->x0,ix->sx,ix->nx);
+    int cy0=wg_tri_cell(y0,ix->y0,ix->sy,ix->ny),cy1=wg_tri_cell(y1,ix->y0,ix->sy,ix->ny);
+    if(cx0==cx1 && cy0==cy1) {
+        int c=cy0*ix->nx+cx0;*out=ix->list+ix->start[c];
+        return ix->start[c+1]-ix->start[c];
     }
-    long n = 0;
-    for (int cy = cy0; cy <= cy1; cy++)
-        n += ix->start[cy*ix->nx+cx1+1] - ix->start[cy*ix->nx+cx0];
-    if (!n || n > ix->ntri) return n ? -1 : 0;   /* none, or wide span: scan */
-    if (n > cap) {
-        int *grown = (int *)realloc(buf, (size_t)n * sizeof *grown);
-        if (!grown) return -1;
-        buf = grown; cap = n;
+    int n=0;
+    for(int y=cy0;y<=cy1;y++) {
+        int count=ix->start[y*ix->nx+cx1+1]-ix->start[y*ix->nx+cx0];
+        if(count>4096-n || count>ix->ntri-n)return -1;
+        n+=count;
     }
-    n = 0;
-    for (int cy = cy0; cy <= cy1; cy++) {
-        int a = ix->start[cy*ix->nx+cx0], b = ix->start[cy*ix->nx+cx1+1];
-        memcpy(buf + n, ix->list + a, (size_t)(b - a) * sizeof *buf);
-        n += b - a;
+    if(!n)return 0;
+    n=0;
+    for(int y=cy0;y<=cy1;y++) {
+        int a=ix->start[y*ix->nx+cx0],b=ix->start[y*ix->nx+cx1+1];
+        memcpy(buf+n,ix->list+a,(size_t)(b-a)*sizeof *buf);n+=b-a;
     }
-    qsort(buf, (size_t)n, sizeof *buf, wg_int_cmp);
-    int k = 0;
-    for (long i = 0; i < n; i++) if (!k || buf[k-1] != buf[i]) buf[k++] = buf[i];
-    *out = buf;
-    return k;
+    wg_int_sort(buf,n);
+    int unique=0;
+    for(int k=0;k<n;k++)if(!unique || buf[k]!=buf[unique-1])buf[unique++]=buf[k];
+    *out=buf;return unique;
 }
-static int wg_tri_span(int src, const N2Mesh *me, float x0, float y0, float x1, float y1,
-                       const int **out) {
-    if (src < 0 || !g_grid.tri || src >= g_grid.mesh_count) return -1;
-    return wg_tri_span_ix(&g_grid.tri[src], me->verts, me->idx, me->nidx, x0, y0, x1, y1, out);
+static int wg_tri_span(int src,const N2Mesh *me,float x0,float y0,float x1,float y1,const int **out) {
+    if(src<0 || !g_grid.tri || src>=g_grid.mesh_count)return -1;
+    return wg_tri_span_ix(&g_grid.tri[src],me->verts,me->idx,me->nidx,x0,y0,x1,y1,out);
 }
 /* Triangles of grid mesh `src` that can cover (x,y), or -1: scan them all. */
 static int wg_tri_cands(int src, const N2Mesh *me, float x, float y, const int **out) {
-    return wg_tri_span(src, me, x, y, x, y, out);
+    return wg_tri_span(src,me,x,y,x,y,out);
 }
 
-/* Camera index: each mesh world_camera_clip can hit (its static tests), in
-   every ground cell its XY triangle box meets (clamped, so far meshes land in
-   edge cells), plus triangle buckets per pass. The clearance march per
-   triangle only lowers `best`, so any superset of the triangles passing its
-   box test, in any order, yields the same result. Failure: full scan. Bucket
-   threshold: at 32 triangles, <20% fewer box tests for +29 MB on L4RA. */
-#define WCAM_TRI_INDEX_MIN 512
-static void wg_cam_free(WGroundGrid *g) {
-    for (int i = 0; g->cam_tri && i < 2*g->mesh_count; i++)
-        if (g->cam_tri[i]) { free(g->cam_tri[i]->start); free(g->cam_tri[i]->list); free(g->cam_tri[i]); }
-    free(g->cam_tri); free(g->cam_start); free(g->cam_list); free(g->cam_bounds);
-    g->cam_tri = NULL; g->cam_start = g->cam_list = NULL; g->cam_bounds = NULL;
-}
-static int wg_cam_solid(const N2Mesh *m) {
-    return m->cat != N2_SKY && m->cat != N2_GLOW && !n2_world_effect_only(m);
-}
-static void wg_cam_cells(const WGroundGrid *g, const float *b, int c[4]) {
-    for (int k = 0; k < 4; k++)
-        c[k] = wg_tri_cell(b[k], k&1 ? g->y0 : g->x0, 1.0f/GCELL, k&1 ? g->gh : g->gw);
-}
-static void wg_cam_build(WGroundGrid *g, const N2Scene *s) {
-    size_t cells = (size_t)g->gw * g->gh;
-    int *cursor = NULL, c[4];
-    g->cam_tri = (WTriIndex **)calloc(2*(size_t)s->count, sizeof *g->cam_tri);
-    g->cam_bounds = (float (*)[4])malloc((size_t)s->count * sizeof *g->cam_bounds);
-    g->cam_start = (int *)calloc(cells + 1, sizeof *g->cam_start);
-    if (!g->tri || !g->cam_tri || !g->cam_bounds || !g->cam_start) goto fail;
-    for (int i = 0; i < s->count; i++) {
-        const N2Mesh *m = &s->meshes[i];
-        float *b = g->cam_bounds[i];
-        b[0] = b[1] = INFINITY; b[2] = b[3] = -INFINITY;
-        if (!wg_cam_solid(m)) continue;
-        for (int pass = 0; pass < 2; pass++) {
-            const float *v = pass ? m->wall_verts : m->verts;
-            const uint16_t *ix = pass ? m->wall_idx : m->idx;
-            int n = pass ? m->wall_nidx : m->nidx;
-            if (!v || !ix) continue;
-            for (int t = 0; t < n; t++) {
-                const float *p = v + 5*ix[t];
-                if (!isfinite(p[0]) || !isfinite(p[1])) goto fail;
-                b[0]=fminf(b[0],p[0]); b[1]=fminf(b[1],p[1]); b[2]=fmaxf(b[2],p[0]); b[3]=fmaxf(b[3],p[1]);
-            }
-            if ((pass || !g->tri[i].list) && n/3 >= WCAM_TRI_INDEX_MIN) {
-                WTriIndex *t = g->cam_tri[2*i+pass] = (WTriIndex *)malloc(sizeof *t);
-                if (t) wg_tri_index_build(t, v, ix, n); else goto fail;
-            }
-        }
-        if (!(b[0] <= b[2])) continue;
-        wg_cam_cells(g, b, c);
-        for (int cy = c[1]; cy <= c[3]; cy++)
-            for (int cx = c[0]; cx <= c[2]; cx++) g->cam_start[(size_t)cy*g->gw+cx+1]++;
-    }
-    for (size_t k = 0; k < cells; k++) g->cam_start[k+1] += g->cam_start[k];
-    g->cam_list = (int *)malloc((size_t)(g->cam_start[cells] ? g->cam_start[cells] : 1) * sizeof *g->cam_list);
-    cursor = (int *)malloc(cells * sizeof *cursor);
-    if (!g->cam_list || !cursor) goto fail;
-    memcpy(cursor, g->cam_start, cells * sizeof *cursor);
-    for (int i = 0; i < s->count; i++) {
-        if (!(g->cam_bounds[i][0] <= g->cam_bounds[i][2])) continue;
-        wg_cam_cells(g, g->cam_bounds[i], c);
-        for (int cy = c[1]; cy <= c[3]; cy++)
-            for (int cx = c[0]; cx <= c[2]; cx++) g->cam_list[cursor[(size_t)cy*g->gw+cx]++] = i;
-    }
-    free(cursor); return;
-fail:
-    free(cursor); wg_cam_free(g);
-}
+#include "world_camera_index.h"
 
 void world_ground_grid_free(WGroundGrid *grid) {
     if (!grid) return;
     if (g_active_grid == grid) world_ground_grid_activate(NULL);
-    wg_cam_free(grid);
+    wci_free(grid);
     if (grid->tri)
         for (int i = 0; i < grid->mesh_count; i++) { free(grid->tri[i].start); free(grid->tri[i].list); }
     free(grid->tri);
@@ -1260,7 +1420,7 @@ int world_ground_grid_build(WGroundGrid *grid, const N2Scene *scene,
     next.x0 = x0; next.y0 = y0;
     next.gw = gw; next.gh = gh;
     next.start = start; next.list = list;
-    wg_cam_build(&next, scene);
+    wci_build(&next, scene, mbb);
     world_ground_grid_free(grid);
     *grid = next;
     return 1;
@@ -1426,6 +1586,7 @@ int world_scripted_defs(const World *w, const char *troot,
    produce approximate visual closure guides, not collision geometry.
    Authored barriers are separate scenery instances selected by group membership
    (world_scenery.h); their meshes use the ordinary body collision solver. */
+static int ev_by_id(const World *w, int id);
 int world_load_events(World *w, const char *troot) {
     w->city.nev = 0; w->city.mode = MODE_FREEROAM; w->city.active_ev = -1;
     for (int r = 0; r < w->neighborhood.nreg; r++) {
@@ -1503,8 +1664,23 @@ int world_load_events(World *w, const char *troot) {
             int area=e->info.area;e->info=match;e->info.area=area;e->info.allows_reverse=0;snprintf(e->info.name,sizeof e->info.name,"%s route variant %d",n2_race_name(match.kind),e->id);known++;
         }
     }
-    free(global);
     printf("race events: %d outlines, %d source-classified modes\n",w->city.nev,known);
+    /* The four LAN Outrun districts have a GLOBALB row and starting markers but no outline: free driving, no course.
+       Listed with no points and no race type, so only a network room can offer them. */
+    for(int id=4091;id<=4094 && w->city.nev<WORLD_MAXEVENT;id++) {
+        char stem[N2_EVENT_REGION];int here=0;
+        if(ev_by_id(w,id)>=0 || !n2_event_region(global,global_len,id,stem))continue;
+        for(int r=0;r<w->neighborhood.nreg;r++) {
+            const char *rn=w->neighborhood.rgn[r].name;
+            here|=!strcmp(strncmp(rn,"STREAM",6)?rn:rn+6,stem);
+        }
+        if(!here)continue;
+        WEvent *e=&w->city.ev[w->city.nev++];memset(e,0,sizeof *e);
+        e->id=id;snprintf(e->reg,sizeof e->reg,"%s",stem);
+        n2_event_info(global,global_len,id,&e->info);
+        e->info.area=n2_event_area(global,global_len,id);
+    }
+    free(global);
     return w->city.nev;
 }
 
@@ -1515,6 +1691,7 @@ static int ev_by_id(const World *w, int id) {
 }
 
 int world_load_nav(World *w, const char *troot) {
+    w->city.career_roads=(CareerRoads){0};
     int cap = 4096, ecap = 4096;
     w->city.nav = (float *)malloc((size_t)cap * 2 * sizeof(float));
     w->city.navedge = (int *)malloc((size_t)ecap * 2 * sizeof(int));
@@ -1524,6 +1701,11 @@ int world_load_nav(World *w, const char *troot) {
     for (int r = 0; r < w->neighborhood.nreg; r++) {
         const char *rn = w->neighborhood.rgn[r].name;
         const char *stem = strncmp(rn, "STREAM", 6) ? rn : rn + 6;
+        char closure_path[1024]; long closure_len=0;
+        snprintf(closure_path,sizeof closure_path,"%s/ROUTES%s/PathsFreeRoam.bin",troot,stem);
+        unsigned char *closure_data=n2_read_file(closure_path,&closure_len);
+        if(closure_data)career_roads_read(&w->city.career_roads,closure_data,closure_len);
+        free(closure_data);
         for (int fi = 0; fi < 4000; fi++) {          /* Paths<id>.bin ids are sparse */
             char p[1024];
             snprintf(p, sizeof p, "%s/ROUTES%s/Paths%04d.bin", troot, stem, 4000 + fi);
@@ -2068,7 +2250,7 @@ static HeapIt heap_pop(HeapIt *h, int *n) {
     return top;
 }
 
-int world_route(const World *w, int start, int goal, int *out, int cap, float *outdist) {
+static int world_route_search(const World *w, int start, int goal, int *out, int cap, float *outdist, int career) {
     if (outdist) *outdist = 0.0f;
     if (!w->city.adjstart || start < 0 || goal < 0 || start >= w->city.nnav || goal >= w->city.nnav) return 0;
     /* Race mode prunes the graph to the active corridor, so a route that would
@@ -2098,6 +2280,7 @@ int world_route(const World *w, int start, int goal, int *out, int cap, float *o
         for (int k = w->city.adjstart[cur.n]; k < w->city.adjstart[cur.n+1]; k++) {
             int nb = w->city.adjlist[k];
             if (closed[nb]) continue;
+            if(career && career_roads_cross(&w->city.career_roads,w->city.nav+cur.n*2,w->city.nav+nb*2))continue;
             if (w->city.mode == MODE_RACE_EVENT && !w->city.navopen[nb]) continue;  /* barrier */
             float dx = w->city.nav[nb*2]-w->city.nav[cur.n*2], dy = w->city.nav[nb*2+1]-w->city.nav[cur.n*2+1];
             float ng = g[cur.n] + hypotf(dx, dy);
@@ -2117,6 +2300,13 @@ int world_route(const World *w, int start, int goal, int *out, int cap, float *o
     }
     free(g); free(came); free(closed); free(heap);
     return n;
+}
+
+int world_route(const World *w,int start,int goal,int *out,int cap,float *outdist) {
+    int career=w && w->city.mode==MODE_FREEROAM && (w->city.career_roads.count || w->city.career_roads.legacy_count) &&
+        w->city.career_roads.selection<=-2 && w->city.career_roads.selection>=-6;
+    int n=world_route_search(w,start,goal,out,cap,outdist,career);
+    return n || !career?n:world_route_search(w,start,goal,out,cap,outdist,0);
 }
 
 /* Nearest-neighbour semantic transfer (Phase 69): give every nav node the area
@@ -2553,6 +2743,9 @@ int world_wheel_support(const N2Scene *s, float x, float y, float wheel_z,
     return WSURF_NONE;
 }
 
+#ifndef WORLD_GROUND_TRI_VISIT
+#define WORLD_GROUND_TRI_VISIT() ((void)0)
+#endif
 static void wgs_mesh(const N2Mesh *m, int mi, int src, const float p[3], const float q[3],
                      float *best, WGroundHit *hit) {
     if (m->ground_disabled || (m->cat != N2_ROAD && m->cat != N2_TERRAIN)) return;
@@ -2564,6 +2757,7 @@ static void wgs_mesh(const N2Mesh *m, int mi, int src, const float p[3], const f
     int ncand = wg_tri_span(src, m, sx0, sy0, sx1, sy1, &cand);
     for (int i = 0, n = ncand < 0 ? m->nidx/3 : ncand; i < n; i++) {
         int t = (ncand < 0 ? i : cand[i]) * 3;
+        WORLD_GROUND_TRI_VISIT();
         const float *a=m->verts+m->idx[t]*5, *b=m->verts+m->idx[t+1]*5,
                     *c=m->verts+m->idx[t+2]*5;
         if ((a[0]<sx0&&b[0]<sx0&&c[0]<sx0) || (a[0]>sx1&&b[0]>sx1&&c[0]>sx1) ||
@@ -2647,9 +2841,14 @@ static float camera_tri_distance(const float p[3],const float *a,const float *b,
     return sqrtf(inside?d*d/nn:best);
 }
 
+#ifndef WORLD_CAMERA_MESH_VISIT
+#define WORLD_CAMERA_MESH_VISIT() ((void)0)
+#define WORLD_CAMERA_TRI_VISIT() ((void)0)
+#endif
 static void camera_mesh_clip(const WGroundGrid *g,const N2Scene *s,const float (*bounds)[4],
         int mi,const float q[4],const float anchor[3],const float eye[3],
         const float delta[3],float length,float radius,float *best) {
+    WORLD_CAMERA_MESH_VISIT();
     const N2Mesh*m=&s->meshes[mi];
     if(m->cat==N2_SKY || m->cat==N2_GLOW || n2_world_effect_only(m))return;
     /* Visible structures remain camera-solid when BUN replaces body walls. */
@@ -2666,10 +2865,10 @@ static void camera_mesh_clip(const WGroundGrid *g,const N2Scene *s,const float (
       if (!verts || !idx || (pass && m->wall_policy==1) ||
           (!pass && m->wall_policy && !visible)) continue;
       const int *cand=NULL;int n=-1;
-      const WTriIndex *ix=!g?NULL:!pass && g->tri[mi].list?&g->tri[mi]:g->cam_tri[2*mi+pass];
-      if(ix)n=wg_tri_span_ix(ix,verts,idx,count,q[0],q[1],q[2],q[3],&cand);
+      if(g)n=wci_triangles(g,m,mi,pass,q,&cand);
       for(int j=0,nt=n<0?count/3:n;j<nt;j++) {
         int ti=(n<0?j:cand[j])*3;
+        WORLD_CAMERA_TRI_VISIT();
         const float*a=verts+5*idx[ti],*b=verts+5*idx[ti+1],*c=verts+5*idx[ti+2];
         int outside=0;
         for(int k=0;k<3;k++)
@@ -2699,21 +2898,13 @@ float world_camera_clip(const N2Scene *s,const float (*bounds)[4],
     const WGroundGrid *g=&g_grid;
     float q[4]={fminf(anchor[0],eye[0])-radius,fminf(anchor[1],eye[1])-radius,
                 fmaxf(anchor[0],eye[0])+radius,fmaxf(anchor[1],eye[1])+radius};
-    if(!bounds || !g->cam_start || s->meshes!=g->meshes || s->count!=g->mesh_count ||
-       !isfinite(q[0]) || !isfinite(q[1]) || !isfinite(q[2]) || !isfinite(q[3])) {
-        for(int mi=0;mi<s->count;mi++)
-            camera_mesh_clip(NULL,s,bounds,mi,q,anchor,eye,delta,length,radius,&best);
-    } else {
-        int c[4],mc[4];wg_cam_cells(g,q,c);
-        for(int y=c[1];y<=c[3];y++)for(int x=c[0];x<=c[2];x++) {
-            int cell=y*g->gw+x;
-            for(int k=g->cam_start[cell];k<g->cam_start[cell+1];k++) {
-                int mi=g->cam_list[k];wg_cam_cells(g,g->cam_bounds[mi],mc);
-                /* Visit each mesh once: in the first cell both ranges share. */
-                if(x!=(mc[0]>c[0]?mc[0]:c[0]) || y!=(mc[1]>c[1]?mc[1]:c[1]))continue;
-                camera_mesh_clip(g,s,bounds,mi,q,anchor,eye,delta,length,radius,&best);
-            }
-        }
+    if(!g->camera || s->meshes!=g->meshes || s->count!=g->mesh_count ||
+       bounds!=g->camera->bounds || !isfinite(q[0]) || !isfinite(q[1]) ||
+       !isfinite(q[2]) || !isfinite(q[3]))g=NULL;
+    const int *meshes=NULL;int nmesh=g?wci_candidates(g,q,&meshes):-1;
+    for(int j=0,n=nmesh<0?s->count:nmesh;j<n;j++) {
+        int mi=nmesh<0?j:meshes[j];
+        camera_mesh_clip(g,s,bounds,mi,q,anchor,eye,delta,length,radius,&best);
     }
     for(int k=0;k<3;k++)eye[k]=anchor[k]+delta[k]*best;
     return best;

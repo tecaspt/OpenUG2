@@ -23,13 +23,59 @@ static size_t va_offset(const unsigned char *p,size_t n,unsigned va) {
         if(rva>=v && rva-v<sz && (size_t)off+(rva-v)<n)return (size_t)off+(rva-v);
     }return 0;
 }
+/* The install's text pool is usable even when its pointer table is unavailable.
+ * Require one unambiguous complete group; never guess names for an unknown file. */
+int chyron_parse_songs(ChyronSong *songs, const unsigned char *p, size_t size)
+{
+    ChyronSong group[CHYRON_SONGS] = {{{{0}}}}, result[CHYRON_SONGS];
+    char previous[2][CHYRON_TEXT] = {{0}};
+    size_t last = 0;
+    int n = 0, found = 0, adjacent = 0;
+    if (!songs || !p) return 0;
+    for (size_t i = 0; i <= size; ) {
+        size_t start = i, len = 0;
+        if (i < size) {
+            while (i < size && p[i] >= 32 && p[i] < 127) i++;
+            len = i - start;
+        }
+        if (len && len < CHYRON_TEXT && i < size && !p[i]) {
+            int quoted = len >= 3 && p[start] == '"' && p[i-1] == '"';
+            if (quoted) {
+                if (n && start - last > 512) {
+                    if (n == CHYRON_SONGS) { memcpy(result, group, sizeof result); found++; }
+                    n = 0;
+                }
+                if (n < CHYRON_SONGS) {
+                    ChyronSong *s = &group[n]; memset(s, 0, sizeof *s);
+                    memcpy(s->text[0], p + start + 1, len - 2);
+                    if (adjacent) strcpy(s->text[1], previous[1]);
+                    if (adjacent > 1) strcpy(s->text[2], previous[0]);
+                }
+                n++; last = start; adjacent = 0;
+            } else {
+                if (adjacent) strcpy(previous[0], previous[1]);
+                memcpy(previous[1], p + start, len); previous[1][len] = 0;
+                adjacent++;
+            }
+        } else if (len || (i < size && p[i])) adjacent = 0;
+        if (i == size) break;
+        i++;
+    }
+    if (n == CHYRON_SONGS) { memcpy(result, group, sizeof result); found++; }
+    if (found != 1) return 0;
+    for (int i = 0; i < CHYRON_SONGS; i++)
+        if (!result[i].text[0][0] || !result[i].text[1][0]) return 0;
+    for (int i = 0; i < CHYRON_SONGS; i++) songs[i] = result[CHYRON_SONGS - 1 - i];
+    return 1;
+}
 int chyron_load_songs(ChyronSong songs[CHYRON_SONGS],const char *root) {
-    char path[1024]; if(!root || snprintf(path,sizeof path,"%s/speed2.exe",root)>=(int)sizeof path)return 0;
+    char path[1024]; if(!songs || !root || snprintf(path,sizeof path,"%s/speed2.exe",root)>=(int)sizeof path)return 0;
     FILE *f=n2_data_fopen(path,"rb"); if(!f)return 0;
     if(fseek(f,0,SEEK_END)){fclose(f);return 0;} long len=ftell(f);
     if(len<1024 || len>64*1024*1024 || fseek(f,0,SEEK_SET)){fclose(f);return 0;}
     unsigned char *p=malloc((size_t)len); if(!p){fclose(f);return 0;}
-    int ok=fread(p,1,(size_t)len,f)==(size_t)len; fclose(f);
+    int fully_read=fread(p,1,(size_t)len,f)==(size_t)len; fclose(f);
+    int ok=fully_read;
     ChyronSong temp[CHYRON_SONGS]={0};
     /* Table and pointer order: executable 0x7ecd80, accessed at 0x47b021. */
     size_t table=ok?va_offset(p,(size_t)len,0x7ecd80):0;
@@ -65,6 +111,7 @@ int chyron_load_songs(ChyronSong songs[CHYRON_SONGS],const char *root) {
         if(off+k>=(size_t)len || p[off+k]){ok=0;break;}
         memcpy(temp[i].text[j],p+off,k);
     }
+    if(!ok && fully_read)ok=chyron_parse_songs(temp,p,(size_t)len);
     if(ok)memcpy(songs,temp,sizeof temp);
     free(p); return ok;
 }

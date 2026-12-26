@@ -726,6 +726,11 @@ static void test_graphics_store(void) {
 
     /* startup flow (4.1) */
     st_reg_open_memory(&s);
+    {   /* never chosen: the values name the built-in look; a chosen level is left alone */
+        StGraphics u; st_gfx_defaults(&u); st_gfx_unset_values(&u);
+        CHECK(u.v[ST_GFX_PARTICLES] == 1 && u.v[ST_GFX_MOTION_BLUR] == 1 && u.v[ST_GFX_CAR_ENV_MAP] == 3 && u.v[ST_GFX_PERF_LEVEL] == 0, "unset values");
+        st_gfx_set_level(&u, &caps, 1, 1.0); st_gfx_unset_values(&u); CHECK(u.v[ST_GFX_PARTICLES] == 0, "chosen level kept");
+    }
     int first = st_gfx_startup(&s, &g, &caps, 0, 3000, 5.0);
     CHECK(first == 1 && g.v[ST_GFX_PERF_LEVEL] == 4 && g.v[ST_GFX_RESOLUTION] == 1 && g.v[ST_GFX_FSAA] == 1 &&
           g.v[ST_GFX_CROWD] == 1, "first run runs auto-detect (level 4)");
@@ -898,7 +903,7 @@ static void test_post_policy(void) {
     PostPolicy p = post_policy(NULL, 0);
     CHECK(p.grade && p.glow && p.samples == 1, "world chain on by default, no multisampling");
     CHECK(p.streaks && p.blur, "streaks and motion blur on by default");
-    CHECK(post_policy(&g, 1).samples == 4, "iOS defaults multisample");
+    CHECK(post_policy(&g, 1).samples == 4 && post_policy(&g, 0).samples == 1, "no saved level: 4 samples on iOS only");
     g.v[ST_GFX_PERF_LEVEL] = 3; g.v[ST_GFX_OVER_BRIGHT] = 1; g.v[ST_GFX_BLEACH_BYPASS] = 0;
     p = post_policy(&g, 1);
     CHECK(!p.grade && p.glow && p.samples == 1, "saved level follows the two switches");
@@ -909,7 +914,11 @@ static void test_post_policy(void) {
     p = post_policy(&g, 0);
     CHECK(!p.streaks && !p.blur, "streaks need Light Glow; blur off by its byte");
     g.v[ST_GFX_PERF_LEVEL] = 5;
-    CHECK(post_policy(&g, 1).samples == 4 && post_policy(&g, 0).samples == 1, "highest level multisamples on iOS");
+    CHECK(post_policy(&g, 1).samples == 1 && post_policy(&g, 0).samples == 1, "a saved level follows the anti-aliasing row");
+    g.v[ST_GFX_FSAA] = 1;
+    CHECK(post_policy(&g, 0).samples == 4 && post_policy(&g, 1).samples == 4, "FSAA level 1 requests four samples");
+    g.v[ST_GFX_FSAA] = 2;
+    CHECK(post_policy(&g, 0).samples == 8 && post_policy(&g, 1).samples == 8, "FSAA level 2 requests eight samples");
 }
 
 static void test_detail_policy(void) {
@@ -919,11 +928,15 @@ static void test_detail_policy(void) {
     CHECK(!p.apply && p.car_reflection_rate == 3 && p.car_shadow && !p.road_reflections,
           "no saved level keeps the built-in vehicle and road detail");
     CHECK(!detail_policy(NULL).apply, "missing settings change nothing");
+    CHECK(p.room_reflections, "no saved level keeps the shop floor reflection");
     st_gfx_caps_full(&caps, 5);
     st_gfx_set_level(&g, &caps, 1, 1.0);
     p = detail_policy(&g);
     CHECK(p.apply && !p.car_reflection_rate && !p.car_shadow && !p.road_reflections,
           "level 1: no capture, square shadow, surface highlights");
+    CHECK(!p.room_reflections, "level 1 (Road Reflection Detail 0): solid shop floors");
+    g.v[ST_GFX_ROAD_REFLECTION] = 1;
+    CHECK(detail_policy(&g).room_reflections && !detail_policy(&g).road_reflections, "detail 1 mirrors the shop floor only");
     st_gfx_set_level(&g, &caps, 2, 1.0);
     p = detail_policy(&g);
     CHECK(!p.car_reflection_rate && p.car_shadow && !p.road_reflections, "level 2: projected shadows only");

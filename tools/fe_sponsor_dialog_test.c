@@ -269,13 +269,16 @@ int main(void) {
     r = key(m, SDLK_RETURN);                       /* second Accept: the historic delete */
     for (int i = 0; i < 8 && r.kind == FEM_REQ_NONE; i++) r = fem_update(m, .04f);
     CK(r.kind == FEM_REQ_NONE);
-    CK(fep_refresh(pf) == ST_OK);                  /* the list reflects the deletion */
+    CK(fep_refresh(pf) == ST_OK);                  /* the logic-only legacy flow leaves the list readable */
     fem_set_profile_delete(m, hook);
 
+    /* The logic-only legacy path can leave Create open. Isolate the hooked case. */
+    fem_open(m, FEM_SCR_MAIN); fem_update(m, .04f);
+    fem_open(m, FEM_SCR_PROFILE); fem_update(m, .04f);
     /* A failing host delete keeps the user at the manager. */
     fem_set_profile_delete(m, hook);
     settle(m);
-    ask_delete(m);
+    CK(ask_delete(m));
     hook_calls = 0; hook_rc = ST_E_ARG;
     focus_delete(m);
     r = answer(m, SDLK_RETURN);

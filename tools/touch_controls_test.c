@@ -68,7 +68,7 @@ int main(void) {
     up(&t,1,TC_ENTER_RACE,0);
     SDL_Event keyboard;memset(&keyboard,0,sizeof keyboard);keyboard.type=SDL_KEYDOWN;
     tc_event(&t,&keyboard);CHECK(!t.active&&tc_visible(&t)&&!tc_held(&t));
-    uf_calls=0;tc_draw(&t,(UiFlat *)1,1170,643);CHECK(uf_calls>80); /* includes the label pixels */
+    uf_calls=0;tc_draw(&t,(UiFlat *)1,1170,643);CHECK(uf_calls>=4); /* tinted entry icon */
     tc_set_frame(&t,1,TC_CTX_SHOP,1170.0f/643);CHECK(!tc_visible(&t));
     tc_set_frame(&t,0,0,1170.0f/643);CHECK(!tc_visible(&t)&&!tc_button_label(&t,TC_ENTER_RACE));
     tc_init(&t,0,0,0);tc_set_frame(&t,0,TC_CTX_SHOP,2);CHECK(!tc_visible(&t));
@@ -78,7 +78,9 @@ int main(void) {
         { TC_GAS, CB_ACT_THROTTLE, 0 }, { TC_BRAKE, CB_ACT_BRAKE, 0 }, { TC_STEER_L, CB_ACT_STEER_LEFT, 0 },
         { TC_STEER_R, CB_ACT_STEER_RIGHT, 0 }, { TC_NOS, CB_ACT_NITROUS, 0 }, { TC_HANDBRAKE, CB_ACT_HANDBRAKE, 0 },
         { TC_CAMERA, CB_ACT_CAMERA, 0 }, { TC_SHIFT_UP, CB_ACT_SHIFT_UP, TC_CTX_DRAG },
-        { TC_SHIFT_DOWN, CB_ACT_SHIFT_DOWN, TC_CTX_DRAG }, { TC_ENTER_RACE, CB_ACT_ENTER_RACE, TC_CTX_OUTRUN },
+        { TC_SHIFT_DOWN, CB_ACT_SHIFT_DOWN, TC_CTX_DRAG },
+        { TC_SHIFT_UP, CB_ACT_SHIFT_UP, TC_CTX_MANUAL },
+        { TC_SHIFT_DOWN, CB_ACT_SHIFT_DOWN, TC_CTX_MANUAL }, { TC_ENTER_RACE, CB_ACT_ENTER_RACE, TC_CTX_OUTRUN },
     };
     for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) {
         fresh(&t, map[i].ctx);
@@ -295,6 +297,31 @@ int main(void) {
         /* and it works again afterwards */
         tf(&t2, SDL_FINGERDOWN, 1, X1, Y, 8000); tf(&t2, SDL_FINGERDOWN, 2, X2, Y, 8010);
         tf(&t2, SDL_FINGERUP, 2, X2, Y, 8100); CHECK(tf(&t2, SDL_FINGERUP, 1, X1, Y, 8120) == BIT(CB_ACT_PAUSE));
+    }
+
+    /* A browse swipe never delivers the press that would open a carousel entry. */
+    {
+        SDL_Event e, out[2]; fresh(&t, 0);
+        e=finger(SDL_FINGERDOWN, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERMOTION, 1, .7f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERUP, 1, .7f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==1);
+        CHECK(out[0].type==SDL_KEYDOWN && out[0].key.keysym.sym==SDLK_RIGHT && out[0].key.keysym.scancode==SDL_SCANCODE_RIGHT);
+        e=finger(SDL_FINGERDOWN, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERMOTION, 1, .7f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERUP, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==1 && out[0].key.keysym.sym==SDLK_RIGHT);
+        e=finger(SDL_FINGERDOWN, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERDOWN, 2, .5f, .5f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERUP, 2, .5f, .5f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        e=finger(SDL_FINGERUP, 1, .41f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==2);
+        CHECK(out[0].type==SDL_MOUSEBUTTONDOWN && out[1].type==SDL_MOUSEBUTTONUP &&
+              out[0].button.which==SDL_TOUCH_MOUSEID && out[0].button.x==out[1].button.x);
+        e=finger(SDL_FINGERDOWN, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        tc_reset_input(&t);
+        e=finger(SDL_FINGERUP, 1, .4f, .4f); CHECK(tc_browse_events(&t,&e,640,480,out)==0);
+        down(&t,1,TC_GAS); CHECK(tc_held(&t)&BIT(CB_ACT_THROTTLE));
+        tc_set_frame(&t,0,TC_CTX_PRESENTATION,t.aspect);
+        CHECK(!tc_visible(&t) && !tc_held(&t));
+        tc_set_frame(&t,0,0,t.aspect); CHECK(!tc_held(&t));
     }
 
     /* tc_draw draws only while visible (the stand-in needs a non-NULL pointer) */

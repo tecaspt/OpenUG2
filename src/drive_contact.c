@@ -197,6 +197,15 @@ static void body_rest(Stage1Drive*s,float throttle,int neutral){
 static void sample(Stage1Drive*s,DrvEnv*env){
  CtPose*p=&s->contact_pose;CtState*c=&s->contacts;env->body_speed=(float)sqrt(res_dot(p->velocity,p->velocity));env->signed_forward=(float)res_dot(p->velocity,p->axes.forward);env->planar_tyres=1;env->supplied_frame_grip=1;env->frame_grip[0]=c->grip_front;env->frame_grip[1]=c->grip_rear;
  for(int i=0;i<4;i++){CtWheel*w=c->wheel+i;DrvWheelEnv*e=env->wheel+i;ResBasis axes;ct_wheel_axes(&p->axes,s->wheel_angle[i],&axes);float velocity[3]={p->velocity[0]+p->omega[1]*w->arm[2]-p->omega[2]*w->arm[1],p->velocity[1]+p->omega[2]*w->arm[0]-p->omega[0]*w->arm[2],p->velocity[2]+p->omega[0]*w->arm[1]-p->omega[1]*w->arm[0]};e->vx=(float)res_dot(velocity,axes.forward);e->vy=(float)res_dot(velocity,axes.lateral);e->slip_angle=lat_slip(e->vx,e->vy);e->contact=w->contact;e->load=w->load;const CtSurface*sf=ct_surface(w->surface);e->mu_peak_surface=sf->peak;e->mu_slide_surface=sf->slide;e->roll_drag=sf->spin;e->locked=s->drivetrain.brakes.locked[i];e->drag_flag=(s->damage_mask>>i)&1u;e->lateral_grip_force=lat_grip(e->load,s->lateral_car.angle[i/2],s->lateral_car.reference[i/2],s->lateral_car.factor[i/2],e->slip_angle,e->vx,1);}
+ if(s->drift_data){
+  const DriftDriveData*d=s->drift_data;int layout=drv_drive_class(s->drivetrain.car.rear_share);
+  int angle=(int)lat_heading(p->axes.forward[0],p->axes.forward[1])-(int)lat_heading(p->velocity[0],p->velocity[1]);
+  if(angle>32768)angle-=65536;
+  if(angle<=-32768)angle+=65536;
+  float sigma=angle*.00009587380191078410f,steer=lat_decode(s->steering.command)*.01745329238474369f;
+  float x=(1-d->blend[layout])*fabsf(sigma)+d->blend[layout]*fabsf(steer);
+  env->wheel[2].peak_scale=env->wheel[3].peak_scale=drift_curve(&d->rear,x)*d->rear_scale[layout];
+ }
 }
 static void prepare(Stage1Drive*s,DrvEnv*env){
  ResBody*b=&s->body;CtPose*p=&s->contact_pose;Drivetrain*d=&s->drivetrain;
@@ -211,6 +220,13 @@ static void prepare(Stage1Drive*s,DrvEnv*env){
  /* The host still supplies its independent selector policy at this boundary. */
  if(s->dynamic_body)body_opposing(b,&s->motion,s->state_code,
      s->inertia_selector<2?(int)s->inertia_selector:2);
+ if(s->drift_data){
+  int angle=(int)lat_heading(p->axes.forward[0],p->axes.forward[1])-(int)lat_heading(p->velocity[0],p->velocity[1]);
+  if(angle>32768)angle-=65536;
+  if(angle<=-32768)angle+=65536;
+  float torque=stage1_drift_yaw(s,angle*.00009587380191078410f,lat_decode(s->steering.command)*.01745329238474369f);
+  for(int k=0;k<3;k++)b->moment[k]+=torque*p->axes.up[k];
+ }
  s->prepared=1;
 }
 float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,float*speed,float pedal,float steer,int hb,const PhysRideState*ride){
@@ -232,6 +248,7 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
  ct_frame(c,&s->resistance_car,r->enable,1,NULL);
  for(int i=0;i<4;i++)s->body_surface[i]=ct_surface(c->exported_surface[i])->body_drag;
  res_frame_inputs(r,s->state_code,s->alternate_movement,s->disable_stabilize,c->exported_mask,s->body_surface);
+ if(s->drift_data)r->alternate=1;
  d->tune.torque_scale=r->scale;d->tune.torque_bonus=r->bonus;
  float forward=c->exported_forward;
  /* TASK-BS: a stopped car must stay stopped. `forward` is the exported forward
@@ -265,7 +282,7 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
  /* While rest is still withholding reverse, the gearbox stays where it is; once
   * the pedal has earned the gear, `opposite` keeps the throttle out of it. */
  int reverse_now=s->reverse&&!(rest&&s->rest_hold<DRV_REST_REVERSE_S);
- DrvInput input={.throttle=braking||opposite?0:fabsf(pedal),.brake=braking?fabsf(pedal):0,.handbrake=hb?1:0,.gear_cmd=reverse_now?DRV_GEAR_R:DRV_CMD_AUTO};
+ DrvInput input={.throttle=braking||opposite?0:fabsf(pedal),.brake=braking?fabsf(pedal):0,.handbrake=hb?1:0,.gear_cmd=stage1_drive_command(s,reverse_now)};
  const float held[3]={pos[0],pos[1],*heading};
  if(s->start_hold){s->reverse=0;input=stage1_start_hold_input(&s->drivetrain,pedal);}
  /* Distribution reads the exported frame snapshot. Shaping/exclusivity occurs
@@ -279,12 +296,13 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   float slip=lat_body_slip(c->exported_forward,c->exported_heading,c->exported_velocity)*.01745329238474369f;
   s->body_mode.torque_limit=body_torque_limit(d->tune.is_player,s->body_car.limit,c->exported_forward,slip,s->motion.angular_momentum[2]);
  }
- d->env.body_speed=c->exported_speed;d->env.signed_forward=c->exported_forward;drv_frame_begin(d,&input,dt,-1);r->throttle=d->throttle;
+ d->env.body_speed=c->exported_speed;d->env.signed_forward=c->exported_forward;stage1_drive_frame_begin(s,&input,dt);r->throttle=d->throttle;
  c->blend=ct_blend(d->handbrake,c->blend,dt);c->blend_refreshes++;
  float sigma=lat_body_slip(c->exported_forward,c->exported_heading,c->exported_velocity)*.01745329238474369f;
  float eta=ct_eta(d->handbrake,d->tune.is_player,c->exported_forward,sigma,ct_mph(c->exported_forward));float etas[4]={0,0,eta,eta};brk_handbrake(&d->brakes.car,etas,d->brakes.handbrake);
  float touch=stage1_contact_event(s,dt);
  CtGrip grip=ct_grip(d->tune.is_player,eta,sigma,c->exported_speed,fabsf(c->exported_heading[2]),c->blend,c->car.bonus[0],c->car.bonus[1],fmaxf(s->contact_event,touch),d->tune.grip_q,d->tune.grip_loc_x,s->contact_v0,s->contact_s0);c->grip_front=grip.front;c->grip_rear=grip.rear;
+ if(s->drift_data)c->grip_front=c->grip_rear=(float)((double)d->tune.grip_q*(1-(1-(double).975f)*d->tune.grip_loc_x)); /* 0x5a4dc8, 0x5a4fcd */
  stage1_steering_frame(s,steer,&s->contact_pose.axes);
  s->body_awake_s=fmaxf(0,s->body_awake_s-dt);
  int rest_neutral=d->gear==DRV_GEAR_N;float rest_throttle=input.throttle;

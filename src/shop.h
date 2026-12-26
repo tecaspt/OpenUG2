@@ -1,0 +1,683 @@
+/* shop.h -- free-roam shops: where they are, their icons and their menus.
+ *
+ * Header-only, GL-free and data-free: tools/shop_test.c drives it directly.
+ * Shop sites come from the authored shop marker effects in the STREAM bundle:
+ * chunk 0x35020 places XEE_Event_<KIND>_IconA / RingA / SmokeA / SmokeB, each a
+ * 4x4 transform followed by its name. The effect definitions (chunk 0x35021 of
+ * the region bundle) name the textures: SHOP_ICON_* for the icon, XE_RINGWAVEA
+ * for the ground ring and SFX_SMOKE_A_CS for the smoke, and carry each part's
+ * particle rate, lifetime, speed and colour/size keys (ShopFxDef, SHOP-05). Entry
+ * radius and prices are OpenUG2 choices, listed in docs/PROVENANCE.md as SHOP-01..04. */
+#ifndef OPENUG2_SHOP_H
+#define OPENUG2_SHOP_H
+
+#include <ctype.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { SHOP_BODY, SHOP_SPECIALTIES, SHOP_GRAPHICS, SHOP_PERFORMANCE, SHOP_CARLOT, SHOP_GARAGE, SHOP_KINDS };
+
+typedef struct { const char *token, *label, *icon; float rgb[3]; } ShopKindInfo;
+static const ShopKindInfo shop_kinds[SHOP_KINDS] = {
+    { "BODY",        "BODY SHOP",        "SHOP_ICON_BODY",        { 0.35f, 0.90f, 0.45f } },
+    { "SPECIALTIES", "CAR SPECIALTIES",  "SHOP_ICON_INTERIORS",   { 1.00f, 0.85f, 0.30f } },
+    { "GRAPHICS",    "GRAPHICS SHOP",    "SHOP_ICON_GRAPHIC",     { 1.00f, 0.35f, 0.35f } },
+    { "PERFORMANCE", "PERFORMANCE SHOP", "SHOP_ICON_PERFORMANCE", { 0.40f, 0.65f, 1.00f } },
+    { "CARLOT",      "CAR LOT",          "SHOP_ICON_CAR_LOT",     { 0.30f, 0.90f, 0.90f } },
+    { "GARAGE",      "SAFE HOUSE",       "SHOP_ICON_CRIB",        { 0.80f, 0.55f, 1.00f } },
+};
+
+/* Marker-effect token of each kind in XEE_Event_<TOKEN>_<PART>_NN. */
+static const char *const shop_effect_tokens[SHOP_KINDS] = {
+    "BODYSHOP", "SPECIALTIES", "GRAPHICS", "PERFORMANCE", "CARLOT", "GARAGE" };
+enum { SHOP_FX_ICON, SHOP_FX_RING, SHOP_FX_SMOKEA, SHOP_FX_SMOKEB, SHOP_FX_PARTS };
+
+#define SHOP_MAX_SITES 64
+#define SHOP_MERGE_M 25.0f   /* PROVENANCE[SHOP-01]: beam meshes of one door lie within this */
+#define SHOP_ICON_M 75.0f    /* doors of one shop: one map icon for all within this */
+#define SHOP_ENTER_M 14.0f   /* PROVENANCE[SHOP-01]: stop this close to the beam to enter */
+
+/* Same convention as the archive's texture and material keys. */
+static uint32_t shop_hash(const char *s) {
+    uint32_t h = 0xFFFFFFFFu;
+    for (; s && *s; s++) h = h * 33u + (unsigned char)*s;
+    return h;
+}
+
+/* Kind and part of an XEE_Event_<TOKEN>_<IconA|RingA|SmokeA|SmokeB>_NN name; -1 otherwise. */
+static int shop_effect_of(const char *name, int *part) {
+    static const char prefix[] = "XEE_Event_";
+    static const char *const parts[SHOP_FX_PARTS] = { "IconA", "RingA", "SmokeA", "SmokeB" };
+    if (!name || strncmp(name, prefix, sizeof prefix - 1)) return -1;
+    const char *rest = name + sizeof prefix - 1;
+    for (int k = 0; k < SHOP_KINDS; k++) {
+        size_t t = strlen(shop_effect_tokens[k]);
+        if (strncmp(rest, shop_effect_tokens[k], t) || rest[t] != '_') continue;
+        for (int p = 0; p < SHOP_FX_PARTS; p++) {
+            size_t pl = strlen(parts[p]);
+            if (!strncmp(rest + t + 1, parts[p], pl) && rest[t + 1 + pl] == '_') { if (part) *part = p; return k; }
+        }
+    }
+    return -1;
+}
+
+/* Kind of an XO_SHOPBEAM_<KIND>... mesh name, case-insensitive; -1 otherwise. */
+static int shop_kind_of(const char *name) {
+    static const char prefix[] = "XO_SHOPBEAM_";
+    char up[64]; size_t n = 0;
+    for (; name && name[n] && n < sizeof up - 1; n++)
+        up[n] = (char)(name[n] >= 'a' && name[n] <= 'z' ? name[n] - 32 : name[n]);
+    up[n] = 0;
+    if (strncmp(up, prefix, sizeof prefix - 1)) return -1;
+    const char *rest = up + sizeof prefix - 1;
+    for (int k = 0; k < SHOP_KINDS; k++) {
+        size_t t = strlen(shop_kinds[k].token);
+        if (!strncmp(rest, shop_kinds[k].token, t) && (rest[t] == 0 || rest[t] == '_')) return k;
+    }
+    return -1;
+}
+
+/* One site per shop: its marker effect. pos is the ground ring (the place you
+ * stop in); fx[] holds each part's position and have[] says which were found.
+ * out is the effect's facing (row 0 of its transform, horizontal). beams and
+ * icon serve the older beam-based sites the tests still build. */
+typedef struct {
+    int kind; float pos[3]; int beams, icon; float out[2];
+    float fx[SHOP_FX_PARTS][3]; int have[SHOP_FX_PARTS];
+    float axis[SHOP_FX_PARTS][3];    /* each part's local z: the way its particles leave */
+} ShopSite;
+
+/* Add one beam centre. Beams of the same kind within SHOP_MERGE_M merge into
+ * one site at their mean position. Returns the new site count. */
+static int shop_site_add(ShopSite *s, int n, int cap, int kind, const float p[3]) {
+    if (!s || kind < 0 || kind >= SHOP_KINDS || !p ||
+        !isfinite(p[0]) || !isfinite(p[1]) || !isfinite(p[2])) return n;
+    for (int i = 0; i < n; i++)
+        if (s[i].kind == kind && hypotf(s[i].pos[0] - p[0], s[i].pos[1] - p[1]) < SHOP_MERGE_M) {
+            float w = (float)s[i].beams;
+            for (int a = 0; a < 3; a++) s[i].pos[a] = (s[i].pos[a] * w + p[a]) / (w + 1.0f);
+            s[i].beams++;
+            return n;
+        }
+    if (n >= cap) return n;
+    memset(&s[n], 0, sizeof s[n]);
+    s[n].kind = kind; s[n].beams = 1; s[n].icon = 1;
+    for (int i = 0; i < n; i++)
+        if (s[i].kind == kind && hypotf(s[i].pos[0] - p[0], s[i].pos[1] - p[1]) < SHOP_ICON_M) s[n].icon = 0;
+    for (int a = 0; a < 3; a++) s[n].pos[a] = p[a];
+    return n + 1;
+}
+
+static float shop_rd_f32(const unsigned char *p) { float f; memcpy(&f, p, 4); return f; }
+static uint32_t shop_rd_u32(const unsigned char *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+
+/* Adds every shop marker part placed in chunk 0x35020 records of `d` to the
+ * sites: parts of one kind within 20 m of a site's ring belong to it. Containers
+ * (high bit set) are walked. Returns the new site count. */
+static int shop_sites_from_effects(const unsigned char *d, long len, ShopSite *s, int n, int cap) {
+    long p = 0;
+    while (d && p + 8 <= len) {
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long b = p + 8, e = b + (long)size;
+        if (e > len || e < b) break;
+        if (tag & 0x80000000u) n = shop_sites_from_effects(d + b, (long)size, s, n, cap);
+        else if (tag == 0x35020u) {
+            for (long o = b + 80; o + 10 < e; o++) {
+                if (d[o] != 'X' || memcmp(d + o, "XEE_Event_", 10)) continue;
+                char name[48]; int k = 0;
+                while (k < 47 && o + k < e && d[o + k] > 32 && d[o + k] < 127) { name[k] = (char)d[o + k]; k++; }
+                name[k] = 0;
+                int part, kind = shop_effect_of(name, &part);
+                if (kind < 0) continue;
+                const unsigned char *m = d + o - 80;   /* rows 0..2 then the position, w = 1 */
+                float pos[3] = { shop_rd_f32(m + 48), shop_rd_f32(m + 52), shop_rd_f32(m + 56) };
+                if (fabsf(shop_rd_f32(m + 60) - 1.0f) > 1e-3f || !isfinite(pos[0]) || !isfinite(pos[1]) || !isfinite(pos[2]))
+                    continue;
+                int at = -1;
+                for (int i = 0; i < n; i++) {
+                    const float *ref = s[i].have[SHOP_FX_RING] ? s[i].fx[SHOP_FX_RING] : s[i].pos;
+                    if (s[i].kind == kind && hypotf(ref[0] - pos[0], ref[1] - pos[1]) < 20.0f) { at = i; break; }
+                }
+                if (at < 0) {
+                    if (n >= cap) continue;
+                    at = n++;
+                    memset(&s[at], 0, sizeof s[at]);
+                    s[at].kind = kind; s[at].icon = 1;
+                    memcpy(s[at].pos, pos, sizeof pos);
+                    float ox = shop_rd_f32(m), oy = shop_rd_f32(m + 4), ol = hypotf(ox, oy);
+                    if (ol > 1e-3f) { s[at].out[0] = ox / ol; s[at].out[1] = oy / ol; }
+                }
+                memcpy(s[at].fx[part], pos, sizeof pos);
+                s[at].have[part] = 1;
+                float ax[3] = { shop_rd_f32(m + 32), shop_rd_f32(m + 36), shop_rd_f32(m + 40) };
+                float al = sqrtf(ax[0]*ax[0] + ax[1]*ax[1] + ax[2]*ax[2]);
+                for (int a = 0; a < 3; a++) s[at].axis[part][a] = al > 1e-3f && isfinite(al) ? ax[a] / al : (a == 2);
+                if (part == SHOP_FX_RING) memcpy(s[at].pos, pos, sizeof pos);
+                s[at].beams++;
+                o += k;
+            }
+        }
+        p = e;
+    }
+    return n;
+}
+
+/* Particle definition of one marker part, from the region bundle's chunk 0x35021: after
+ * alignment padding (0x11 bytes) a 16-byte header whose last word is the record count, then
+ * 0x220-byte records, each naming itself at +0x180 and its texture at +0x1c0. The fields read
+ * here are the ones that line up across all 37 L4RA records (PROVENANCE SHOP-05): +0x34 rate
+ * (particles a second), +0x3c lifetime (s), +0x44 speed along the placement's z axis (m/s),
+ * +0x48 spread, +0x84 vertical acceleration, four RGBA keys (0..255) at +0xa0 and four size
+ * keys (m) at +0xe0, taken as evenly spaced over the lifetime. */
+typedef struct {
+    int have;
+    float rate, life, speed, spread, accel;
+    float rgba[4][4], size[4];
+} ShopFxDef;
+#define SHOP_FXDEF_BYTES 0x220
+
+static void shop_fx_def_read(const unsigned char *r, ShopFxDef *f) {
+    memset(f, 0, sizeof *f);
+    f->rate = shop_rd_f32(r + 0x34); f->life = shop_rd_f32(r + 0x3c);
+    f->speed = shop_rd_f32(r + 0x44); f->spread = shop_rd_f32(r + 0x48);
+    f->accel = shop_rd_f32(r + 0x84);
+    for (int k = 0; k < 4; k++) {
+        for (int c = 0; c < 4; c++) f->rgba[k][c] = shop_rd_f32(r + 0xa0 + 16 * k + 4 * c) / 255.0f;
+        f->size[k] = shop_rd_f32(r + 0xe0 + 4 * k);
+    }
+    int ok = isfinite(f->rate) && f->rate > 0 && f->rate <= 100 && isfinite(f->life) && f->life > 0 && f->life <= 30 &&
+             isfinite(f->speed) && fabsf(f->speed) <= 100 && isfinite(f->spread) && fabsf(f->spread) <= 10 &&
+             isfinite(f->accel) && fabsf(f->accel) <= 50;
+    for (int k = 0; k < 4 && ok; k++) {
+        if (!isfinite(f->size[k]) || f->size[k] < 0 || f->size[k] > 100) ok = 0;
+        for (int c = 0; c < 4; c++) if (!isfinite(f->rgba[k][c]) || f->rgba[k][c] < 0 || f->rgba[k][c] > 1.01f) ok = 0;
+    }
+    f->have = ok;
+}
+
+/* Fills def[kind][part] from every 0x35021 chunk (containers walked); returns the number of
+ * marker definitions read. Entries never seen keep have = 0. */
+static int shop_fx_defs_from_bundle(const unsigned char *d, long len, ShopFxDef def[SHOP_KINDS][SHOP_FX_PARTS]) {
+    long p = 0; int got = 0;
+    while (d && p + 8 <= len) {
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long b = p + 8, e = b + (long)size;
+        if (e > len || e < b) break;
+        if (tag & 0x80000000u) got += shop_fx_defs_from_bundle(d + b, (long)size, def);
+        else if (tag == 0x35021u) {
+            long h = b;
+            while (h < e && h - b < 16 && d[h] == 0x11) h++;
+            if (h + 16 <= e) {
+                uint32_t count = shop_rd_u32(d + h + 12);
+                long r0 = h + 16;
+                if (count && (long)count <= (e - r0) / SHOP_FXDEF_BYTES)
+                    for (uint32_t i = 0; i < count; i++) {
+                        const unsigned char *r = d + r0 + (long)i * SHOP_FXDEF_BYTES;
+                        char name[64]; int k = 0;
+                        while (k < 63 && r[0x180 + k] > 32 && r[0x180 + k] < 127) { name[k] = (char)r[0x180 + k]; k++; }
+                        name[k] = 0;
+                        int part, kind = shop_effect_of(name, &part);
+                        if (kind < 0 || def[kind][part].have) continue;
+                        shop_fx_def_read(r, &def[kind][part]);
+                        got += def[kind][part].have;
+                    }
+            }
+        }
+        p = e;
+    }
+    return got;
+}
+
+/* Value of four evenly spaced keys at phase u in [0,1]. */
+static float shop_fx_key(const float k[4], float u) {
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    float x = u * 3.0f; int i = (int)x; if (i > 2) i = 2;
+    return k[i] + (k[i + 1] - k[i]) * (x - (float)i);
+}
+
+/* Nearest site within radius (horizontal, and within 8 m vertically so a road
+ * on an overpass does not open the shop under it); -1 when none. */
+static int shop_site_near(const ShopSite *s, int n, const float p[3], float radius) {
+    int best = -1; float bd = radius;
+    for (int i = 0; s && p && i < n; i++) {
+        float d = hypotf(s[i].pos[0] - p[0], s[i].pos[1] - p[1]);
+        if (d <= bd && fabsf(s[i].pos[2] - p[2]) < 8.0f) { bd = d; best = i; }
+    }
+    return best;
+}
+
+/* ---- menu ------------------------------------------------------------------ */
+
+/* What buying an item does; main.c applies it. */
+enum { SHOP_DO_NONE, SHOP_DO_KIT, SHOP_DO_PART, SHOP_DO_RIM, SHOP_DO_NEON, SHOP_DO_PAINT,
+       SHOP_DO_VINYL, SHOP_DO_RIMPAINT, SHOP_DO_ENGINE, SHOP_DO_GEARBOX, SHOP_DO_CAR, SHOP_DO_SPECIAL };
+/* Car Specialties beyond trunk audio and neon: item.a is the SPEC_* slot, item.b its option (0 stock). */
+enum { SPEC_HEADLIGHT, SPEC_HYDRAULICS, SPEC_DOORS, SPEC_PURGE, SPEC_TINT, SPEC_COUNT };
+
+/* PROVENANCE[SHOP-02]: prices are guesses sized against the race payouts. */
+static int shop_price(int action, int level) {
+    switch (action) {
+    case SHOP_DO_KIT:      return 1500;
+    case SHOP_DO_PART:     return 600;
+    case SHOP_DO_RIM:      return 800;
+    case SHOP_DO_NEON:     return 300;
+    case SHOP_DO_PAINT:    return 200;
+    case SHOP_DO_VINYL:    return 500;
+    case SHOP_DO_RIMPAINT: return 150;
+    case SHOP_DO_ENGINE:   return 1000 * level;
+    case SHOP_DO_GEARBOX:  return 800 * level;
+    case SHOP_DO_CAR:      return 6000;
+    case SHOP_DO_SPECIAL:  return 400 + 300 * level;   /* level: the slot's price step (guessed, SHOP-02) */
+    default:               return 0;
+    }
+}
+
+#define SHOP_MAX_CATS 16
+static void shop_set_icon(char dst[24], const char *name) { snprintf(dst, 24, "%s", name ? name : ""); }
+#define SHOP_MAX_ITEMS 2048   /* a car's vinyl catalogue alone can list several hundred */
+typedef struct {
+    char label[40];
+    char key[48];     /* career ownership key; empty = free and not recorded */
+    int action, a, b; /* action arguments, e.g. part slot and value */
+    int price;
+    float rgb[3];
+    char icon[24];    /* stored texture name of its carousel icon; empty = the category's */
+    float stat[3];    /* cars: acceleration, top speed, handling, 0..1 across the lot */
+    int has_stat;
+    int locked;                        /* the career has not unlocked it yet (SHOP-03) */
+    char why[48];                      /* what unlocks it */
+    int nparts;                        /* performance packages: the retail parts it installs */
+    uint32_t part_name[4];             /* their language keys */
+    int part_price[4];
+} ShopItem;
+typedef struct { char title[40]; int first, count; char icon[24]; int cam; } ShopCategory;   /* cam: its preview camera row (shop_cam.h), -1 the whole car */
+
+typedef struct {
+    int open, site, kind;
+    int free;            /* the front end's Customize: nothing is sold, so no prices */
+    int first_car;       /* car lot of the career's opening: a free first car, and no leaving without one */
+    int ncat, nitem;
+    ShopCategory cat[SHOP_MAX_CATS];
+    ShopItem item[SHOP_MAX_ITEMS];
+    int depth;           /* 0: category list, 1: items of cat_sel */
+    int cat_sel, item_sel;
+    char message[64];
+} ShopMenu;
+
+static void shop_menu_begin(ShopMenu *m, int site, int kind) {
+    memset(m, 0, sizeof *m);
+    m->open = 1; m->site = site; m->kind = kind;
+}
+
+static int shop_menu_category(ShopMenu *m, const char *title) {
+    if (m->ncat >= SHOP_MAX_CATS) return 0;
+    ShopCategory *c = &m->cat[m->ncat++];
+    snprintf(c->title, sizeof c->title, "%s", title ? title : "");
+    c->icon[0] = 0; c->cam = -1;
+    c->first = m->nitem; c->count = 0;
+    return 1;
+}
+
+/* Stock items pass price 0. */
+static ShopItem *shop_menu_item(ShopMenu *m, const char *label, const char *key,
+                                int action, int a, int b, int price) {
+    if (m->ncat == 0 || m->nitem >= SHOP_MAX_ITEMS) return NULL;
+    ShopItem *it = &m->item[m->nitem++];
+    memset(it, 0, sizeof *it);
+    snprintf(it->label, sizeof it->label, "%s", label ? label : "");
+    snprintf(it->key, sizeof it->key, "%s", key ? key : "");
+    it->action = action; it->a = a; it->b = b; it->price = price;
+    m->cat[m->ncat - 1].count++;
+    return it;
+}
+
+enum { SHOP_IN_UP, SHOP_IN_DOWN, SHOP_IN_CONFIRM, SHOP_IN_BACK };
+/* Returns the item index chosen by a confirm, -1 otherwise. Back from the
+ * category list closes the menu. Empty categories cannot be opened. */
+static int shop_menu_input(ShopMenu *m, int in) {
+    if (!m || !m->open) return -1;
+    int count = m->depth ? m->cat[m->cat_sel].count : m->ncat;
+    int *sel = m->depth ? &m->item_sel : &m->cat_sel;
+    switch (in) {
+    case SHOP_IN_UP:   if (count) *sel = (*sel + count - 1) % count; break;
+    case SHOP_IN_DOWN: if (count) *sel = (*sel + 1) % count; break;
+    case SHOP_IN_BACK:
+        if (m->depth) m->depth = 0; else m->open = 0;
+        m->message[0] = 0;
+        break;
+    case SHOP_IN_CONFIRM:
+        if (!m->depth) {
+            if (m->ncat && m->cat[m->cat_sel].count) { m->depth = 1; m->item_sel = 0; m->message[0] = 0; }
+        } else if (count) return m->cat[m->cat_sel].first + m->item_sel;
+        break;
+    }
+    return -1;
+}
+
+/* ---- the career price tables (PROVENANCE SHOP-02) ------------------------------------------- *
+ * GLOBALB holds them twice (two career containers, identical); the first of each is read.
+ * 0x34A15: 380-byte blocks, one per performance category and level: u32 category, u32 level (1..3),
+ *          u32 part count (0..4), then four 92-byte part slots: u32 id, u32 language key, i32 price.
+ * 0x34A1C: 40-byte groups: u32 group id, then three 12-byte levels: i16 rating, i16 price,
+ *          u8 unlock kind, u8 level, 2 pad, u32 unlock parameter. A price of -1 means none is set.
+ * The part catalogue (0x80034602): 14-byte records in 0x34604 (u8 part type at +4, level in the top
+ *          three bits of +5, car at +7, u16 name index at +8) naming entries of the 0x34606 pool
+ *          (index x 4). */
+enum { SHOP_PERF_WEIGHT, SHOP_PERF_TRANSMISSION, SHOP_PERF_NITROUS, SHOP_PERF_ENGINE, SHOP_PERF_TURBO,
+       SHOP_PERF_SUSPENSION, SHOP_PERF_BRAKES, SHOP_PERF_ECU, SHOP_PERF_TIRES, SHOP_PERF_AERO, SHOP_PERF_CATS };
+#define SHOP_PRICE_GROUPS 128
+typedef struct { int id; uint32_t name; int price; } ShopPerfPart;
+typedef struct { int rating, price, kind, level; uint32_t param; } ShopUnlockLevel;
+typedef struct {
+    int have_perf, have_groups;
+    int nperf[SHOP_PERF_CATS][4];                 /* [category][level 1..3] */
+    ShopPerfPart perf[SHOP_PERF_CATS][4][4];
+    int have_group[SHOP_PRICE_GROUPS];
+    ShopUnlockLevel group[SHOP_PRICE_GROUPS][3];  /* [group id][level 1..3 - 1] */
+} ShopPriceBook;
+
+static int shop_rd_i32(const unsigned char *p) { return (int)shop_rd_u32(p); }
+static int shop_rd_i16(const unsigned char *p) { return (int16_t)(uint16_t)(p[0] | p[1] << 8); }
+
+static void shop_price_book_walk(const unsigned char *d, long len, ShopPriceBook *b) {
+    long p = 0;
+    while (d && p + 8 <= len) {
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long s = p + 8, e = s + (long)size;
+        if (e > len || e < s) break;
+        if (tag & 0x80000000u) shop_price_book_walk(d + s, (long)size, b);
+        else if (tag == 0x34A15u && !b->have_perf && size && size % 380 == 0) {
+            int ok = 1; ShopPriceBook t; memset(&t, 0, sizeof t);
+            for (long o = s; o < e && ok; o += 380) {
+                uint32_t cat = shop_rd_u32(d + o), lv = shop_rd_u32(d + o + 4), n = shop_rd_u32(d + o + 8);
+                if (cat >= SHOP_PERF_CATS || lv < 1 || lv > 3 || n > 4) { ok = 0; break; }
+                t.nperf[cat][lv] = (int)n;
+                for (uint32_t k = 0; k < n; k++) {
+                    const unsigned char *r = d + o + 12 + 92 * k;
+                    t.perf[cat][lv][k] = (ShopPerfPart){ (int)shop_rd_u32(r), shop_rd_u32(r + 4), shop_rd_i32(r + 8) };
+                    if (t.perf[cat][lv][k].price < -1 || t.perf[cat][lv][k].price > 1000000) ok = 0;
+                }
+            }
+            if (ok) { memcpy(b->nperf, t.nperf, sizeof t.nperf); memcpy(b->perf, t.perf, sizeof t.perf); b->have_perf = 1; }
+        } else if (tag == 0x34A1Cu && !b->have_groups && size && size % 40 == 0) {
+            for (long o = s; o < e; o += 40) {
+                uint32_t id = shop_rd_u32(d + o);
+                if (id >= SHOP_PRICE_GROUPS) continue;
+                for (int k = 0; k < 3; k++) {
+                    const unsigned char *r = d + o + 4 + 12 * k;
+                    b->group[id][k] = (ShopUnlockLevel){ shop_rd_i16(r), shop_rd_i16(r + 2), r[4], r[5], shop_rd_u32(r + 8) };
+                }
+                b->have_group[id] = 1;
+            }
+            b->have_groups = 1;
+        }
+        p = e;
+    }
+}
+static int shop_price_book(const unsigned char *d, long len, ShopPriceBook *b) {
+    memset(b, 0, sizeof *b);
+    shop_price_book_walk(d, len, b);
+    return b->have_perf + b->have_groups;
+}
+/* A group's price at level 1..3, or -1 when the table has none. */
+static int shop_group_price(const ShopPriceBook *b, int group, int level) {
+    if (!b || group < 0 || group >= SHOP_PRICE_GROUPS || !b->have_group[group] || level < 1 || level > 3) return -1;
+    return b->group[group][level - 1].price;
+}
+/* Sum of a performance category's parts at one level, or -1. */
+static int shop_perf_price(const ShopPriceBook *b, int cat, int level) {
+    if (!b || !b->have_perf || cat < 0 || cat >= SHOP_PERF_CATS || level < 1 || level > 3 || !b->nperf[cat][level]) return -1;
+    int sum = 0;
+    for (int k = 0; k < b->nperf[cat][level]; k++) sum += b->perf[cat][level][k].price > 0 ? b->perf[cat][level][k].price : 0;
+    return sum;
+}
+
+/* Level (0..7) of the first catalogue part of `type` named `name` (case-insensitive), or -1. */
+static int shop_catalog_level(const unsigned char *d, long len, int type, const char *name) {
+    const unsigned char *pool = NULL, *rec = NULL; long npool = 0, nrec = 0;
+    for (long p = 0; d && p + 8 <= len;) {   /* the catalogue container's two leaves */
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long s = p + 8, e = s + (long)size;
+        if (e > len || e < s) break;
+        if (tag == 0x80034602u) {
+            for (long q = s; q + 8 <= e;) {
+                uint32_t t2 = shop_rd_u32(d + q), z2 = shop_rd_u32(d + q + 4);
+                if (q + 8 + (long)z2 > e) break;
+                if (t2 == 0x34606u) { pool = d + q + 8; npool = z2; }
+                if (t2 == 0x34604u) { rec = d + q + 8; nrec = z2; }
+                q += 8 + (long)z2;
+            }
+            break;
+        }
+        p = e;
+    }
+    if (!pool || !rec || !name) return -1;
+    for (long r = 0; r + 14 <= nrec; r += 14) {
+        if (rec[r + 4] != type) continue;
+        long o = (long)(rec[r + 8] | rec[r + 9] << 8) * 4;
+        if (o >= npool) continue;
+        const char *s = (const char *)pool + o; size_t k = 0;
+        while (o + (long)k < npool && s[k] && name[k] && toupper((unsigned char)s[k]) == toupper((unsigned char)name[k])) k++;
+        if (o + (long)k < npool && !s[k] && !name[k]) return rec[r + 5] >> 5;
+    }
+    return -1;
+}
+
+/* ---- career progress and part unlocks (PROVENANCE SHOP-03) ---------------------------------- *
+ * The first 0x80034A10 container (the main career; the second is shorter and has no shops):
+ * 0x34A11 events, 136 bytes: u16 name offset into the 0x34A1D pool at +0, u32 name hash at +8,
+ *         up to four u16 track ids (the Paths<id> numbers) at +24/+28/+32/+36, u8 stage at +55;
+ *         the kind is in the name (_URL_, _SPON_; the rest are ordinary races); its opening condition
+ *         kind at +12 and parameter bytes at +16..+19: 0 a named earlier event won (u32 hash, 0 none),
+ *         1 its stage reached, 2 a sponsor choice (not decoded: taken as 1), 3 a number of ordinary
+ *         wins (+16 stage, +18 u16 count), 4 ordinary + sponsor + URL wins (+16 stage, +17/+18/+19).
+ * 0x34A18 stages, 80 bytes: u8 stage at +0, the hash of its last event at +40 (0 none).
+ * 0x34A17 messages, 20 bytes: name offset at +0, condition kind at +2 (12 ordinary wins, 10 URL wins),
+ *         u16 count at +8, u16 stage at +10; SMS_LOC_TEXT_* open the city's regions.
+ * 0x34A12 shops, 160 bytes: name at +0 (its hash is what unlocks name), u8 type at +80
+ *         (0 safe house, 1 graphics, 2 body, 3 performance, 4 car lot, 5 specialties, 6 uniques),
+ *         u8 stage at +157.
+ * Unlock kinds of a 0x34A1C level: 0 none, 1 a named shop found, 2/3/4 a number of ordinary / URL /
+ * sponsor wins in a stage (the parameter's low u16 is the count, its third byte the stage),
+ * 6 unlocked from the start. */
+#define SHOP_CAREER_EVENTS 256
+#define SHOP_CAREER_SHOPS 32
+enum { SHOP_RACE_REGULAR, SHOP_RACE_URL, SHOP_RACE_SPONSOR, SHOP_RACE_KINDS };
+typedef struct {
+    uint32_t hash; int stage, kind, ntrack; int track[4]; char name[32]; int cond; unsigned char param[4];
+    int mode;            /* +15: 0 circuit (URL and SUV too), 1 sprint, 2 street X, 3 GPS, 4 drag, 5 drift */
+    int hidden, suv;     /* +127 not on the map; +13 an SUV race */
+    int backward[4], laps[4];   /* each stage's direction (low bit of +26) and lap field (+27) */
+} ShopCareerEvent;
+typedef struct { uint32_t hash; int type, stage; } ShopWorldShop;
+typedef struct {
+    int nev, nshop;
+    ShopCareerEvent ev[SHOP_CAREER_EVENTS];
+    ShopWorldShop shop[SHOP_CAREER_SHOPS];
+    uint32_t last[8];                 /* each stage's last event (0 none) */
+    int cap[8][5];                    /* 0x34A18 +48..+52: races shown at once per stage: circuit, drag, street X, drift, sprint */
+    int region_kind[8], region_count[8];   /* a stage with no last event ends on its region message: wins of a kind */
+} ShopCareer;
+/* What the player has done: per stage and race kind the events won, the stage reached, and for
+   each shop type the highest stage at which one was entered (-1 never). */
+typedef struct { int wins[8][SHOP_RACE_KINDS]; int stage; int found[8]; } ShopProgress;
+
+static int shop_career_read(const unsigned char *d, long len, ShopCareer *c) {
+    memset(c, 0, sizeof *c);
+    for (long p = 0; d && p + 8 <= len;) {
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long s = p + 8, e = s + (long)size;
+        if (e > len || e < s) break;
+        if (tag == 0x80034A10u) {
+            const unsigned char *pool = NULL, *ev = NULL, *sh = NULL, *st = NULL, *sms = NULL; long npool = 0, nev = 0, nsh = 0, nst = 0, nsms = 0;
+            for (long q = s; q + 8 <= e;) {
+                uint32_t t2 = shop_rd_u32(d + q), z2 = shop_rd_u32(d + q + 4);
+                if (q + 8 + (long)z2 > e) break;
+                if (t2 == 0x34A1Du) { pool = d + q + 8; npool = z2; }
+                if (t2 == 0x34A11u) { ev = d + q + 8; nev = z2; }
+                if (t2 == 0x34A12u) { sh = d + q + 8; nsh = z2; }
+                if (t2 == 0x34A18u) { st = d + q + 8; nst = z2; }
+                if (t2 == 0x34A17u) { sms = d + q + 8; nsms = z2; }
+                q += 8 + (long)z2;
+            }
+            if (!pool || !ev || !sh || nev % 136 || nsh % 160) { p = e; continue; }   /* not the main career */
+            for (long r = 0; r + 136 <= nev && c->nev < SHOP_CAREER_EVENTS; r += 136) {
+                const unsigned char *b = ev + r;
+                ShopCareerEvent *x = &c->ev[c->nev];
+                long o = b[0] | b[1] << 8; size_t k = 0;
+                while (o + (long)k < npool && pool[o + k] && k + 1 < sizeof x->name) { x->name[k] = (char)pool[o + k]; k++; }
+                x->name[k] = 0;
+                x->hash = shop_rd_u32(b + 8); x->stage = b[55]; x->cond = b[12]; memcpy(x->param, b + 16, 4);
+                x->kind = strstr(x->name, "_URL_") ? SHOP_RACE_URL : strstr(x->name, "_SPON_") ? SHOP_RACE_SPONSOR : SHOP_RACE_REGULAR;
+                int nst = b[126] >= 1 && b[126] <= 4 ? b[126] : 4;
+                for (int t = 0; t < nst; t++) {
+                    int id = b[24 + 4*t] | b[25 + 4*t] << 8;
+                    if (!id) continue;
+                    x->backward[x->ntrack] = b[26 + 4*t] & 1; x->laps[x->ntrack] = b[27 + 4*t]; x->track[x->ntrack++] = id;
+                }
+                x->mode = b[15]; x->hidden = b[127] != 0; x->suv = b[13] != 0;
+                if (x->stage <= 7 && x->ntrack) c->nev++;
+            }
+            for (long r = 0; r + 160 <= nsh && c->nshop < SHOP_CAREER_SHOPS; r += 160) {
+                const unsigned char *b = sh + r;
+                if (!memchr(b, 0, 80)) continue;
+                c->shop[c->nshop++] = (ShopWorldShop){ shop_hash((const char *)b), b[80], b[157] };
+            }
+            for (long r = 0; st && r + 80 <= nst; r += 80)
+                if (st[r] < 8) { c->last[st[r]] = shop_rd_u32(st + r + 40); for (int k = 0; k < 5; k++) c->cap[st[r]][k] = st[r + 48 + k]; }
+            for (long r = 0; sms && r + 20 <= nsms; r += 20) {
+                const unsigned char *b = sms + r; long o = b[0] | b[1] << 8;
+                if (o + 13 > npool || memcmp(pool + o, "SMS_LOC_TEXT_", 13) || (b[2] != 12 && b[2] != 10)) continue;
+                int stage = b[10] | b[11] << 8;
+                if (stage >= 0 && stage < 8) { c->region_kind[stage] = b[2] == 10 ? SHOP_RACE_URL : SHOP_RACE_REGULAR; c->region_count[stage] = b[8] | b[9] << 8; }
+            }
+            return c->nev > 0;
+        }
+        p = e;
+    }
+    return 0;
+}
+
+/* Has an event opened? Stage 0 (the opening GPS errands, not in OpenUG2) counts as done. */
+static int shop_event_open(const ShopCareer *c, const ShopCareerEvent *x, const ShopProgress *g, int (*won)(uint32_t, void *), void *ctx) {
+    if (x->stage > g->stage) return 0;
+    const unsigned char *p = x->param;
+    switch (x->cond) {
+    case 0: {
+        uint32_t prev = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+        if (!prev) return 1;
+        for (int i = 0; i < c->nev; i++) if (c->ev[i].hash == prev && c->ev[i].stage == 0) return 1;
+        return won && won(prev, ctx);
+    }
+    case 3: return p[0] < 8 && g->wins[p[0]][SHOP_RACE_REGULAR] >= (p[2] | p[3] << 8);
+    case 4: return p[0] < 8 && g->wins[p[0]][SHOP_RACE_REGULAR] >= p[1] && g->wins[p[0]][SHOP_RACE_SPONSOR] >= p[2] &&
+                   g->wins[p[0]][SHOP_RACE_URL] >= p[3];
+    default: return 1;   /* 1 the stage reached (checked above), 2 a sponsor choice not decoded */
+    }
+}
+
+/* The career event a won race on `track` counts for: an open, not yet won one of the player's stage,
+   else the highest earlier one. -1 when none fits. */
+static int shop_career_event_for(const ShopCareer *c, const ShopProgress *g, int track, int (*won)(uint32_t, void *), void *ctx) {
+    int best = -1;
+    for (int i = 0; c && g && i < c->nev; i++) {
+        const ShopCareerEvent *x = &c->ev[i];
+        if (!x->stage || (won && won(x->hash, ctx)) || !shop_event_open(c, x, g, won, ctx)) continue;
+        int uses = 0; for (int t = 0; t < x->ntrack; t++) uses |= x->track[t] == track;
+        if (uses && (best < 0 || x->stage > c->ev[best].stage)) best = i;
+    }
+    return best;
+}
+
+/* Progress from the won events. The player starts in stage 1 and passes a stage by winning its last
+   event, or, for a stage without one, by its region message's count of wins (stage 1: five ordinary
+   wins). */
+static void shop_progress(const ShopCareer *c, int (*won)(uint32_t, void *), void *ctx, ShopProgress *g) {
+    int found[8]; memcpy(found, g->found, sizeof found);
+    memset(g, 0, sizeof *g); memcpy(g->found, found, sizeof found);
+    for (int i = 0; c && i < c->nev; i++)
+        if (won && won(c->ev[i].hash, ctx)) g->wins[c->ev[i].stage & 7][c->ev[i].kind]++;
+    g->stage = 1;
+    while (c && g->stage < 5) {
+        int s = g->stage, pass;
+        if (c->last[s]) pass = won && won(c->last[s], ctx);
+        else pass = c->region_count[s] > 0 && g->wins[s][c->region_kind[s]] >= c->region_count[s];
+        if (!pass) break;
+        g->stage++;
+    }
+}
+
+/* Is a level unlocked? 1 yes, 0 no (and `why` says what is missing). */
+static int shop_unlocked(const ShopUnlockLevel *u, const ShopCareer *c, const ShopProgress *g, char *why, size_t cap) {
+    if (why && cap) why[0] = 0;
+    if (!u || u->kind == 0 || u->kind == 6) return 1;
+    if (u->kind >= 2 && u->kind <= 4) {
+        int need = (int)(u->param & 0xFFFF), stage = (int)(u->param >> 16 & 0xFF), k = u->kind - 2;
+        if (stage < 8 && g->wins[stage][k] >= need) return 1;
+        static const char *const what[3] = { "races", "URL races", "sponsor races" };
+        if (why) snprintf(why, cap, "Win %d %s in stage %d", need, what[k], stage);
+        return 0;
+    }
+    if (u->kind == 1) {
+        for (int i = 0; c && i < c->nshop; i++) {
+            if (c->shop[i].hash != u->param) continue;
+            int t = c->shop[i].type & 7;
+            if (g->found[t] >= c->shop[i].stage) return 1;
+            if (why) snprintf(why, cap, "Find this shop in stage %d", c->shop[i].stage);
+            return 0;
+        }
+        return 1;   /* an unknown shop locks nothing */
+    }
+    return 1;
+}
+
+/* ---- career races in free roam (PROVENANCE SHOP-11) --------------------------------------- */
+/* The cap column of an event mode: circuit, drag, street X, drift, sprint; -1 for GPS errands. */
+static int shop_mode_cap_column(int mode) {
+    static const int col[6] = { 0, 4, 2, -1, 1, 3 };
+    return mode >= 0 && mode < 6 ? col[mode] : -1;
+}
+/* The career races offered now: open, not yet won, not GPS errands, forward first stage when
+   `forward_only`, at most the stage's cap per mode (taken in table order, earlier stages first).
+   Writes event indices; returns how many. */
+static int shop_career_offers(const ShopCareer *c, const ShopProgress *g, int (*won)(uint32_t, void *), void *ctx,
+                              int forward_only, int *out, int cap_out) {
+    int n = 0, used[5] = {0};
+    for (int s = 1; c && g && s <= g->stage; s++)
+        for (int i = 0; i < c->nev && n < cap_out; i++) {
+            const ShopCareerEvent *x = &c->ev[i];
+            int col = shop_mode_cap_column(x->mode);
+            if (x->stage != s || col < 0 || !x->ntrack || (forward_only && x->backward[0])) continue;
+            if ((won && won(x->hash, ctx)) || !shop_event_open(c, x, g, won, ctx)) continue;
+            int limit = c->cap[g->stage][col] > 0 ? c->cap[g->stage][col] : 1;
+            if (used[col] >= limit) continue;
+            used[col]++; out[n++] = i;
+        }
+    return n;
+}
+/* Start line of a track from a TRACKS/ROUTES<region>/TrackPosMarkersAll.bin buffer: chunk 0x34146,
+   0x11 filler, 48-byte markers (name hash +8, xyz +16/+20/+24, track +36); ForwardStartLine or
+   BackwardStartLine. Returns 1 and the position. */
+static int shop_start_line(const unsigned char *d, long len, int track, int backward, float xyz[3]) {
+    const uint32_t want = shop_hash(backward ? "BackwardStartLine" : "ForwardStartLine");
+    for (long p = 0; d && p + 8 <= len;) {
+        uint32_t tag = shop_rd_u32(d + p), size = shop_rd_u32(d + p + 4);
+        long s = p + 8, e = s + (long)size;
+        if (e > len || e < s) break;
+        if (tag == 0x34146u) {
+            long r = s;
+            while (r < e && d[r] == 0x11) r++;
+            for (; r + 48 <= e; r += 48)
+                if (shop_rd_u32(d + r + 8) == want && (int)shop_rd_u32(d + r + 36) == track) {
+                    for (int a = 0; a < 3; a++) xyz[a] = shop_rd_f32(d + r + 16 + 4 * a);
+                    return isfinite(xyz[0]) && isfinite(xyz[1]) && isfinite(xyz[2]);
+                }
+        }
+        p = e;
+    }
+    return 0;
+}
+
+#endif

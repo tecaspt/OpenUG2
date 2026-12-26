@@ -210,11 +210,11 @@ not-completed when driven to via the World Map". Verified against the code as it
 
 **UB-03 (completion reverting) — avoided.** Completion is one persisted bit, `CR_REC_WON`
 (`src/career.h:22`) in the per-race record `CrRaceRec` (`src/career.h:30`), serialised per event as TLV 2
-(`cr_serialize` `src/career.c:1362`, written `src/career.c:1059-1062`, parsed back `src/career.c:1160-1166`) and
+(`cr_serialize` `src/career.c:1588`, written `src/career.c:1059-1062`, parsed back `src/career.c:1160-1166`) and
 saved immediately after the result is applied (`ch_save` `src/career_host.c:86` → `cr_save_file`
-`src/career.c:1707`). Two sites set it — a race win (`src/career.c:443`, inside `cr_apply`
-`src/career.c:585`, reached from `ch_on_result` `src/career_host.c:548` called at `src/main.c:9141`) and a
-scripted objective (`src/career.c:486`, inside `mark_done` `src/career.c:644`) — and both are monotonic `|=`
+`src/career.c:1948`). Two sites set it — a race win (`src/career.c:443`, inside `cr_apply`
+`src/career.c:702`, reached from `ch_on_result` `src/career_host.c:548` called at `src/main.c:9141`) and a
+scripted objective (`src/career.c:486`, inside `mark_done` `src/career.c:761`) — and both are monotonic `|=`
 OR-writes, so no second route can clear a completion. `ch->resolved` (bail-out `src/career_host.c:508`, set
 `src/career_host.c:514`) makes the result idempotent across the abort paths (`src/career_host.c:531`,
 `src/career_host.c:543`). The World Map cannot participate: `src/fe_worldmap.c` is 255 lines of projection and

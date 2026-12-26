@@ -86,5 +86,31 @@ int main(int argc,char **argv) {
         assert((gps_graph_route(&seam,0,3,path,16,&d)>0)==!stacked);
         gps_graph_free(&seam);
     }
+    /* Closure-aware routes prefer the unblocked fork, then retry when every
+       approach is blocked. The unrestricted entry remains unchanged. */
+    {
+        float xy[]={0,0,20,0,0,20,20,20}; float heights[]={0,0,0,0};
+        int heads[]={0,2,4,6}, to[]={1,2,0,3,0,3,2,1}, next[]={1,-1,3,-1,5,-1,7,-1};
+        GpsGraph g={0};g.roads.n=4;g.roads.xy=xy;g.z=heights;g.head=heads;g.to=to;g.next=next;
+        CareerRoads roads={.count=1,.selection=-2};
+        roads.lines[0]=(CareerRoadLine){{10,-5,10,5},1};
+        assert(gps_graph_route_closed(&g,&roads,0,1,path,16,&d)==4 && fabsf(d-60)<.01f);
+        assert(path[0]==0 && path[1]==2 && path[2]==3 && path[3]==1);
+        assert(gps_graph_route(&g,0,1,path,16,&d)==2 && d==20);
+        roads.lines[0]=(CareerRoadLine){{-5,10,25,10},1};
+        /* Also block the direct edge: only the unrestricted retry survives. */
+        roads.count=2;roads.lines[1]=(CareerRoadLine){{10,-5,10,5},1};
+        assert(gps_graph_route_closed(&g,&roads,0,1,path,16,&d)==2 && d==20);
+        /* Legacy rows remain effective alongside an incomplete city table. */
+        roads.count=1;roads.lines[0]=(CareerRoadLine){{100,-5,100,5},1};
+        CareerRoadLine legacy={{10,-5,10,5},1};
+        assert(career_roads_set_legacy(&roads,&legacy,1));
+        assert(gps_graph_route_closed(&g,&roads,0,1,path,16,&d)==4 && fabsf(d-60)<.01f);
+        assert(career_roads_set_legacy(&roads,NULL,0));
+        roads.count=1;roads.lines[0]=(CareerRoadLine){{0,-5,0,5},1};
+        assert(gps_graph_route_closed(&g,&roads,0,1,path,16,&d)==2 && d==20); /* start touches barrier */
+        career_roads_select(&roads,-1);
+        assert(gps_graph_route_closed(&g,&roads,0,1,path,16,&d)==2 && d==20);
+    }
     puts("gps_graph_test: PASS");return 0;
 }

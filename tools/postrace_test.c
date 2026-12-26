@@ -27,6 +27,7 @@ int main(void) {
         info=(PostRaceInfo){.kind=url?N2_RACE_URL:N2_RACE_SPRINT,.career=career,.have_url_standings=url};
         pr_open(p,&info);
         assert(pr_menu_entries(p)==3+career);checked+=2;   /* retail 0x4bee10: [Explore], Restart, Race Stats, Quit; no next round here */
+        info.replay=1;pr_open(p,&info);assert(pr_menu_entries(p)==4+career);checked++;   /* Replay only with a recording, 0x4befd0 */
     }
     for(int career=0;career<2;career++) {
         info=(PostRaceInfo){.kind=N2_RACE_URL,.career=career,.have_url_standings=1,.url_round=1,.url_rounds=3};

@@ -129,22 +129,28 @@ int main(int argc, char **argv) {
     /* Touch Back through the leaf and hub to Main. */
     click(m,win,leaf_x,leaf_y);frames(m,40,NULL);click(m,win,hub_x,hub_y);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
     key(m,SDLK_LEFT);frames(m,20,NULL);key(m,SDLK_RETURN);frames(m,40,"profile-manager.png");assert(fem_screen(m)==FEM_SCR_PROFILE);
-    key(m,SDLK_RETURN);frames(m,40,"profile-keyboard.png");
+    key(m,SDLK_RETURN);frames(m,40,NULL);
+    /* The first touch switches the PC name dialog to the keyboard page; its tap is consumed. */
+    click(m,win,(int)ax,(int)ay);frames(m,40,"profile-keyboard.png");
     click(m,win,(int)ax,(int)ay);frames(m,1,NULL);click(m,win,(int)dx,(int)dy);frames(m,40,"profile-created.png");
     assert(!strcmp(fem_current_profile(m)->name,"A"));
-    key(m,SDLK_RIGHT);frames(m,20,NULL);key(m,SDLK_RETURN);frames(m,30,NULL);key(m,SDLK_BACKSPACE);
+    /* Profile rows are Create, Load, Delete, Rename. */
+    for(int i=0;i<3;i++){key(m,SDLK_RIGHT);frames(m,20,NULL);}
+    key(m,SDLK_RETURN);frames(m,30,NULL);key(m,SDLK_BACKSPACE);
     SDL_Event input={0};input.type=SDL_TEXTINPUT;snprintf(input.text.text,sizeof input.text.text,"Beta");fem_event(m,&input,win);key(m,SDLK_RETURN);frames(m,40,"profile-renamed.png");assert(!strcmp(fem_current_profile(m)->name,"Beta"));
-    key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RETURN);frames(m,30,NULL);
+    key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RETURN);frames(m,30,NULL);
     snprintf(input.text.text,sizeof input.text.text,"OPENUG2");fem_event(m,&input,win);key(m,SDLK_RETURN);frames(m,40,NULL);assert(!strcmp(fem_current_profile(m)->name,"OPENUG2"));
     assert(fem_current_profile(m)->audio.master<volume);
-    key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RETURN);frames(m,30,NULL);
+    key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RIGHT);frames(m,15,NULL);key(m,SDLK_RETURN);frames(m,30,NULL);
     snprintf(input.text.text,sizeof input.text.text,"Beta");fem_event(m,&input,win);key(m,SDLK_RETURN);frames(m,10,"profile-delete-confirm.png");key(m,SDLK_RETURN);frames(m,40,NULL);assert(st_profile_status(profiles,"Beta")==ST_E_NOTFOUND);
     assert(st_reg_open_ini(&external,config)==ST_OK);char retained[32];
     assert(st_reg_get_string(&external,"PauseOwnedKey",retained,sizeof retained) && !strcmp(retained,"retained"));st_reg_close(&external);
     StProfile *saved=malloc(sizeof *saved);assert(saved);assert(st_profile_load(profiles,"OPENUG2",saved)==ST_OK);assert(saved->audio.master<volume);free(saved);
     printf("fe_m2_check: Main/options/profile/touch keyboard/persistence PASS\n");
     /* The Profile screen and keyboard both retain a tap-reachable Back. */
-    key(m,SDLK_RETURN);frames(m,30,NULL);click(m,win,145,680);frames(m,30,NULL);
+    key(m,SDLK_RETURN);frames(m,30,NULL);
+    click(m,win,145,680);frames(m,30,NULL); /* switch to touch keyboard */
+    click(m,win,145,680);frames(m,30,NULL); /* keyboard Back */
     click(m,win,hub_x,hub_y);frames(m,40,NULL);assert(fem_screen(m)==FEM_SCR_MAIN);
     fem_destroy(m);
     /* c3167c4e routes no-art profile Back through the asynchronous carousel. */
@@ -153,6 +159,9 @@ int main(int argc, char **argv) {
     volume=fem_current_profile(m)->audio.master;key(m,SDLK_RETURN);key(m,SDLK_LEFT);fem_update(m,1);
     assert(fem_current_profile(m)->audio.master==volume);key(m,SDLK_ESCAPE);assert(fem_screen(m)==FEM_SCR_MAIN);
     fem_open(m,FEM_SCR_PROFILE);key(m,SDLK_RETURN);fem_update(m,1);assert(!strcmp(fem_current_profile(m)->name,"OPENUG2"));
+    assert(fem_create_profile_dialog(m));
+    key(m,SDLK_ESCAPE);fem_update(m,1);assert(fem_screen(m)==FEM_SCR_PROFILE && !fem_create_profile_dialog(m));
+    assert(!strcmp(fem_current_profile(m)->name,"OPENUG2"));
     key(m,SDLK_ESCAPE);fem_update(m,1);assert(fem_screen(m)==FEM_SCR_MAIN);fem_destroy(m);
     puts("fe_m2_check: keyboard/manager touch Back and missing-art fail-closed PASS");
     rhi_device_destroy();

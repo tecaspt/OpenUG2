@@ -32,6 +32,7 @@ EngineSynthState g_engine = {
 volatile float g_road_vol = 0.0f, g_road_mps = 0.0f, g_tire_gain = 1.0f;
 volatile float g_hit = 0.0f;
 volatile float g_skid = 0.0f;
+volatile float g_skid2 = 0.0f;
 volatile float g_scrape = 0.0f;
 SfxGame *volatile g_sfx_game = NULL;   /* M8: retail effects; NULL = synthesized effects only */
 volatile int g_sfx_gear = 0;
@@ -139,6 +140,13 @@ volatile long g_audio_sink_peak;
 static volatile Sint64 g_audio_produced;
 Sint64 audio_produced_frames(void) { return g_audio_produced; }
 
+static float tick_impact;
+void audio_impact(float strength) {
+    if (strength > g_hit) g_hit = strength;
+    if (strength > tick_impact) tick_impact = strength;
+}
+float audio_tick_impact(void) { float v = tick_impact; tick_impact = 0; return v; }
+
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt) {
     static float cooldown=0, separated=.12f;
     static int armed=1;
@@ -152,7 +160,7 @@ void audio_wall_contact(float inward_mps,float tangent_mps,float dt) {
     g_scrape=inward_mps>0.001f ? .06f*fminf(1,fmaxf(0,tangent_mps)/12) : 0;
     /* Small, repeated engine impulses against a wall are friction, not crashes. */
     if(inward_mps>2.5f && cooldown<=0 && armed) {
-        g_hit=fmaxf(g_hit,fminf(.45f,(inward_mps-2.5f)*.025f));
+        audio_impact(fminf(.45f,(inward_mps-2.5f)*.025f));
         cooldown=.18f; armed=0;
     }
 }
@@ -1494,9 +1502,54 @@ static void mix_out(int16_t *out, int n, float trim) {
     }
 }
 
+typedef struct { float hit, lp, hit_lp, scrape, scrape_lp, hp; double sq; } RoadAudio;
+static RoadAudio road_audio;
+/* The paused live mixer retains its voices; replay uses the same banks with another voice pool. */
+void audio_replay(SDL_AudioDeviceID device, int mode) {
+    static int active;
+    static EngineSynthState engine;
+    static EngHybrid hybrid;
+    static OpponentVoice opponents[OPS_VOICES];
+    static TrafficVoice traffic[TRS_VOICES];
+    static int opponent_fresh, traffic_fresh;
+    static unsigned random;
+    static SfxGame *effects;
+    static AuxAudio aux;
+    static RoadAudio road;
+    static float saved[6];
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    if (mode == 1 && !active) {
+        engine = g_engine; hybrid = g_hyb; aux = g_aux; road = road_audio;
+        memcpy(opponents,opp_voice,sizeof opponents);memcpy(traffic,trf_voice,sizeof traffic);
+        opponent_fresh=opp_fresh;traffic_fresh=trf_fresh;random=g_rng;
+        saved[0] = g_hit; saved[1] = g_skid; saved[2] = g_scrape;
+        saved[3] = g_road_vol; saved[4] = g_road_mps; saved[5] = g_sfx_gear;
+        effects=g_sfx_game;
+        if (!sfg_replay(effects, 1)) g_sfx_game=NULL;
+        active = 1;
+    }
+    if (active && mode) {
+        sfg_replay(g_sfx_game, 2);
+        memset(&g_aux, 0, sizeof g_aux); memset(&road_audio, 0, sizeof road_audio);
+        g_hit = g_skid = g_scrape = 0;
+    }
+    if (!mode && active) {
+        sfg_replay(effects, 0);g_sfx_game=effects;
+        g_engine = engine; g_hyb = hybrid; g_aux = aux; road_audio = road;
+        memcpy(opp_voice,opponents,sizeof opponents);memcpy(trf_voice,traffic,sizeof traffic);
+        opp_fresh=opponent_fresh;trf_fresh=traffic_fresh;g_rng=random;
+        g_hit = saved[0]; g_skid = saved[1]; g_scrape = saved[2];
+        g_road_vol = saved[3]; g_road_mps = saved[4]; g_sfx_gear = (int)saved[5];
+        active = 0;
+    }
+    SDL_UnlockAudioDevice(device);
+}
+
 static void audio_cb(void *ud, Uint8 *stream, int len) {
     (void)ud;
-    static float hit = 0.0f, lp = 0.0f, hit_lp=0, scrape=0, scrape_lp=0;
+    float hit = road_audio.hit, lp = road_audio.lp, hit_lp = road_audio.hit_lp;
+    float scrape = road_audio.scrape, scrape_lp = road_audio.scrape_lp;
     int16_t *out = (int16_t *)stream;
     int n = len / 2;                 /* mono S16 */
     if (n > MIX_CAP) {
@@ -1535,7 +1588,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         mix_out(out, n, MIX_TRIM_MENU);
         return;
     }
-    static float hp = 0.0f; static double sq = 0.0;
+    float hp = road_audio.hp; double sq = road_audio.sq;
     EngineSynthState *e = &g_engine;
     float target = e->target_rpm, load = e->load, master = e->master_volume;
     float road = g_road_vol, skid = g_skid, wall=g_scrape;
@@ -1543,13 +1596,14 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     SfxGame *sg = g_sfx_game; SfgInput sfx_in; memset(&sfx_in, 0, sizeof sfx_in);
     if (sg) {
         unsigned gr = sfg_groups(sg);
-        sfx_in.hit = g_hit; sfx_in.skid = skid; sfx_in.road = road; sfx_in.gear = g_sfx_gear; sfx_in.master = g_sfx_master;
+        sfx_in.hit = g_hit; sfx_in.skid = skid; sfx_in.skid2 = g_skid2; sfx_in.road = road; sfx_in.gear = g_sfx_gear; sfx_in.master = g_sfx_master;
         sfx_in.speed = g_road_mps;
         sfx_in.skid_gain = g_levels.skid * g_tire_gain; sfx_in.road_gain = g_levels.road * g_tire_gain;
         if (gr & SFG_HAS_IMPACT) { g_hit = 0.0f; } else sfx_in.hit = 0.0f;
         if (gr & SFG_HAS_SKID) skid = 0.0f;
         if (gr & SFG_HAS_ROAD) road = 0.0f;
     }
+    if (!sg || !(sfg_groups(sg) & SFG_HAS_SKID)) skid += g_skid2;
     road *= g_sfx_master * g_tire_gain; skid *= g_tire_gain;   /* the synthesized stand-ins */
     if (g_hit > hit) { hit = g_hit; } g_hit = 0.0f;   /* latch a new collision */
     for (int i = 0; i < n; i++) {
@@ -1656,6 +1710,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
         /* only the engine sits on the full-scale level; aux and effects keep their scale */
         g_mix[i] = eng*32767.0f + (aux*0.66f + env + scr + thud*.8f + scrape_lp*scrape)*11000.0f;
     }
+    road_audio = (RoadAudio){hit, lp, hit_lp, scrape, scrape_lp, hp, sq};
     opponents_render(g_mix, n, master);
     traffic_render(g_mix, n, master);
     memset(g_bus, 0, (size_t)n * sizeof *g_bus);

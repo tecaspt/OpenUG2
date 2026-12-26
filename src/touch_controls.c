@@ -46,7 +46,7 @@ void tc_layout(const TouchControls *t, int btn, float *cx, float *cy, float *r) 
 }
 
 static int tc_btn_enabled(const TouchControls *t, int b) {
-    if (b == TC_SHIFT_UP || b == TC_SHIFT_DOWN) return (t->ctx & TC_CTX_DRAG) != 0;
+    if (b == TC_SHIFT_UP || b == TC_SHIFT_DOWN) return (t->ctx & (TC_CTX_DRAG | TC_CTX_MANUAL)) != 0;
     if (b == TC_ENTER_RACE) return (t->ctx & (TC_CTX_OUTRUN | TC_CTX_SHOP)) != 0;
     return 1;
 }
@@ -57,7 +57,12 @@ const char *tc_button_label(const TouchControls *t,int b) {
     return t && b == TC_ENTER_RACE && (t->ctx & TC_CTX_SHOP) ? "ENTER" : NULL;
 }
 
-static void tc_release_all(TouchControls *t) { memset(t->touch, 0, sizeof t->touch); t->tap_max = 0; t->tap_spoiled = 1; }
+void tc_reset_input(TouchControls *t) {
+    if (!t) return;
+    memset(t->touch, 0, sizeof t->touch);
+    t->tap_max = 0; t->tap_spoiled = 1; t->menu_finger = 0;
+}
+static void tc_release_all(TouchControls *t) { tc_reset_input(t); }
 
 /* Number of touches over a button. */
 static int tc_count(const TouchControls *t, int b) {
@@ -67,6 +72,7 @@ static int tc_count(const TouchControls *t, int b) {
 }
 
 void tc_set_frame(TouchControls *t, int suppressed, unsigned ctx, float aspect) {
+    suppressed = suppressed || (ctx & TC_CTX_PRESENTATION);
     if (suppressed && !t->suppressed) tc_release_all(t);
     t->suppressed = suppressed ? 1 : 0;
     if (ctx != t->ctx) {
@@ -75,6 +81,44 @@ void tc_set_frame(TouchControls *t, int suppressed, unsigned ctx, float aspect) 
             if (t->touch[i].used && t->touch[i].btn >= 0 && !tc_btn_enabled(t, t->touch[i].btn)) t->touch[i].btn = -1;
     }
     if (aspect > 0.0f) t->aspect = aspect;
+}
+
+int tc_browse_events(TouchControls *t, const SDL_Event *event, int w, int h, SDL_Event out[2]) {
+    if (!t || !event || !out || w <= 0 || h <= 0) return -1;
+    if (event->type != SDL_FINGERDOWN && event->type != SDL_FINGERMOTION && event->type != SDL_FINGERUP)
+        return -1;
+    if (event->type == SDL_FINGERDOWN) {
+        if (!t->menu_finger) {
+            t->menu_finger = 1; t->menu_id = (int64_t)event->tfinger.fingerId;
+            t->menu_x = event->tfinger.x; t->menu_y = event->tfinger.y;
+            t->menu_dx = t->menu_dy = 0;
+        }
+        return 0;
+    }
+    if (!t->menu_finger || t->menu_id != (int64_t)event->tfinger.fingerId) return 0;
+    float dx = (event->tfinger.x - t->menu_x) * w, dy = (event->tfinger.y - t->menu_y) * h;
+    if (dx*dx + dy*dy > t->menu_dx*t->menu_dx + t->menu_dy*t->menu_dy) {
+        t->menu_dx = dx; t->menu_dy = dy;
+    }
+    if (event->type == SDL_FINGERMOTION) return 0;
+    dx = t->menu_dx; dy = t->menu_dy;
+    t->menu_finger = 0;
+    memset(out, 0, 2 * sizeof *out);
+    if (fabsf(dx) >= 44 || fabsf(dy) >= 44) {
+        out[0].type = SDL_KEYDOWN; out[0].key.timestamp = event->tfinger.timestamp;
+        out[0].key.state = SDL_PRESSED;
+        out[0].key.keysym.sym = fabsf(dx) >= fabsf(dy) ? (dx > 0 ? SDLK_RIGHT : SDLK_LEFT) : (dy > 0 ? SDLK_DOWN : SDLK_UP);
+        out[0].key.keysym.scancode = fabsf(dx) >= fabsf(dy) ? (dx > 0 ? SDL_SCANCODE_RIGHT : SDL_SCANCODE_LEFT) : (dy > 0 ? SDL_SCANCODE_DOWN : SDL_SCANCODE_UP);
+        return 1;
+    }
+    for (int i = 0; i < 2; i++) {
+        out[i].type = i ? SDL_MOUSEBUTTONUP : SDL_MOUSEBUTTONDOWN;
+        out[i].button.timestamp = event->tfinger.timestamp;
+        out[i].button.which = SDL_TOUCH_MOUSEID; out[i].button.button = SDL_BUTTON_LEFT;
+        out[i].button.state = i ? SDL_RELEASED : SDL_PRESSED;
+        out[i].button.x = (int)(event->tfinger.x * w); out[i].button.y = (int)(event->tfinger.y * h);
+    }
+    return 2;
 }
 
 /* The enabled button whose circle holds the point (height units); nearest centre wins. */
@@ -162,6 +206,9 @@ static uint32_t tc_up(TouchControls *t, int64_t id, float nx, float ny, uint32_t
     return edge;
 }
 
+/* Split screen: height units run down player one's half only; a touch below it counts for nothing. */
+static float tc_view_y(const TouchControls *t, float ny) { return t->upper_half ? ny * 2.0f : ny; }
+
 /* Mouse position to 0..1; 0 when the window size is unknown. */
 static int tc_mouse_norm(const TouchControls *t, Uint32 window_id, int mx, int my, float *nx, float *ny) {
     int w = 0, h = 0;
@@ -171,7 +218,7 @@ static int tc_mouse_norm(const TouchControls *t, Uint32 window_id, int mx, int m
     if (w <= 0 || h <= 0) { w = t->win_w; h = t->win_h; }
     if (w <= 0 || h <= 0) return 0;
     *nx = (float)mx / (float)w;
-    *ny = (float)my / (float)h;
+    *ny = tc_view_y(t, (float)my / (float)h);
     return 1;
 }
 
@@ -179,12 +226,15 @@ uint32_t tc_event(TouchControls *t, const SDL_Event *e) {
     if (!t->enabled) return 0;
     float nx, ny;
     switch (e->type) {
-    case SDL_FINGERDOWN: return tc_down(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, e->tfinger.y, e->tfinger.timestamp);
-    case SDL_FINGERMOTION: return tc_motion(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, e->tfinger.y);
-    case SDL_FINGERUP: return tc_up(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, e->tfinger.y, e->tfinger.timestamp);
+    case SDL_FINGERDOWN: 
+        if (tc_view_y(t, e->tfinger.y) > 1.0f) return 0;
+        return tc_down(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, tc_view_y(t, e->tfinger.y), e->tfinger.timestamp);
+    case SDL_FINGERMOTION: return tc_motion(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, tc_view_y(t, e->tfinger.y));
+    case SDL_FINGERUP: return tc_up(t, (int64_t)e->tfinger.fingerId, e->tfinger.x, tc_view_y(t, e->tfinger.y), e->tfinger.timestamp);
     case SDL_MOUSEBUTTONDOWN:
         if (!t->accept_mouse || e->button.button != SDL_BUTTON_LEFT) return 0;
         if (!tc_mouse_norm(t, e->button.windowID, e->button.x, e->button.y, &nx, &ny)) { t->active = 1; return 0; }
+        if (ny > 1.0f) return 0;
         return tc_down(t, TC_MOUSE_ID, nx, ny, e->button.timestamp);
     case SDL_MOUSEMOTION:
         if (!t->accept_mouse || !(e->motion.state & SDL_BUTTON_LMASK)) return 0;
@@ -243,18 +293,6 @@ static void tc_icon(UiFlat *uf, int b, float cx, float cy, float r) {
     }
 }
 
-/* Small platform-overlay label, drawn with the same primitives as the touch controls.
- * E N T E R, five columns by seven rows; this is not part of the retail interface. */
-static void tc_enter_label(UiFlat *uf,float cx,float cy,float r) {
-    static const unsigned char letters[5][7]={
-        {31,16,16,30,16,16,31},{17,25,21,19,17,17,17},
-        {31,4,4,4,4,4,4},{31,16,16,30,16,16,31},{30,17,17,30,20,18,17}};
-    float pixel=floorf(r*1.75f/29.0f);if(pixel<1)pixel=1;
-    float x=cx-29*pixel*.5f,y=cy-7*pixel*.5f;
-    for(int c=0;c<5;c++)for(int row=0;row<7;row++)for(int col=0;col<5;col++)
-        if(letters[c][row]&(1u<<(4-col)))uf_rect(uf,x+(6*c+col)*pixel,y+row*pixel,pixel,pixel);
-}
-
 void tc_draw(const TouchControls *t, UiFlat *uf, int w, int h) {
     if (!t || !uf || w <= 0 || h <= 0 || !tc_visible(t)) return;
     uf_begin(uf, w, h);
@@ -268,7 +306,7 @@ void tc_draw(const TouchControls *t, UiFlat *uf, int w, int h) {
         if(tc_button_label(t,b)) {
             uf_color(uf,0.03f,0.06f,0.04f,held?0.98f:0.88f);uf_circle(uf,px,py,pr);
             uf_color(uf,0.85f,1.0f,0.55f,1);uf_ring(uf,px,py,pr,pr*.06f+1);
-            tc_enter_label(uf,px,py,pr);continue;
+            tc_icon(uf,b,px,py,pr);continue;
         }
         /* Faint fill, solid rim and a light glyph: the HUD gauges under the thumbs stay readable. */
         uf_color(uf, 1.0f, 1.0f, 1.0f, held ? 0.30f : 0.08f);

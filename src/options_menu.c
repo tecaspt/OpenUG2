@@ -80,6 +80,8 @@ const char *om_package_name(OmContext ctx, OmScreen screen) {
     if (screen == OM_SCREEN_CONTROLS) return "UI_Options_PC_Controller.fng";
     if (screen == OM_SCREEN_TRAX) return "EA_Trax_Jukebox.fng";
     if (screen == OM_SCREEN_CREDITS) return "Credits.fng";
+    if (screen == OM_SCREEN_QR_MODE) return "UI_QRModeOptions.fng";
+    if (screen == OM_SCREEN_QR_TRACK) return "UI_QRTrackOptions.fng";
     return NULL;
 }
 uint32_t om_package_key(OmContext ctx, OmScreen screen) {
@@ -89,6 +91,8 @@ uint32_t om_package_key(OmContext ctx, OmScreen screen) {
     if (screen == OM_SCREEN_CONTROLS) return 0xE0EE65E6u;
     if (screen == OM_SCREEN_TRAX) return 0xD8F5EDF7u;
     if (screen == OM_SCREEN_CREDITS) return 0x844FEB00u;
+    if (screen == OM_SCREEN_QR_MODE) return 0xCC35F1D9u;
+    if (screen == OM_SCREEN_QR_TRACK) return 0xA419E049u;
     return 0;
 }
 const char *om_hub_package_name(OmContext ctx) {
@@ -400,6 +404,25 @@ void om_open_hub(OptionsMenu *m, const OmConfig *cfg, StGraphics *gfx, const StG
     /* preserve the caller context; pause callers already pass OM_CTX_INGAME */
     enter_screen(m, OM_SCREEN_HUB);
 }
+void om_open_frontend_hub(OptionsMenu *m, const OmConfig *cfg, StGraphics *gfx, const StGfxCaps *caps,
+                          StRegStore *store) {
+    begin(m, cfg, gfx, caps, store);
+    m->cfg.ctx = OM_CTX_FRONTEND;
+    m->from_hub = 1;
+    enter_screen(m, OM_SCREEN_HUB);
+}
+void om_open_host(OptionsMenu *m, OmScreen screen, const OmHostRow *rows, int n) {
+    OmConfig cfg;
+    om_config_default(&cfg, OM_CTX_FRONTEND);
+    begin(m, &cfg, NULL, NULL, NULL);
+    enter_screen(m, screen);
+    int sel[OM_MAX_ROWS];
+    for (int i = 0; i < n && i < OM_MAX_ROWS; i++) {
+        add_row(m, OM_ROW_CHOICE, OM_ID_HOST, rows[i].label_key, rows[i].label)->host = &rows[i];
+        sel[i] = 1;
+    }
+    om_list_init(&m->list, m->nrows, sel, 0);
+}
 void om_set_controls(OptionsMenu *m, CbBindings *b, const CmPlatform *plat, int available) {
     m->bindings = b;
     if (plat) m->cm_plat = *plat;
@@ -462,8 +485,10 @@ int om_row_value(const OptionsMenu *m, int i) {
     const OmRow *r = om_row(m, i);
     if(r && r->id==OM_ID_PROFILE)return profile_value(m,r->gfx);
     if(r && r->id==OM_ID_MOUSE_LOOK)return m->cfg.mouse_look && *m->cfg.mouse_look!=0;
+    if (r && r->host) return clampi(*r->host->value, 0, r->host->ntext - 1);
     if (!r || r->gfx < 0) return 0;
     int v = m->gfx->v[r->gfx];
+    if (r->id == OM_ID_LEVEL && v <= 0) v = m->cfg.unset_level;
     return r->kind == OM_ROW_SLIDER ? clampi(v, r->min, r->max) : v;
 }
 float om_row_fill(const OptionsMenu *m, int i) {
@@ -476,6 +501,7 @@ const char *om_row_value_text(const OptionsMenu *m, int i, uint32_t *key) {
     const char *t = NULL;
     if (r) {
         int v = om_row_value(m, i);
+        if (r->host) { k = r->host->text[v].key; t = r->host->text[v].text; }
         switch (r->vt) {
         case OM_VT_RESOLUTION: if (m->res_shown >= 0) t = k_resolution[m->res_shown]; break;
         case OM_VT_ONOFF:   k = v ? OM_KEY_ON : OM_KEY_OFF; t = v ? "On" : "Off"; break;
@@ -519,6 +545,8 @@ const char *om_header(const OmContext ctx, OmScreen screen, int which, uint32_t 
     if (screen == OM_SCREEN_CUSTOMIZE && which == 0) { k = OM_KEY_TITLE_CUSTOMIZE; t = "Customize Display Settings"; }
     else if (screen == OM_SCREEN_HUB && which == 0) { k = ctx==OM_CTX_INGAME?OM_KEY_TITLE_PAUSE:0xc7ca52ed; t = ctx==OM_CTX_INGAME?"PAUSE OPTIONS":"Options"; }
     else if ((screen==OM_SCREEN_AUDIO || screen==OM_SCREEN_PLAYER) && which==0){k=screen==OM_SCREEN_AUDIO?0xe76cd783:0xf760eabe;t=screen==OM_SCREEN_AUDIO?"Audio":"Player";}
+    else if (screen == OM_SCREEN_QR_MODE && which == 0) { k = 0xDE3BCB92u; t = "Quick Race Mode Options"; }
+    else if (screen == OM_SCREEN_QR_TRACK && which == 0) { k = 0x86F0A661u; t = "Quick Race Track Options"; }
     else if (screen == OM_SCREEN_CONTROLS && which == 0) k = CM_KEY_HEADER;        /* text: language file only */
     else if(screen == OM_SCREEN_GAMEPLAY){
         if(which==0){k=ctx==OM_CTX_INGAME?OM_KEY_TITLE_PAUSE:0xd0cf6ee1;t=ctx==OM_CTX_INGAME?"PAUSE OPTIONS":"Gameplay";}
@@ -550,6 +578,9 @@ int om_hub_remembered(const OptionsMenu *m) { return m->hub_remembered; }
 /* ---- input ----------------------------------------------------------------------------------------------- */
 
 static void changed(OptionsMenu *m, const OmRow *r) {
+    /* First change with no level chosen: from here the single values count. They already say what is
+       shown (st_gfx_unset_values). */
+    if (m->cfg.unset_level && m->gfx->v[ST_GFX_PERF_LEVEL] <= 0) m->gfx->v[ST_GFX_PERF_LEVEL] = m->cfg.unset_level;
     m->apply_requested = 1;
     if (r->needs_reinit) m->reinit_requested = 1;
     refresh_res_text(m);
@@ -562,6 +593,8 @@ static void begin_exit(OptionsMenu *m, OmExit kind) {
     m->exiting = 1;
     m->exit_kind = kind;
     m->exit_left_ms = (float)om_exit_ms(m->cfg.ctx, m->screen);
+    if (m->cfg.ctx == OM_CTX_FRONTEND && m->screen == OM_SCREEN_HUB && !m->from_hub)
+        m->exit_left_ms = 0;
     m->exit_serial++;
 }
 
@@ -589,7 +622,7 @@ static void finish_exit(OptionsMenu *m) {
     case OM_EXIT_LEAVE_GAMEPLAY: enter_screen(m, OM_SCREEN_HUB); break;
     case OM_EXIT_LEAVE_DISPLAY:                              /* SPEC_GUI 5.1: write, then the hub */
         write_registry(m);
-        if (m->cfg.ctx == OM_CTX_INGAME) enter_screen(m, OM_SCREEN_HUB);   /* UI_PauseOptionsMain.fng */
+        if (m->cfg.ctx == OM_CTX_INGAME || m->from_hub) enter_screen(m, OM_SCREEN_HUB);
         else om_close(m);
         push_event(m, OM_EV_LEAVE_TO_HUB);
         break;
@@ -620,7 +653,10 @@ static void row_adjust(OptionsMenu *m, int dir) {
     }
     if(r->id==OM_ID_MOUSE_LOOK){
         if(m->cfg.mouse_look)*m->cfg.mouse_look=!*m->cfg.mouse_look;
-    }else if (r->kind == OM_ROW_CHOICE && r->id == OM_ID_RESOLUTION) {
+    } else if (r->host) {
+        int n = r->host->ntext;
+        *r->host->value = (om_row_value(m, m->list.focus) + (dir < 0 ? n - 1 : 1)) % n;
+    } else if (r->kind == OM_ROW_CHOICE && r->id == OM_ID_RESOLUTION) {
         int res = g->v[ST_GFX_RESOLUTION];
         if (res >= 0 && res <= 5 && m->caps && st_resolution_step(g, m->caps, dir)) changed(m, r);
     } else if (r->kind == OM_ROW_CHOICE) {
@@ -628,6 +664,7 @@ static void row_adjust(OptionsMenu *m, int dir) {
         changed(m, r);
     } else if (r->kind == OM_ROW_SLIDER) {
         int v = g->v[r->gfx];
+        if (r->id == OM_ID_LEVEL && v <= 0) v = m->cfg.unset_level;
         if (!om_slider_step(&v, r->min, r->max, dir)) return;
         if (r->id == OM_ID_LEVEL && m->caps) st_gfx_set_level(g, m->caps, v, m->cfg.gpu_score);
         else g->v[r->gfx] = v;
@@ -707,7 +744,7 @@ static void hub_input(OptionsMenu *m, OmInput in) {
         break;
     case OM_IN_ACCEPT: hub_activate(m); break;
     case OM_IN_BACK: begin_exit(m, OM_EXIT_TO_PAUSE); break;
-    case OM_IN_START: begin_exit(m, OM_EXIT_RESUME); break;
+    case OM_IN_START: if (!m->from_hub || m->cfg.ctx == OM_CTX_INGAME) begin_exit(m, OM_EXIT_RESUME); break;
     default: break;                                          /* Up/Down are ignored */
     }
 }
@@ -770,6 +807,7 @@ void om_input(OptionsMenu *m, OmInput in) {
         return;
     }
     if (m->nrows == 0) return;
+    if (m->rows[0].host && in != OM_IN_UP && in != OM_IN_DOWN && in != OM_IN_LEFT && in != OM_IN_RIGHT) return;
     switch (in) {
     case OM_IN_UP:    om_list_move(&m->list, -1); break;
     case OM_IN_DOWN:  om_list_move(&m->list, 1); break;

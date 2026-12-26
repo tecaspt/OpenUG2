@@ -399,9 +399,31 @@ static void test_tune_desc(void) {
     CHECK(cd_tune_desc(&cd, 99, any_part, NULL) == NULL);
 }
 
+static void test_car_costs(void) {
+    static CareerData cd;
+    Buf b = {0};
+    g_tables = 1;
+    build_career(&b, 0);
+    size_t chunk = begin(&b, 0x34600);
+    pad(&b, 8);
+    for (int i = 0; i < 3; i++) {
+        uint8_t row[0x890] = {0};
+        snprintf((char *)row, 32, "CAR_%d", i);
+        uint32_t cost = i == 0 ? 18000 : i == 1 ? 10000000 : UINT32_MAX;
+        for (int k = 0; k < 4; k++) row[0x87c + k] = (uint8_t)(cost >> (8 * k));
+        put(&b, row, sizeof row);
+    }
+    end(&b, chunk);
+    CHECK(cd_parse_globalb(&cd, b.p, b.n) == 3);
+    CHECK(cd.nstock_paint == 3 && cd.stock_paint[0].car == hs("CAR_0"));
+    CHECK(cd.stock_paint[0].price == 18000 && cd.stock_paint[1].price == 0 && cd.stock_paint[2].price == 0);
+    free(b.p);
+}
+
 int main(void) {
     Buf b = { 0, 0, 0 };
     test_good();
+    test_car_costs();
     test_errors();
     test_tune_desc();
     test_hoods();

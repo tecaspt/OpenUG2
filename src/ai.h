@@ -7,6 +7,7 @@
 #include "debug.h"
 #include "race_ai_source.h"
 #include "career_data.h"
+#include "career_roads.h"
 
 #define N_AI 4
 #define N_RACE_AI 5
@@ -71,6 +72,8 @@ enum { AI_ENCOUNTER_CRUISE, AI_ENCOUNTER_RACING, AI_ENCOUNTER_WON, AI_ENCOUNTER_
 #define AI_OUTRUN_LEAD_IMPERIAL_M (AI_OUTRUN_LEAD_M + 4.9f)
 /* Free-roam cars follow the authored road paths, independently of circuits. */
 typedef struct {
+    int closure_selection;
+    unsigned closure_revision;
     int prev, from, to, after;
     float along, travelled, cruise_speed;
     int stop_reason, present;
@@ -99,6 +102,7 @@ typedef struct {
 } AiTraffic;
 typedef struct {
     N2Scene *scene;
+    const CareerRoads *career_roads;
     const float (*obst)[4], (*obstz)[2];
     const int *obstsrc;
     int nobst;
@@ -115,6 +119,7 @@ typedef struct {
     const AiTraffic *ambient_routes;
     int ambient_count;
     const RrOptions *race_options; /* borrowed opt-in; NULL preserves legacy policy */
+    int race_humans; /* 0: local policy; otherwise complete network field, including owner */
     /* Career road closures (0x3414d): lines with closed_bit set in their stage
        mask turn free-roam racers away. Borrowed; 0 bits means all open. */
     const CdBarrier *closed; int nclosed; uint32_t closed_bit;
@@ -247,7 +252,8 @@ float ai_race_pace(const AiCar *car,const AiRace *driver,int index,
                   const AiTrafficWorld *world,const AiCar *player);
 /* Places numbered source grids as one field. slot[0] is the player's 1-based place in that field and slot[k]
    opponent k's (rr_grid); NULL, or anything but a permutation of the field, leaves the player last.
-   Returns opponent count. Solo downhill returns zero with its player course
+   Returns opponent count. race_humans prepares remote slots on the authored grid.
+   Solo downhill returns zero with its player course
    and a borrowed player driver in drivers[0] for the physics checker. */
 int ai_race_prepare(const char *tracks_root,const WEvent *event,WRace *race,
         const AiTrafficWorld *world,N2Path *path,AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],

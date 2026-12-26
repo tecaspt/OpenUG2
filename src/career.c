@@ -1,6 +1,7 @@
 /* career.c -- career state, rules and save (OpenUG2 M6-S1). See career.h. Pure C99 + stdio. */
 #include "career.h"
 #include "settings.h"
+#include "save_atomic.h"
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -9,7 +10,7 @@
 
 #define CR_BUF_MAX 16384u
 /* Maximum known TLV payloads plus the unknown-TLV buffer. */
-#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 4096u)
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 4096u)
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -82,7 +83,7 @@ int32_t cr_apply_outrun(CareerState *s, const CareerData *cd, int won)
     int32_t stake = stage ? stage->outrun_stake : 0;
     int32_t delta = stake;
     if (!won) {
-        if (s->bank <= 0) return 0;
+        if (s->bank <= 0) { cr_refresh(s, cd); return 0; }
         delta = s->bank >= stake ? -stake : -(int32_t)s->bank;
     }
     s->bank += delta;
@@ -90,6 +91,7 @@ int32_t cr_apply_outrun(CareerState *s, const CareerData *cd, int won)
         s->outrun_wins[s->stage]++;
         cr_covers_sync(s, cd);
     }
+    cr_refresh(s, cd);
     return delta;
 }
 
@@ -242,24 +244,26 @@ int cr_stage_complete(const CareerState *s, const CareerData *cd)
 
 void cr_new(CareerState *s, const CareerData *cd, const char *car)
 {
-    (void)cd;
     memset(s, 0, sizeof *s);
     memset(s->tuning, 100, sizeof s->tuning);
     s->sms_ready = 1;
+    s->shops_ready = 1;
     s->started = 1; s->stage = 1; s->intro_done = 1;
     s->region = CR_REGION_UNKNOWN;
     if (car) { strncpy(s->car, car, sizeof s->car - 1); s->car[sizeof s->car - 1] = 0; }
     if (s->car[0]) { set_name(s->owned[0], s->car); s->nowned = 1; }
+    cr_refresh(s, cd);
 }
 
 void cr_new_stage0(CareerState *s, const CareerData *cd, int region)
 {
-    (void)cd;
     memset(s, 0, sizeof *s);
     memset(s->tuning, 100, sizeof s->tuning);
     s->sms_ready = 1;
+    s->shops_ready = 1;
     s->started = 1; s->stage = 0; s->intro_done = 0;
     s->region = (region == 0 || region == 1) ? (uint8_t)region : (uint8_t)CR_REGION_UNKNOWN;
+    cr_refresh(s, cd);
 }
 
 /* ---- retail career start (docs/parity/M6-CAREER.md "Career start sequence") ----
@@ -463,25 +467,17 @@ int cr_sponsor_choose(CareerState *s, const CareerData *cd, int sponsor)
     if (!cr_sponsor_eligible(s, cd, sponsor) || s->sponsor[s->stage]) return 0;
     s->sponsor[s->stage] = cd->sponsor[sponsor].hash;
     s->bank += cd->sponsor[sponsor].signing;
+    cr_refresh(s, cd);
     return 1;
 }
 static int sponsor_race(const CareerState *s, const CareerData *cd, int race)
 {
-    int sp = cr_sponsor_current(s, cd), used[CD_MAX_RACES] = {0};
+    int sp = cr_sponsor_current(s, cd);
     static const int types[] = {-1, 0, 5, 4, 1, 2};
-    if (sp < 0) return 0;
-    for (int k = 0; k < 3; k++) {
+    if (sp < 0 || race < 0 || race >= cd->nrace) return 0;
+    for (unsigned k = 0; k < sizeof cd->sponsor[sp].race; k++) {
         int selector = cd->sponsor[sp].race[k];
-        if (selector < 1 || selector > 5) continue;
-        for (int j = 0; j < cd->nrace; j++) {
-            const CdRace *r = &cd->race[j];
-            if (!used[j] && r->stage == s->stage && r->category == CD_CAT_SPONSOR &&
-                !r->suv && !r->hidden && r->type == types[selector]) {
-                used[j] = 1;
-                if (j == race) return 1;
-                break;
-            }
-        }
+        if (selector >= 1 && selector <= 5 && cd->race[race].type == types[selector]) return 1;
     }
     return 0;
 }
@@ -504,11 +500,11 @@ static int last_race(const CareerState *s, const CareerData *cd)
     return !race_done(s, st->final_race) ? f : cr_dvd_covers_met(s, cd, s->stage) ? -2 : -1;
 }
 
-int cr_available(const CareerState *s, const CareerData *cd, int race)
+int cr_eligible(const CareerState *s, const CareerData *cd, int race)
 {
     const CdRace *r;
     int ri;
-    if (race < 0 || race >= cd->nrace) return 0;
+    if (!s || !cd || race < 0 || race >= cd->nrace) return 0;
     r = &cd->race[race];
     if (r->stage != s->stage || r->type == CD_TYPE_SCRIPTED) return 0;
     /* Stage 0 has no events until the car purchase (0x527d30); its hidden race is the scripted opening drive. */
@@ -534,6 +530,126 @@ int cr_available(const CareerState *s, const CareerData *cd, int race)
                count_wins(s, cd, s->stage, CD_CAT_URL) >= (int)((r->unlock_arg >> 24) & 0xFF);
     default:                  return 0;
     }
+}
+
+/* 0x513600: world disciplines, SUV, then sponsor disciplines. */
+static int race_type_member(const CdRace *r, int type)
+{
+    static const int discipline[] = {0, 4, 5, 1, 2};
+    if (type == 5) return r->suv == 1;
+    if (type < 0 || type > 10) return 0;
+    if (type < 5) return r->category == CD_CAT_WORLD && r->suv != 1 && r->type == discipline[type];
+    return r->category == CD_CAT_SPONSOR && r->type == discipline[type - 6];
+}
+
+static int active_has(const CareerState *s, uint32_t hash)
+{
+    for (int i = 0; i < s->nactive; i++) if (s->active_race[i] == hash) return 1;
+    return 0;
+}
+
+static int active_count(const CareerState *s, const CareerData *cd, int type)
+{
+    int n = 0;
+    for (int i = 0; i < s->nactive; i++) {
+        int r = find_race(cd, s->active_race[i]);
+        if (r >= 0) n += type < 0 ? cd->race[r].hidden != 0 : race_type_member(&cd->race[r], type);
+    }
+    return n;
+}
+
+static int active_limit(const CareerState *s, const CareerData *cd, const CdStage *st, int type)
+{
+    static const int selector[] = {1, 3, 2, 4, 5};
+    if (type < 6) return type == 5 && !active_is_suv(s, cd) ? 0 : st->active_limit[type];
+    int sp = cr_sponsor_current(s, cd), n = 0;
+    if (sp < 0) return 0;
+    for (unsigned i = 0; i < sizeof cd->sponsor[sp].race; i++)
+        n += cd->sponsor[sp].race[i] == selector[type - 6];
+    for (int i = 0; i < cd->nrace; i++) {
+        const CdRace *r = &cd->race[i];
+        if (r->stage == s->stage && race_type_member(r, type) && race_done(s, r->name_hash)) n--;
+    }
+    return n > 0 ? n : 0;
+}
+
+static uint32_t start_seed;
+void cr_race_seed(uint32_t seed) { start_seed = seed; }
+
+static uint32_t race_random(CareerState *s, uint32_t bound)
+{
+    /* Small local generator; retail's global random stream is intentionally not shared. */
+    s->race_seed = s->race_seed * 1664525u + 1013904223u;
+    return s->race_seed % bound;
+}
+
+static void shops_sync(CareerState *s, const CareerData *cd);
+
+void cr_refresh(CareerState *s, const CareerData *cd)
+{
+    if (!s || !cd) return;
+    shops_sync(s, cd);
+    uint32_t old[CR_ACTIVE_MAX];
+    int count = s->nactive <= CR_ACTIVE_MAX ? s->nactive : 0;
+    memcpy(old, s->active_race, (size_t)count * sizeof *old);
+    memset(s->active_race, 0, sizeof s->active_race);
+    s->nactive = 0;
+    s->races_ready = 1;
+    if (!s->race_seed) s->race_seed = start_seed;
+    const CdStage *st = find_stage(cd, s->stage);
+    if (!s->started || !st || (s->stage == 0 && !s->nowned)) return;
+    int last = last_race(s, cd);
+    if (last >= 0) { s->active_race[s->nactive++] = cd->race[last].name_hash; return; }
+    if (last == -2) return;
+    int suv = active_is_suv(s, cd);
+    for (int i = 0; i < count; i++) {
+        int at = find_race(cd, old[i]);
+        if (at < 0) continue;
+        const CdRace *r = &cd->race[at];
+        if (r->stage == s->stage && !race_done(s, r->name_hash) &&
+            (r->suv != 1 || suv) && !active_has(s, r->name_hash))
+            s->active_race[s->nactive++] = r->name_hash;
+    }
+    for (int type = 0; type <= 10 && s->nactive < CR_ACTIVE_MAX; type++) {
+        int limit = active_limit(s, cd, st, type);
+        while (s->nactive < CR_ACTIVE_MAX && (limit == -1 || active_count(s, cd, type) < limit)) {
+            int candidate[CD_MAX_RACES], n = 0;
+            for (int i = 0; i < cd->nrace; i++) {
+                const CdRace *r = &cd->race[i];
+                if (r->stage != s->stage || r->category == CD_CAT_URL || r->hidden ||
+                    r->type == CD_TYPE_SCRIPTED || race_done(s, r->name_hash) ||
+                    active_has(s, r->name_hash) || !race_type_member(r, type) || (r->suv == 1 && !suv)) continue;
+                /* The career finale is reserved for the exclusive branch (0x527c92). */
+                if (r->name_hash == st->final_race && r->unlock_mode == CD_UNLOCK_SCRIPTED &&
+                    find_race(cd, r->unlock_arg) >= 0 && cd->race[find_race(cd, r->unlock_arg)].stage == s->stage) continue;
+                candidate[n++] = i;
+            }
+            if (!n) break;
+            /* Retail swaps every candidate with an index from the full candidate range. */
+            for (int i = 0; i < n; i++) {
+                int j = (int)race_random(s, (uint32_t)n), swap = candidate[i];
+                candidate[i] = candidate[j]; candidate[j] = swap;
+            }
+            s->active_race[s->nactive++] = cd->race[candidate[0]].name_hash;
+        }
+    }
+    for (int i = 0; i < cd->nrace && s->nactive < CR_ACTIVE_MAX; i++) {
+        const CdRace *r = &cd->race[i];
+        if (r->stage != s->stage || r->type == CD_TYPE_SCRIPTED || race_done(s, r->name_hash) ||
+            active_has(s, r->name_hash)) continue;
+        if (r->hidden && (s->stage != 0) &&
+            (st->hidden_limit == -1 || active_count(s, cd, -1) < st->hidden_limit))
+            s->active_race[s->nactive++] = r->name_hash;
+    }
+    for (int i = 0; i < cd->nrace && s->nactive < CR_ACTIVE_MAX; i++)
+        if (cd->race[i].category == CD_CAT_URL && !active_has(s, cd->race[i].name_hash) && cr_eligible(s, cd, i))
+            s->active_race[s->nactive++] = cd->race[i].name_hash;
+}
+
+int cr_available(const CareerState *s, const CareerData *cd, int race)
+{
+    if (!s || !cd || race < 0 || race >= cd->nrace) return 0;
+    return active_has(s, cd->race[race].name_hash) && cr_eligible(s, cd, race);
 }
 
 int cr_list(const CareerState *s, const CareerData *cd, int *out, int cap)
@@ -574,11 +690,13 @@ static void advance(CareerState *s, const CareerData *cd)
         if (!cr_stage_complete(s, cd) || !find_stage(cd, s->stage + 1)) break;
         s->stage++;
     }
+    cr_refresh(s, cd);
 }
 int cr_advance(CareerState *s, const CareerData *cd)
 {
     int before = s->stage;
     if (s->started && s->stage > 0) advance(s, cd);
+    else cr_refresh(s, cd);
     return s->stage != before;
 }
 
@@ -675,11 +793,108 @@ int cr_objective_done(CareerState *s, const CareerData *cd, int shop, CrOutcome 
 /* [inferred] M6 scope: only car lots and the crib (Garage hub) have a working screen. */
 static int rule_shop_works(const CdShop *p) { return p->type <= CD_SHOP_UNIQUES; }
 
+static int shop_seen(const CareerState *s, uint32_t hash)
+{
+    for (int i = 0; i < s->nshop_seen; i++) if (s->shop_seen[i] == hash) return 1;
+    return 0;
+}
+
+static void shop_see(CareerState *s, uint32_t hash)
+{
+    if (hash && !shop_seen(s, hash) && s->nshop_seen < CD_MAX_SHOPS) s->shop_seen[s->nshop_seen++] = hash;
+}
+
+/* Saves from before the discovery record: the shops the player could already use stay on the map. */
+static void shops_sync(CareerState *s, const CareerData *cd)
+{
+    if (s->shops_ready || !s->started || !cd->nshop) return;
+    for (int i = 0; i < cd->nshop; i++)
+        if (cd->shop[i].hidden && cd->shop[i].open_stage <= s->stage) shop_see(s, cd->shop[i].hash);
+    s->shops_ready = 1;
+}
+
+/* Markers often lie on the zone edge; tolerate their stored float rounding. */
+static int shop_point_near_zone(const CdZone *zone, float x, float y)
+{
+    if (point_in_quad(zone->poly, x, y)) return 1;
+    for (int i = 0, j = 3; i < 4; j = i++) {
+        float ax = zone->poly[j][0], ay = zone->poly[j][1];
+        float dx = zone->poly[i][0] - ax, dy = zone->poly[i][1] - ay;
+        float len = dx * dx + dy * dy, t = len > 0 ? ((x-ax)*dx + (y-ay)*dy) / len : 0;
+        if (t < 0) t = 0;
+        if (t > 1) t = 1;
+        dx = x - ax - t*dx; dy = y - ay - t*dy;
+        if (dx*dx + dy*dy <= 0.25f*0.25f) return 1;
+    }
+    return 0;
+}
+
+int cr_shop_height(const CareerData *cd, int shop, float *height)
+{
+    int z, m, gps;
+    const CdZone *zone;
+    if (!cd || !height || shop < 0 || shop >= cd->nshop) return 0;
+    z = find_zone(cd, cd->shop[shop].zone_hash);
+    if (z < 0) return 0;
+    zone = &cd->zone[z];
+    gps = zone->gps[0] || zone->gps[1];  /* zero XYZ is an absent goal, not sea-level evidence */
+    m = cd_find_marker(cd, cd->shop[shop].hash);
+    if (m >= 0) {
+        const CdMarker *marker = &cd->marker[m];
+        if (!isfinite(marker->x) || !isfinite(marker->y) || !isfinite(marker->z) ||
+            !shop_point_near_zone(zone, marker->x, marker->y)) return 0;
+        /* The approach can be on another level. If it disagrees by the entire
+         * entry tolerance, neither record proves the road height at this zone.
+         * Do not turn a suspect marker into an unreachable shop. */
+        if (gps && fabsf(marker->z - (float)zone->gps[2]) >= 8.f) return 0;
+        *height = marker->z;
+        return 1;
+    }
+    /* A distant GPS approach gives no safe height under the shop. */
+    if (!gps || !point_in_quad(zone->poly, (float)zone->gps[0], (float)zone->gps[1])) return 0;
+    *height = (float)zone->gps[2];
+    return 1;
+}
+
+static int shop_height_matches(const CareerData *cd, int shop, float z)
+{
+    static uint32_t warned;
+    float height;
+    if (!isfinite(z)) return 0;
+    if (cr_shop_height(cd, shop, &height)) {
+        /* Upstream development's shop_site_near uses an 8 m vertical gate. */
+        return fabsf(z - height) < 8.f;
+    }
+    if (shop < 32 && !(warned & (1u << shop))) {
+        fprintf(stderr, "shop entry: %s has no consistent in-zone marker/GPS height; keeping XY-only checks\n", cd->shop[shop].name);
+        warned |= 1u << shop;
+    }
+    return 1;
+}
+
+/* 0x512ff0: driving into the zone of a shop of an open stage puts it on the map, even while its own condition
+ * still keeps it closed. No message is shown. */
+int cr_shop_discover(CareerState *s, const CareerData *cd, float x, float y, float height)
+{
+    if (!s || !cd || !s->shops_ready) return -1;
+    for (int i = 0; i < cd->nshop; i++) {
+        const CdShop *p = &cd->shop[i];
+        if (!p->hidden || p->open_stage > s->stage || shop_seen(s, p->hash)) continue;
+        int z = find_zone(cd, p->zone_hash);
+        if (z < 0 || !point_in_quad(cd->zone[z].poly, x, y)) continue;
+        if (!shop_height_matches(cd, i, height)) continue;
+        shop_see(s, p->hash);
+        return i;
+    }
+    return -1;
+}
+
 int cr_shop_open(const CareerState *s, const CareerData *cd, int shop)
 {
     if (shop < 0 || shop >= cd->nshop) return 0;
     const CdShop *p = &cd->shop[shop];
     if (p->open_stage > s->stage || !rule_shop_works(p)) return 0;
+    if (p->hidden && s->shops_ready && !shop_seen(s, p->hash)) return 0;   /* 0x51313A */
     switch (p->known) {   /* 0x512870 */
     case CD_SHOP_IF_RACE: {
         int r = p->known_arg ? find_race(cd, p->known_arg) : -1;
@@ -691,14 +906,14 @@ int cr_shop_open(const CareerState *s, const CareerData *cd, int shop)
     }
 }
 
-int cr_shop_hit(const CareerState *s, const CareerData *cd, float x, float y)
+int cr_shop_hit(const CareerState *s, const CareerData *cd, float x, float y, float height)
 {
     int i;
     for (i = 0; i < cd->nshop; i++) {
         int z;
         if (!cr_shop_open(s, cd, i)) continue;
         z = find_zone(cd, cd->shop[i].zone_hash);
-        if (z >= 0 && point_in_quad(cd->zone[z].poly, x, y)) return i;
+        if (z >= 0 && point_in_quad(cd->zone[z].poly, x, y) && shop_height_matches(cd, i, height)) return i;
     }
     return -1;
 }
@@ -841,7 +1056,17 @@ int cr_shop_install(CareerState *s, const CareerData *cd, int shop, const Garage
 }
 
 /* ---- car lot ---- */
-int32_t cr_rule_car_price(const CareerData *cd, const char *car) { (void)cd; (void)car; return 0; }   /* [inferred] */
+int32_t cr_rule_car_price(const CareerData *cd, const char *car)
+{
+    if (!cd || !car || !car[0]) return 0;
+    uint32_t hash = name_hash(car);
+    for (int i = 0; i < cd->nstock_paint; i++)
+        if (cd->stock_paint[i].car == hash) {
+            int32_t price = cd->stock_paint[i].price;
+            return price > 0 && price < 10000000 ? price : 0;
+        }
+    return 0;
+}
 
 int cr_owns(const CareerState *s, const char *car)
 {
@@ -880,7 +1105,7 @@ int cr_lot_list(const CareerState *s, const CareerData *cd, const char *const *i
         if (!st) continue;
         memset(&out[k], 0, sizeof out[k]);
         set_name(out[k].name, inst[i]);
-        out[k].price = cr_rule_car_price(cd, inst[i]);
+        out[k].price = s->nowned ? cr_rule_car_price(cd, inst[i]) : 0;
         out[k].owned = (uint8_t)cr_owns(s, out[k].name);
         out[k].starter = st == 1;
         k++;
@@ -899,7 +1124,7 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
     if (cr_owns(s, car)) return CR_LOT_E_SAME;
     /* [inferred] Five garage slots: CR_MAX_OWNED is the career save's retail-facing bound. */
     if (s->nowned >= CR_MAX_OWNED) return CR_LOT_E_FULL;
-    price = cr_rule_car_price(cd, car);
+    price = s->nowned ? cr_rule_car_price(cd, car) : 0;
     if (price > 0 && s->bank < price) return CR_LOT_E_FUNDS;
     s->bank -= price;
     int new_slot = s->nowned++;
@@ -922,6 +1147,7 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
         if (sh >= 0 && cd->shop[sh].type == CD_SHOP_CAR_LOT) cr_objective_done(s, cd, sh, &o);
     }
     cr_covers_sync(s, cd);
+    cr_refresh(s, cd);
     o.stage_after = s->stage;
     if (out) *out = o;
     return CR_LOT_OK;
@@ -1477,6 +1703,21 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
         p = tlv(p, 16, 6u * CD_MAX_STAGES);
         for (i = 0; i < CD_MAX_STAGES; i++, p += 6) { p32(p, s->stage_rep[i]); p16(p + 4, s->stage_wins[i]); }
     }
+    if (s->races_ready) {
+        if (s->nactive > CR_ACTIVE_MAX) return 0;
+        p = tlv(p, 17, 8u + 4u * s->nactive);
+        p32(p, s->race_seed); p32(p + 4, s->nactive); p += 8;
+        for (i = 0; i < s->nactive; i++, p += 4) {
+            if (!s->active_race[i]) return 0;
+            for (int j = 0; j < i; j++) if (s->active_race[i] == s->active_race[j]) return 0;
+            p32(p, s->active_race[i]);
+        }
+    }
+    if (s->shops_ready) {
+        if (s->nshop_seen > CD_MAX_SHOPS) return 0;
+        p = tlv(p, 18, 4u * s->nshop_seen);
+        for (i = 0; i < s->nshop_seen; i++, p += 4) p32(p, s->shop_seen[i]);
+    }
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
      * that was cr_parse()d from a file a newer writer produced, but the bound is still checked
@@ -1648,6 +1889,21 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
             if (have_rep++ || l != 6u * CD_MAX_STAGES) return ST_E_CORRUPT;
             for (int i = 0; i < CD_MAX_STAGES; i++, d += 6) { t.stage_rep[i] = g32(d); t.stage_wins[i] = g16(d + 4); }
             break;
+        case 18:   /* optional: discovered shops; without it cr_refresh keeps every shop of the open stages */
+            if (t.shops_ready || l % 4u || l / 4u > CD_MAX_SHOPS) return ST_E_CORRUPT;
+            t.shops_ready = 1;
+            for (uint32_t i = 0; i < l; i += 4) shop_see(&t, g32(d + i));
+            break;
+        case 17:
+            if (t.races_ready || l < 8 || g32(d + 4) > CR_ACTIVE_MAX ||
+                l != 8u + 4u * g32(d + 4)) return ST_E_CORRUPT;
+            t.races_ready = 1; t.race_seed = g32(d); t.nactive = (uint8_t)g32(d + 4);
+            for (int i = 0; i < t.nactive; i++) {
+                t.active_race[i] = g32(d + 8 + 4 * i);
+                if (!t.active_race[i]) return ST_E_CORRUPT;
+                for (int j = 0; j < i; j++) if (t.active_race[i] == t.active_race[j]) return ST_E_CORRUPT;
+            }
+            break;
         default:
             if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
             memcpy(t.extra + t.nextra, v.b + pos, 8u + l);
@@ -1678,21 +1934,6 @@ static int cr_path(const char *root, const char *profile, const char *suffix, ch
     n = snprintf(out, cap, "%s/%s/%s%s", root, profile, CR_FILE_NAME, suffix);
     return (n < 0 || (size_t)n >= cap) ? ST_E_ARG : ST_OK;
 }
-static int write_atomic(const char *path, const char *tmp, const uint8_t *buf, size_t n)
-{
-    FILE *f = fopen(tmp, "wb");
-    int ok;
-    if (!f) return ST_E_NOTFOUND;
-    ok = fwrite(buf, 1, n, f) == n;
-    if (fflush(f) != 0) ok = 0;
-    if (fclose(f) != 0) ok = 0;
-    if (!ok) { remove(tmp); return ST_E_IO; }
-    if (rename(tmp, path) != 0) {
-        remove(path);                       /* Windows rename does not replace */
-        if (rename(tmp, path) != 0) { remove(tmp); return ST_E_IO; }
-    }
-    return ST_OK;
-}
 static int read_file(const char *path, uint8_t *buf, size_t cap, size_t *n)
 {
     FILE *f = fopen(path, "rb");
@@ -1706,15 +1947,16 @@ static int read_file(const char *path, uint8_t *buf, size_t cap, size_t *n)
 
 int cr_save_file(const char *root, const char *profile, const CareerState *s)
 {
-    char path[1024], tmp[1032];
+    char path[1024];
     uint8_t buf[CR_BUF_MAX];
     size_t n;
     int rc = cr_path(root, profile, "", path, sizeof path);
-    if (rc == ST_OK) rc = cr_path(root, profile, ".tmp", tmp, sizeof tmp);
     if (rc != ST_OK) return rc;
     n = cr_serialize(s, buf, sizeof buf);
     if (n == 0) return ST_E_ARG;
-    return write_atomic(path, tmp, buf, n);
+    SaveAtomic save;
+    if (!save_atomic_begin(&save, path)) return errno == ENOENT ? ST_E_NOTFOUND : ST_E_IO;
+    return save_atomic_end(&save, path, fwrite(buf, 1, n, save.file) == n) ? ST_OK : ST_E_IO;
 }
 
 int cr_load_file(const char *root, const char *profile, CareerState *s)
@@ -1732,22 +1974,23 @@ int cr_load_file(const char *root, const char *profile, CareerState *s)
 int cr_load_sync(const char *root, const char *profile, CareerState *s, const CareerData *cd)
 {
     int rc = cr_load_file(root, profile, s);
-    if (rc == ST_OK && cd) cr_covers_sync(s, cd);
+    if (rc == ST_OK && cd) { cr_covers_sync(s, cd); cr_refresh(s, cd); }
     return rc;
 }
 
 int cr_copy_file(const char *root, const char *from, const char *to)
 {
-    char src[1024], dst[1024], tmp[1032];
+    char src[1024], dst[1024];
     uint8_t buf[CR_BUF_MAX];
     size_t n = 0;
     int rc = cr_path(root, from, "", src, sizeof src);
     if (rc == ST_OK) rc = cr_path(root, to, "", dst, sizeof dst);
-    if (rc == ST_OK) rc = cr_path(root, to, ".tmp", tmp, sizeof tmp);
     if (rc != ST_OK) return rc;
     rc = read_file(src, buf, sizeof buf, &n);
     if (rc != ST_OK) return rc;
-    return write_atomic(dst, tmp, buf, n);
+    SaveAtomic save;
+    if (!save_atomic_begin(&save, dst)) return errno == ENOENT ? ST_E_NOTFOUND : ST_E_IO;
+    return save_atomic_end(&save, dst, fwrite(buf, 1, n, save.file) == n) ? ST_OK : ST_E_IO;
 }
 
 /* ---- career status: covers, star rating, progress (docs/parity/CAREER-STATUS.md) ---- */

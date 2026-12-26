@@ -66,6 +66,7 @@ FelEvent fel_input(FeLot *l, int in) {
     case FES_IN_ACCEPT: {
         if (!l->n) return FEL_EV_NONE;
         if (l->car[l->sel].owned) { l->msg = FEL_MSG_SAME_CAR; return FEL_EV_NONE; }
+        if (l->car[l->sel].price > l->bank) { l->msg = FEL_MSG_NO_FUNDS; return FEL_EV_NONE; }
         GdSpec spec;
         gd_spec(&spec, GD_LOT_PURCHASE, NULL);
         gd_open(&l->purchase, &spec);
@@ -238,11 +239,17 @@ void fel_sync(FeLot *l, GvScreen *s) {
     switch (l->msg) {
     case FEL_MSG_SAME_CAR: fill_arg(l->caption, sizeof l->caption, gv_text(a, 0x7ee84e4eu, "You're already driving your %s!"), display); break;  /* CAR_SELECT_SAME_CAR */
     case FEL_MSG_MUST_BUY: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x272ebebau, "Rachel needs her car back. You have to select a new car before you leave.")); break;  /* CAR_LOT_MUST_BUY */
+    case FEL_MSG_NO_FUNDS: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0xd1ac60beu, "You do not have enough bank to purchase this item.")); break;
     case FEL_MSG_FULL: snprintf(l->caption, sizeof l->caption, "Garage is full"); break; /* [inferred] */
     default: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x7edc9715u, "Car Lot")); break;  /* CAREER_CAR_LOT_TITLE */
     }
     /* Shared PLAYER_CASH update: 0x537f28–0x537f38 formats the bank with %$d. */
     fel_format_cash(l->cash, sizeof l->cash, l->bank);
+    if (l->msg == FEL_MSG_NONE && l->n && !l->car[l->sel].owned && l->car[l->sel].price > 0) {
+        char title[sizeof l->caption];
+        snprintf(title, sizeof title, "%s", l->caption);
+        snprintf(l->caption, sizeof l->caption, "%.150s - $%d", title, l->car[l->sel].price);
+    }
     l->status[0] = 0;
     for (int i = 0; i < s->scene.n; i++) {
         UgNode *n = &s->scene.nodes[i];

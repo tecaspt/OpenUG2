@@ -198,6 +198,70 @@ static void offscreen(SDL_Window *win, int half) {
     assert(!gl_error());
 }
 
+/* Each view owns a scene target, including an odd-height divider. The second
+ * view must neither sample nor repaint the first view's pixels. */
+static void split_frame(RenderTarget rt[2], SpeedBlur b[2], int moving,
+                        int direct, unsigned char *pixels) {
+    const int w=320, h=179;
+    static const float view[16]={1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1};
+    const float black[4]={0,0,0,1};
+    SpeedBlurMotion motion={{0},{0,0,-100},1,1};
+    assert(rhi_frame_begin(NULL)==RHI_OK);
+    assert(rhi_cmd_clear_main(black,1)==RHI_OK);
+    for(int i=0;i<2;i++) {
+        int height=i?h/2:h-h/2, y=i?0:h/2;
+        rt[i].partial=1;rt[i].view_y=y;rt[i].samples=4;
+        if(!direct)assert(render_target_begin(&rt[i],w,height,1.f));
+        else rhi_cmd_set_viewport(0,y,w,height);
+        RhiTexture image=picture(w,height,0);
+        rhi_cmd_bind_pipeline(plain);rhi_cmd_bind_vertex_buffer(0,triangle,0);
+        rhi_cmd_bind_texture(0,image);rhi_cmd_draw(3,0);
+        if(moving==i || moving==2)printf("split direct=%d half=%d moving=%d height=%d y=%d\n",direct,b[i].half,i,height,y);
+        if(moving==i || moving==2)assert(speed_blur_draw_view(&b[i],0,direct?y:0,w,height,
+                                                rhi_caps()->backend,&motion,view));
+        if(!direct)render_target_present(&rt[i]);
+        rhi_texture_destroy(image);
+    }
+    assert(rhi_read_pixels(0,0,w,h,RHI_READ_RGBA8,pixels,0)==RHI_OK);
+    assert(rhi_frame_end()==RHI_OK);
+}
+static void split_offscreen(SDL_Window *win) {
+    const int w=320,h=179;
+    SDL_SetWindowSize(win,w,h);SDL_PumpEvents();
+    for(int direct=0;direct<2;direct++)for(int half=0;half<2;half++) {
+        RenderTarget rt[2];memset(rt,0,sizeof rt);SpeedBlur b[2];memset(b,0,sizeof b);
+        b[0].half=b[1].half=half;
+        unsigned char *sharp=malloc(w*h*4),*out=malloc(w*h*4);
+        assert(sharp && out);
+        split_frame(rt,b,-1,direct,sharp);
+        for(int moving=0;moving<2;moving++) {
+            split_frame(rt,b,moving,direct,out);
+            int changed[2]={0,0};
+            /* Readback rows are top down. */
+            for(int y=0;y<h;y++)for(int x=0;x<w;x++) {
+                int i=y<h-h/2?0:1;
+                if(memcmp(sharp+4*(y*w+x),out+4*(y*w+x),4))changed[i]++;
+            }
+            assert(changed[moving]>w && changed[1-moving]==0);
+        }
+        /* Both views draw every frame: their differently sized textures must
+         * survive subsequent odd-height frames without reallocating. */
+        split_frame(rt,b,2,direct,out);
+        uint32_t ids[2][3];
+        for(int i=0;i<2;i++) {
+            assert(b[i].tex[1].id);
+            for(int t=0;t<3;t++)ids[i][t]=b[i].tex[t].id;
+        }
+        for(int frame=0;frame<3;frame++) {
+            split_frame(rt,b,2,direct,out);
+            for(int i=0;i<2;i++)for(int t=0;t<3;t++)assert(b[i].tex[t].id==ids[i][t]);
+        }
+        free(sharp);free(out);speed_blur_destroy(&b[0]);speed_blur_destroy(&b[1]);
+        render_target_destroy(&rt[0]);render_target_destroy(&rt[1]);
+    }
+    assert(!gl_error());
+}
+
 /* The blur's cost at the iPad's scene size. */
 static void bench(SDL_Window *win, int half, int copy) {
     RenderTarget rt = {0}; SpeedBlur b = {0}; b.half = half; b.copy = copy;
@@ -228,6 +292,8 @@ int main(int argc, char **argv) {
     fixtures();
     assert(SDL_Init(SDL_INIT_VIDEO) == 0);
     assert(rhi_prepare_window(RHI_BACKEND_DEFAULT) == RHI_OK);
+    /* Match the RGBA drawable used by the mobile host for direct scene copies. */
+    SDL_GL_SetAttribute(SDL_GL_ALPHA_SIZE, 8);
     SDL_Window *win = SDL_CreateWindow("blur", 0, 0, 640, 360, WINDOW_FLAGS);
     assert(win);
     RhiDeviceDesc device = {RHI_BACKEND_DEFAULT, 0, win};
@@ -235,6 +301,9 @@ int main(int argc, char **argv) {
     setup();
     offscreen(win, 0);
     offscreen(win, 1);
+#ifndef N2_VULKAN
+    split_offscreen(win);
+#endif
     if (argc > 1 && !strcmp(argv[1], "bench")) 
         for (int i = 0; i < 4; i++) bench(win, i & 1, i >> 1);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit();

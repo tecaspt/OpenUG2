@@ -37,7 +37,10 @@ typedef enum {
     GD_HELP                                                       /* HelpDialog_SMALL/MED/LARGE: title, body and
                                                                    * back caption; opened with a caller-chosen title,
                                                                    * body and language keys (gd_spec_help) */
+    ,GD_CREATE_PROFILE                                             /* MC_Main.fng: PC_NAME_ENTRY */
+    ,GD_CAREER_OVERWRITE                                         /* career restart: Yes / No, No default */
     ,GD_FE_QUIT                                                   /* front-end Quit Game: Quit Game / Cancel, Cancel default */
+,GD_NOTICE
 } GdKind;
 
 /* Dialog size, as retail names it (GenericDialog_SMALL / _MED / _LARGE, HelpDialog_SMALL, ...). */
@@ -105,6 +108,8 @@ typedef struct GdSpec {
     const char *message;          /* English text of that key (fallback when the table lacks it) */
     uint32_t label_key[GD_MAX_BUTTONS];   /* button labels; [2] = the third row (L3) */
     const char *label[GD_MAX_BUTTONS];
+    const char *entry;           /* borrowed editable text for GD_CREATE_PROFILE */
+    int single;                   /* a message with one button: the centred third one of the generic sheet (0x5585e0) */
     uint32_t back_key;            /* help caption (B) text key; 0 for the other kinds */
     const char *back_text;        /* English text of that key (fallback when the table lacks it) */
     uint32_t result_msg[GD_MAX_BUTTONS];  /* message posted for each button */

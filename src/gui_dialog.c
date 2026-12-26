@@ -182,11 +182,19 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         gd_spec_help(out, 0, NULL, 0, NULL, 0, NULL);
         return;
     }
-    if (kind == GD_DEFAULTS) {
+    if (kind == GD_CREATE_PROFILE) {             /* 0x556490: title and PC_NAME_ENTRY field */
+        out->package = "MC_Main.fng";
+        out->title_key = 0xf54cc524u; out->title = "Create Profile";
+        out->message_key = 0x7f8537efu; out->message = "Enter Name:";
+        out->initial_focus = 0;
+        return;
+    }
+    if (kind == GD_DEFAULTS || kind == GD_CAREER_OVERWRITE) {
         out->package = PKG_SMALL;
         out->package_key = KEY_PKG_SMALL;
-        out->message_key = T_DEFAULTS.key;
-        out->message = T_DEFAULTS.en;
+        /* Career question follows upstream development's main_menu.c. */
+        out->message_key = kind == GD_CAREER_OVERWRITE ? 0x4E20C880u : T_DEFAULTS.key;
+        out->message = kind == GD_CAREER_OVERWRITE ? "Overwrite Existing Save Game?" : T_DEFAULTS.en;
         out->label_key[0] = 0x0000F770u; out->label[0] = "Yes";
         out->label_key[1] = 0x0000061Cu; out->label[1] = "No";
         out->result_msg[0] = 0xD05FC3A3u;         /* FE message for the first button */
@@ -274,6 +282,14 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         out->result_msg[1] = MSG_DEFAULTS_NO;
         out->back_msg = MSG_DEFAULTS_NO;
         gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
+    if (kind == GD_NOTICE) {                      /* button3, the package's centre button: one answer */
+        out->package = PKG_SMALL;
+        out->package_key = KEY_PKG_SMALL;
+        out->label_key[0] = 0x00000639u; out->label[0] = "OK";
+        out->initial_focus = 0;
+        out->single = 1;
         return;
     }
     switch (kind) {
@@ -378,10 +394,19 @@ static GdResult result_of_button(int button) {
 
 void gd_input(GuiDialog *d, GdInput in) {
     if (!d->open || d->closing) return;
+    if (d->spec.kind == GD_CREATE_PROFILE) {
+        if (in == GD_IN_ACCEPT) choose(d, GD_RES_FIRST);
+        else if (in == GD_IN_BACK) choose(d, GD_RES_CANCEL);
+        return;
+    }
     int buttons = dialog_buttons(d);
     if (dialog_help(d)) {                                    /* a help sheet only dismisses */
         if (in == GD_IN_ACCEPT) choose(d, GD_RES_FIRST);
         else if (in == GD_IN_BACK) choose(d, GD_RES_CANCEL);
+        return;
+    }
+    if (d->spec.single) {
+        if (in == GD_IN_ACCEPT || in == GD_IN_BACK) choose(d, GD_RES_FIRST);
         return;
     }
     if (buttons == 3) {   /* rows stack bottom-to-top L1/L2/L3 (reverse vertical order) [data];
@@ -413,7 +438,7 @@ void gd_button_extent(GdKind kind, int button, float e[4]) {
         e[3] = 153.f;
         return;
     }
-    float cx = kind == GD_DEFAULTS || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS || kind == GD_NEW_PROFILE || kind == GD_FE_QUIT ? 150.0f : 151.0f;        /* button centres, 6 */
+    float cx = kind == GD_DEFAULTS || kind == GD_CAREER_OVERWRITE || kind == GD_CONTROLS_RESET || kind == GD_ENGAGE_RACE || kind == GD_LOT_PURCHASE || kind == GD_MAP_GPS || kind == GD_NEW_PROFILE || kind == GD_FE_QUIT ? 150.0f : 151.0f;        /* button centres, 6 */
     cx = button ? cx : -cx;
     e[0] = cx - 149.0f;                                      /* 128 + 21 */
     e[2] = cx + 149.0f;
@@ -430,6 +455,12 @@ void gd_spec_button_extent(const GdSpec *spec, int button, float e[4]) {
         e[2] = 268.0f;
         e[1] = btn_y - 10.0f;
         e[3] = btn_y + 10.0f;
+        return;
+    }
+    if (spec->single) {                                      /* the centred third button */
+        if (button != 0) { e[0] = e[1] = e[2] = e[3] = 0; return; }
+        gd_button_extent(spec->kind, 0, e);
+        e[0] = -149.0f; e[2] = 149.0f; e[1] += btn_y - 74.f; e[3] += btn_y - 74.f;
         return;
     }
     if (buttons == 3) {   /* authored 512 x 42 row strips [data]. The composed sheet stacks its
@@ -461,7 +492,7 @@ int gd_pointer_click(GuiDialog *d, float x, float y) {
         if (x >= e[0] && x <= e[2] && y >= e[1] && y <= e[3]) { choose(d, GD_RES_FIRST); return 1; }
         return 0;
     }
-    int buttons = dialog_buttons(d);
+    int buttons = d->spec.single ? 1 : dialog_buttons(d);
     for (int b = 0; b < buttons; b++) {
         float e[4];
         gd_spec_button_extent(&d->spec, b, e);

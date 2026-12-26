@@ -88,6 +88,7 @@ extern volatile float g_road_vol;   /* road noise 0..0.35 (road_noise_level), be
 extern volatile float g_road_mps;   /* road speed, for the pitch of the road noise */
 extern volatile float g_tire_gain;  /* the Tire volume option: skids and road noise */
 extern volatile float g_hit;        /* collision thud amplitude (main sets, cb decays) */
+extern volatile float g_skid2;      /* second local car tyre slide */
 extern volatile float g_skid;       /* tyre-screech volume while drifting */
 struct SfxGame;
 extern struct SfxGame *volatile g_sfx_game;   /* M8 retail effects (sfx_game.h); set after audio_init */
@@ -107,6 +108,11 @@ extern volatile float g_music_gain_menu, g_music_gain_game;
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues);
 void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues);
 extern volatile float g_scrape;     /* quiet, continuous world-wall friction */
+/* Game-thread collision input, independent of when the device consumes its latch. */
+void audio_impact(float strength);
+float audio_tick_impact(void);
+/* Enter, clear on discontinuity, and leave the replay's private sound state. */
+void audio_replay(SDL_AudioDeviceID device, int mode);
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt);
 /* Trigger the existing exhaust pop from a driving event. */
 void audio_backfire(SDL_AudioDeviceID device, float intensity);

@@ -164,6 +164,7 @@ static int parse_token(InputScript *s, char *tok, char *err, size_t en) {
                 for (i = 0; name[i]; i++) if (name[i] == '_') name[i] = ' ';
                 k = SDL_GetKeyFromName(name);
             }
+            if (k == SDLK_UNKNOWN && strcmp(val, "Comma") == 0) k = SDLK_COMMA;   /* a comma ends a command */
             if (k == SDLK_UNKNOWN) { set_err(err, en, "unknown key name '%s'", val); return 0; }
             it->kind = IS_KEY;
             it->a = (int)k;

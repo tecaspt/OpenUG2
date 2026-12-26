@@ -22,7 +22,7 @@ extern "C" {
 
 typedef enum { TC_STEER_L, TC_STEER_R, TC_GAS, TC_BRAKE, TC_NOS, TC_HANDBRAKE, TC_CAMERA, TC_PAUSE,
                TC_SHIFT_UP, TC_SHIFT_DOWN, TC_ENTER_RACE, TC_COUNT } TcButton;
-enum { TC_CTX_DRAG = 1, TC_CTX_OUTRUN = 2, TC_CTX_SHOP = 4 };
+enum { TC_CTX_DRAG = 1, TC_CTX_OUTRUN = 2, TC_CTX_SHOP = 4, TC_CTX_MANUAL = 8, TC_CTX_PRESENTATION = 16 };
 
 #define TC_MAX_TOUCHES 10
 
@@ -41,12 +41,16 @@ typedef struct TcTouch {
 typedef struct TouchControls {
     int enabled, active, accept_mouse;
     int suppressed;
+    int upper_half;                  /* split screen: the overlay belongs to player one's view, the top half of the window */
     unsigned ctx;
     float aspect;
     int win_w, win_h;                /* logical point size; also mouse-event fallback */
     TcTouch touch[TC_MAX_TOUCHES];
     uint32_t tap_t0;                 /* two-finger tap gesture in progress (see TC_TAP_MS) */
     int tap_max, tap_spoiled;
+    int menu_finger;
+    int64_t menu_id;
+    float menu_x, menu_y, menu_dx, menu_dy;
 } TouchControls;
 
 /* enabled 0 = never shows, never reports. start_active: shown before the first touch. */
@@ -55,7 +59,13 @@ void tc_init(TouchControls *t, int enabled, int start_active, int accept_mouse_t
 void tc_set_frame(TouchControls *t, int suppressed, unsigned ctx, float aspect);
 /* SDL window size in logical points, independent of drawable backing scale. */
 void tc_set_window_size(TouchControls *t, int w, int h);
-/* Feeds one event; returns the press-edge CbAction bits (CAMERA, STEER_L/R, SHIFT_UP/DOWN in the drag context,
+/* Release driving holds and any menu pointer owner, including at a movie boundary. */
+void tc_reset_input(TouchControls *t);
+/* A browse finger is consumed until release; a tap returns a press and release,
+ * while a swipe returns one navigation key. Other events return -1 unchanged.
+ * The host must ignore SDL's synthetic touch-mouse events while using this path. */
+int tc_browse_events(TouchControls *t, const SDL_Event *event, int w, int h, SDL_Event out[2]);
+/* Feeds one event; returns the press-edge CbAction bits (CAMERA, STEER_L/R, SHIFT_UP/DOWN in the drag or manual context,
  * ENTER_RACE in the outrun context; PAUSE on a finger lifting inside the button, or at the end of a two-finger tap). */
 uint32_t tc_event(TouchControls *t, const SDL_Event *e);
 /* CbAction bits of the buttons held now (PAUSE is never held). */

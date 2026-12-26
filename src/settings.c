@@ -1,5 +1,6 @@
 /* settings.c — OpenUG2 persistent settings backend (see settings.h, docs/cleanroom-settings). */
 #include "settings.h"
+#include "save_atomic.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -501,11 +502,20 @@ int st_profile_save(const char *root, const StProfile *p) {
     rc = make_dirs(root);
     if (rc == ST_OK) rc = make_dir(dir);
     if (rc == ST_OK) {
-        FILE *f = profile_open(dir, p->name, 1); /* create/truncate; not atomic (3.3) */
-        if (!f) rc = ST_E_IO;
-        else {
-            if (fwrite(buf, 1, n, f) != n) rc = ST_E_IO;
-            if (fclose(f) != 0) rc = ST_E_IO;
+        SaveAtomic save;
+        /* Retain the existing checks against special files and linked directories. */
+#ifdef _WIN32
+        DWORD da = GetFileAttributesA(dir), pa = GetFileAttributesA(path);
+        if (da == INVALID_FILE_ATTRIBUTES || (da & FILE_ATTRIBUTE_REPARSE_POINT) ||
+            (pa != INVALID_FILE_ATTRIBUTES && (pa & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))) rc = ST_E_IO;
+#else
+        struct stat ds, ps;
+        if (lstat(dir, &ds) != 0 || !S_ISDIR(ds.st_mode) ||
+            (lstat(path, &ps) == 0 && (!S_ISREG(ps.st_mode) || ps.st_nlink != 1))) rc = ST_E_IO;
+#endif
+        if (rc == ST_OK) {
+            if (!save_atomic_begin(&save, path)) rc = ST_E_IO;
+            else if (!save_atomic_end(&save, path, fwrite(buf, 1, n, save.file) == n)) rc = ST_E_IO;
         }
     }
     free(buf);
@@ -1223,6 +1233,20 @@ void st_gfx_apply_preset(StGraphics *g, const StGfxCaps *c, int level, double gp
         g->v[k_preset[i].slot] = v;
     }
     if (level >= 4 && gpu_score > 4.0) g->v[ST_GFX_RESOLUTION] = 1;
+}
+
+/* No level was ever chosen: the game then runs its built-in look (graphics_policy.h), and the values
+   say so, instead of the zeros of an empty store. The level stays 0 until the player changes something. */
+void st_gfx_unset_values(StGraphics *g) {
+    if (g->v[ST_GFX_PERF_LEVEL] > 0) return;
+    for (size_t i = 0; i < sizeof k_preset / sizeof *k_preset; i++) {
+        int slot = k_preset[i].slot;
+        if (slot != ST_GFX_FSAA && slot != ST_GFX_TEXTURE_FILTERING && slot != ST_GFX_VSYNC) g->v[slot] = k_preset[i].v[4];
+    }
+    g->v[ST_GFX_CAR_ENV_MAP_UPDATE] = 0;
+#ifdef N2_IOS
+    g->v[ST_GFX_FSAA] = 1;   /* post_policy: 4 samples there with no level */
+#endif
 }
 
 int st_perf_level(int cpu_mhz, double gpu_score) {

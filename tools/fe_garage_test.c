@@ -116,10 +116,10 @@ static void test_save_recovery(void) {
  uint32_t old=r.serial;feg_ack(g,r.serial+1,1,NULL);assert(!p.calls);
  feg_ack(g,r.serial,1,NULL);assert(p.calls==1&&feg_busy(g));
  assert(feg_take(g,&r)&&r.action==GAR_RESTORE&&!r.config.car.body_kit);
- feg_ack(g,r.serial,0,"synthetic GPU failure");assert(strstr(feg_status(g),"restore failed"));
+ feg_ack(g,r.serial,0,"synthetic GPU failure");assert(strstr(feg_status(g),"Save Failed"));
  feg_input(g,FES_IN_BACK);assert(feg_take(g,&r)&&r.action==GAR_RESTORE);
  feg_ack(g,r.serial,1,NULL);assert(feg_advance(g,0)&&feg_page(g)==FEG_SLOTS&&!feg_busy(g));
- assert(strstr(feg_status(g),"Save failed"));
+ assert(strstr(feg_status(g),"Save Failed"));
  /* A reset/new edit must not reuse a serial that can write another Keep. */
  assert(feg_use_catalog(g,cat,&cfg));p.result=0;
  assert(feg_input(g,FES_IN_ACCEPT)==1&&feg_input(g,FES_IN_ACCEPT)==1);

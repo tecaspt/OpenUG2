@@ -30,6 +30,81 @@ static int configured_init(Stage1Drive *s,const DrvCar *car,const ResCar *air,fl
 static const ResCar resistance={.drag=.0005f,.front=.12f,.rear=.18f,.limit_mph=0};
 typedef struct { Stage1Drive drive;float p[3],v[2],h,s;int tick; } Trace;
 static void init(Trace *t,float mass){memset(t,0,sizeof *t);DrvCar c=car(mass);assert(configured_init(&t->drive,&c,&resistance,0)==0);}
+/* Invented resources: neutral composition except a half-grip tyre profile.
+ * These exercise the formulas without storing executable data. */
+static DriftDriveData drift_fixture(void) {
+    DriftDriveData d={.loaded=1,.rate_scale=240};
+    d.counter=(DriftCurve){.count=2,.start=0,.step=1,.value={.25f,1}};
+    d.rear=(DriftCurve){.count=2,.start=0,.step=1,.value={1,1}};
+    for(int k=0;k<3;k++) {
+        for(int i=2;i<6;i++)d.profile[k][i]=d.profile[k][i+11]=1;
+        for(int i=7;i<11;i++)d.profile[k][i]=d.profile[k][i+11]=.5f;
+        d.blend[k]=.5f;d.rear_scale[k]=1;
+        for(int i=0;i<3;i++)d.yaw[k][i]=-(i+1);
+    }
+    for(int k=0;k<2;k++)for(int i=0;i<7;i++){d.yaw_curve[k][i][0]=i*.25f;d.yaw_curve[k][i][1]=i*.125f;}
+    return d;
+}
+static void drift_parser1(void) {
+    size_t n=0x100200;unsigned char *exe=calloc(1,n);assert(exe);
+    /* A synthetic PE section mapping [0x770000,0x870000). */
+#define DPUT(at,v) do { uint32_t bits=(v);memcpy(exe+(at),&bits,4); } while(0)
+#define DAT(va) (exe+0x200+(va)-0x770000)
+    exe[0]='M';exe[1]='Z';DPUT(60,0x80);memcpy(exe+0x80,"PE\0\0",4);
+    exe[0x86]=1;exe[0x94]=0xe0;DPUT(0x80+24+28,0x400000);
+    DPUT(0x178+12,0x370000);DPUT(0x178+16,0x100000);DPUT(0x178+20,0x200);
+    DriftDriveData d=drift_fixture(),out={0};
+    for(int k=0;k<3;k++) {
+        unsigned char *p=DAT(0x7fc2d0+0x144*k);
+        memcpy(p,d.yaw[k],12);memcpy(p+12,d.blend+k,4);memcpy(p+16,d.rear_scale+k,4);memcpy(p+20,d.profile[k],88);
+    }
+    memcpy(DAT(0x783ae8),&d.rate_scale,4);
+    for(int k=0;k<2;k++) {
+        const DriftCurve *c=k?&d.rear:&d.counter;uint32_t count=c->count,ptr=0x7ff000+0x100*k;
+        unsigned char *p=DAT(k?0x7fc910:0x7e9ec4);
+        memcpy(p,&count,4);memcpy(p+4,&c->start,4);memcpy(p+12,&c->step,4);memcpy(p+16,&ptr,4);
+        memcpy(DAT(ptr),c->value,4*c->count);
+        for(int i=0;i<14;i++) {
+            p=DAT((k?0x77dfb0:0x77e040)+10*i);uint32_t dest=(k?0x86b5e8:0x86b5b0)+4*i;
+            p[0]=0xc7;p[1]=5;memcpy(p+2,&dest,4);memcpy(p+6,&d.yaw_curve[k][i/2][i%2],4);
+        }
+    }
+    assert(drift_drive_parse(exe,n,&out)&&!memcmp(&d,&out,sizeof d));
+    DriftDriveData saved=out;DAT(0x77dfb0)[2]^=1;
+    assert(!drift_drive_parse(exe,n,&out)&&!memcmp(&saved,&out,sizeof out));
+    DAT(0x77dfb0)[2]^=1;
+    assert(!drift_drive_parse(exe,0x300,&out)&&!memcmp(&saved,&out,sizeof out));
+    free(exe);
+#undef DAT
+#undef DPUT
+}
+static void drift_mode1(void) {
+    Trace t;init(&t,1.2f);Stage1Drive before=t.drive;
+    stage1_drive_drift(&t.drive,NULL,NULL);assert(!memcmp(&before,&t.drive,sizeof before));
+    DriftDriveData data=drift_fixture();
+    stage1_drive_drift(&t.drive,&data,NULL);
+    assert(t.drive.drift_data==&data&&t.drive.drivetrain.car.mu_slide[0]==before.drivetrain.car.mu_slide[0]*.5f);
+    assert(!memcmp(t.drive.drivetrain.car.torque,before.drivetrain.car.torque,sizeof before.drivetrain.car.torque));
+    Stage1Drive same=t.drive;stage1_drive_drift(&t.drive,&data,NULL);assert(!memcmp(&same,&t.drive,sizeof same));
+    stage1_drive_controls(&t.drive,1,1,0);assert(t.drive.transmission_manual&&stage1_drive_command(&t.drive,0)==3);
+    stage1_drive_reset(&t.drive,t.v,0);assert(t.drive.drift_data==&data&&t.drive.transmission_manual);
+    stage1_drive_drift(&t.drive,NULL,NULL);
+    assert(!memcmp(&t.drive.drivetrain.car,&before.drivetrain.car,sizeof before.drivetrain.car));
+    assert(!memcmp(&t.drive.resistance_car,&before.resistance_car,sizeof before.resistance_car));
+    /* Each drive-layout boundary uses the pre-composition share; upgrade means
+     * interpolate endpoints and do not compound when sampled again. */
+    for(int test=0;test<4;test++) {
+        float share[]={nextafterf(.2f,0),.2f,.8f,nextafterf(.8f,1)};
+        int k=test==0?0:test==3?2:1;
+        init(&t,1.2f);t.drive.drivetrain.car.rear_share=share[test];
+        for(int i=7;i<11;i++)data.profile[k][i+11]=1;
+        DrvUpgrade up={.tires=.5f};stage1_drive_drift(&t.drive,&data,&up);
+        assert(t.drive.drift_layout==k&&t.drive.drivetrain.car.mu_peak[0]==car(1.2f).mu_peak[0]*.75f);
+    }
+    /* Parser failure leaves an already usable resource object intact. */
+    DriftDriveData saved=data;unsigned char invalid[64]={0};
+    assert(!drift_drive_parse(invalid,sizeof invalid,&data)&&!memcmp(&data,&saved,sizeof data));
+}
 static void step(Trace *t,float pedal,int hb,unsigned contact){
     PhysRideState ride={.contact_mask=contact};
     stage1_drive_step(&t->drive,t->p,t->v,&t->h,&t->s,pedal,0,hb,NULL,NULL,&ride);
@@ -883,10 +958,71 @@ static void drag_composition_test(void){
     assert(!stage1_drag_config(&tuned.drive,&b,&bc));
     assert(!memcmp(&b,&old,sizeof b)&&!memcmp(&bc,&old_config,sizeof bc));
 }
+static void press(Stage1Drive *s,int up,int down){stage1_drive_controls(s,1,up,down);stage1_drive_controls(s,1,0,0);}
+static void manual_tests(void){
+    Trace t,other;init(&t,1.2f);init(&other,1.2f);Stage1Drive *s=&t.drive;
+    Drivetrain *d=&s->drivetrain;const int top=d->car.gear_count+1;
+    stage1_drive_controls(s,1,0,0);assert(s->manual_gear==2&&!other.drive.transmission_manual);
+    for(int i=0;i<60;i++)step(&t,1,0,15);
+    assert(d->gear==2);
+    for(int i=0;i<900;i++)step(&t,1,0,15);
+    assert(d->gear==2);                                  /* no shift of its own at the limiter */
+    float first=t.s;
+    stage1_drive_controls(s,1,1,0);stage1_drive_controls(s,1,1,0);assert(s->manual_gear==3); /* held: one step */
+    stage1_drive_controls(s,1,0,0);
+    for(int i=0;i<600;i++)step(&t,1,0,15);
+    assert(d->gear==3&&t.s>first);
+    for(int i=0;i<12;i++)press(s,1,0);
+    assert(s->manual_gear==top);
+    for(int i=0;i<120;i++)step(&t,0,0,15);
+    assert(d->gear==top);
+    while(s->manual_gear>2)press(s,0,1);                 /* nothing refuses a shift down */
+    for(int i=0;i<120;i++)step(&t,0,0,15);
+    assert(d->gear==2&&isfinite(t.s)&&isfinite(d->omega_e));
+    press(s,0,1);press(s,0,1);assert(s->manual_gear==DRV_GEAR_N);
+    for(int i=0;i<120;i++)step(&t,1,0,15);
+    assert(d->gear==DRV_GEAR_N);
+    press(s,1,0);for(int i=0;i<120;i++)step(&t,1,0,15);
+    assert(d->gear==2);
+    press(s,1,0);press(s,1,0);for(int i=0;i<120;i++)step(&t,1,0,15);
+    assert(d->gear==4);
+    stage1_drive_controls(s,0,0,0);assert(stage1_drive_command(s,0)==DRV_CMD_AUTO);
+    stage1_drive_controls(s,1,1,0);assert(s->manual_gear==5); /* starts from the car's gear */
+    stage1_drive_controls(s,0,1,0);stage1_drive_controls(s,1,1,0);
+    assert(s->manual_gear==4);                           /* changing the option invents no press */
+    stage1_drive_reset(s,t.v,t.h);assert(s->transmission_manual&&s->manual_gear==2);
+    init(&t,1.2f);s=&t.drive;d=&s->drivetrain;stage1_drive_controls(s,1,0,0);
+    s->start_hold=1;for(int i=0;i<60;i++){step(&t,1,0,15);press(s,1,0);}
+    assert(d->gear==DRV_GEAR_N);
+    s->start_hold=0;for(int i=0;i<180;i++)step(&t,.2f,0,15);
+    assert(d->gear==2);
+    for(int i=0;i<900;i++)step(&t,-1,0,15);
+    assert(d->gear==DRV_GEAR_R&&t.s<0);
+    press(s,1,0);assert(s->manual_gear==DRV_GEAR_R);
+    for(int i=0;i<900;i++)step(&t,1,0,15);
+    assert(d->gear==2&&t.s>0);
+}
+/* Automatic trace captured before manual gears. */
+static void automatic_trace_test(void){
+    Trace t;init(&t,1.2f);uint32_t hash=2166136261u;
+    for(int i=0;i<1800;i++){
+        float pedal=i<900?1:i<1200?0:-1;
+        step(&t,pedal,i>=1500,15);
+        float values[]={t.p[0],t.p[1],t.v[0],t.v[1],t.s,
+            t.drive.drivetrain.omega_e,t.drive.drivetrain.engage,
+            t.drive.drivetrain.wheel[0].omega,t.drive.drivetrain.wheel[2].omega};
+        for(unsigned j=0;j<sizeof values/sizeof *values;j++){
+            uint32_t bits;memcpy(&bits,&values[j],4);hash=(hash^bits)*16777619u;
+        }
+        hash=(hash^(unsigned)t.drive.drivetrain.gear)*16777619u;
+        hash=(hash^(unsigned)t.drive.drivetrain.target_gear)*16777619u;
+    }
+    assert(hash==0x88156f94u);
+}
 int main(int argc,char **argv){
     parser_test();
     if(argc>1 && !strcmp(argv[1],"--parser-only")) { puts("Stage 1 parser tests passed"); return 0; }
-    numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();phys_selftest();
+    automatic_trace_test();manual_tests();numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();phys_selftest();drift_parser1();drift_mode1();
     if(argc>1&&argv[1]&&argv[1][0])setenv("OPENUG2_TEST_DATA",argv[1],1);
     retail_test();
     puts("Stage 1 gameplay adapter tests passed");return 0;

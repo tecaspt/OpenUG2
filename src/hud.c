@@ -72,6 +72,9 @@ struct Hud {
  HudAnimation drag_pulse,drag_redline,drag_caption;
  HudAnimation neighbourhood;
  int neighbourhood_node;
+ HudAnimation lead;                 /* Out_Run_Message */
+ int lead_node,lead_serial;
+ double lead_clock;
  int neighbourhood_visible;
  uint32_t neighbourhood_shown;
  const char *neighbourhood_text;
@@ -515,6 +518,7 @@ static void init_shader(Hud*h){
    for everything else and is what hud_free keeps, freeing only the view's layout and
    handle. The owner must outlive the view, and shared GL objects are sound only because
    draws stay sequential on the GL thread. */
+static void release_layout(Hud*h);
 Hud *hud_init_view(Hud *owner){
  if(!owner)return NULL;
  Hud *v=malloc(sizeof *v);
@@ -527,6 +531,12 @@ Hud *hud_init_view(Hud *owner){
  memcpy(v->origin,owner->origin,sizeof v->origin);
  v->city_map_scale=owner->city_map_scale;
  v->split_slot=-1;v->split_outrun=0;
+ memcpy(v->fonts,owner->fonts,sizeof v->fonts);v->font_count=owner->font_count;
+ v->hud_shader=owner->hud_shader;v->hud_params=owner->hud_params;
+ v->tri_pipe=owner->tri_pipe;v->line_pipe=owner->line_pipe;v->add_pipe=owner->add_pipe;
+ v->vbo=owner->vbo;v->ibo=owner->ibo;v->line_ibo=owner->line_ibo;
+ v->centre_texture=owner->centre_texture;v->skin=owner->skin;v->data_root=owner->data_root;
+ release_layout(v);   /* every node index to "none" */
  v->layout_mode=-1;   /* the owner's layout, and its node indices, are not ours */
  return v;
 }
@@ -703,6 +713,7 @@ static void release_layout(Hud*h){
  ug_fng_free(&h->script_package);
  h->drag_pulse=(HudAnimation){0};h->drag_redline=(HudAnimation){0};h->drag_caption=(HudAnimation){0};
  h->neighbourhood=(HudAnimation){0};h->neighbourhood_node=-1;h->neighbourhood_shown=0;h->neighbourhood_visible=0;
+ h->lead=(HudAnimation){0};h->lead_node=-1;h->lead_serial=0;h->lead_clock=NAN;
  h->neighbourhood_text=NULL;h->neighbourhood_clock=NAN;
  h->drag_shift_seen=0;h->drag_overrev_caption=0;h->drag_caption_text=NULL;
  h->style_queue.active=0;
@@ -806,6 +817,10 @@ static int load_layout(Hud*h,int mode){
  if(mode==0&&!split){
   h->neighbourhood_node=node_named(h,"Region_Message");
   bind_animation(h,&h->neighbourhood,h->neighbourhood_node);
+ }
+ if(!split){
+  h->lead_node=node_named(h,"Out_Run_Message");
+  bind_animation(h,&h->lead,h->lead_node);
  }
  /* Drag's NOS targets belong to a separate group. */
  if(mode==2){
@@ -1103,20 +1118,29 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    h->text_offset[1]=compact[1]-split[1];
   }
   if(k==HR_BANNER){memset(h->tint_rgba,255,4);h->tint_on=1;}
-  text(h,i,buf,w,height);h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
+  char *second=k==HR_BANNER?strchr(buf,'\n'):NULL;   /* "Winner!" over the time: two lines about the anchor */
+  Font *face=second&&n->resource<h->package.resource_count&&h->package.resources[n->resource].kind==2?font_for(h,n):NULL;
+  if(second)*second++=0;
+  float half=face?(float)(face->metrics.line*n->size[1]*.5):0;
+  h->text_offset[1]-=half;
+  text(h,i,buf,w,height);
+  if(second){h->text_offset[1]+=2*half;text(h,i,second,w,height);}
+  h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
  }
 }
 /* Gap sampling is independent of the name/gap presentation cycle. */
 static void leaderboard_text(Hud*h,const HudState*s,int w,int height){
  int n=s->leaderboard_count;if(n<2||n>6||h->split_slot>=0)return;
- hud_race_gaps_step(&h->leaderboard_gaps,s);
+ if(!s->network_outrun)hud_race_gaps_step(&h->leaderboard_gaps,s);
  int order[6];
  for(int j=0;j<n;j++){
   order[j]=j;
   for(int k=j;k>0&&s->leaderboard_progress[order[k]]>s->leaderboard_progress[order[k-1]];k--){int t=order[k];order[k]=order[k-1];order[k-1]=t;}
  }
  for(int row=0;row<n&&row<4;row++){
-  char rank[16],value[64];int car=order[row];snprintf(rank,sizeof rank,"%d :",row+1);
+  char rank[16],value[64];int car=order[row];
+  if(s->network_outrun)rank[0]=0; /* multiplayer live ranks remain untraced */
+  else snprintf(rank,sizeof rank,"%d :",row+1);
   hud_race_leaderboard_text(&h->leaderboard_gaps,s,car,value);
   text(h,h->leaderboard_rank[row],rank,w,height);
   HudAnimation *a=&h->leaderboard_animation[row][0];
@@ -1275,6 +1299,14 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   if(hud_neighbourhood_changed(&h->neighbourhood_shown,&h->neighbourhood_visible,s->neighbourhood_key,s->neighbourhood_enabled)){
    h->neighbourhood_text=s->neighbourhood_text;
    ug_player_start(&h->neighbourhood.player,ug_hash_upper("ZoomIn"),&h->neighbourhood.props);
+  }
+ }
+ if(h->lead_node>=0&&s->network_outrun){
+  double elapsed=s->clock_ms-h->lead_clock;h->lead_clock=s->clock_ms;
+  ug_player_update(&h->lead.player,isfinite(elapsed)&&elapsed>=0&&elapsed<=FLT_MAX?(float)elapsed:0,&h->lead.props);
+  if(s->outrun_lead_serial!=h->lead_serial){
+   h->lead_serial=s->outrun_lead_serial;
+   ug_player_start(&h->lead.player,ug_hash_upper("ZoomIn"),&h->lead.props);
   }
  }
  h->resolved=h->drawn=0;
@@ -1536,6 +1568,14 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   memcpy(n->quaternion,h->neighbourhood.props.w+UG_P_ROT,sizeof n->quaternion);
   animation_tint(&h->neighbourhood.props,h->tint_rgba);h->tint_on=1;
   text(h,h->neighbourhood_node,h->neighbourhood_text,w,height);h->tint_on=0;*n=saved;
+ }
+ if(!s->gauge_only&&s->network_outrun&&s->outrun_lead_text&&h->lead_node>=0&&h->lead_serial&&h->lead.player.running&&!(s->race_over_text&&s->race_over_text[0])){
+  HaNode *n=&h->package.nodes[h->lead_node], saved=*n;
+  memcpy(n->size,h->lead.props.w+UG_P_SIZE,sizeof n->size);
+  memcpy(n->position,h->lead.props.w+UG_P_POS,sizeof n->position);
+  memcpy(n->quaternion,h->lead.props.w+UG_P_ROT,sizeof n->quaternion);
+  animation_tint(&h->lead.props,h->tint_rgba);h->tint_on=1;
+  text(h,h->lead_node,s->outrun_lead_text,w,height);h->tint_on=0;*n=saved;
  }
  if(own_fill)rhi_texture_destroy(turbo_fill.id);
  if(own_lines)rhi_texture_destroy(turbo_lines.id);

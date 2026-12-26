@@ -11,9 +11,18 @@
 static void trax(void) {
     StProfile p;
     FeTrax t;
+    GvScreen screen = {0};
     st_profile_defaults(&p, 0);
     assert(p.trax[0].mode == 1 && p.trax[5].mode == 1 && p.trax[6].mode == 2 && p.trax[26].mode == 2);
     ftx_open(&t, &p);
+    /* A missing or ambiguous Grab caption must not index the scene. */
+    t.scr = &screen;
+    t.grab_caption = -1;
+    t.header_left = t.header_right = t.up = t.down = -1;
+    assert(!ftx_tap(&t, 1000, 1000));
+    t.grab_caption = -2;
+    assert(!ftx_tap(&t, 1000, 1000));
+    t.scr = NULL;
     assert(!ftx_commit(&t, &p));                                /* opening changes nothing */
     ftx_move(&t, -1);
     assert(t.focus == 0 && t.top == 0);                         /* no wrap */
@@ -29,6 +38,28 @@ static void trax(void) {
     assert(t.order == !order);
     assert(ftx_commit(&t, &p) && p.trax[ST_TRAX_COUNT - 1].mode == 0 && (p.audio.trax_order != 0) == !order);
     assert(!ftx_commit(&t, &p));
+    ftx_open(&t, &p);
+    ftx_grab(&t);
+    ftx_move(&t, -1);
+    assert(t.focus == 0 && t.entry[0].track == 0);
+    ftx_move(&t, 1);
+    ftx_move(&t, 1);
+    assert(t.focus == 2 && t.entry[0].track == 1 && t.entry[1].track == 2 && t.entry[2].track == 0);
+    assert(p.trax[0].track == 1 && p.trax[1].track == 2 && p.trax[2].track == 0);
+    ftx_grab(&t);
+    ftx_move(&t, -1);
+    assert(t.focus == 1 && t.entry[2].track == 0);
+    assert(!ftx_commit(&t, &p));
+    uint8_t payload[ST_PAYLOAD_SIZE];
+    StProfile restored;
+    st_profile_pack_payload(&p, payload);
+    st_profile_defaults(&restored, 0);
+    st_profile_unpack_payload(&restored, payload);
+    assert(restored.trax[0].track == 1 && restored.trax[1].track == 2 && restored.trax[2].track == 0);
+    uint8_t file[ST_PROFILE_FILE_SIZE];
+    assert(st_profile_serialize(&p, file, sizeof file) == sizeof file);
+    assert(st_profile_parse(file, sizeof file, &restored) == ST_OK);
+    assert(restored.trax[0].track == 1 && restored.trax[1].track == 2 && restored.trax[2].track == 0);
 }
 static void credits(const char *root) {
     char path[1024];

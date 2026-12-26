@@ -73,7 +73,7 @@ typedef struct CdSponsor {
     char name[32];
     uint32_t hash;
     uint16_t race_purse, signing, reputation;
-    uint8_t race[3], raw[CD_SPONSOR_BYTES];
+    uint8_t race[4], raw[CD_SPONSOR_BYTES]; /* +4..7 discipline selectors */
 } CdSponsor;
 typedef struct CdStage {
     uint8_t  index, nsponsors, req_total, req_sponsor, req_url, req_dvd;     /* +0 +1 +0x42 ? +0x2E +0x2F */
@@ -84,6 +84,7 @@ typedef struct CdStage {
     uint32_t final_race;                 /* +0x28 race hash [inferred] the stage's final event (0 = none) */
     int16_t opponent_threshold;          /* +0x42, mode-3 occupied-entry threshold */
     float opponent_low, opponent_high;    /* +0x44, +0x48 */
+    int8_t active_limit[6], hidden_limit; /* +30,+31,+33,+34,+32,+37; +41; -1 unlimited */
     uint8_t  raw[CD_STAGE_BYTES];
 } CdStage;
 typedef struct CdShop {
@@ -92,6 +93,7 @@ typedef struct CdShop {
     uint32_t hash, zone_hash;            /* +0x38 ug_hash(name) = marker name; +0x3C zone hash in PathsFreeRoam */
     char     platform[16];               /* +0x40 platform file, e.g. CARLOT01.BIN */
     uint8_t  type, known, open_stage;    /* +0x50 CD_SHOP_*; +0x9C condition CD_SHOP_IF_*; +0x9D first stage (0x513129) */
+    uint8_t  hidden;                     /* +0x51: closed and off the map until the player has driven into it (0x51313A) */
     uint32_t known_arg;                  /* +0x74 race hash or win count of the condition (0x512870) */
 } CdShop;
 /* CdShop.known: when a shop of an open stage is really open (0x512870). */
@@ -241,7 +243,7 @@ typedef struct CareerData {
     CdVisualPart visual_part[CD_MAX_VISUAL_PARTS]; int nvisual_part;
     int16_t visual_points[CD_VISUAL_CATEGORIES + 1][3];
     uint8_t widebody_stage, widebody_wins;
-    struct { uint32_t car, paint; float suspension[2]; uint8_t type; } stock_paint[64]; int nstock_paint;
+    struct { uint32_t car, paint; int32_t price; float suspension[2]; uint8_t type; } stock_paint[64]; int nstock_paint;
     uint32_t mirror_default;
     struct { uint32_t car, family; } mirror_family[64], spoiler_family[64];
     int nmirror_family, nspoiler_family;

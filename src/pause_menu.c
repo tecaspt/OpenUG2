@@ -65,6 +65,7 @@ struct PauseMenu {
     OptionsMenu options;         /* hub, Display and Customize, SPEC_GUI */
     StGraphics *opt_gfx; const StGfxCaps *opt_caps; StRegStore *opt_store;
     int options_enabled;         /* the host lent the settings: the Options entry exists */
+    int front;                   /* opened by the main menu: the option screens only, no pause screen */
     int *mouse_look;
     CxInput *cx;                 /* bindings and joysticks, lent by the host (Controls screen) */
     int controls_checked;        /* the Controls resources were verified (once, at creation) */
@@ -296,6 +297,7 @@ static void pause_start_pause_screen(PauseMenu *p) {
 
 void pause_menu_open(PauseMenu *p) {
     if (!p) return;
+    p->front = 0;
     om_close(&p->options);
     om_reset_session(&p->options);
     pause_start_pause_screen(p);
@@ -312,6 +314,29 @@ void pause_menu_open(PauseMenu *p) {
     p->icon_warned = 0;
     pause_drop_view(p);
     pause_views_update(p, 0);                                /* builds UI_pause.fng */
+}
+int pause_menu_open_options(PauseMenu *p) {
+    if (!p || !p->options_enabled) return 0;
+    om_close(&p->options);
+    om_reset_session(&p->options);
+    OmConfig cfg;
+    om_config_default(&cfg, OM_CTX_FRONTEND);
+    cfg.mouse_look = p->mouse_look;
+    om_open_frontend_hub(&p->options, &cfg, p->opt_gfx, p->opt_caps, p->opt_store);
+    p->front = 1;
+    p->open = 1;
+    p->ui_ms = 0;
+    p->press_pill = 0;
+    p->dlg_failed = 0;
+    p->status[0] = 0;
+    pause_drop_view(p);
+    pause_views_update(p, 0);
+    if (!p->visual) {                                        /* the package is unavailable: nothing to show */
+        om_close(&p->options);
+        pause_drop_view(p);
+        p->open = 0;
+    }
+    return p->open;
 }
 int pause_menu_is_open(const PauseMenu *p) { return p && p->open; }
 int pause_menu_confirm_only(const PauseMenu *p) { return p && p->open && p->confirm_only; }
@@ -431,18 +456,37 @@ static void pause_key(PauseMenu *p, PmKey k) {
     if (in != PS_IN_NONE) ps_input(&p->ps, in);
 }
 
+int pause_menu_browse(const PauseMenu *p) {
+    return p && p->open && om_is_open(&p->options) && !pause_menu_dialog_open(p) &&
+           !om_controls_capturing(&p->options);
+}
+
 /* Pointer input in top-left virtual units (640x480). The PC Back/Continue pills act on press; the
  * carousel arrows step on press and the selection slot activates on release only when the press began
  * on it (SPEC_GUI_ART 4.6 style). Option screens take a complete click on press. */
 static int pause_pills_visible(const PauseMenu *p) {
-    return p->view == PM_PAUSE && !om_is_open(&p->options) && !p->ps.dialog.open;
+    return p->open && !pause_menu_dialog_open(p) &&
+        (p->view == PM_PAUSE || om_is_open(&p->options));
 }
+static UgRect pause_button_bounds(const PauseMenu *p, int region) {
+    UgRect r = pause_menu_bounds(region);
+    if (om_is_open(&p->options)) r.y = 448;
+    return r;
+}
+static int pause_continue_visible(const PauseMenu *p) { return !om_is_open(&p->options); }
 static void pause_pointer_press(PauseMenu *p, float x, float y) {
     if (!p->open) return;
     p->press_pill = 0;
     if (x < 0 || x >= 640 || y < 0 || y >= 480) return;
     if (p->confirm_only) { gd_pointer_click(&p->confirm, x - 320, y - 240); return; }
-    if (om_is_open(&p->options)) { om_pointer_click(&p->options, x - 320, y - 240); return; }
+    if (om_is_open(&p->options)) {
+        if (pause_pills_visible(p) && ug_rect_hit(pause_button_bounds(p, PAUSE_BACK), x, y)) {
+            if (om_controls_capturing(&p->options)) om_key_down(&p->options, SDL_SCANCODE_ESCAPE);
+            else pause_key(p, PMK_BACK);
+            p->press_pill = 1; return;
+        }
+        om_pointer_click(&p->options, x - 320, y - 240); return;
+    }
     if (p->ps.exiting) return;
     if (!p->ps.dialog.open) {
         if (ug_rect_hit(pause_menu_bounds(PAUSE_BACK), x, y)) { ps_input(&p->ps, PS_IN_BACK); p->press_pill = 1; return; }
@@ -470,8 +514,8 @@ void pause_menu_pointer(PauseMenu *p, float px, float py, int w, int h) {
 static void pause_pill_hover(PauseMenu *p, float x, float y) {
     int hover = -1;
     if (pause_pills_visible(p)) {
-        if (ug_rect_hit(pause_menu_bounds(PAUSE_BACK), x, y)) hover = 0;
-        else if (ug_rect_hit(pause_menu_bounds(PAUSE_CONTINUE), x, y)) hover = 1;
+        if (ug_rect_hit(pause_button_bounds(p,PAUSE_BACK), x, y)) hover = 0;
+        else if (pause_continue_visible(p) && ug_rect_hit(pause_button_bounds(p,PAUSE_CONTINUE), x, y)) hover = 1;
     }
     if (hover == p->pill_hover) return;
     p->pill_hover = hover;
@@ -481,6 +525,22 @@ static void pause_pill_hover(PauseMenu *p, float x, float y) {
 
 void pause_menu_event(PauseMenu *p, const SDL_Event *e, SDL_Window *win) {
     if (!pause_menu_is_open(p)) return;
+    /* Keep touch usable during a capture or dialog as well as on browse pages. */
+    if (win && (e->type == SDL_FINGERDOWN || e->type == SDL_FINGERUP || e->type == SDL_FINGERMOTION)) {
+        int w, h; SDL_GetWindowSize(win, &w, &h);
+        if (w <= 0 || h <= 0) return;
+        SDL_Event mouse; memset(&mouse, 0, sizeof mouse);
+        if (e->type == SDL_FINGERMOTION) {
+            mouse.type = SDL_MOUSEMOTION; mouse.motion.which = SDL_TOUCH_MOUSEID;
+            mouse.motion.x = (int)(e->tfinger.x * w); mouse.motion.y = (int)(e->tfinger.y * h);
+        } else {
+            mouse.type = e->type == SDL_FINGERDOWN ? SDL_MOUSEBUTTONDOWN : SDL_MOUSEBUTTONUP;
+            mouse.button.which = SDL_TOUCH_MOUSEID; mouse.button.button = SDL_BUTTON_LEFT;
+            mouse.button.x = (int)(e->tfinger.x * w); mouse.button.y = (int)(e->tfinger.y * h);
+        }
+        pause_menu_event(p, &mouse, win);
+        return;
+    }
     PmKey k = PMK_NONE;
     if (e->type == SDL_KEYDOWN && !e->key.repeat && om_controls_capturing(&p->options)) {
         om_key_down(&p->options, (int)e->key.keysym.scancode);     /* a capture takes the raw key: Escape cancels */
@@ -559,6 +619,7 @@ static FeAction pause_action_of(PsEvent e) {
 static void pause_open_hub(PauseMenu *p) {
     OmConfig cfg;
     om_config_default(&cfg, OM_CTX_INGAME);
+    cfg.unset_level = 5;
     cfg.mouse_look=p->mouse_look;
     om_open_hub(&p->options, &cfg, p->opt_gfx, p->opt_caps, p->opt_store);
 }
@@ -592,7 +653,8 @@ FeAction pause_menu_update(PauseMenu *p, float seconds) {
             if (oe == OM_EV_RESUME_GAME) a = FE_ACTION_RESUME;           /* Start: nothing is written (SPEC_GUI 5.2) */
             else if (oe == OM_EV_CONTROLS_CHANGED) {                     /* Controls left with edited bindings (D4) */
                 if (p->cx && cx_save(p->cx)) fprintf(stderr, "controls: could not save the bindings\n");
-            } else if (oe == OM_EV_LEAVE_TO_PAUSE) {                       /* hub Back: the pause screen is built afresh */
+            } else if (oe == OM_EV_LEAVE_TO_PAUSE && p->front) a = FE_ACTION_RESUME;   /* back to the main menu */
+            else if (oe == OM_EV_LEAVE_TO_PAUSE) {                       /* hub Back: the pause screen is built afresh */
                 pause_start_pause_screen(p);
                 pause_pill_clear(p);
             }
@@ -607,7 +669,7 @@ FeAction pause_menu_update(PauseMenu *p, float seconds) {
             } else if (a == FE_ACTION_NONE) a = pause_action_of(e);
         }
     }
-    pause_views_update(p, ms);
+    if (!p->front || a == FE_ACTION_NONE) pause_views_update(p, ms);     /* the front end has no pause screen to switch to */
     if (a != FE_ACTION_NONE) {                                           /* the pause screen closes with the action */
         p->open = 0;
         p->press_pill = 0;
@@ -660,13 +722,15 @@ static void native_text(PauseMenu *p, const char *s, UgRect region, float max_sc
 }
 static void pause_draw_pills(PauseMenu *p) {
     if (!pause_pills_visible(p) || !p->scr.loaded) return;
-    float alpha = p->pause_root >= 0 ? p->scr.scene.nodes[p->pause_root].wcolor.a / 255.0f : 1.0f;
+    float alpha = p->view == PM_PAUSE && p->pause_root >= 0 ? p->scr.scene.nodes[p->pause_root].wcolor.a / 255.0f : 1.0f;
     for (int k = 0; k < 2; k++) {
-        UgRect r = pause_menu_bounds(k ? PAUSE_CONTINUE : PAUSE_BACK);
+        if (k && !pause_continue_visible(p)) continue;
+        UgRect r = pause_button_bounds(p,k ? PAUSE_CONTINUE : PAUSE_BACK);
         UgColor tint = k == p->pill_hover ? ug_anim_color(&p->pill_pulse) : UG_RGBA(255, 255, 255, 150);
         if (k == p->pill_hover) ug_kit_pill_glow(&p->canvas, r, ug_color_alpha(ug_anim_color(&p->pill_glow), alpha));
         ug_kit_pill_pc(&p->canvas, r, ug_color_alpha(tint, alpha));
-        native_text(p, k ? "Continue" : "Back", pause_menu_label_ink(k), .45f,
+        UgRect label = om_is_open(&p->options) ? (UgRect){r.x+8,r.y+4,r.w-16,r.h-8} : pause_menu_label_ink(k);
+        native_text(p, k ? "Continue" : "Back", label, .45f,
                     ug_color_alpha(k == p->pill_hover ? UG_ACCENT : UG_WHITE, alpha), UG_J_CENTER);
     }
 }

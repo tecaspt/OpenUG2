@@ -186,6 +186,25 @@ static void installed_test(const char *root) {
     if (!lists->loaded) assert(opp_voice[3].bands.idle_band.samples == opp_voice[0].bands.idle_band.samples);
     const int16_t *kept = opp_bank[0].idle.samples;
     assert(audio_opponents_select(0, root, cars, 5) == 5 && opp_bank[0].idle.samples == kept);
+    /* Remote drivetrain targets keep the opponent distance/level, while player two keeps its local level. */
+    AiCar pose[5]; OpponentCar field[5];
+    memset(pose,0,sizeof pose);
+    const float cam[3]={0,0,0},look[3]={1,0,0};
+    for(int k=0;k<5;k++) {
+        pose[k].pos[0]=m->far_m[0]*.5f;
+        field[k]=(OpponentCar){cars[k],&pose[k],1,1,.8f,.3f};
+    }
+    OpponentLocal second={1,.4f,.6f,.2f};
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second);
+    float expected=powf(10,m->level_db/20)*ops_distance_gain(m,pose[0].pos[0],0);
+    assert(opp_voice[0].revs==.8f && opp_voice[0].load==.3f && fabsf(opp_voice[0].gain-expected)<1e-6f);
+    assert(opp_voice[1].revs==.4f && opp_voice[1].load==.6f && opp_voice[1].gain==1 && g_skid2==.2f);
+    pose[0].pos[0]=m->far_m[0]*2;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second);
+    assert(opp_voice[0].gain==0 && opp_voice[0].revs==.8f);
+    field[0].present=0;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,NULL);
+    assert(opp_voice[0].gain==0 && g_skid2==0);
     g_engine.master_volume = 1; g_engine.sample_mode = 0; g_engine.hybrid = 0;
     /* the synthesized player engine stays below the opponent with its gain at zero */
     double quiet = render(0, 1, OPS_CUTOFF_OPEN, 40), near_ = render(1, 1, OPS_CUTOFF_OPEN, 40);

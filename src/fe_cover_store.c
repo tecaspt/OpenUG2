@@ -1,5 +1,6 @@
 #include "fe_cover_store.h"
 #include "settings.h"
+#include "save_atomic.h"
 #include <stdio.h>
 #include <string.h>
 #ifdef _WIN32
@@ -17,25 +18,13 @@ int fe_cover_path(const char *root, const char *profile, CrAward award, char *ou
     return n >= 0 && (size_t)n < cap;
 }
 int fe_cover_write(const char *root, const char *profile, CrAward award, const uint8_t *rgb) {
-    char path[1024], tmp[1032];
+    char path[1024];
+    SaveAtomic save;
     if (!rgb || !fe_cover_path(root, profile, award, path, sizeof path)) return 0;
-    int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof tmp) return 0;
-    FILE *f = fopen(tmp, "wb");
-    if (!f) return 0;
-    int ok = fwrite(signature, 1, sizeof signature, f) == sizeof signature &&
-             fwrite(rgb, 1, FE_COVER_BYTES, f) == FE_COVER_BYTES;
-    if (fflush(f) != 0) ok = 0;
-    if (fclose(f) != 0) ok = 0;
-    if (ok) {
-#ifdef _WIN32
-        ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-#else
-        ok = rename(tmp, path) == 0;
-#endif
-    }
-    if (!ok) remove(tmp);
-    return ok;
+    if (!save_atomic_begin(&save, path)) return 0;
+    int ok = fwrite(signature, 1, sizeof signature, save.file) == sizeof signature &&
+             fwrite(rgb, 1, FE_COVER_BYTES, save.file) == FE_COVER_BYTES;
+    return save_atomic_end(&save, path, ok);
 }
 int fe_cover_read(const char *root, const char *profile, CrAward award, uint8_t *rgb) {
     char path[1024]; uint8_t header[sizeof signature];

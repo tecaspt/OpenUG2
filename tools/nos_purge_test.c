@@ -1,6 +1,7 @@
 /* Nitrous purge rules on made-up values and, with game data, on every purge part of the user's GLOBALB. */
 #include "nfsu2.h"
 #include "nos_purge.h"
+#include "split_view.h"
 
 static int checks, failures;
 #define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %d: %s\n", __LINE__, #c); } } while (0)
@@ -28,7 +29,7 @@ static void emission(void) {
     NosPurge g = made_up();
     uint8_t have[2][2] = { { 1, 1 }, { 1, 1 } };
     const float still[3] = {0}, moving[3] = { 20, 0, 0 }, cam[3] = { 5, 6, 7 }, far[3] = { 500, 0, 0 };
-    nos_purge_emit(&fx, &g, nozzle, have, identity, still, cam);
+    nos_purge_emit(&fx, &g, nozzle, have, identity, still, cam, 1);
     CHECK(fx.n == 4 * 5);       /* rate 4 with exact quarters: at 1, 3/4, 1/2, 1/4 and 0 */
     for (int i = 0; i < fx.n; i++) {
         const ShopParticle *p = &fx.live[i].p;
@@ -37,15 +38,82 @@ static void emission(void) {
         CHECK(near(p->v[2], 6, 1e-3f) && near(p->p[0], fx.live[i].emitter ? 6.6f : 6, 1e-4f));
     }
     fx.n = 0; have[0][0] = 0; g.part.nozzle[1][1] = 0;                  /* no marker, no nozzle */
-    nos_purge_emit(&fx, &g, nozzle, have, identity, moving, cam);
+    nos_purge_emit(&fx, &g, nozzle, have, identity, moving, cam, 1);
     CHECK(fx.n == 2 * 5 && near(fx.live[0].p.v[0], 20, 1e-3f));
     fx.n = 0;
-    nos_purge_emit(&fx, &g, nozzle, have, identity, still, far);
+    nos_purge_emit(&fx, &g, nozzle, have, identity, still, far, 1);
     CHECK(!fx.n);
-    for (int t = 0; t < 600; t++) { nos_purge_emit(&fx, &g, nozzle, have, identity, still, cam); nos_purge_step(&fx, &g, 1 / 60.0f); }
+    for (int t = 0; t < 600; t++) { nos_purge_emit(&fx, &g, nozzle, have, identity, still, cam, 1); nos_purge_step(&fx, &g, 1 / 60.0f); }
     CHECK(fx.n >= 10 * 28 && fx.n <= 10 * 31);                          /* steady: 10 a call x half a second */
     for (int t = 0; t < 40; t++) nos_purge_step(&fx, &g, 1 / 60.0f);
     CHECK(!fx.n);
+}
+
+/* The actual frame updater, with the same first-view tick gate used by main.c. */
+static void independent_players(void) {
+    static NosPurgeFx fx[2], saved[2], single[2];
+    NosPurge g = made_up();
+    const uint8_t have[2][2] = {{1, 1}, {1, 1}};
+    const float velocity[2][3] = {{0, 0, 0}, {20, 0, 0}}, eye[3] = {5, 6, 7};
+    float model[2][16];
+    memcpy(model[0], identity, sizeof identity); memcpy(model[1], identity, sizeof identity);
+    model[1][12] += 10;
+    for (int view = 0; view < 2; view++) {
+        for (int car = 0; car < 2; car++)
+            nos_purge_update(&fx[car], &g, nozzle, have, model[car], velocity[car], eye,
+                car == 0, sv_effect_ticks(view, 1), 1 / 60.0f);
+        if (!view) memcpy(saved, fx, sizeof fx);
+        else CHECK(!memcmp(saved, fx, sizeof fx));      /* second view neither emits nor ages */
+    }
+    CHECK(fx[0].n == 20 && fx[1].n == 0);               /* bottle/throttle gate belongs to each car */
+    float left = fx[0].live[0].p.left;
+    for (int view = 0; view < 2; view++)
+        for (int car = 0; car < 2; car++)
+            nos_purge_update(&fx[car], &g, nozzle, have, model[car], velocity[car], eye,
+                car == 1, sv_effect_ticks(view, 1), 1 / 60.0f);
+    CHECK(fx[0].n == 20 && fx[1].n == 20);
+    CHECK(near(left - fx[0].live[0].p.left, 1 / 60.0f, 1e-6f));
+    CHECK(fx[1].live[0].p.p[0] > fx[0].live[0].p.p[0] + 9);
+    CHECK(near(fx[1].live[0].p.v[0] - fx[0].live[0].p.v[0], 20, 1e-3f));
+    memcpy(saved, fx, sizeof fx);
+    for (int car = 0; car < 2; car++)
+        nos_purge_update(&fx[car], &g, nozzle, have, model[car], velocity[car], eye, 1, 0, 1 / 60.0f);
+    CHECK(!memcmp(saved, fx, sizeof fx));                /* paused / zero-tick frame */
+    for (int view = 0; view < 2; view++)
+        for (int car = 0; car < 2; car++)
+            nos_purge_update(&fx[car], &g, nozzle, have, model[car], velocity[car], eye,
+                car == 1, sv_effect_ticks(view, 3), 1 / 60.0f);
+    memcpy(single, saved, sizeof single);
+    for (int tick = 0; tick < 3; tick++)
+        for (int car = 0; car < 2; car++)
+            nos_purge_update(&single[car], &g, nozzle, have, model[car], velocity[car], eye,
+                car == 1, 1, 1 / 60.0f);
+    CHECK(!memcmp(single, fx, sizeof fx));               /* three ticks, independent of view count */
+}
+
+static void split_bursts(void) {
+    static NosPurgeFx fx[2], expected[2];
+    NosPurge g = made_up();
+    const uint8_t have[2][2] = {{1, 0}, {0, 0}};
+    const float zero[3] = {0}, eye[3] = {5, 6, 7};
+    for (int car = 0; car < 2; car++) {
+        /* Different strengths exercise independent drivetrain events. */
+        nos_purge_emit(&fx[car], &g, nozzle, have, identity, zero, eye, car ? .5f : .25f);
+        expected[car] = fx[car];
+    }
+    CHECK(fx[0].n == 2 && fx[1].n == 3);
+    float left[2] = {fx[0].live[0].p.left, fx[1].live[0].p.left};
+    for (int view = 0; view < 2; view++) {
+        CHECK(fx[0].live[0].p.left == left[0] && fx[1].live[0].p.left == left[1]);
+        for (int car = 0; car < 2; car++)
+            for (int t = 0; t < sv_effect_age_ticks(view, 2, 1); t++)
+                nos_purge_step(&fx[car], &g, 1 / 60.0f);
+    }
+    for (int car = 0; car < 2; car++) {
+        nos_purge_step(&expected[car], &g, 1 / 60.0f);
+        CHECK(!memcmp(&expected[car], &fx[car], sizeof fx[car]));
+        CHECK(near(left[car] - fx[car].live[0].p.left, 1 / 60.0f, 1e-6f));
+    }
 }
 
 static void colours(void) {
@@ -106,6 +174,28 @@ static int data(const char *root) {
             }
         }
     }
+    /* the exhaust flame: XES_NOS_FlameA (docs/parity/NITROUS-FLAME.md), a burst is `rate` times its strength */
+    NosPurge f;
+    CHECK(nos_purge_read_effect(&f, d, len, "CARFX_NITRO") == 1 && !strcmp(f.emitter[0].texture, "SFX_FIREB"));
+    CHECK(f.emitter[0].def.rate == 8 && f.emitter[0].def.rate_var == 0 && near(f.emitter[0].def.life, 0.2f, 1e-5f));
+    for (int level = 2; level <= 3; level++) {
+        static NosPurgeFx fx;
+        const float tip[2][2][3] = {{{-2, 0.4f, 0.3f}, {-2, -0.4f, 0.3f}}}, unit[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}, zero[3] = {0};
+        const uint8_t one[2][2] = {{1, 0}}, two[2][2] = {{1, 1}};
+        memset(&fx, 0, sizeof fx);
+        nos_purge_emit(&fx, &f, tip, one, unit, zero, zero, level * 0.2857142984867096f);
+        const int n = 1 + (int)(level * 0.2857142984867096f * 8);
+        CHECK(fx.n == n);
+        for (int i = 0; i < fx.n; i++) {        /* out of the tip, to the rear of the car */
+            const ShopParticle *q = &fx.live[i].p;
+            CHECK(near(q->p[0], -2.0239f, 1e-3f) && near(q->p[1], 0.4f, 0.0251f) && near(q->p[2], 0.3f, 0.0251f));
+            CHECK(q->v[0] <= -2.39f && q->v[0] >= -6.01f && near(q->v[1], 0, 1e-3f));
+        }
+        nos_purge_emit(&fx, &f, tip, two, unit, zero, zero, level * 0.2857142984867096f);
+        CHECK(fx.n == 3 * n);
+        for (int t = 0; t < 13; t++) nos_purge_step(&fx, &f, 1 / 60.0f);
+        CHECK(fx.n == 0);
+    }
     CHECK(found > 0 && plain > 0);
     printf("nos_purge_test: %d parts, %d without a colour\n", found, plain);
     free(d);
@@ -115,6 +205,8 @@ static int data(const char *root) {
 int main(int argc, char **argv) {
     emission();
     colours();
+    independent_players();
+    split_bursts();
     int have = argc > 1 && argv[1][0] && data(argv[1]);
     printf("nos_purge_test: %d checks, %d failures%s\n", checks, failures, have ? "" : " (no game data)");
     return failures != 0;

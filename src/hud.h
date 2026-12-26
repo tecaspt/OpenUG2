@@ -149,6 +149,14 @@ typedef struct {
        Goes Here"): the retail per-half end-of-race text. NULL or empty leaves the
        authored HR_BANNER logic in charge. */
     const char *race_over_text;
+    /* LAN Outrun reuses the race text rows and the single-player getaway bar. */
+    int network_outrun,outrun_clock;
+    int outrun_lead_serial;            /* changes when the lead message is to be shown */
+    const char *outrun_lead_text;
+    uint32_t outrun_points;
+    const char *outrun_points_label,*outrun_time_label;
+    double outrun_remaining_seconds;
+    float outrun_gaps[6];
 } HudState;
 
 /* Named HUD settings from the capture amendments. Gear and shift colours

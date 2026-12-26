@@ -1,3 +1,4 @@
+#include "split_view.h"
 #include "shop_door.h"
 #include "world_instance.h"
 
@@ -767,7 +768,7 @@ static int winst_bbox_in_range(const WInstPlacement *placement,
 static int winst_visit_section(const WInstSection *section,
                                float focus_x, float focus_y, float view_radius,
                                WInstInternalVisitFn visit, void *userdata,
-                               WInstStats *stats, const WGSelection *scenery) {
+                               WInstStats *stats, const WGSelection *scenery, const float *exclude) {
     for (int i = 0; i < section->placement_count; i++) {
         WInstPlacement placement;
         const unsigned char *record = section->placements + (long)i * 64;
@@ -777,6 +778,7 @@ static int winst_visit_section(const WInstSection *section,
             continue;
         }
         if (!winst_bbox_in_range(&placement, focus_x, focus_y, view_radius)) continue;
+        if (exclude && winst_bbox_in_range(&placement, exclude[0], exclude[1], view_radius)) continue;
         if (stats) stats->instances_in_range++;
         if (placement.type_index >= (unsigned)section->type_count) {
             winst_reject(stats);
@@ -818,6 +820,7 @@ typedef struct {
     void *userdata;
     WInstStats *stats;
     const WGSelection *scenery;
+    const float *exclude;
 } WInstWalk;
 
 static int winst_walk_sections(const unsigned char *data, long begin, long end,
@@ -837,7 +840,7 @@ static int winst_walk_sections(const unsigned char *data, long begin, long end,
             if (selected && walk->visit &&
                 !winst_visit_section(&section, walk->focus_x, walk->focus_y,
                                      walk->view_radius, walk->visit,
-                                     walk->userdata, walk->stats, walk->scenery)) return 0;
+                                     walk->userdata, walk->stats, walk->scenery, walk->exclude)) return 0;
         } else if (magic != 0 && (magic >> 28) == 8) {
             if (!winst_walk_sections(data, pos + 8, child_end, walk)) return 0;
         }
@@ -956,7 +959,18 @@ typedef struct {
     N2Scene *vista;
     WInstStats *stats;
     uint32_t source;
+    int limited;
+    size_t remaining;
 } WInstBuildVisit;
+
+/* Resident geometry payload, excluding shared source archives and textures. */
+static size_t winst_scene_bytes(const N2Scene *scene) {
+    size_t bytes = (size_t)scene->count * sizeof(N2Mesh);
+    for (int i = 0; i < scene->count; i++)
+        bytes += (size_t)scene->meshes[i].nverts * (5 * sizeof(float) + (scene->meshes[i].vcol ? 4 : 0)) +
+                 (size_t)scene->meshes[i].nidx * sizeof(uint16_t);
+    return bytes;
+}
 
 static int winst_build_visit(const WInstPlacement *placement,
                              const char *type_name, void *userdata) {
@@ -965,6 +979,19 @@ static int winst_build_visit(const WInstPlacement *placement,
                                                     type_name, build->stats);
     if (!proto) return 1;
     N2Scene *dst = proto->is_vista ? build->vista : build->scene;
+    if (build->limited) {
+        size_t bytes = 0;
+        for (int i = 0; i < proto->scene.count; i++) {
+            const N2Mesh *m = proto->scene.meshes + i;
+            if ((m->cat == N2_ROAD || m->cat == N2_TERRAIN) && !proto->instanced) continue;
+            bytes += sizeof(N2Mesh) + (size_t)m->nverts * (5 * sizeof(float) + (m->vcol ? 4 : 0)) + (size_t)m->nidx * sizeof(uint16_t);
+        }
+        build->stats->union_bytes += bytes;
+        if (build->stats->union_limited || !sv_budget_take(&build->remaining, bytes)) {
+            build->stats->union_limited = 1;
+            return 1;
+        }
+    }
     uint32_t base_key=proto->model_key;
     for(int lod=0;lod<3;lod++)if(placement->model_keys[lod]) {
         base_key=placement->model_keys[lod];break;
@@ -1276,13 +1303,13 @@ int winst_parse_zones(const unsigned char *data, long len, SceneryRecords *recor
     return ok;
 }
 
-int world_instance_build_records(N2Scene *scene, N2Scene *vista,
+int world_instance_build_union(N2Scene *scene, N2Scene *vista,
                          const char *track_root,
                          const char *const *bundles, int bundle_count,
                          float focus_x, float focus_y, float view_radius,
                          const unsigned char *shared, long shared_len,
                          WInstStats *stats, int scenery_event, int scenery_markers,
-                         SceneryRecords *records) {
+                         SceneryRecords *records, const float secondary[2]) {
     WInstStats local_stats;
     WInstRegion *regions = NULL;
     int region_count = 0, region_cap = 0;
@@ -1301,6 +1328,7 @@ int world_instance_build_records(N2Scene *scene, N2Scene *vista,
     if (!scene || !vista || !track_root || !bundles || bundle_count <= 0 ||
         !isfinite(focus_x) || !isfinite(focus_y) || !isfinite(view_radius) ||
         view_radius < 0.0f || shared_len < 0 ||
+        (secondary && (!isfinite(secondary[0]) || !isfinite(secondary[1]))) ||
         scenery_event < -6 || scenery_event > 65535) goto cleanup;
 
     for (int i = 0; i < bundle_count; i++) {
@@ -1332,6 +1360,11 @@ int world_instance_build_records(N2Scene *scene, N2Scene *vista,
     int home_index = -1;
     int nselected = winst_select_regions(regions, region_count, focus_x, focus_y,
                                          view_radius, selected, 65536, &home_index);
+    if (secondary) for (int i = 0; i < region_count; i++)
+        if (!selected[regions[i].id] && sv_bounds_need(regions[i].bb, secondary, view_radius)) {
+            selected[regions[i].id] = 1;
+            nselected++;
+        }
     local_stats.regions_total = region_count;
     local_stats.regions_selected = nselected;
     if (home_index < 0 || home_index >= region_count) goto cleanup;
@@ -1441,7 +1474,7 @@ int world_instance_build_records(N2Scene *scene, N2Scene *vista,
     const char *stem=!strncmp(local_stats.bundle,"STREAM",6)?local_stats.bundle+6:local_stats.bundle;
     uint32_t source=0;
     if(strlen(stem)==4)for(int k=0;k<4;k++)source|=(uint32_t)winst_fold_char((unsigned char)stem[k])<<(8*k);
-    WInstBuildVisit visit = { &library, &built_scene, &built_vista, &local_stats, source };
+    WInstBuildVisit visit = { &library, &built_scene, &built_vista, &local_stats, source, 0, 0 };
     WInstWalk collect;
     memset(&collect, 0, sizeof collect);
     /* Companion polygons locate home and choose this one bundle, but are not a
@@ -1457,6 +1490,17 @@ int world_instance_build_records(N2Scene *scene, N2Scene *vista,
     collect.scenery = &scenery;
     if (!winst_walk_sections(bundle_data, 0, bundle_len, &collect) ||
         !collect.found_region) goto cleanup;
+    if (secondary) {
+        local_stats.primary_bytes = winst_scene_bytes(&built_scene) + winst_scene_bytes(&built_vista);
+        float first[2] = {focus_x, focus_y};
+        visit.limited = 1;
+        visit.remaining = local_stats.primary_bytes < WINST_UNION_BYTES ? WINST_UNION_BYTES - local_stats.primary_bytes : 0;
+        local_stats.union_bytes = local_stats.primary_bytes;
+        collect.focus_x = secondary[0]; collect.focus_y = secondary[1];
+        collect.exclude = first;
+        if (!winst_walk_sections(bundle_data, 0, bundle_len, &collect)) goto cleanup;
+        if (local_stats.union_limited) goto cleanup;
+    }
     if (!winst_commit_scenes(scene, vista, &built_scene, &built_vista)) goto cleanup;
     if (records) scenery_pair_parts(records);
     ok = 1;
@@ -1474,6 +1518,16 @@ cleanup:
     winst_free_regions(regions, region_count);
     if (stats) *stats = local_stats;
     return ok;
+}
+
+int world_instance_build_records(N2Scene *scene, N2Scene *vista,
+                         const char *track_root, const char *const *bundles, int bundle_count,
+                         float focus_x, float focus_y, float view_radius,
+                         const unsigned char *shared, long shared_len,
+                         WInstStats *stats, int scenery_event, int scenery_markers,
+                         SceneryRecords *records) {
+    return world_instance_build_union(scene, vista, track_root, bundles, bundle_count,
+        focus_x, focus_y, view_radius, shared, shared_len, stats, scenery_event, scenery_markers, records, NULL);
 }
 
 int world_instance_build_for_event(N2Scene *scene, N2Scene *vista,

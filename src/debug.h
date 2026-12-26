@@ -137,6 +137,7 @@ typedef struct {
     float pool_length, pool_width, pool_lead, pool_tint[3], pool_strength;  /* original-style headlight pool */
     float rain_intensity, road_wetness;
     int road_reflections, road_reflection_draws;
+    int   room_reflections;   /* shop floors mirror the room (Road Reflection Detail >= 1) */
     int road_reflection_quality; /* 1: 16 trace steps, 2: 32; 0 follows weather_quality */
     int road_reflection_level;   /* retail road reflection 0..3 (docs/parity/ROAD-REFLECTION.md) */
     int weather_quality; /* 0/1/2: 12/24/48 screen droplets, 0/4/8 wet lamp highlights */

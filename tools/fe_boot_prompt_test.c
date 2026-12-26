@@ -45,10 +45,13 @@ int main(void) {
     CK(!fem_boot_prompt_open(m));
     CK(fem_screen(m) == FEM_SCR_MAIN);
     CK(pf->count == 0 && !pf->valid);
-    /* No profile: empty turntable on the front end, the car on Car Select. */
-    CK(!fem_showroom_car_ready(m, "MIATA"));
-    fem_open(m, FEM_SCR_QR_MODE);  CK(!fem_showroom_car_ready(m, "MIATA"));
-    fem_open(m, FEM_SCR_QR_TRACK); CK(!fem_showroom_car_ready(m, "MIATA"));
+    /* The showroom remains visible without a profile. */
+    CK(fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_QR_MODE);  CK(fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_QR_TRACK); CK(fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_QR_OPTIONS); CK(fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_OPTIONS); CK(fem_showroom_car_ready(m, "MIATA"));
+    fem_open(m, FEM_SCR_PROFILE); CK(fem_showroom_car_ready(m, "MIATA"));
     CK(fem_boot_profile_prompt(m) == 0);  /* once per run */
     fem_destroy(m);
 

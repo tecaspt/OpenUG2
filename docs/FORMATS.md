@@ -130,7 +130,7 @@ Each `0x80034130` contains these leaves. Offsets are leaf/record-relative.
 | Leaf | Layout |
 |---|---|
 | `0x34131` | 48-byte header: `u32` section at +0; `u16` grid width/height at +4/+6; `f32` XY origin at +8/+12; minimum XYZ at +16/+20/+24; maximum XYZ at +32/+36/+40 |
-| `0x34134` | 32-byte polygon: group index byte +0; opaque byte +1 and `u16` +2; signed Z base +4; `u16 0xffff` +6; four `i16` X at +8, Y at +16, Z deltas at +24 |
+| `0x34134` | 32-byte polygon: group index byte +0; byte +1 (corner numbers of the XY extent, 0x5d7f35); surface byte +2; flag byte +3 (0x10: four corners, else three, 0x5d7fc3; 4: no height limit, corners at -2048, 2048, 2048, -2048 instead of the stored -127..127, 0x5d7fcf); signed Z base +4; `u16 0xffff` +6; four `i16` X at +8, Y at +16, Z deltas at +24 |
 | `0x34136` | 4-byte reference: `u16` polygon index followed by opaque `u16` metadata |
 | `0x34137` | 4-byte cell: `u16` reference start and `u16` reference count |
 

@@ -124,6 +124,14 @@ void gv_helpbar_mask(GvScreen *s, const UgAssets *a, unsigned mask, unsigned sho
 void gv_helpbar_hover(GvScreen *s, float x, float y);
 int gv_helpbar_pills(const GvScreen *s, unsigned mask, unsigned shown, unsigned bit[6], float x[6], float y[6]);
 
+/* Application text / visibility for every object named `name_hash` (a shared name may repeat). The
+ * scene keeps the text pointer: it must outlive the screen. Returns the number of objects written. */
+int gv_set_text(GvScreen *s, uint32_t name_hash, const char *text);
+int gv_set_hidden(GvScreen *s, uint32_t name_hash, int hidden);
+/* Texture library index + 1 of a texture by its stored name (names longer than 23 characters are
+ * stored truncated, so the stored form is what a caller can know), 0 when missing. */
+int gv_texture_named(const UgAssets *a, const char *stored_name);
+
 /* ---- icon carousel (UI_pause.fng, UI_PauseOptionsMain.fng) -------------------------------- */
 typedef struct GvEntry { int tex; const char *label; } GvEntry;
 
@@ -147,6 +155,12 @@ int gv_carousel_idle(const GvCarousel *v);                 /* no slot script run
 void gv_carousel_rewrite(GvCarousel *v);                  /* next apply rewrites every slot alpha */
 /* [data] GenericParts uses a duplicate-name pool and different master/title hashes. */
 int gv_carousel_bind_parts(GvCarousel *,GvScreen *,GuiCarousel *);
+/* The same with the caption object named `title_name` instead of ICON_TITLE (UI_ChoosePerformancePackage). */
+int gv_carousel_bind_title(GvCarousel *v, GvScreen *s, GuiCarousel *car, uint32_t title_name);
+/* The same for a package whose slots are a pool of identically named objects (UI_GenericParts_Browser):
+ * the first GC_MAX objects named `slot_name`, anchored on `master_name`, captioned by `title_name`. */
+int gv_carousel_bind_pool(GvCarousel *v, GvScreen *s, GuiCarousel *car,
+                          uint32_t master_name, uint32_t title_name, uint32_t slot_name);
 /* Writes the carousel state into the objects: slot icon, position, size, visibility, edge-fade alpha,
  * caption, header, rail/tab/arrows, focus and the arrow blink for `move_serial`. */
 void gv_carousel_apply(GvCarousel *v, const GuiCarousel *car, const GvEntry *entries, int n,
@@ -235,9 +249,14 @@ void gv_controls_sync(GvControls *v, const ControlsMenu *m, float dt_ms);
 
 /* ---- dialog (two-button UI_InGameDialog / GenericDialog_SMALL, three-button
  *          GenericDialog_ThreeButton, help sheet HelpDialog_SMALL/MED/LARGE) ------------------ */
+void gv_carousel_rail(GvScreen *s, const GuiCarousel *c);
+void gv_stat_bars(GvScreen *s, float base[3][3], const float stat[3]);   /* the car screens' three bars */
+
+/* ---- two-button dialog (UI_InGameDialog / GenericDialog_SMALL) ---------------------------- */
 typedef struct GvDialog {
     GvScreen scr;
     int msg, lbl1, lbl2, lbl3, b1, b2, b3;   /* message M, labels L1-L3, button rows button1/2/3 */
+    int entry;                             /* MC_Main name field */
     int title, back, glyph;                  /* help sheet: title T, back caption B, console glyph hint */
     int open;
     int seen_focus;
@@ -250,6 +269,8 @@ typedef struct GvDialog {
  * frame binds title, body and back caption and focuses nothing (the console glyph hint is hidden
  * on PC like every hint text). Returns 0 (unavailable) when the package, its objects or art are
  * missing. */
+/* "Save the profile named ...?" with Yes and No, No in focus (0x4a3c10, 0x4a3997). text holds the finished sentence. */
+void gv_save_question(GdSpec *, UgAssets *, const char *profile, char *text, size_t size);
 int gv_dialog_open(GvDialog *v, const UgAssets *assets, const GuiDialog *d);
 int gv_dialog_attach(GvDialog *v, const UgFngPackage *pk, const UgAssets *assets, const GuiDialog *d);
 /* Advances the scene; focus changes move the scene focus (the authored Highlight/Focus responses

@@ -40,11 +40,6 @@ none of the wheel archives could not be continued; it now loads with the factory
 
 ## Differences that remain
 
-- Retail offers a limited number of world events of each kind at a time and picks them at random (`0x527AA0`,
-  `0x527BB0`, stage `+0x30` to `+0x37`). The port offers all of them. The order in which a player can win is freer; the
-  conditions above are the same.
-- Retail keeps shops off the map, and closed, until the player has discovered them (`+0x51`, `0x51313A`). The port opens
-  them with the stage.
 - `THE_UNIQUES_SHOP` belongs to stage 10 and never opens.
 - Body kits, wheels and hoods of the port's own body shop have no price or level condition yet.
 - The unique wheel LIVIA is not offered, because the wheel loader cannot address it (see CAREER-SHOPS.md).
