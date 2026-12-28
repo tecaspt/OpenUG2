@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define RING (1 << 17)                  /* mono frames, ~3 s at 44.1 kHz */
+#define RING (1 << 17)                  /* stereo frames, ~3 s at 44.1 kHz */
 
 struct MusicPlayer {
     MusicFile file;
@@ -23,8 +23,8 @@ struct MusicPlayer {
     int ambient;                        /* 1: stream 0 loops instead of the playlist */
     unsigned serial;
     double phase;                       /* resampler position between in[0] and in[1] */
-    float in_prev, in_cur;
-    int16_t ring[RING];
+    float in_prev[2], in_cur[2];
+    int16_t ring[RING][2];
     atomic_uint wr, rd;                 /* single producer (pump), single consumer (render) */
     atomic_int paused;                  /* preserve both buffered audio and decoder position */
     atomic_int held;                    /* loading owns presentation and audio */
@@ -66,7 +66,7 @@ static int start_song(MusicPlayer *p, int song, const char *reason)
     p->song = song;
     p->serial++;
     fe_trace("music start song=%d serial=%u context=%d ambient=%d", song, p->serial, p->context, p->ambient);
-    p->phase = 0; p->in_prev = p->in_cur = 0;
+    p->phase = 0; memset(p->in_prev, 0, sizeof p->in_prev); memset(p->in_cur, 0, sizeof p->in_cur);
     printf("music: t=%.2f start song=%d list=%s reason=%s\n", now_seconds() - p->born, song,
            p->context ? "world" : "front", reason);
     return 1;
@@ -104,8 +104,9 @@ void music_player_play(MusicPlayer *p, int song)
     if (!start_song(p, song, "trax page")) start_next(p, "trax page");
 }
 
-/* Retail changes song only when one ends, on explicit play (title, front end entry 0x5800ce, EA Trax
- * options 0x56b279) and on world load (0x60a680 stops; 0x47b196 picks once PC_Loading is gone). */
+/* Frontend setup enters audio mode 1, including shop loads. World loading
+ * stops playback until PC_Loading is gone. The frontend and the world
+ * keep independent lists. */
 void music_player_mode(MusicPlayer *p, MusicMode mode)
 {
     if (!p) return;
@@ -172,11 +173,15 @@ void music_player_pump(MusicPlayer *p)
         }
         double step = (double)p->rate / p->out_rate;
         for (int i = 0; i < got; i++) {
-            float x = p->channels == 2 ? 0.5f * ((float)buf[2 * i] + (float)buf[2 * i + 1]) : (float)buf[i];
-            p->in_prev = p->in_cur; p->in_cur = x;
+            for (int c = 0; c < 2; c++) {
+                p->in_prev[c] = p->in_cur[c];
+                p->in_cur[c] = buf[p->channels == 2 ? 2 * i + c : i];
+            }
             while (p->phase < 1.0 && room) {        /* linear interpolation 32 kHz -> device rate */
-                float y = p->in_prev + (p->in_cur - p->in_prev) * (float)p->phase;
-                p->ring[wr % RING] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+                for (int c = 0; c < 2; c++) {
+                    float y = p->in_prev[c] + (p->in_cur[c] - p->in_prev[c]) * (float)p->phase;
+                    p->ring[wr % RING][c] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
+                }
                 wr++; room--; p->phase += step;
             }
             p->phase -= 1.0;
@@ -185,16 +190,29 @@ void music_player_pump(MusicPlayer *p)
     }
 }
 
-void music_player_render(MusicPlayer *p, int16_t *out, int frames, float gain)
+static void render_channels(MusicPlayer *p, int16_t *out, int frames, float gain, int channels)
 {
     if (!p || atomic_load(&p->held) || atomic_load(&p->paused)) return;
     unsigned rd = atomic_load(&p->rd), wr = atomic_load(&p->wr);
     if (atomic_load(&p->flush)) { atomic_store(&p->rd, wr); atomic_store(&p->flush, 0); return; }
     for (int i = 0; i < frames && rd != wr; i++, rd++) {
-        int v = out[i] + (int)(p->ring[rd % RING] * gain);
-        out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        for (int c = 0; c < channels; c++) {
+            float sample = channels == 2 ? p->ring[rd % RING][c] :
+                .5f * ((float)p->ring[rd % RING][0] + p->ring[rd % RING][1]);
+            int v = out[i * channels + c] + (int)(sample * gain);
+            out[i * channels + c] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        }
     }
     atomic_store(&p->rd, rd);
+}
+
+void music_player_render(MusicPlayer *p, int16_t *out, int frames, float gain)
+{
+    render_channels(p, out, frames, gain, 1);
+}
+void music_player_render_stereo(MusicPlayer *p, int16_t *out, int frames, float gain)
+{
+    render_channels(p, out, frames, gain, 2);
 }
 
 int music_player_song(const MusicPlayer *p, unsigned *serial)
@@ -214,7 +232,7 @@ void music_player_ambient(MusicPlayer *p, int on)
         music_stream_close(p->stream);
         p->stream = music_stream_open(&p->file, 0, &p->rate, &p->channels);
         p->song = -1;
-        p->phase = 0; p->in_prev = p->in_cur = 0;
+        p->phase = 0; memset(p->in_prev, 0, sizeof p->in_prev); memset(p->in_cur, 0, sizeof p->in_cur);
     } else {
         start_next(p, "after results");         /* back to the playlist with the next song */
     }

@@ -21,7 +21,67 @@ static int update(ReplayHost *h, double dt) {
     for(size_t i=0;rh_effect_tick(h,i,&f);i++) { replay_effects_tick(&shown,&f.cars[1],effects,&g); n++; }
     return n;
 }
+static unsigned shot_hash(const char *p) {
+    unsigned h=~0u;while(*p)h=h*33u+(unsigned char)*p++;return h;
+}
+static void camera_return_test(void) {
+    ReplayCameraKey key={0};key.enabled=2;key.curve.lens[0]=key.curve.lens[1]=35;
+    key.curve.eye[0][0]=key.curve.eye[1][0]=-5;
+    ReplayCameraTrack tracks[4];
+    for(int i=0;i<4;i++)tracks[i]=(ReplayCameraTrack){.group=shot_hash("Speed"),.duration=3,.count=1,.keys=&key};
+    for(int authored=0;authored<2;authored++)for(int mode=0;mode<3;mode++) {
+        ReplayHost h={0};ReplayFrame f={0};int jumped;
+        assert(replay_init(&h.rec,3,2));
+        f.cars[1].flags=REPLAY_PRESENT;f.cars[1].speed=20.f/REPLAY_HZ;
+        for(int w=0;w<4;w++)f.cars[1].fx.wheel[w].flags=1;
+        assert(replay_push(&h.rec,&f));f.time=1./REPLAY_HZ;assert(replay_push(&h.rec,&f));
+        h.open=1;h.camera_default=3;
+        if(authored)h.cameras=(ReplayCameraData){.tracks=tracks,.count=4};
+        if(mode==1)assert(replay_seek(&h.rec,1./REPLAY_HZ)); /* end */
+        if(mode==2)replay_play(&h.rec,1); /* playing, with no simulation step */
+        assert(rh_update(&h,0,&jumped)==0);
+        size_t cursor=h.rec.cursor;
+        for(int i=1;i<=5;i++) {
+            rh_camera_cycle(&h);assert(h.director.selector==i && rh_camera_option(&h)==i-1);
+            assert(rh_update(&h,0,&jumped)==0 && !jumped);
+            assert(h.rec.cursor==cursor && h.effect_next==h.effect_end);
+        }
+        h.director.random=1500; /* fallback draw in the last interval */
+        double input_clock=h.director.input_clock;
+        rh_camera_cycle(&h);assert(!h.director.selector && h.director.manual_return);
+        assert(rh_update(&h,mode==2?.001:0,&jumped)==0 && !jumped);
+        assert(h.rec.cursor==cursor && h.effect_next==h.effect_end);
+        assert(h.director.input_clock==input_clock && !h.director.manual_return);
+        if(authored) {
+            NisFlyoverPose pose;int cut=0;
+            assert(rh_camera_pose(&h,&pose,&cut) && cut && h.director.active);
+        } else {
+            assert(!h.director.active && rh_camera_option(&h)!=4);
+        }
+        replay_free(&h.rec);
+    }
+    {
+        ReplayHost h={0};ReplayFrame f={0};int jumped;
+        assert(replay_init(&h.rec,3,2));
+        f.cars[1].flags=REPLAY_PRESENT;
+        assert(replay_push(&h.rec,&f));f.time=1;assert(replay_push(&h.rec,&f));
+        h.open=1;h.camera_default=4;
+        assert(rh_update(&h,0,&jumped)==0);
+        for(int i=1;i<=5;i++) {
+            rh_camera_cycle(&h);assert(h.director.selector==i);
+        }
+        assert(rh_camera_option(&h)==4);
+        assert(replay_seek(&h.rec,1));h.jumped=1;
+        rh_camera_cycle(&h);
+        assert(rh_update(&h,0,&jumped)==0 && jumped);
+        assert(h.rec.cursor==1 && !h.director.selector && !h.director.manual_return);
+        assert(rh_camera_option(&h)!=4 && !h.director.active);
+        assert(h.effect_next==h.effect_end);
+        replay_free(&h.rec);
+    }
+}
 int main(void) {
+    camera_return_test();
     static ReplayHost h;
     ReplayFrame f={0}; TyreFxWheel wheel[4]={{0}}, got[4];TmWheelIn marks[4]={{0}}, restored[4];
     float pos[3]={100,200,1}, origin[3]={100,200,1}, v[3]={10,-2,0}, o[3], velocity[3];
@@ -51,17 +111,31 @@ int main(void) {
         assert(!memcmp(&recorded.cars[1].fx,&input.fx,sizeof input.fx));
         assert(recorded.cars[1].rpm==4300 && recorded.cars[2].flags&REPLAY_PRESENT);
         assert(recorded.nitro_glow==.25f);
-        input.nitro_glow=.75f;rh_record(&captured,7,2,1,&input,present);
+        input.nitro_glow=.75f;present[0]=0;rh_record(&captured,7,2,1,&input,present);
         captured.open=1; replay_play(&captured.rec,1); captured.clock.remainder=.5/PHYS_TICKRATE;
         AiCar shown_car={0};ReplayPose shown_pose={.player=&shown_car};
         assert(rh_pose(&captured,0,&shown_pose) && fabsf(shown_pose.nitro_glow-.5f)<.00001f);
         replay_seek(&captured.rec,2.0/PHYS_TICKRATE); replay_play(&captured.rec,0);
         assert(rh_pose(&captured,0,&shown_pose) && fabsf(shown_pose.nitro_glow-.75f)<.00001f);
+        assert(!rh_present(&captured,0,1));
+        assert(rh_present(&captured,1,1) && !rh_present(&captured,-1,0));
+        assert(replay_seek(&captured.rec,1.0/PHYS_TICKRATE));
+        assert(rh_pose(&captured,0,&shown_pose) && rh_present(&captured,0,0));
+        /* Camera's ahead sample must not replace the displayed presence. */
+        assert(rh_pose(&captured,1,&shown_pose) && rh_present(&captured,0,0));
+        assert(replay_seek(&captured.rec,2.0/PHYS_TICKRATE));
+        assert(rh_pose(&captured,0,&shown_pose) && !rh_present(&captured,0,1));
         captured.open=0;
+        assert(rh_present(&captured,0,1) && !rh_present(&captured,0,0));
         assert(captured.rec.fx_mask==(1u<<1) && recorded.cars[2].fx.flame==0);
         rh_flame(&captured,.9f);assert(replay_tick(&captured.rec,1,&recorded) && recorded.cars[1].fx.flame==.9f);
         DrivePresentation shown_body=live_body;rh_effect_body(&captured,&recorded,&shown_body);
         assert(!memcmp(&live_body,&body_before,sizeof live_body) && shown_body.axes.up[2]==1);
+        rh_forget(&captured);
+        assert(!rh_available(&captured));
+        present[0]=1;
+        rh_record(&captured,7,2,1,&input,present);
+        assert(replay_tick(&captured.rec,0,&recorded) && (recorded.cars[2].flags&REPLAY_PRESENT));
         replay_free(&captured.rec);
     }
     NosPurge *g=&effects[1];g->plain=1;g->nemitter=1;g->part.nozzle[0][0]=1;

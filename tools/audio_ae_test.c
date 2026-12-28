@@ -10,6 +10,7 @@ static void test_unlock(SDL_AudioDeviceID device) { (void)device; assert(test_lo
 #define AUDIO_LOAD_PROBE() (assert(!test_locked), test_loads++)
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
+#include "audio_capture_mono.h"
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -336,12 +337,35 @@ static void test_builtin_record(void) {
     puts("engine record without the executable's table: PASS");
 }
 
+static void test_contact_episodes(void) {
+    SfxGame *saved=g_sfx_game;g_sfx_game=NULL;
+    AudioContact c={.key=1,.contact_class=4,.material=-1,.momentum=20,
+        .tangent_mps=12,.fallback_hit=.4f};
+    audio_contacts_reset(1);g_hit=0;
+    audio_contacts(1,&c,1,1.0f/60);assert(g_hit==.4f && g_scrape==.06f);
+    for (int i=0;i<120;i++) { g_hit=0;audio_contacts(1,&c,1,1.0f/60);assert(g_hit==0); }
+    /* A second identity can hit while the first remains in contact. */
+    AudioContact pair[]={c,c};pair[1].key=2;
+    audio_contacts(1,pair,2,1.0f/60);assert(g_hit==.4f);g_hit=0;
+    audio_contacts(1,pair,2,1.0f/60);assert(!g_hit);
+    audio_contacts(1,NULL,0,.3f);assert(fabsf(g_scrape-.06f)<1e-6f);
+    audio_contacts(1,NULL,0,.05f);assert(fabsf(g_scrape-.03f)<1e-5f);
+    audio_contacts(1,&c,1,.001f);assert(g_hit==.4f);g_hit=0;
+    audio_contacts_reset(1);c.momentum=0;
+    audio_contacts(1,&c,1,.01f);assert(!g_hit); /* stationary/near contact */
+    c.momentum=20;audio_contacts(1,&c,1,.01f);assert(g_hit==.4f);g_hit=0;
+    audio_contacts(1,NULL,0,.401f);assert(g_scrape==0);
+    c.momentum=NAN;audio_contacts(1,&c,1,.01f);assert(!g_hit);
+    audio_contacts_reset(1);g_sfx_game=saved;
+    puts("contact identities, stationary contact, retention and scrape release: PASS");
+}
+
 int main(void) {
     test_hybrid_mix();test_limiter();test_builtin_record();
     test_selection();test_swap();test_rpm_endpoints();
     float hz[4]={1000,2000,6000,10000};
     for(int i=0;i<4;i++){test_sine(3000,1,hz[i],32000);test_sine(3000,1,hz[i],24000);}
     test_sine(1000,0,1000,32000);
-    test_impact();test_wall_burst();test_nis_engine();audio_selftest();
+    test_impact();test_wall_burst();test_contact_episodes();test_nis_engine();audio_selftest();
     puts("audio_ae_test: PASS");return 0;
 }

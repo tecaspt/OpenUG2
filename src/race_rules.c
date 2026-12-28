@@ -168,15 +168,22 @@ int rr_round_step_grace(RrRound *r,const int *finished,const int *failed,const f
     }
     r->ready=!pending;return r->ready;
 }
+static int rr_round_rank(const RrRound *r,int entrant,int recorded_only) {
+    int rank=1;
+    for(int j=0;j<r->count;j++)if(!r->failed[j] && (!recorded_only || r->done[j]) &&
+       (r->finish_time[j]<r->finish_time[entrant] ||
+        (r->finish_time[j]==r->finish_time[entrant] && j<entrant)))rank++;
+    return rank;
+}
+int rr_round_finish_place(const RrRound *r,int entrant) {
+    if(!r || r->count<1 || r->count>RR_MAX_CARS || entrant<0 || entrant>=r->count ||
+       !r->done[entrant] || r->failed[entrant])return 0;
+    return rr_round_rank(r,entrant,1);
+}
 int rr_round_places(const RrRound *r,int places[RR_MAX_CARS]) {
     if(!r || !places || !r->ready || r->count<1 || r->count>RR_MAX_CARS)return 0;
-    for(int k=0;k<r->count;k++) {
-        if(r->failed[k]){places[k]=0;continue;}
-        int rank=1;
-        for(int j=0;j<r->count;j++)if(!r->failed[j] &&
-           (r->finish_time[j]<r->finish_time[k] || (r->finish_time[j]==r->finish_time[k] && j<k)))rank++;
-        places[k]=rank;
-    }
+    for(int k=0;k<r->count;k++)
+        places[k]=r->failed[k]?0:rr_round_rank(r,k,0);
     return 1;
 }
 
@@ -261,6 +268,10 @@ int rr_traffic_target(const RrOptions *r,int host){
     const int targets[4]={RR_TRAFFIC_OFF,RR_TRAFFIC_LOW,RR_TRAFFIC_MEDIUM,RR_TRAFFIC_HIGH};
     if(!rr_options_valid_value(r)||host<0)return -1;
     return r->traffic<0?host:targets[r->traffic];
+}
+int rr_roam_traffic_target(int host,int career_free_roam,int explicit_target,int multiplayer){
+    /* Career starts on track 4000 at density 3 (16 cars). */
+    return career_free_roam && !explicit_target && !multiplayer ? 16 : host;
 }
 float rr_catchup_fallback(float gap){return rr_catchup_fallback_value(gap);}
 

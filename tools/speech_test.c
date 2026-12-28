@@ -600,6 +600,17 @@ static void test_intro_mapping(void)
             Speech *clip = speech_load_intro(root, 8, 1, mode);
             CHECK(clip && speech_rate(clip) == 32000 && speech_samples(clip) > 0,
                   "Selected retail intro decodes");
+            int16_t mono[4096] = {0}, stereo[8192] = {0};
+            speech_play(clip, 0.5f); speech_render(clip, mono, 4096);
+            speech_play(clip, 0.5f); speech_render_stereo(clip, stereo, 4096);
+            int difference = 0, separated = 0;
+            for (int i = 0; i < 4096; i++) {
+                int fold = (stereo[2*i] + stereo[2*i+1]) / 2;
+                if (abs(fold - mono[i]) > 2) difference++;
+                if (stereo[2*i] != stereo[2*i+1]) separated++;
+            }
+            CHECK(!difference, "Stereo NIS fold-down retains legacy mono within resampling rounding");
+            CHECK(separated > 0, "Stereo NIS retains distinct source channels");
             speech_play(clip, 0.5f); speech_stop(clip);
             CHECK(!speech_voice(clip), "Intro stop clears its voice");
             speech_destroy(clip);

@@ -1,0 +1,165 @@
+/* Offline scene cue routing through the existing positional engine voices. */
+#include <SDL.h>
+#include <assert.h>
+#include <dirent.h>
+#include "../src/audio.c"
+#include "../src/sfx_game.c"
+#include "race_intro_audio.h"
+
+/* Banks are prepared before playback; isolate target publication from loading. */
+static int scene_select(SDL_AudioDeviceID dev, const char *root,
+                        const char *const *names, int n) {
+    (void)dev; (void)root; (void)names;
+    assert(n == opp_voices);
+    return n;
+}
+static const OpsMix *scene_mix(const char *root) {
+    static const OpsMix mix = {.loaded=1,.curve={4,4,4,4},.far_m={100,100,100,100}};
+    (void)root;
+    return &mix;
+}
+#define audio_opponents_select scene_select
+#define audio_opponent_mix scene_mix
+#include "opponent_audio.h"
+#undef audio_opponents_select
+#undef audio_opponent_mix
+
+static void voices(void) {
+    static int16_t pcm[2] = {12000,12000};
+    static const char track[] =
+        "EVENT: 0 CAR_AUDIO_PATTERN 1 5 1\n"
+        "EVENT: 4 CAR_AUDIO_PATTERN 2 6 1\n"
+        "EVENT: 8 CAR_AUDIO_PATTERN 3 7 1\n";
+    NisEventTrack events;
+    NisSceneCues cues;
+    assert(nis_events_parse(&events,track,sizeof track-1)==3);
+    nis_scene_cues_sample(&events,18,&cues);
+    memset(opp_voice,0,sizeof opp_voice);
+    opp_voices=3; output_channels=2; g_audio_spatial_enabled=1;
+    AiCar pose[3]={0};
+    OpponentCar cars[3]={0};
+    const float cam[3]={0},look[3]={1,0,0};
+    for(int k=0;k<3;k++) {
+        OpponentVoice *v=&opp_voice[k];
+        AudioSampleBand band={.samples=pcm,.sample_count=2,.srate=44100};
+        v->bands.idle_band=band;
+        for(int j=0;j<3;j++)v->bands.accel_bands[j]=v->bands.decel_bands[j]=band;
+        v->bands.sample_mode=1; v->rpm_min=1000; v->rpm_max=8000;
+        v->detune=1; v->pitch=v->cur_pitch=1; v->cutoff=OPS_CUTOFF_OPEN;
+        pose[k].pos[1]=(float)(k-1)*5;
+        cars[k]=(OpponentCar){"TEST",&pose[k],1,1,0,0};
+        assert(race_scene_audio_target(&cues,k,18,1,0,&cars[k].revs,&cars[k].load));
+        float rpm,load;
+        assert(audio_nis_engine_sample((unsigned)(5+k),(unsigned)(18-8*k),&rpm,&load));
+        assert(fabsf(cars[k].revs-fminf(1,fmaxf(0,(rpm-1000)/9000)))<1e-6f);
+        assert(cars[k].load==load);
+    }
+    opponent_audio_frame(0,NULL,cars,3,cam,look,cam,1.f/60,NULL);
+    for(int k=0;k<3;k++) {
+        assert(opp_voice[k].revs==cars[k].revs);
+        assert(opp_voice[k].load==cars[k].load);
+        assert(opp_voice[k].gain>0);
+    }
+    assert(opp_voice[0].pan_right>opp_voice[0].pan_left);
+    assert(opp_voice[2].pan_left>opp_voice[2].pan_right);
+    /* An empty installed track must leave the pre-existing voice output exact. */
+    NisEventTrack empty={0}; NisSceneCues absent;
+    nis_scene_cues_sample(&empty,18,&absent);
+    OpponentVoice saved[3]; memcpy(saved,opp_voice,sizeof saved);
+    int fresh=opp_fresh;
+    float before[128]={0},after[128]={0};
+    opponents_render(before,64,1);
+    memcpy(opp_voice,saved,sizeof saved); opp_fresh=fresh;
+    for(int k=0;k<3;k++) {
+        float revs=opp_voice[k].revs,load=opp_voice[k].load;
+        assert(!race_scene_audio_target(&absent,k,18,1,0,&revs,&load));
+        assert(revs==opp_voice[k].revs && load==opp_voice[k].load);
+    }
+    opponents_render(after,64,1);
+    assert(!memcmp(before,after,sizeof before));
+    memcpy(opp_voice,saved,sizeof saved); opp_fresh=fresh;
+    /* Skip silences a voice even when the ordinary race update runs in the
+       same frame; a car without a scene cue keeps its normal target. */
+    OpponentCar skipped[3]; memcpy(skipped,cars,sizeof skipped);
+    skipped[0].present=race_scene_voice_present(1,1,1);
+    skipped[1].present=race_scene_voice_present(1,0,1);
+    skipped[2].present=race_scene_voice_present(1,1,0);
+    opponent_audio_frame(0,NULL,skipped,3,cam,look,cam,1.f/60,NULL);
+    assert(opp_voice[0].gain==0);
+    assert(opp_voice[1].gain>0 && opp_voice[2].gain>0);
+    memcpy(opp_voice,saved,sizeof saved); opp_fresh=fresh;
+    for(int paused=0;paused<2;paused++) {
+        int live[3]={0};
+        memcpy(opp_voice,saved,sizeof saved); opp_fresh=fresh;
+        float audible[2048]={0}; opponents_render(audible,1024,1);
+        assert(audible[2000]!=0);
+        for(int k=0;k<3;k++) {
+            race_scene_voice_update(k,&live[k],1); assert(live[k]);
+            float revs=-2,load=-3;
+            assert(!race_scene_audio_target(&cues,k,18,paused,paused,&revs,&load));
+            assert(revs==-2 && load==-3);
+            race_scene_voice_update(k,&live[k],0); assert(!live[k]);
+        }
+        opponent_audio_frame(0,NULL,cars,3,cam,look,cam,0,NULL);
+        float block[2048]={0};
+        for(int i=0;i<16;i++) {memset(block,0,sizeof block);opponents_render(block,1024,1);}
+        for(int k=0;k<3;k++)assert(opp_voice[k].gain==0);
+        for(int k=0;k<2048;k++)assert(block[k]==0);
+    }
+}
+
+static void installed(const char *root) {
+    char directory[1024];
+    snprintf(directory,sizeof directory,"%s/NIS",root);
+    DIR *dir=opendir(directory);
+    assert(dir);
+    int files=0,audio=0,supported=0,inferred=0;
+    struct dirent *entry;
+    while((entry=readdir(dir))) {
+        if((strncmp(entry->d_name,"Scene_IntroNis",14) &&
+            strncmp(entry->d_name,"Scene_EndingNis",15)) ||
+           !strstr(entry->d_name,"_EvtTrk.txt"))continue;
+        char path[2048]; long size=0;
+        snprintf(path,sizeof path,"%s/%s",directory,entry->d_name);
+        unsigned char *text=n2_read_file(path,&size);
+        assert(text && size>=0);
+        NisEventTrack track;
+        nis_events_parse(&track,(const char *)text,(size_t)size);
+        free(text); files++;
+        for(int i=0;i<track.n;i++) {
+            const NisEvent *event=&track.ev[i];
+            if(event->kind!=NIS_EV_CAR_AUDIO)continue;
+            int tick=(int)(event->frame*2);
+            NisSceneCues cues;
+            nis_scene_cues_sample(&track,tick,&cues);
+            float rpm=0,expected=0,revs=-2,load=-3;
+            int known=audio_nis_engine_sample((unsigned)event->pattern,0,&rpm,&expected);
+            assert(cues.car[event->car-1].pattern==(unsigned)event->pattern);
+            assert(race_scene_engine_sample((unsigned)event->pattern,0,&rpm,&expected));
+            assert(race_scene_audio_target(&cues,event->car-1,tick,1,0,&revs,&load));
+            {
+                assert(fabsf(revs-fminf(1,fmaxf(0,(rpm-1000)/9000)))<1e-6f && load==expected);
+                if(known)supported++; else {
+                    float fallback_rpm,fallback_load;
+                    assert(audio_nis_engine_sample(5,0,&fallback_rpm,&fallback_load));
+                    assert(rpm==fallback_rpm && expected==fallback_load); inferred++;
+                }
+            }
+            assert(!race_scene_audio_target(&cues,event->car-1,tick,0,0,&revs,&load));
+            assert(!race_scene_audio_target(&cues,event->car-1,tick,1,1,&revs,&load));
+            audio++;
+        }
+    }
+    closedir(dir);
+    assert(files==30 && audio==143 && supported==138 && inferred==5);
+    printf("scene audio: %d tracks, %d cues (%d known, %d inferred responses)\n",files,audio,supported,inferred);
+}
+int main(int argc,char **argv) {
+    float rpm=-1,load=-1;
+    assert(!race_scene_engine_sample(99,0,&rpm,&load));
+    assert(rpm==-1 && load==-1);
+    voices();
+    if(argc>1 && argv[1][0])installed(argv[1]);
+    puts("race_scene_audio_test: PASS");
+    return 0;
+}

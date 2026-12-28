@@ -42,16 +42,30 @@ int car_panel_step(const CarPanelClip *clip, float *time, int open, float dt, fl
  * Retail parser 0x432d00; WORLD_MESSAGE DOOR_POSITION (event 12 subtype 1) and CAR_AUDIO_PATTERN (event 13);
  * docs/parity/M9-NIS.md section 8. Intro car effects and sequence cues are retained; other kinds are skipped. */
 #define NIS_MAX_EVENTS 128
-enum { NIS_EV_DOOR = 1, NIS_EV_CAR_AUDIO = 2, NIS_EV_NITRO, NIS_EV_EFFECT, NIS_EV_BURNOUT };
+enum { NIS_EV_DOOR = 1, NIS_EV_CAR_AUDIO = 2, NIS_EV_NITRO, NIS_EV_EFFECT, NIS_EV_BURNOUT,
+       NIS_EV_HYD_BOUNCE, NIS_EV_HYD_EXTEND, NIS_EV_FLASH, NIS_EV_BURNOUT_ADDITIVE, NIS_EV_BRAKE_LOCK };
 enum { NIS_FX_NITRO = 10, NIS_FX_NOS_BLOWOFF = 13 };
 typedef struct {
     float frame; int kind; float target, duration; int car, pattern, param;
-    int effect; float value; /* intensity or sequence parameter, without integer truncation */
+    int effect, wheel; float value; /* intensity or sequence parameter, without integer truncation */
 } NisEvent;
 typedef struct { int n; NisEvent ev[NIS_MAX_EVENTS]; } NisEventTrack;
 /* Parses bounded text, including a final line without a newline. Keeps file order
  * (intro tracks are not chronological); returns the number of supported events kept. */
 int nis_events_parse(NisEventTrack *t, const char *text, size_t size);
+
+/* Fixed-size, seekable scene inputs. Car indices are zero-based; wheels are FL, FR, RL, RR. */
+#define NIS_SCENE_CARS 6
+typedef struct {
+    unsigned pattern;
+    int pattern_tick;
+    float bounce[4], extend[4], burnout_additive, brake_lock;
+    float nitro, blowoff;
+} NisSceneCarCues;
+typedef struct { NisSceneCarCues car[NIS_SCENE_CARS]; int flash_tick; } NisSceneCues;
+/* SCREEN_FLASH: how much brighter the picture is `ticks` 60 Hz steps after the event, 0 when over. */
+float nis_flash_gain(int ticks);
+void nis_scene_cues_sample(const NisEventTrack *track, int tick, NisSceneCues *out);
 /* Door controller (0x435660/0x435140): a zero duration snaps to the target endpoint, otherwise the
  * door moves toward it at 1/duration per frame. State is the open fraction 0..1. */
 typedef struct { float pos, target, rate; } NisDoor;

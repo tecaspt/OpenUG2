@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "nfsu2.h"
+#include "nis_char.h"
 
 /* First payload of chunk `want` whose first word is `key` (any first word when key is 0). */
 static const uint8_t *chunk_find(const uint8_t *d, size_t n, int depth, uint32_t want, uint32_t key,
@@ -28,8 +29,24 @@ static uint32_t scene_hash(int number) {
     return h;
 }
 
-int race_intro_select(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
-                      int slot1, unsigned seed) {
+/* Match the character loader's scene-container traversal, including empty actor chunks. */
+static int scene_has_actors(const uint8_t *d, size_t n, int depth) {
+    for (size_t at = 0; at + 8 <= n;) {
+        uint32_t tag = race_intro_u32(d+at), size = race_intro_u32(d+at+4);
+        at += 8;
+        if (size > n-at) return -1;
+        if (tag == 0x00037040u) return 1;
+        if (tag == 0x80037020u && depth < 4) {
+            int found = scene_has_actors(d+at, size, depth+1);
+            if (found) return found;
+        }
+        at += size;
+    }
+    return 0;
+}
+
+int race_intro_select_fallback(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
+                               int slot1, unsigned seed) {
     size_t n = 0;
     const uint8_t *p = common ? chunk_find(common, size, 0, 0x00037070u, 0, &n) : NULL;
     if (!ri || !p || n < 0x2bc || slot1 < 1 || slot1 > RACE_INTRO_CARS) return 0;
@@ -57,6 +74,52 @@ int race_intro_select(RaceIntro *ri, const uint8_t *common, size_t size, int eve
     return 1;
 }
 
+int race_intro_select_players(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
+                              const RaceIntroContext *ctx, unsigned seed) {
+    size_t n = 0;
+    const uint8_t *p = common ? chunk_find(common, size, 0, 0x00037070u, 0, &n) : NULL;
+    if (!ri || !p || !ctx || n < 0x2bc || !ctx->slots || (ctx->slots >> RACE_INTRO_CARS) ||
+        ctx->primary_slot < 1 || ctx->primary_slot > RACE_INTRO_CARS || ctx->views < 1 || ctx->views > 2) return 0;
+    size_t mask_offset = ctx->alternate_masks ? 0x91c : 0x37c;
+    uint32_t count = race_intro_u32(p), masks = race_intro_u32(p+(ctx->alternate_masks ? 0x18 : 0x14));
+    if (count > 48 || 0x1c + 12*(size_t)count > n || masks > 4096 ||
+        mask_offset + 12*(size_t)masks > n) return 0;
+    uint64_t mask = UINT64_MAX;
+    for (uint32_t j = 0; j < masks; j++) {
+        const uint8_t *m = p + mask_offset + 12*j;
+        if ((m[0] | m[1]<<8) == event_id) {
+            mask = (uint64_t)race_intro_u32(m+4) | (uint64_t)(m[8] | m[9]<<8)<<32;
+            break;
+        }
+    }
+    int scene[48], track[48], found = 0;
+    for (uint32_t k = 0; k < count; k++) {
+        const uint8_t *r = p + 0x1c + 12*k;
+        if (!(mask & ((uint64_t)1 << k)) || !(r[5] & 0x40) ||
+            (r[5] & ctx->slots) != ctx->slots || cars < r[6] || cars > r[7]) continue;
+        int number = 0;
+        for (int i = 1; i < 60 && !number; i++) if (scene_hash(i) == race_intro_u32(r)) number = i;
+        if (!number) continue;
+        if (r[8] != type && !(type == 3 && r[8] == 2 && cars <= 2 && number == 13 && r[4] == 0) &&
+            !(ctx->views == 2 && type == 1 && r[8] == 2)) continue;
+        if (number == 15 && ctx->primary_slot == 2 && ctx->hydraulics_level <= 1) continue;
+        if (ctx->suv_event && number != 8 && number != 12) continue;
+        if (ctx->views == 2 && !((number == 12 && r[4] == 2) ||
+                              (number == 13 && (r[4] == 0 || r[4] == 2)))) continue;
+        scene[found] = number; track[found] = r[4]; found++;
+    }
+    if (!found) return 0;
+    ri->scene = scene[seed % found]; ri->track = track[seed % found];
+    return 1;
+}
+
+int race_intro_select(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
+                      int slot1, unsigned seed) {
+    if (slot1 < 1 || slot1 > RACE_INTRO_CARS) return 0;
+    RaceIntroContext ctx = {1u << (slot1-1), slot1, 1, 0, 0, 0};
+    return race_intro_select_players(ri, common, size, event_id, type, cars, &ctx, seed);
+}
+
 int race_intro_timing(RaceIntro *ri, const uint8_t *scene, size_t size) {
     size_t n = 0;
     const uint8_t *p = ri && scene ? chunk_find(scene, size, 0, 0x00037030u, scene_hash(ri->scene), &n) : NULL;
@@ -68,34 +131,76 @@ int race_intro_timing(RaceIntro *ri, const uint8_t *scene, size_t size) {
     return 1;
 }
 
-int race_intro_load(RaceIntro *ri, const char *dataroot, int event_id, int type, int cars, int slot1,
-                    unsigned seed) {
+static int race_intro_load_selected(RaceIntro *ri, const char *dataroot) {
     char path[1024], name[16];
-    long common_len = 0, scene_len = 0, camera_len = 0;
-    if (!ri) return 0;
-    memset(ri, 0, sizeof *ri);
-    snprintf(path, sizeof path, "%s/GLOBAL/InGameCommon.bun", dataroot);
-    unsigned char *common = n2_read_file(path, &common_len);
-    int ok = common && common_len > 0 &&
-        race_intro_select(ri, common, (size_t)common_len, event_id, type, cars, slot1, seed);
-    free(common);
-    if (!ok) return 0;
+    long scene_len = 0, camera_len = 0;
     snprintf(name, sizeof name, "IntroNis%02d", ri->scene);
     snprintf(path, sizeof path, "%s/NIS/Scene_%s_BundleB.bun", dataroot, name);
     unsigned char *scene = n2_read_file(path, &scene_len);
     snprintf(path, sizeof path, "%s/GLOBAL/InGameRace.bun", dataroot);
     unsigned char *camera = n2_read_file(path, &camera_len);
-    ok = scene && camera && scene_len > 0 && camera_len > 0 &&
+    long events_len = 0;
+    snprintf(path, sizeof path, "%s/NIS/Scene_%s_EvtTrk.txt", dataroot, name);
+    unsigned char *events = n2_read_file(path, &events_len);
+    int ok = scene && camera && scene_len > 0 && camera_len > 0 &&
+        events && events_len > 0 &&
         race_intro_timing(ri, scene, (size_t)scene_len) &&
         nis_scene_camera_load_track(&ri->camera, name, camera, (size_t)camera_len, scene, (size_t)scene_len,
                                     ri->track);
+    if (ok) {
+        int actors = scene_has_actors(scene, (size_t)scene_len, 0);
+        if (actors < 0) ok = 0;
+        else if (actors) {
+            NisSceneChars *chars = nis_scene_chars_load(scene, (size_t)scene_len);
+            if (!chars) ok = 0;
+            nis_scene_chars_free(chars);
+        }
+    }
     if (ok)
         while (ri->npath < ri->cars && ri->npath < RACE_INTRO_CARS &&
                nis_car_path_load(&ri->path[ri->npath], scene, (size_t)scene_len, ri->npath+1))
             ri->npath++;
-    free(scene); free(camera);
+    if (ok && (ri->cars < 1 || ri->cars > RACE_INTRO_CARS || ri->npath != ri->cars)) ok = 0;
+    free(scene); free(camera); free(events);
     ri->ready = ok;
     return ok;
+}
+
+int race_intro_reload(RaceIntro *ri, const char *dataroot, int scene, int track) {
+    if (!ri || !dataroot || scene < 1 || scene >= 60 || track < 0 || track > 9) return 0;
+    memset(ri, 0, sizeof *ri);
+    ri->scene = scene; ri->track = track;
+    if (race_intro_load_selected(ri, dataroot)) return 1;
+    memset(ri, 0, sizeof *ri);
+    return 0;
+}
+
+int race_intro_load_players(RaceIntro *ri, const char *dataroot, int event_id, int type, int cars, int slot1,
+                            const RaceIntroContext *ctx, int opening, unsigned seed) {
+    char path[1024];
+    long common_len = 0;
+    if (!ri || !dataroot) return 0;
+    memset(ri, 0, sizeof *ri);
+    snprintf(path, sizeof path, "%s/GLOBAL/InGameCommon.bun", dataroot);
+    unsigned char *common = n2_read_file(path, &common_len);
+    if (!common || common_len <= 0) { free(common); return 0; }
+    int ok = opening && race_intro_select_players(ri, common, (size_t)common_len, event_id, type, cars, ctx, seed) &&
+        race_intro_load_selected(ri, dataroot);
+    if (!ok) {
+        memset(ri, 0, sizeof *ri);
+        ok = race_intro_select_fallback(ri, common, (size_t)common_len, event_id, type, cars, slot1, seed) &&
+            race_intro_load_selected(ri, dataroot);
+    }
+    free(common);
+    if (!ok) memset(ri, 0, sizeof *ri);
+    return ok;
+}
+
+int race_intro_load(RaceIntro *ri, const char *dataroot, int event_id, int type, int cars, int slot1,
+                    unsigned seed) {
+    if (slot1 < 1 || slot1 > RACE_INTRO_CARS) return 0;
+    RaceIntroContext ctx = {1u << (slot1-1), slot1, 1, 0, 0, 0};
+    return race_intro_load_players(ri, dataroot, event_id, type, cars, slot1, &ctx, 1, seed);
 }
 
 void race_intro_start(RaceIntro *ri, int restart) {

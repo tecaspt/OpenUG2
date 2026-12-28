@@ -1287,6 +1287,18 @@ static void mirrored_view(const float vp[16],float height,float out[16]) {
  * the same sum without a second target. */
 enum { PASS_PLAIN, PASS_MIRRORED, PASS_OVER_MIRROR };
 
+/* Hub position and steer of the wheel, the brake's own size, its outer side (authored towards -y) turned
+ * out and its depth from the fitted wheel's marker. */
+static void brake_transform(const float wheel[16],float outward,float out[16]) {
+    float side=wheel[13]<0?-1.f:1.f;
+    memcpy(out,wheel,16*sizeof *out);
+    for(int c=0;c<3;c++) {
+        float *v=out+4*c,n=sqrtf(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]);
+        float sign=c==0?side:c==1?-1.f:1.f;
+        if(n>1e-6f)for(int i=0;i<3;i++)v[i]*=sign/n;
+    }
+    out[13]+=side*outward;
+}
 static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16],const float view[16],
                       const FeShowroomCamera *camera,float frame_seconds,
                       const N2Scene *car,const GpuMesh *gpu,int stock_wheel,int stock_rsx_preview,
@@ -1385,10 +1397,8 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
     if(car && gpu && car->count) {
         float model[16],mvp[16],wheel_model[16],wheel_mvp[16];
         const float *pos=r->disc_center;const float up[3]={0,0,1};
-        /* One chassis basis, as in the world car pass: the body rides at its own
-           height above the hub plane and the hubs stay one tyre radius apart, so the
-           arch gap shown here is the gap the car has in game. The pair is lifted
-           whole onto the authored disc plane. */
+        /* Geometry-based placement is a fallback when no fitted record exists.
+           The normal fitted rest pose is applied below. */
         const int custom_rims=rims && rim_gpu && rim_count>0 && rims->count==rim_count;
         const N2Scene *wheel_scene=custom_rims?rims:car;
         /* bounds[2] is the shell's lowest point in body space, which is what the
@@ -1411,25 +1421,13 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             !r->is_lot && !custom_rims && stock_wheel>=0;
         if (r->is_lot || (camera->shop && !captured_pose)) {
             /* 0x4a6fc3 applies the front steer before the hub translation. */
-            float steer[16];
-            mat_rotz(camera->lot_steer * radians, steer);
             memcpy(parked, wheel, sizeof parked);
-            for (int k = 0; k < 2; k++) {
-                mat_mul(steer, wheel[k], parked[k]);
-                memcpy(parked[k] + 12, wheel[k] + 12, 4 * sizeof(float));
-            }
+            for (int k = 0; k < 2; k++)
+                fe_showroom_steer_wheel(wheel[k],camera->lot_steer*radians,parked[k]);
             wheel = (const float (*)[16])parked;
         } else if(captured_pose){
-            /* Direct GarageMain body and wheel transforms at 0x669035. */
-            static const float rsx_hubs[4][2]={
-                {1.234003f,.837676f},{1.325998f,-.837676f},
-                {-1.29f,.85f},{-1.29f,-.85f}
-            };
-            static const float eclipse_hubs[4][2]={
-                {1.176972f,.812830f},{1.268709f,-.817716f},
-                {-1.260181f,.831699f},{-1.260426f,-.837025f}
-            };
-            const float (*hubs)[2]=eclipse_preview?eclipse_hubs:rsx_hubs;
+            /* Direct GarageMain body transform. Its wheel translations are the outer faces with the
+               front wheels steered 30 degrees, which the car record already gives. */
             car_pos[0]=eclipse_preview?.01207781f:-.011558056f;
             car_pos[1]=eclipse_preview?5.4445904f:5.4203216f;
             if(eclipse_preview){
@@ -1437,25 +1435,33 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 car_pos[2]=0;
                 body_height=.3084f;
                 stance.wheels=.4784f;
-            }else{
+            }else if(!look->fitted_valid){
                 body_height=stance.wheels-.12f;
             }
-            float front_steer[16];
-            mat_rotz(camera->shop?camera->lot_steer*radians:.523567f,front_steer);
+            float front_steer=camera->shop?camera->lot_steer*radians:.523567f;
             for(int k=0;k<4;k++){
-                if(k<2)mat_mul(front_steer,wheel[k],parked[k]);
+                if(k<2)fe_showroom_steer_wheel(wheel[k],front_steer,parked[k]);
                 else memcpy(parked[k],wheel[k],sizeof parked[k]);
-                parked[k][12]=hubs[k][0];
-                parked[k][13]=hubs[k][1];
                 if(eclipse_preview)parked[k][14]=k<2?.01f:0;
             }
+            wheel=(const float (*)[16])parked;
+        }
+        if (look->fitted_valid) {
+            /* The rest pose is in absolute scene coordinates. The wheels use
+               their fitted mounts relative to the level body, not tyre contact. */
+            body_height=fe_showroom_fitted_body_z(look->fitted_radius,look->fitted_mount_z);
+            stance.wheels=body_height;
+            car_pos[2]=0;
+            if(wheel!=(const float (*)[16])parked)memcpy(parked,wheel,sizeof parked);
+            for(int k=0;k<4;k++)parked[k][14]=look->fitted_mount_z[k];
             wheel=(const float (*)[16])parked;
         }
         if(!r->started){
             r->started=1;
             fprintf(stderr,"showroom: body %.3f wheel %.3f disc %.3f tyre %.3f %s\n",
-                    body_height,stance.wheels,pos[2],lowest,captured_pose?"retail pose":
-                    stance.exact?"in-game stance":"seated stance");
+                    body_height,stance.wheels,pos[2],lowest,
+                    look->fitted_valid?"fitted pose":
+                    captured_pose?"captured pose":"geometry fallback");
         }
         float body_up[3]={0,0,1},raised[4][16];
         if(look->hydraulics || r->hydraulics.level ||
@@ -1504,7 +1510,10 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
         for(int i=0;i<car->count;i++) {
             const N2Mesh *m=&car->meshes[i];int c=gpu[i].cat;
             if(m->car_mount==N2_MOUNT_WHEEL && (custom_rims || stock_wheel<0 || m->tierid!=car->meshes[stock_wheel].tierid))continue;
-            if(m->car_mount==N2_MOUNT_FRONT_BRAKE || m->car_mount==N2_MOUNT_REAR_BRAKE)continue;
+            float aux_rim_tint=p->uRimTint, aux_vista=p->uVista;
+            int brake=m->car_mount==N2_MOUNT_FRONT_BRAKE || m->car_mount==N2_MOUNT_REAR_BRAKE;
+            const CdPaint *aux=car_aux_paint_select(&look->aux,gpu[i].car_material,brake,
+                                                    m->car_part==N2_PART_ENGINE+1);
             if(n2_lamp_clear_cover(c,gpu[i].car_material))continue;
             if(r->light_set && (c==N2_CAR_GLASS || (r->window.id && gpu[i].car_material==N2_MAT_WINDOWMASK)))continue;   /* blended pass below */
             RhiTexture tex={0};int has_alpha=0;
@@ -1520,8 +1529,7 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             if(m->car_part==FE_SHOWROOM_MIRROR_PART ||
                (look->mirror_paint && geometry && fe_showroom_stock_mirror(geometry,geometry_length,m)))
                 part_paint=look->mirror_paint;
-            int stock_rim=m->car_mount==N2_MOUNT_WHEEL &&
-                (gpu[i].car_material==N2_MAT_MAGSILVER || gpu[i].car_material==N2_MAT_MAGCHROME);
+            int stock_rim=m->car_mount==N2_MOUNT_WHEEL && n2_car_rim_metal(gpu[i].car_material);
             if(stock_rim)part_paint=look->rim;
             int atlas_paint = !tex.id && !part_paint && paint_atlas.id &&
                               gpu[i].car_material == N2_MAT_CARSKIN;
@@ -1529,6 +1537,8 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             p->uPaintMask=atlas_paint;
             if(body && !tex.id && !dark && !metal && vinyl.id){tex=vinyl;has_alpha=1;}
             p->uUseTex=tex.id?1:0;p->uVColor=0;p->uAlphaTest=0;
+            /* Disc and caliper are flat cutout pictures, as in render_wheel_mesh. */
+            if(brake && tex.id)p->uAlphaTest=(gpu[i].draw_mode?gpu[i].draw_mode==N2_DRAW_CUTOUT:has_alpha)?1:0;
             p->uDecal=body && tex.id && has_alpha && !dark && !metal;
             p->uSpec=body && !dark ? .65f : 0;
             p->uEnv=c==N2_CAR_GLASS?1.5f:metal?1.0f:(body && !dark)?.62f:
@@ -1549,11 +1559,13 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
             uint32_t mat=gpu[i].car_material;
             int painted=mat==N2_MAT_CARSKIN;
             if(!painted && !stock_rim)part_paint=NULL;
+            if(aux)part_paint=aux;
             if(part_paint){
                 ug2_vec3(p->uColor,part_paint->rgb[0]/255.f,part_paint->rgb[1]/255.f,part_paint->rgb[2]/255.f);
                 p->uDecal=0;
                 p->uAlpha=part_paint->gloss/255.f;
-                if(part_paint->material)mat=part_paint->material;
+                if(part_paint->material && (!stock_rim || cl_find_material(&r->light,part_paint->material)))
+                    mat=part_paint->material;
                 painted=1;
             }
             /* The synthetic paint base carries GLOSS, just like the atlas fill at 0x61204f.
@@ -1566,11 +1578,18 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 p->uDecal=0;
                 ug2_vec3(p->uColor,1,1,1);
             }
-            if(m->car_mount==N2_MOUNT_WHEEL) {
-                for(int k=0;k<4;k++){
-                    float wm[16],world[16];mat_mul(wheel_mvp,wheel[k],wm);
-                    mat_mul(wheel_model,wheel[k],world);ug2_copy(p->uMVP,wm,16);
-                    ug2_copy(p->uModel,world,16);car_light_setup(r,p,view,world,eye,mat,gpu[i].car_material_flags);render_draw_gpumesh(gpu+i);
+            if(brake || m->car_mount==N2_MOUNT_WHEEL) {
+                if(stock_rim && part_paint)p->uVista=0; /* modulate the texture in the fallback shader too */
+                int first=brake && m->car_mount==N2_MOUNT_REAR_BRAKE?2:0;
+                int end=brake?first+2:4;
+                for(int k=first;k<end;k++){
+                    float wm[16],world[16],hub[16];
+                    if(brake)brake_transform(wheel[k],look->wheel_brake,hub);else memcpy(hub,wheel[k],sizeof hub);
+                    mat_mul(wheel_mvp,hub,wm);
+                    mat_mul(wheel_model,hub,world);ug2_copy(p->uMVP,wm,16);
+                    ug2_copy(p->uModel,world,16);car_light_setup(r,p,view,world,eye,mat,gpu[i].car_material_flags);
+                    if(aux){car_aux_paint_apply(p,aux); if(p->uCarModel<.5f)p->uVista=0;}
+                    render_draw_gpumesh(gpu+i);
                 }
             } else {
                 int panel=mesh_panel[i];
@@ -1578,13 +1597,18 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 ug2_copy(p->uModel,world,16);
                 ug2_copy(p->uMVP,panel<0?mvp:panel_mvp[panel],16);
                 car_light_setup(r,p,view,world,eye,mat,gpu[i].car_material_flags);
+                cl_audio_light_scale(p,m->car_audio_lit,look->trunk_open);
+                if(aux){car_aux_paint_apply(p,aux); if(p->uCarModel<.5f)p->uVista=0;}
                 render_draw_gpumesh(gpu+i);
             }
             p->uCarModel=0;
+            if(aux)p->uRimTint=aux_rim_tint;
+            p->uVista=aux_vista;
         }
         ug2_vec3(p->uEmissive,0,0,0);
         p->uPaintMask=0;
         if(custom_rims) {
+            float saved_vista=p->uVista;
             p->uVColor=0;p->uDecal=0;p->uSpec=.35f;p->uAlpha=1;
             for(int i=0;i<rim_count;i++) {
                 int spinning=look->spinner_texture.id && i>=look->spinner_first;
@@ -1594,10 +1618,14 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 if(texture.id)rhi_cmd_bind_texture(0,texture);
                 uint32_t material=rim_gpu[i].car_material;
                 const CdPaint *rim_paint=spinning?look->spinner_paint:look->rim;
+                p->uVista=saved_vista;
+                p->uAlpha=1;
                 ug2_vec3(p->uColor,1,1,1);
-                if(rim_paint && (spinning || material==N2_MAT_MAGSILVER || material==N2_MAT_MAGCHROME)){
+                if(rim_paint && (spinning || n2_car_rim_metal(material))){
+                    if(!spinning){p->uVista=0;p->uAlpha=rim_paint->gloss/255.f;}
                     ug2_vec3(p->uColor,rim_paint->rgb[0]/255.f,rim_paint->rgb[1]/255.f,rim_paint->rgb[2]/255.f);
-                    if(rim_paint->material)material=rim_paint->material;
+                    if(rim_paint->material && (spinning || cl_find_material(&r->light,rim_paint->material)))
+                        material=rim_paint->material;
                 }
                 for(int k=0;k<4;k++) {
                     float wm[16],world[16];mat_mul(wheel_mvp,wheel[k],wm);
@@ -1608,6 +1636,8 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                     render_draw_gpumesh(rim_gpu+i);p->uCarModel=0;
                 }
             }
+            p->uVista=saved_vista;
+            p->uAlpha=1;
         }
         if(!r->showroom && !mirrored) {
             UG2Params before_decals=*p;
@@ -1632,6 +1662,7 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                 ug2_copy(p->uModel,world,16);
                 ug2_copy(p->uMVP,panel<0?mvp:panel_mvp[panel],16);
                 car_light_setup(r,p,view,world,eye,gpu[i].car_material,gpu[i].car_material_flags);
+                cl_audio_light_scale(p,m->car_audio_lit,look->trunk_open);
                 render_draw_gpumesh(gpu+i);p->uCarModel=0;
             }
             *p=before_decals;

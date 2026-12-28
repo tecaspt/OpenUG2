@@ -673,13 +673,13 @@ static void test_sms(void)
     cd.sms[1]=cd.sms[0]; strcpy(cd.sms[1].name,"ENGAGE_TIPS_SMS"); cd.sms[1].name_hash=456; cd.sms[1].kind=CD_SMS_TIP;
     cd.sms[2]=cd.sms[0]; strcpy(cd.sms[2].name,"SMS_UNLOCK_01"); cd.sms[2].name_hash=789; cd.sms[2].kind=CD_SMS_UNLOCK; cd.sms[2].trigger=12; cd.sms[2].arg=0x10001;
     cd.nulk=1; cd.ulk[0].id=1; cd.ulk[0].l[0].type=CD_ULK_WINS; cd.ulk[0].l[0].value=0x10001;
-    CHECK(cr_sms_deliver(&t,&cd,-1,0,1)==2 && t.sms_ready && !cr_sms_unread(&t));
+    CHECK(cr_sms_deliver(&t,&cd,-1,0,1)==1 && t.sms_ready && !cr_sms_unread(&t));
     cr_new(&s,&cd,"CAR_X");
-    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==1 && s.sms[0].hash==456);
+    CHECK(cr_sms_deliver(&s,&cd,-1,0,0)==0 && s.nsms==0); /* tips come from world locators */
     CHECK(cr_sms_deliver(&s,&cd,-1,9,0)==0);
-    CHECK(cr_sms_deliver(&s,&cd,-1,10,0)==1 && s.sms[1].hash==123);
+    CHECK(cr_sms_deliver(&s,&cd,-1,10,0)==1 && s.sms[0].hash==123);
     s.rec[0].hash=H_A; s.rec[0].flags=CR_REC_WON; s.nrec=1;
-    CHECK(cr_sms_deliver(&s,&cd,-1,10,0)==1 && s.sms[2].hash==789);
+    CHECK(cr_sms_deliver(&s,&cd,-1,10,0)==1 && s.sms[1].hash==789);
     CHECK(cr_sms_deliver(&s,&cd,-1,1000,0)==0);
     /* Triggers 12, 10 and 9 count the world, URL and sponsor wins of the stage in the argument (0x501370). The car
      * messages are URL counts, whatever region the career has. */
@@ -2363,7 +2363,45 @@ int main(void)
             if (f) { fseek(f, 40, SEEK_SET); fputc(0x5A, f); fputc(0xA5, f); fclose(f); }
         }
         CHECK(cr_load_file(root, "BOB", &s2) == ST_E_CORRUPT);
+        {   /* saving over a career this version cannot read keeps it: a damaged one, then a newer one */
+            char at[1200], kept[1200]; uint8_t was[16384], now[16384]; size_t nwas, nnow; FILE *k;
+            for (int turn = 1; turn <= 2; turn++) {
+                snprintf(at, sizeof at, "%s/BOB/%s", root, CR_FILE_NAME);
+                snprintf(kept, sizeof kept, "%s/BOB/%s.kept%d", root, CR_FILE_NAME, turn);
+                if (turn == 2) {
+                    StContainerView nv; uint8_t head[8];
+                    size_t whole = cr_serialize(&s, was, sizeof was);
+                    CHECK(st_container_parse(was, whole, &nv) == ST_OK);
+                    memcpy(head, nv.a, 8); head[4] = CR_SCHEMA + 1;
+                    n = (int)st_container_build(bad, sizeof bad, head, 8, nv.b, nv.size_b);
+                    k = fopen(at, "wb"); CHECK(k != NULL); if (!k) break;
+                    fwrite(bad, 1, (size_t)n, k); fclose(k);
+                    CHECK(cr_load_file(root, "BOB", &s2) == ST_E_INCOMPATIBLE);
+                }
+                k = fopen(at, "rb"); CHECK(k != NULL); if (!k) break;
+                nwas = fread(was, 1, sizeof was, k); fclose(k);
+                CHECK(cr_save_file(root, "BOB", &s) == ST_OK);
+                CHECK(cr_load_file(root, "BOB", &s2) == ST_OK && state_eq(&s, &s2));
+                k = fopen(kept, "rb"); CHECK(k != NULL); if (!k) break;
+                nnow = fread(now, 1, sizeof now, k); fclose(k);
+                CHECK(nwas == nnow && !memcmp(was, now, nwas));
+                CHECK(cr_save_file(root, "BOB", &s) == ST_OK);   /* a readable one is simply replaced */
+            }
+        }
+        { /* Every backup name is occupied. The unreadable primary remains byte-for-byte. */
+            char at[1200],kept[1200]; FILE *k; unsigned char sample[]={1,2,3,4},readback[8];
+            snprintf(at,sizeof at,"%s/BOB/%s",root,CR_FILE_NAME);
+            k=fopen(at,"wb");CHECK(k!=NULL);if(k){CHECK(fwrite(sample,1,sizeof sample,k)==sizeof sample);fclose(k);}
+            for(int j=3;j<=9;j++) { snprintf(kept,sizeof kept,"%s/BOB/%s.kept%d",root,CR_FILE_NAME,j);k=fopen(kept,"wb");CHECK(k!=NULL);if(k)fclose(k); }
+            CHECK(cr_save_file(root,"BOB",&s)==ST_E_IO);
+            k=fopen(at,"rb");CHECK(k!=NULL);if(k){CHECK(fread(readback,1,sizeof readback,k)==sizeof sample);CHECK(!memcmp(sample,readback,sizeof sample));fclose(k);}
+            for(int j=3;j<=9;j++){snprintf(kept,sizeof kept,"%s/BOB/%s.kept%d",root,CR_FILE_NAME,j);CHECK(remove(kept)==0);}
+        }
         /* cleanup */
+        for (int k = 1; k <= 3; k++) {
+            snprintf(path, sizeof path, "%s/BOB/%s.kept%d", root, CR_FILE_NAME, k);
+            CHECK((remove(path) == 0) == (k <= 2));
+        }
         snprintf(path, sizeof path, "%s/ALICE/%s", root, CR_FILE_NAME); remove(path);
         snprintf(path, sizeof path, "%s/BOB/%s", root, CR_FILE_NAME); remove(path);
         snprintf(path, sizeof path, "%s/ALICE", root); rmdir(path);

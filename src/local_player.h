@@ -24,6 +24,7 @@ typedef struct LocalPlayer {
     int burning;               /* the bottle is open */
     int finish_tick, place;    /* set when this player reaches the finish */
     int walls;                 /* wall contacts since the start */
+    float style_wall_impulse;  /* last wall-solve velocity change times mass, tonne m/s */
     float road[4][4];          /* poses on the road, one every half second */
     int roads, road_tick, lost;
 } LocalPlayer;
@@ -50,6 +51,7 @@ static void lp_place(LocalPlayer *p, AiCar *car, int slot)
 {
     p->slot = slot; p->walls = 0; p->roads = p->road_tick = p->lost = 0; p->throttle = p->steer = 0; p->handbrake = 0;
     p->burning = 0; p->exhaust_burst = 0;
+    p->style_wall_impulse=0;
     p->tyre_noise = (TyreNoise){0};
     p->tyre_vel[0] = p->tyre_vel[1] = p->skid = 0;
     car->vel[0] = car->vel[1] = car->spd = 0;
@@ -82,7 +84,7 @@ static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int
     p->drive.start_hold = held;
     p->drive.session = drive_session_local(racing, held);
     if (held) { car->vel[0] = car->vel[1] = car->spd = 0; stage1_nos_fill(&p->drive); }
-    p->burning = stage1_nos_update(&p->drive, racing && p->nitrous, 1/PHYS_TICKRATE) > 0;
+    p->burning = stage1_nos_tick(&p->drive, racing && p->nitrous) > 0;
     DrvUpgrade flame_upgrade;
     career_drv_upgrade(p->car, &flame_upgrade);
     car_flame_prepare(&p->drive, flame_upgrade.turbo);
@@ -90,6 +92,8 @@ static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int
                       &p->surface, &car->vehicle, car->ride_ready ? &car->ride : NULL);
     car_flame_step(&p->drive, flame_upgrade.turbo, &p->exhaust_burst);
     int walls = 0, rails = 0;
+    float before_wall[2]={car->vel[0],car->vel[1]};
+    p->style_wall_impulse=0;
     if (racing) {
         float box[6] = {-car->half_length, -car->half_width, 0, car->half_length, car->half_width, car->height};
         float dz = car->ride_ready && !car->ride.contact_mask
@@ -98,6 +102,9 @@ static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int
             car->pos[2] + car->height, dz, world->obst, world->obstz, world->nobst, world->obstsrc, NULL, 0, NULL, &rails);
     }
     if (walls || rails) {
+        float mass=p->drive.drivetrain.car.mass;
+        p->style_wall_impulse=hypotf(car->vel[0]-before_wall[0],car->vel[1]-before_wall[1])*
+            PHYS_TICKRATE*(mass>0?mass:1.4f);
         p->walls++;
         car->spd = car->vel[0]*cosf(car->head) + car->vel[1]*sinf(car->head);
         if (p->drive.dynamic_initialized) stage5_body_host_correction(&p->drive, car->pos, car->vel);

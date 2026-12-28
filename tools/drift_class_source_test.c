@@ -21,6 +21,7 @@ int main(int argc,char **argv) {
     f=fopen("docs/cleanroom-driving-physics/test-vectors/s1_perf_class.csv","r");
     if(!f){free(data);return 1;}
     char line[512],name[128],source[64];int flag,expected,total=0,failures=0;float expected_score;
+    float min_speed=INFINITY,max_speed=0;
     if(!fgets(line,sizeof line,f)){fclose(f);free(data);return 1;}
     while(fgets(line,sizeof line,f)) {
         if(sscanf(line,"%127[^,],%63[^,],%d,%f,%d",name,source,&flag,&expected_score,&expected)!=5 ||
@@ -30,6 +31,10 @@ int main(int argc,char **argv) {
             fprintf(stderr,"drift class: missing %s\n",name);failures++;continue;
         }
         float score=crat_shift_score(&drive,resistance.drag);
+        float speed=crat_top_speed(&drive,resistance.drag,resistance.limit_mph);
+        if(!isfinite(speed) || speed<5 || speed>200) {
+            fprintf(stderr,"drift reference speed: %s invalid %.4f m/s\n",name,speed);failures++;
+        } else {min_speed=fminf(min_speed,speed);max_speed=fmaxf(max_speed,speed);}
         int actual=drv_perf_class_resolve(flag,score);total++;
         if(!isfinite(score) || actual!=expected) {
             fprintf(stderr,"drift class: %s got %d (%.4f), expected %d (%.4f)\n",
@@ -38,6 +43,8 @@ int main(int argc,char **argv) {
     }
     fclose(f);free(data);
     if(total!=31){fprintf(stderr,"drift class: expected 31 vectors, got %d\n",total);failures++;}
+    if(max_speed-min_speed<1){fprintf(stderr,"drift reference speeds do not vary by car\n");failures++;}
+    printf("drift reference speeds: %.2f..%.2f m/s\n",min_speed,max_speed);
     printf("drift class source: %d vectors, %d failures\n",total,failures);
     return failures?1:0;
 }

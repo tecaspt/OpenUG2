@@ -19,12 +19,34 @@ typedef struct {
     uint8_t have[NOS_PURGE_PLACES][2];
 } ExhaustFlame;
 
+/* A road rival samples its tips on simulation ticks. The film and the
+ * player still supply bursts and age their own particles in the draw pass. */
+typedef struct {
+    NosPurgeFx fx;
+    float wait[NOS_PURGE_EMITTERS][2];
+} RivalPlume;
+
+static inline int exhaust_flame_draw(const ExhaustFlame *d,NosPurgeFx *fx,const RProg *rp,
+                                     int ticks,const float eye[3],const float V[16],const float P[16],
+                                     const float MVP[16],int width,int visible) {
+    static RenderSprite sprite[NOS_PURGE_LIVE];
+    ShopFxView view = { .pixels = P[0] * 0.5f * (float)(width < 1280 ? width : 1280), .cap = 512 };
+    for (int a = 0; a < 3; a++) {
+        view.pos[a] = eye[a]; view.right[a] = V[4*a]; view.up[a] = V[4*a+1]; view.forward[a] = -V[4*a+2];
+    }
+    int n = 0;
+    for (int i = 0; i < fx->n; i++)
+        n += shop_fx_sprite(&d->effect.emitter[fx->live[i].emitter].def, &fx->live[i].p, &view, &sprite[n]);
+    for (int t = 0; t < ticks; t++) nos_purge_step(fx, &d->effect, 1.0f / PHYS_TICKRATE);
+    RenderSpriteBatch batch = { d->texture, 0, n, d->additive };
+    return n && visible ? render_sprites(rp, sprite, &batch, 1, MVP) : 0;
+}
+
 /* burst: strength of a flame event since the last frame, 0 without one. velocity in m/s. Returns the draws. */
 static inline int exhaust_flame_frame(ExhaustFlame *d, const RProg *rp, const char *dataroot, const unsigned char *geometry,
                                       long geometry_len, const N2Scene *car, const float model[16], const float velocity[3],
                                       float burst, int ticks, const float eye[3], const float V[16], const float P[16],
                                       const float MVP[16], int width, int visible, const float emit_eye[3]) {
-    static RenderSprite sprite[NOS_PURGE_LIVE];
     if (burst <= 0 && !d->fx.n) return 0;
     if (!d->loaded) {
         long len = 0;
@@ -48,16 +70,7 @@ static inline int exhaust_flame_frame(ExhaustFlame *d, const RProg *rp, const ch
     }
     if (burst > 0) nos_purge_emit(&d->fx, &d->effect, (const float (*)[2][3])d->tip, (const uint8_t (*)[2])d->have,
                                   model, velocity, emit_eye, burst);
-    ShopFxView view = { .pixels = P[0] * 0.5f * (float)(width < 1280 ? width : 1280), .cap = 512 };
-    for (int a = 0; a < 3; a++) {
-        view.pos[a] = eye[a]; view.right[a] = V[4*a]; view.up[a] = V[4*a+1]; view.forward[a] = -V[4*a+2];
-    }
-    int n = 0;
-    for (int i = 0; i < d->fx.n; i++)
-        n += shop_fx_sprite(&d->effect.emitter[d->fx.live[i].emitter].def, &d->fx.live[i].p, &view, &sprite[n]);
-    for (int t = 0; t < ticks; t++) nos_purge_step(&d->fx, &d->effect, 1.0f / PHYS_TICKRATE);
-    RenderSpriteBatch batch = { d->texture, 0, n, d->additive };
-    return n && visible ? render_sprites(rp, sprite, &batch, 1, MVP) : 0;
+    return exhaust_flame_draw(d,&d->fx,rp,ticks,eye,V,P,MVP,width,visible);
 }
 /* The hood nozzles and exhaust tips of a car whose geometry file is not kept after loading. */
 typedef struct { float at[2][2][3]; uint8_t have[2][2]; } CarExhaustMounts;
@@ -93,7 +106,8 @@ static inline int car_exhaust_frame(CarExhaustDraw *d, const RProg *rp, const ch
         model, velocity, purging, sv_effect_ticks(view, ticks), eye, V, P, MVP, width, visible, emit_eye);
     /* Exhaust draws before aging. Defer that aging to the last view so both see the same particles. */
     draws += exhaust_flame_frame(&d->flame, rp, dataroot, geometry, geometry_len, car, model, velocity,
-        view ? 0 : burst, sv_effect_age_ticks(view, views, ticks), eye, V, P, MVP, width, visible, emit_eye);
+        sv_effect_burst(view, particles, burst), sv_effect_age_ticks(view, views, ticks),
+        eye, V, P, MVP, width, visible, emit_eye);
     return draws;
 }
 #endif

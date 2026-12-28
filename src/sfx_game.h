@@ -3,12 +3,14 @@
  * Owns the banks, the decoded clips and one sfx_play mixer. The whole thing runs on the audio thread:
  * the host's audio callback fills an SfgInput from the values the game thread already publishes
  * (collision latch, skid, road level, gear) and calls sfg_render once per callback. No locks, no SDL,
- * no allocation after sfg_create. Which retail sample means what is [inferred] (the banks carry no
- * names); every choice is one constant below so an owner capture can correct it in one place.
+ * no allocation after sfg_create. Continuous surface and nitrous players use authored bank links;
+ * legacy skid, road fallback and shift up/down sample roles remain inferred.
  * Pure C99. */
 #ifndef OPENUG2_SFX_GAME_H
 #define OPENUG2_SFX_GAME_H
 #include <stdint.h>
+#include "shift_sound.h"
+#include "turbo_sound.h"
 
 typedef struct SfxGame SfxGame;
 
@@ -17,21 +19,69 @@ typedef struct SfgInput {
     float skid2;    /* second local car tyre slide */
     float skid;     /* tyre slide level 0..0.35 (0 = gripping) */
     float road;     /* road noise level 0..0.35 */
+    float scrape, scrape_gain; /* graph level and parent gain, normalized 0..1 */
     float speed;    /* road speed, m/s: the pitch of the road noise */
     float skid_gain, road_gain;   /* bus levels, including the Tire volume option */
     float master;   /* overall effects gain 0..1 */
+    int road_surface_valid, road_surface[2]; /* left/right contact surface */
+    int nitrous_active, nitrous_variant;
+    int turbo_present, turbo_bank;
+    float turbo_pressure, turbo_rpm, turbo_load, turbo_gain;
     int   gear;     /* current gear (>0 forward); a change between two forward gears plays a shift */
+    int shift_bank; /* shift_sound_select(car, transmission); zero keeps MED_Base */
 } SfgInput;
+
+/* Original collision event data, exposed for diagnostics and focused checks. */
+#define SFG_EVENT_LAYERS 15
+typedef struct SfgLayer {
+    uint8_t sample, bank;
+    uint16_t gain, pitch, delay, angle, gain_variance;
+    int16_t pitch_variance;
+    uint8_t flags[2];
+} SfgLayer;
+typedef struct SfgEvent {
+    uint32_t name_hash; /* authored event name hash; never interpreted as a label */
+    uint16_t volume;
+    uint8_t count, valid;
+    SfgLayer layer[SFG_EVENT_LAYERS];
+} SfgEvent;
+/* class 4/5: wall front/side; class 0/1: vehicle contacts. */
+int sfg_wall_class(float forward_normal_dot);
+int sfg_vehicle_class(const SfxGame *g, float heading_dot, float radial_dot_a, float radial_dot_b);
+int sfg_world_class(const SfxGame *g, float normal_dot_up, float normal_dot_forward, float car_up_world_z);
+/* A portable build uses only the bundle rules and reports no external routing. */
+int sfg_routing_loaded(const SfxGame *g);
+/* Reports built-in or unavailable for this build. */
+const char *sfg_rules_name(const SfxGame *g);
+int sfg_material_count(const SfxGame *g);
+int sfg_collision_select(const SfxGame *g, int contact_class, int material, float momentum, unsigned variant);
+int sfg_material_index(const SfxGame *g, uint32_t material_hash);
+const char *sfg_material_name(const SfxGame *g, int index);
+float sfg_contact_lifetime(const SfxGame *g);
+float sfg_scrape_level(const SfxGame *g, float tangent_mps);
+/* Advance once per simulation tick; then submit every observed pair, even quiet pairs. */
+void sfg_contacts_begin(SfxGame *g, float dt);
+/* -1: routing unavailable; 0: retained/quiet; 1: impact scheduled. */
+int sfg_contact(SfxGame *g, uint64_t key, int contact_class, int material, float momentum);
+int sfg_collision_event(const SfxGame *g, int id, SfgEvent *out);
+/* Call only on the audio thread or while its device is locked. */
+int sfg_collision(SfxGame *g, int contact_class, float momentum);
 
 /* Loads the banks under dataroot. NULL when none of them opens (the host keeps its synthesized effects).
  * out_rate is the device rate (44100). */
 SfxGame *sfg_create(const char *dataroot, uint32_t out_rate);
+/* Diagnostic alias for the standard bundle-derived sound rules. */
+SfxGame *sfg_create_builtin(const char *dataroot, uint32_t out_rate);
 void sfg_destroy(SfxGame *g);
 /* Which groups loaded (bit per SFG_HAS_*), for the host's log and fallbacks. */
-enum { SFG_HAS_IMPACT = 1, SFG_HAS_SKID = 2, SFG_HAS_ROAD = 4, SFG_HAS_SHIFT = 8 };
+enum { SFG_HAS_IMPACT = 1, SFG_HAS_SKID = 2, SFG_HAS_ROAD = 4, SFG_HAS_SHIFT = 8, SFG_HAS_SCRAPE = 16 };
 unsigned sfg_groups(const SfxGame *g);
+/* Whether this bank is fully loaded and usable, for procedural fallback. */
+int sfg_turbo_available(const SfxGame *g, int bank);
 /* Starts/stops/retunes voices from the input, then ADDS the mix into out[0..n) (mono s16, saturating). */
 void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n);
+/* Stop nitrous voices without disturbing other effects. Requires the audio lock. */
+void sfg_nitrous_reset(SfxGame *g);
 /* Voices currently playing (tests). */
 /* mode 1 enters private replay voices, 2 clears them, 0 restores the live voices. */
 int sfg_replay(SfxGame *g, int mode);

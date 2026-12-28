@@ -41,6 +41,8 @@ typedef enum {
     ,GD_CAREER_OVERWRITE                                         /* career restart: Yes / No, No default */
     ,GD_FE_QUIT                                                   /* front-end Quit Game: Quit Game / Cancel, Cancel default */
 ,GD_NOTICE
+    ,GD_SMS_DELETE
+    ,GD_MAP_GPS_OFF                                               /* GPS deactivation notice */
 } GdKind;
 
 /* Dialog size, as retail names it (GenericDialog_SMALL / _MED / _LARGE, HelpDialog_SMALL, ...). */

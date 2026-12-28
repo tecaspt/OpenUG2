@@ -532,11 +532,6 @@ int ug_scene_missing_textures(const UgScene *s) {
 }
 
 /* ---- drawing ---- */
-static const char *res_name(const UgScene *s, const UgFngObject *o) {
-    const UgFngResource *r = res_of(s, o);
-    return r ? r->name : "";
-}
-
 void ug_scene_draw(UgScene *s, UgCtx *c, UgCanvas *cv) {
     const UgFace *saved_face = ug_text_face();
     int have_saved = 1;

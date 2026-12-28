@@ -18,6 +18,7 @@ assert 'gc = replay_camera; replay_return = 1;' in source
 assert 'rh_is_open(replay) ? replay_pose.nitro_glow : nitro_fx' in source
 program = r'''
 #include "camera.h"
+#include "replay_director.h"
 #include <assert.h>
 #include <math.h>
 #include <string.h>
@@ -29,6 +30,10 @@ typedef struct { float pos[3],vel[2],head; int ride_ready; PhysRideState ride; }
 typedef struct { AiCar *player; } ReplayPose;
 typedef struct { struct {struct {int n;} fx;} purge,flame; } Exhaust;
 static int resets, audio_calls, consumed, effects;
+static ReplayDirector director;
+static void rh_camera_cycle(void *r){(void)r;replay_director_cycle(&director);}
+static int rh_camera_option(void *r){(void)r;return director.option;}
+static int rh_camera_pose(void *r,NisFlyoverPose *p,int *cut){(void)r;(void)p;*cut=0;return 0;}
 static int gamecam_blocked(void *p,const float a[3],const float b[3],const float c[3]){(void)p;(void)a;(void)b;(void)c;return 0;}
 static void phys_ride_body_up(const PhysRideState *r,float h,float u[3]){(void)r;(void)h;u[0]=u[1]=0;u[2]=1;}
 static int rh_update(void *r,double t,int *cut){(void)r;(void)t;*cut=0;return consumed;}
@@ -38,11 +43,13 @@ static void replay_effects_clear(int *p){(*p)++;resets++;}
 static void audio_replay(int d,int x){(void)d;(void)x;audio_calls++;}
 ''' + gamecam_type + '\n' + apply_option + '\n' + gamecam_tick + r'''
 int main(void) {
+    replay_director_reset(&director,0);
     GameCam gc={0}; cam_init(&gc.cam); cam_settings_defaults(&gc.settings);
     gc.settings.opt[0]=CAM_OPT_FAR; gamecam_apply_option(&gc);
     float pos[3]={10,0,0},vel[2]={0,0};
     gamecam_tick(&gc,pos,vel,0,NULL,0,0,NULL,1);
     GameCam replay_camera=gc;
+    int replay_authored_camera=0; NisFlyoverPose replay_camera_pose={0};
     int replay_cut=0, replay_camera_cut, deterministic_sim=0, adev=0, gc_drift=0;
     double frame_seconds=.1; float car_body_ride=0; void *replay=&gc;
     AiCar render_player={0}; Exhaust replay_exhaust={0};
@@ -61,7 +68,7 @@ int main(void) {
         assert(memcmp(pose.eye,last.eye,sizeof pose.eye) || memcmp(pose.look,last.look,sizeof pose.look) || pose.fov_bau!=last.fov_bau);
         last=pose;
         seen|=1<<gc.settings.opt[0];
-        assert(!cut && !moved && replay_camera_cut);
+        assert(!cut && !moved && replay_camera_cut && !replay_authored_camera);
         assert(!resets && !audio_calls && replay_cut && replay_effects==23 && effects==29);
         assert(replay_exhaust.purge.fx.n==17 && replay_exhaust.flame.fx.n==19);
     }
@@ -75,6 +82,6 @@ with tempfile.TemporaryDirectory(prefix='replay-view-', dir='build/scratch') as 
     cfile = Path(temp)/'test.c'; binary = Path(temp)/'test'
     cfile.write_text(program)
     subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror','-Wno-unused-function','-ffunction-sections','-fdata-sections',
-                    '-Isrc',str(cfile),'src/camera.c','-Wl,--gc-sections','-lm','-o',str(binary)],check=True)
+                    '-Isrc',str(cfile),'src/camera.c','src/replay_director.c','src/replay_camera.c','-Wl,--gc-sections','-lm','-o',str(binary)],check=True)
     subprocess.run([str(binary)],check=True)
 print('replay view host: PASS')

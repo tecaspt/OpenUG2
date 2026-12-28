@@ -13,11 +13,23 @@ static void navigate(PostRace *p,int method,int back) {
         pr_event(p,&e,NULL);e.type=SDL_FINGERUP;}
     pr_event(p,&e,NULL);
 }
+static void pointer_click(PostRace *p,SDL_Window *win,int mouse,int x,int y) {
+    SDL_Event e={0};
+    if(mouse) {
+        e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;
+        pr_event(p,&e,win);e.type=SDL_MOUSEBUTTONUP;
+    } else {
+        e.type=SDL_FINGERDOWN;e.tfinger.x=(float)x/640;e.tfinger.y=(float)y/480;
+        pr_event(p,&e,win);e.type=SDL_FINGERUP;
+    }
+    pr_event(p,&e,win);
+}
 int main(void) {
     PostRace *p=pr_create("/nonexistent-openug2-synthetic-data");assert(p);
     PostRaceInfo info={0};SDL_Event e;memset(&e,0,sizeof e);e.type=SDL_KEYDOWN;
     pr_open(p,&info);assert(pr_is_open(p));assert(pr_status(p)[0]);
-    e.key.keysym.sym=SDLK_r;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_RESTART);assert(!pr_is_open(p));
+    e.key.keysym.sym=SDLK_r;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_NONE);assert(pr_screen(p)==PR_SCREEN_STATS);
+    e.key.keysym.sym=SDLK_ESCAPE;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_NONE);assert(pr_screen(p)==PR_SCREEN_RESULTS);
     assert(pr_update(p,1)==0);pr_open(p,&info);e.key.keysym.sym=SDLK_ESCAPE;
     pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_QUIT_MAIN);
     int checked=9;
@@ -41,8 +53,8 @@ int main(void) {
     /* Independent expected sequences: changes to the flow builder must preserve
      * the screen contract, rather than merely agreeing with its own output. */
     static const int expected[2][2][6]={
-        {{PR_SCREEN_RESULTS,PR_SCREEN_STATS,PR_SCREEN_MENU},
-         {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_STATS,PR_SCREEN_MENU}},
+        {{PR_SCREEN_RESULTS,PR_SCREEN_MENU},
+         {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_MENU}},
         {{PR_SCREEN_RESULTS,PR_SCREEN_REWARD,PR_SCREEN_MENU},
          {PR_SCREEN_TOURN_RESULTS,PR_SCREEN_TOURN_STANDINGS,PR_SCREEN_REWARD,PR_SCREEN_MENU}}   /* page list 0x4f3f09-0x4f40ab */
     };
@@ -50,7 +62,7 @@ int main(void) {
         info=(PostRaceInfo){.kind=kind,.career=career,.have_url_standings=kind==N2_RACE_URL,
             .reward={.available=1,.cash=1234,.reputation=67},.seconds=72.12,.drift_points=4567};
         int flow[7],n=pr_flow(&info,flow);
-        assert(n==3+(kind==N2_RACE_URL));checked++;
+        assert(n==2+career+(kind==N2_RACE_URL));checked++;
         assert(!memcmp(flow,expected[career][kind==N2_RACE_URL],(size_t)n*sizeof flow[0]));checked++;
         pr_open(p,&info);info.reward.cash=9999;
         assert(pr_info(p)->reward.cash==1234 && pr_info(p)->seconds==72.12 && pr_info(p)->drift_points==4567);checked++;
@@ -74,7 +86,32 @@ int main(void) {
     }
     info=(PostRaceInfo){.kind=N2_RACE_DRAG};pr_open(p,&info);
     e=(SDL_Event){0};e.type=SDL_FINGERDOWN;e.tfinger.x=.15f;e.tfinger.y=.85f;pr_event(p,&e,NULL);
-    e.type=SDL_FINGERUP;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_RESTART);checked++;
+    e.type=SDL_FINGERUP;pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_STATS);checked++;
+    navigate(p,0,0);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_STATS);
+    navigate(p,2,1);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_RESULTS);
+    e=(SDL_Event){0};e.type=SDL_CONTROLLERBUTTONDOWN;e.cbutton.button=SDL_CONTROLLER_BUTTON_X;
+    pr_event(p,&e,NULL);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_STATS);
+    navigate(p,1,0);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_STATS);
+    navigate(p,1,1);assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_RESULTS);checked+=3;
+    assert(SDL_setenv("SDL_VIDEODRIVER","dummy",1)==0);
+    assert(SDL_InitSubSystem(SDL_INIT_VIDEO)==0);
+    SDL_Window *win=SDL_CreateWindow("Post-race input",0,0,640,480,SDL_WINDOW_HIDDEN);assert(win);
+    for(int mouse=0;mouse<2;mouse++)for(int network=0;network<2;network++) {
+        info=(PostRaceInfo){.kind=N2_RACE_SPRINT,.network=network};
+        pr_open(p,&info);pointer_click(p,win,mouse,64,410);
+        int action=pr_update(p,0);
+        assert(action==(network?PR_ACT_QUIT_MAIN:PR_ACT_NONE));
+        if(!network)assert(pr_screen(p)==PR_SCREEN_STATS);
+        checked++;
+        pr_open(p,&info);pointer_click(p,win,mouse,320,410);
+        assert(pr_update(p,0)==PR_ACT_NONE && pr_screen(p)==PR_SCREEN_RESULTS);checked++;
+        pr_open(p,&info);pointer_click(p,win,mouse,520,410);
+        action=pr_update(p,0);
+        assert(action==(network?PR_ACT_QUIT_MAIN:PR_ACT_NONE));
+        if(!network)assert(pr_screen(p)==PR_SCREEN_MENU);
+        checked++;
+    }
+    SDL_DestroyWindow(win);SDL_QuitSubSystem(SDL_INIT_VIDEO);
     info=(PostRaceInfo){.kind=N2_RACE_SPRINT,.career=1,.save_prompt=1,.reward={.available=1}};
     for(int yes=0;yes<2;yes++) {
         pr_open(p,&info);navigate(p,0,0);assert(pr_update(p,0)==0 && pr_screen(p)==PR_SCREEN_REWARD);

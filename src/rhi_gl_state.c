@@ -44,7 +44,7 @@ typedef struct {
     GLint blend_eq[2];              /* rgb, alpha */
     GLint depth_func;
     GLboolean depth_mask, color_mask[4];
-    GLfloat clear_color[4], clear_depth;
+    GLfloat clear_color[4], clear_depth, depth_range[2];
     GLfloat line_width;
     GLint viewport[4];
     GLint program, framebuffer, renderbuffer, array_buffer, element_buffer;
@@ -74,7 +74,7 @@ static void gls_reset(SDL_GLContext ctx) {
     S.blend_eq[0] = S.blend_eq[1] = GL_FUNC_ADD;
     S.depth_func = GL_LESS; S.depth_mask = GL_TRUE;
     for (int i = 0; i < 4; i++) S.color_mask[i] = GL_TRUE;
-    S.clear_depth = 1.0f;
+    S.clear_depth = 1.0f; S.depth_range[1] = 1.0f;
     S.line_width = 1.0f;
     for (int i = 0; i < GLS_ATTRIBS; i++) S.aptr[i] = (GlsAttribPointer){ 4, (GLint)GL_FLOAT, 0, 0, 0, NULL };
     SDL_Window *w = SDL_GL_GetCurrentWindow();
@@ -174,8 +174,10 @@ void glsClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a) {
 static GLfloat clamp01(GLfloat v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 #ifdef N2_GLES
 void glsClearDepthf(GLfloat depth) { st()->clear_depth = clamp01(depth); glClearDepthf(depth); }
+void glsDepthRangef(GLfloat n, GLfloat f) { GlsState *s=st(); s->depth_range[0]=clamp01(n); s->depth_range[1]=clamp01(f); glDepthRangef(n,f); }
 #else
 void glsClearDepth(GLdouble depth) { st()->clear_depth = clamp01((GLfloat)depth); glClearDepth(depth); }
+void glsDepthRange(GLdouble n, GLdouble f) { GlsState *s=st(); s->depth_range[0]=clamp01((GLfloat)n); s->depth_range[1]=clamp01((GLfloat)f); glDepthRange(n,f); }
 #endif
 void glsViewport(GLint x, GLint y, GLsizei w, GLsizei h) {
     GlsState *s = st();
@@ -507,6 +509,7 @@ void gls_get_floatv(GLenum pname, GLfloat *out) {
     int n = 0;
     if (pname == GL_COLOR_CLEAR_VALUE) { memcpy(out, s->clear_color, sizeof s->clear_color); n = 4; }
     else if (pname == GL_DEPTH_CLEAR_VALUE) { out[0] = s->clear_depth; n = 1; }
+    else if (pname == GL_DEPTH_RANGE) { memcpy(out, s->depth_range, sizeof s->depth_range); n = 2; }
     else if (pname == GL_LINE_WIDTH) { out[0] = s->line_width; n = 1; }
     if (!n) { g_fallback++; glGetFloatv(pname, out); return; }
 #ifdef GLS_VERIFY

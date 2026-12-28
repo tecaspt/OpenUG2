@@ -70,7 +70,7 @@ typedef struct {
     int *start;    /* cells+1 CSR offsets into list; NULL = not built */
     int *list;     /* ascending polygon indices, cell-major */
 } UG2TrackIndex;
-typedef struct {
+typedef struct UG2TrackCollision {
     UG2TrackPolygon *polygons;
     size_t count, groups, total;
     UG2TrackGroups activation;

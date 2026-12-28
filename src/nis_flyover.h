@@ -9,6 +9,7 @@ typedef struct { float eye[3], look[3], fov; } NisFlyoverPose;
 typedef struct {
     float time, tangent[2], eye[2][3], look[2][3], lens[2];
     unsigned char eye_curve, look_curve, eye_space, look_space;
+    float near_clip[2];
 } NisFlyoverKey;
 typedef struct {
     NisFlyoverKey keys[NIS_FLYOVER_MAX_KEYS];
@@ -37,5 +38,7 @@ float nis_scene_time(int tick, int steps, float alpha);
 int nis_flyover_ticks(const NisFlyoverTrack *track);
 void nis_flyover_sample_track(const NisFlyoverTrack *track, float tick,
                               const NisFlyoverPose *end, NisFlyoverPose *out);
+/* Sample the optional near plane at the same shot time as the pose. Defaults to 0.1 m. */
+float nis_flyover_sample_near(const NisFlyoverTrack *track, float tick);
 void nis_flyover_sample(float tick, const NisFlyoverPose *end, NisFlyoverPose *out);
 #endif

@@ -21,6 +21,7 @@ int hud_race_package_visit(const unsigned char *data, size_t len, const char *na
 void hud_race_clock_step(HudRaceClock *clock, int event, int phase, double dt);
 int hud_race_time(double seconds, char out[64]);
 int hud_race_leaderboard_names(double seconds);
+void hud_race_leaderboard_order(const HudState *state, int order[6]);
 uint32_t hud_race_leaderboard_script(int player);
 /* Host fallback: recent course-position samples, at 10 Hz plus the live sample.
  * These are crossing times, not the retail geometry/surface timing profile. */
@@ -57,6 +58,12 @@ int hud_accident_chain_award(HudAccidentChain *chain); /* returns multiplier to 
 void hud_accident_chain_reset(HudAccidentChain *chain);
 
 typedef struct { int active, invalid; } HudNearMiss;
+static inline void hud_style_detectors_reset(HudNearMiss *near,size_t count,
+                                              HudPowerSlide *slide,double *last_contact) {
+    for(size_t i=0;i<count;i++)near[i]=(HudNearMiss){0};
+    *slide=(HudPowerSlide){0};
+    if(last_contact)*last_contact=-1e9;
+}
 int hud_nearmiss_step(HudNearMiss *state, int present, float gap, float rel_speed,
                       float player_speed, double now, double last_contact, int contact);
 int hud_popup_phase(double age_ms, double entrance_ms, double fade_ms, double *script_ms);

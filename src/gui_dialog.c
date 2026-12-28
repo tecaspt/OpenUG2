@@ -189,6 +189,15 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         out->initial_focus = 0;
         return;
     }
+    if (kind == GD_SMS_DELETE) {
+        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+        out->message_key = 0xf0a6e6b5u; out->message = "Are you sure you want to delete this message?";
+        out->label_key[0] = 0xf770u; out->label[0] = "Yes";
+        out->label_key[1] = 0x61cu; out->label[1] = "No";
+        out->result_msg[0] = 0x01f23c75u; out->result_msg[1] = out->back_msg = 0x34dc1bcfu;
+        gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
     if (kind == GD_DEFAULTS || kind == GD_CAREER_OVERWRITE) {
         out->package = PKG_SMALL;
         out->package_key = KEY_PKG_SMALL;
@@ -222,6 +231,16 @@ void gd_spec(GdSpec *out, GdKind kind, const GdContext *ctx) {
         out->label_key[1] = L_NO.key; out->label[1] = L_NO.en;
         out->result_msg[0] = 0x51123592u;
         out->result_msg[1] = out->back_msg = MSG_CANCEL;
+        gd_spec_fit(out, GD_FAM_GENERIC);
+        return;
+    }
+    if (kind == GD_MAP_GPS_OFF) {
+        /* One OK button, then message 0x34dc1bec. */
+        out->package = PKG_SMALL; out->package_key = KEY_PKG_SMALL;
+        out->message_key = 0x12c23b2cu; out->message = "Deactivating GPS";
+        out->label_key[0] = 0x639u; out->label[0] = "OK";
+        out->result_msg[0] = out->back_msg = 0x34dc1becu;
+        out->single = 1; out->initial_focus = 0;
         gd_spec_fit(out, GD_FAM_GENERIC);
         return;
     }

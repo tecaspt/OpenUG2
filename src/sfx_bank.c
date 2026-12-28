@@ -126,7 +126,8 @@ static int pt_read(const unsigned char *bank, size_t len, size_t p, SfxSample *s
     int have_frames = 0, have_off = 0;
 
     if (p + PT_HDR > len || memcmp(bank + p, "PT\0\0", PT_HDR) != 0) return 0;
-    s->level = 100;
+    s->priority = 0;
+    s->sample_volume = 127;
     s->rate = DEF_RATE;
     s->frames = 0;
     s->channels = 1;
@@ -148,13 +149,14 @@ static int pt_read(const unsigned char *bank, size_t len, size_t p, SfxSample *s
         q += vlen;
         ntlv++;
         switch (tag) {
-            case 0x06:         s->level    = v; break;
+            case 0x06:         s->priority = v; break;
+            case 0x0e:         s->sample_volume = v; break;
             case TAG_RATE:     s->rate     = v; break;
             case TAG_FRAMES:   s->frames   = v; have_frames = 1; break;
             case TAG_CHAN:     s->channels = v; break;
             case TAG_CODEC:    s->codec    = v; break;
             case TAG_DATA_OFF: s->data_off = v; have_off = 1; break;
-            default: break;                            /* 0x06/0x13/0x1a/0x80/0x86/0x87/0x8a: unused here */
+            default: break;                            /* 0x13/0x1a/0x80/0x86/0x87/0x8a: unused here */
         }
     }
     return 0;                                          /* unterminated, or too long */

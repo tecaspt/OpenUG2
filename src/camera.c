@@ -94,7 +94,11 @@ int cam_settings_path(char *out, size_t cap) {
     if (d && *d) return snprintf(out, cap, "%s/camera.cfg", d) < (int)cap;
     d = getenv("XDG_CONFIG_HOME");
     if (d && *d) return snprintf(out, cap, "%s/openug2/camera.cfg", d) < (int)cap;
+#ifdef N2_ANDROID
+    d = getenv("OPENUG2_ANDROID_PRIVATE_DIR");
+#else
     d = getenv("HOME");
+#endif
     if (d && *d) return snprintf(out, cap, "%s/.config/openug2/camera.cfg", d) < (int)cap;
     return 0;
 }
@@ -633,6 +637,11 @@ double cam_fbm(double x) {
     return sum;
 }
 
+float cam_shake_limit(float stock_mph) {
+    float mps = stock_mph * 0.44704f;
+    return isfinite(mps) && mps > 0 ? mps : CAM_SHAKE_DEFAULT_MPS;
+}
+
 void cam_shake_params(float speed, float vmax, const int surf[4], int drag_event,
                       int nitrous, int stopped, CamShakeParams *o) {
     static const float curve[5][4] = {
@@ -641,7 +650,7 @@ void cam_shake_params(float speed, float vmax, const int surf[4], int drag_event
     };
     static const float f1[4] = {7.5f, 6.875f, 6.125f, 5.0f}, a1[4] = {0.003f, 0.002f, 0.7f, 0.5f};
     static const float f2[4] = {3.0f, 5.0f, 7.0f, 5.5f},     a2[4] = {0.007f, 0.01f, 0.6f, 0.8f};
-    if (vmax <= 0) vmax = 100.0f;
+    if (!isfinite(vmax) || vmax <= 0) vmax = CAM_SHAKE_DEFAULT_MPS;
     float x = clampf(4.0f * speed / vmax, 0.0f, 4.0f);
     int i = (int)floorf(x); if (i > 3) i = 3;
     float fr = x - (float)i, r[4];

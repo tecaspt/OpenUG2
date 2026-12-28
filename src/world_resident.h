@@ -135,15 +135,7 @@ int world_resident_finish_step(WorldResident *candidate, float x, float y, float
  * are borrowed. Take joins only after completion, then transfers the CPU owner
  * (including partial failed output). Cancel joins and disposes on the caller. */
 typedef struct WResidentJob WResidentJob;
-/* A single shared CPU loader. Start/take/cancel run on the frame thread;
- * callbacks do CPU work only. The caller owns data and result cleanup, and
- * must serialize synchronous calls using the same parser translation unit
- * while a task is outstanding. The gate remains reserved until take/cancel
- * joins the worker. */
-typedef struct WLoaderTask WLoaderTask;
-int world_loader_task_start(WLoaderTask **task, int (*run)(void *), void *data, const char *name);
-int world_loader_task_take(WLoaderTask **task, int *result);
-void world_loader_task_cancel(WLoaderTask **task);
+#include "loader_task.h"
 int world_resident_job_start(WResidentJob **job, const WResidentBuildArgs *args,
                              float center_x, float center_y);
 /* 0 = not ready/no job (outputs untouched), 1 = prepared, -1 = load failed. */

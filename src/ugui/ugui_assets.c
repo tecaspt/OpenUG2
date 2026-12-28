@@ -11,6 +11,29 @@
 
 #include "../data_path.h"
 
+static char default_language[32] = "English";
+
+void ug_assets_set_language(const char *language) {
+    snprintf(default_language, sizeof default_language, "%s",
+             language && *language ? language : "English");
+}
+const char *ug_assets_language(void) { return default_language; }
+
+void ug_assets_font_name(const char *language, const char *requested, char *out, size_t cap) {
+    char name[64];
+    size_t n = 0;
+    if (!out || !cap) return;
+    if (!requested) requested = "";
+    const char *base = requested;
+    for (const char *p = requested; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
+    for (; base[n] && base[n] != '.' && n + 1 < sizeof name; n++)
+        name[n] = (char)tolower((unsigned char)base[n]);
+    name[n] = 0;
+    int korean = language && !strcasecmp(language, "Korean") &&
+        (!strcmp(name, "conduitmditc_tt14i") || !strcmp(name, "conduitmditc_tt21i"));
+    snprintf(out, cap, "%s%s", name, korean ? "_korean" : "");
+}
+
 static int dir_exists(const char *p) {
     struct stat st; char resolved[4096];
     return n2_resolve_path(p, resolved, sizeof resolved) && !stat(resolved, &st) && S_ISDIR(st.st_mode);
@@ -19,6 +42,173 @@ static int resolve_ci(const char *base, const char *rel, char *out, size_t outle
     char path[4096];
     int n = snprintf(path, sizeof path, "%s/%s", base[0] ? base : ".", rel);
     return n >= 0 && (size_t)n < sizeof path && n2_resolve_path(path, out, outlen);
+}
+
+typedef struct {
+    UgStrTab table;
+    int count, valid;
+    char error[160];
+} LanguageWalk;
+
+static int visit_language(void *user, const UgChunkRef *c) {
+    LanguageWalk *w = (LanguageWalk *)user;
+    if (c->id != UG_CHUNK_STRINGS) return 0;
+    w->count++;
+    if (w->count == 1)
+        w->valid = ug_strtab_load(&w->table, c->hdr,
+                                  (size_t)(c->payload - c->hdr) + c->size,
+                                  w->error, sizeof w->error);
+    return 1;
+}
+
+/* Only filenames can be supplied here; avoid truncation and path traversal. */
+static int language_name_ok(const char *name) {
+    size_t n = name ? strlen(name) : 0;
+    if (!n || n >= 32) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!((name[i] >= 'a' && name[i] <= 'z') ||
+              (name[i] >= 'A' && name[i] <= 'Z'))) return 0;
+    return 1;
+}
+
+static int load_language_raw(UgStrTab *out, const char *dir, const char *name,
+                             char *err, size_t errlen) {
+    char rel[96], path[4096], walkerr[160] = "";
+    UgBuf buf = {0};
+    LanguageWalk w = {0};
+    if (!language_name_ok(name)) {
+        if (err && errlen) snprintf(err, errlen, "invalid language name");
+        return 0;
+    }
+    snprintf(rel, sizeof rel, "LANGUAGES/%s.bin.bacc", name);
+    int found = resolve_ci(dir && *dir ? dir : ".", rel, path, sizeof path);
+    if (!found) {
+        snprintf(rel, sizeof rel, "LANGUAGES/%s.bin", name);
+        found = resolve_ci(dir && *dir ? dir : ".", rel, path, sizeof path);
+    }
+    if (!found) {
+        if (err && errlen) snprintf(err, errlen, "language file not found");
+        return 0;
+    }
+    if (!ug_bundle_read(path, &buf, err, errlen)) return 0;
+    ug_strtab_init(&w.table);
+    int walked = ug_chunks_walk(buf.data, buf.len, visit_language, &w, walkerr, sizeof walkerr);
+    ug_buf_free(&buf);
+    int nonempty = 0;
+    for (int i = 0; i < w.table.n; i++)
+        if (w.table.e[i].text[0]) { nonempty = 1; break; }
+    if (!walked || w.count != 1 || !w.valid || !w.table.n || !nonempty) {
+        if (err && errlen) snprintf(err, errlen, "%s", !walked ? walkerr :
+                                    w.error[0] ? w.error : "invalid or empty language table");
+        ug_strtab_free(&w.table);
+        return 0;
+    }
+    ug_strtab_free(out);
+    *out = w.table;
+    return 1;
+}
+
+int ug_assets_load_language(UgStrTab *out, const char *dir, const char *name,
+                            char *err, size_t errlen) {
+    UgStrTab candidate, english;
+    if (!out) return 0;
+    ug_strtab_init(&candidate);
+    ug_strtab_init(&english);
+    if (!load_language_raw(&candidate, dir, name, err, errlen)) return 0;
+    if (strcasecmp(name, "English")) {
+        if (!load_language_raw(&english, dir, "English", err, errlen)) {
+            ug_strtab_free(&candidate);
+            return 0;
+        }
+        for (int i = 0; i < english.n; i++) {
+            if (!ug_strtab_get(&candidate, english.e[i].hash)) {
+                if (err && errlen) snprintf(err, errlen, "language table is incomplete");
+                ug_strtab_free(&candidate);
+                ug_strtab_free(&english);
+                return 0;
+            }
+        }
+        ug_strtab_free(&english);
+    }
+    ug_strtab_free(out);
+    *out = candidate;
+    return 1;
+}
+
+typedef struct { UgFace face; int found; const char *name; } LanguageFont;
+static int visit_language_font(void *user, const UgChunkRef *c) {
+    LanguageFont *font = (LanguageFont *)user;
+    if (c->id != UG_CHUNK_FONT) return 0;
+    UgFace face;
+    char err[128];
+    if (ug_face_parse(&face, c->payload, c->size, err, sizeof err)) {
+        if (!font->found && !strcmp(face.name, font->name)) {
+            font->face = face;
+            font->found = 1;
+        } else ug_face_free(&face);
+    }
+    return 1;
+}
+
+/* Candidate-specific font faces can live inside the candidate language file,
+ * which is not part of the English assets used during locale selection. */
+static int load_language_font(LanguageFont *font, const char *dir, const char *language,
+                              const char *face_name) {
+    char rel[96], path[4096], err[160];
+    UgBuf buf = {0};
+    memset(font, 0, sizeof *font);
+    font->name = face_name;
+    if (!language_name_ok(language)) return 0;
+    snprintf(rel, sizeof rel, "LANGUAGES/%s.bin.bacc", language);
+    if (!resolve_ci(dir && *dir ? dir : ".", rel, path, sizeof path)) {
+        snprintf(rel, sizeof rel, "LANGUAGES/%s.bin", language);
+        if (!resolve_ci(dir && *dir ? dir : ".", rel, path, sizeof path)) return 0;
+    }
+    if (!ug_bundle_read(path, &buf, err, sizeof err)) return 0;
+    int ok = ug_chunks_walk(buf.data, buf.len, visit_language_font, font, err, sizeof err);
+    ug_buf_free(&buf);
+    if (!ok) { if (font->found) ug_face_free(&font->face); font->found = 0; }
+    return ok && font->found;
+}
+
+int ug_assets_language_supported(const UgAssets *fonts, const char *dir,
+                                 const char *name, uint32_t *missing) {
+    UgStrTab table, english;
+    char err[160];
+    int ok = 0;
+    if (missing) *missing = 0;
+    ug_strtab_init(&table);
+    ug_strtab_init(&english);
+    LanguageFont local_font = {0};
+    const UgFace *face = fonts ? ug_assets_main_face(fonts) : NULL;
+    if (name && !strcasecmp(name, "Korean")) {
+        if (!load_language_font(&local_font, dir, name, "conduitmditc_tt21i_korean")) goto done;
+        if (!fonts || ug_texlib_find(&fonts->tex, ug_hash_upper(local_font.face.atlas_name)) < 0) goto done;
+        face = &local_font.face;
+    }
+    if (!face || (!local_font.found && face->tex <= 0) ||
+        !ug_assets_load_language(&table, dir, name, err, sizeof err) ||
+        !load_language_raw(&english, dir, "English", err, sizeof err)) goto done;
+    /* Unchanged strings include unused diagnostic and language-name samples.
+     * Only translated text adds a language-specific glyph requirement. */
+    for (int i = 0; i < table.n; i++) {
+        const char *base = ug_strtab_get(&english, table.e[i].hash);
+        if (base && !strcmp(base, table.e[i].text)) continue;
+        const char *s = table.e[i].text;
+        while (*s) {
+            uint32_t cp = ug_utf8_next(&s);
+            if (cp >= 0x80 && !ug_face_glyph(face, cp)) {
+                if (missing) *missing = cp;
+                goto done;
+            }
+        }
+    }
+    ok = 1;
+done:
+    if (local_font.found) ug_face_free(&local_font.face);
+    ug_strtab_free(&table);
+    ug_strtab_free(&english);
+    return ok;
 }
 
 const char *ug_assets_find_dir(const char *explicit_dir, char *out, size_t outlen) {
@@ -183,7 +373,7 @@ static int assets_open(UgAssets *a, const char *dir, const char *language, char 
     ug_texlib_init(&a->tex);
     ug_strtab_init(&a->strings);
     snprintf(a->dir, sizeof a->dir, "%s", dir && *dir ? dir : ".");
-    snprintf(a->language, sizeof a->language, "%s", language && *language ? language : "English");
+    snprintf(a->language, sizeof a->language, "%s", language && *language ? language : default_language);
     if (msg && msglen) msg[0] = 0;
 
     char used[64], rel[96];
@@ -197,12 +387,21 @@ static int assets_open(UgAssets *a, const char *dir, const char *language, char 
     if (load_first(a, GLOBAL_B, 3, "GLOBAL/GlobalB.lzc", &b, used, sizeof used)) walk_file(a, &b, used, 0);
     if (load_first(a, GLOBAL_A, 2, "GLOBAL/GLOBALA.BUN", &b, used, sizeof used)) walk_file(a, &b, used, 0);
 
+    char langerr[160];
+    if (!ug_assets_load_language(&a->strings, a->dir, a->language, langerr, sizeof langerr)) {
+        logf_(a, "warning: requested language table unavailable: %s\n", langerr, 0);
+        snprintf(a->language, sizeof a->language, "%s", "English");
+        if (!ug_assets_load_language(&a->strings, a->dir, a->language, langerr, sizeof langerr))
+            logf_(a, "warning: English language table unavailable: %s\n", langerr, 0);
+    }
+    a->have_strings = a->strings.n > 0;
     snprintf(rel, sizeof rel, "LANGUAGES/%s.bin", a->language);
     char rel2[110];
     snprintf(rel2, sizeof rel2, "%s.bacc", rel);
     const char *LANG[] = {rel2, rel};
-    if (load_first(a, LANG, 2, rel, &b, used, sizeof used)) walk_file(a, &b, used, 1);
-    if (!a->have_strings) logf_(a, "warning: requested language table unavailable: %s\n", rel, 0);
+    /* Retain any fonts/textures packaged with the language. Strings are already
+     * committed after validating the entire bundle. */
+    if (a->have_strings && load_first(a, LANG, 2, rel, &b, used, sizeof used)) walk_file(a, &b, used, 0);
     static const char *LT[] = {"LANGUAGES/LanguageTextures.bin"};
     if (load_first(a, LT, 1, "LANGUAGES/LanguageTextures.bin", &b, used, sizeof used)) walk_file(a, &b, used, 0);
 
@@ -239,7 +438,9 @@ static int assets_open(UgAssets *a, const char *dir, const char *language, char 
             const uint8_t *px = ug_texlib_pixels(&a->tex, ti);
             if (px) { f->atlas_w = a->tex.t[ti].w; f->atlas_h = a->tex.t[ti].h; }
         }
-        if (!strcmp(f->name, "conduitmditc_tt21i")) a->main_face = i;
+        if (!strcmp(f->name, "conduitmditc_tt21i") && a->main_face < 0) a->main_face = i;
+        if (!strcasecmp(a->language, "Korean") && !strcmp(f->name, "conduitmditc_tt21i_korean"))
+            a->main_face = i;
     }
     if (a->npk > 1) qsort(a->pk, (size_t)a->npk, sizeof(UgAssetPackage), cmp_pkg);
 
@@ -328,11 +529,7 @@ const UgFace *ug_assets_main_face(const UgAssets *a) {
 
 const UgFace *ug_assets_face(const UgAssets *a, const char *res_name) {
     char nm[64];
-    size_t n = 0;
-    const char *base = res_name;
-    for (const char *p = res_name; *p; p++) if (*p == '/' || *p == '\\') base = p + 1;
-    for (; base[n] && base[n] != '.' && n + 1 < sizeof nm; n++) nm[n] = (char)tolower((unsigned char)base[n]);
-    nm[n] = 0;
+    ug_assets_font_name(a->language, res_name, nm, sizeof nm);
     for (int i = 0; i < a->nface; i++)
         if (!strcmp(a->face[i].name, nm) && a->face[i].tex > 0) return &a->face[i];
     return NULL; /* missing requested font is unavailable, never another font */

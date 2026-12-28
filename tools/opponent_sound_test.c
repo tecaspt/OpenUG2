@@ -5,6 +5,7 @@
 #include <assert.h>
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
+#include "audio_capture_mono.h"
 #include "opponent_audio.h"
 
 static void w32(unsigned char *p, uint32_t v) { for (int k = 0; k < 4; k++) p[k] = (unsigned char)(v >> 8 * k); }

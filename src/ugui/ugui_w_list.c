@@ -317,12 +317,6 @@ void ug_options_row_geom(const UgOptionList *o, int k, UgOptionRowGeom *g) {
                                 (UG_R_SLIDER_X1 - UG_R_SLIDER_X0) + 24.0f, 32.0f);
 }
 
-static float ol_row_y(const UgOptionList *o, int row) {
-    UgOptionRowGeom g;
-    ug_options_row_geom(o, row - o->first, &g);
-    return g.text_cy;
-}
-
 float ug_options_thumb_y(const UgOptionList *o) { return ug_scroller_thumb_pos(&o->sb); }
 
 static void ol_scroll_into_view(UgOptionList *o) {

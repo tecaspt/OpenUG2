@@ -15,6 +15,7 @@ void gf_start(GameFlow *g, const GfLaunch *l) {
     if (!g->enabled || !l) return;
     g->launch = *l;
     g->last = *l;
+    g->drive_ready = 0;
     g->state = GF_LOADING;
     g->timer = 0.0f;
     g->frames = 0;
@@ -38,6 +39,7 @@ static GfCommand cmd_error(GameFlow *g, const char *msg) {
     GfCommand c = cmd_of(GF_CMD_ERROR);
     copy_str(c.message, sizeof c.message, msg && *msg ? msg : "launch failed");
     g->state = GF_QR_TRACK;
+    g->drive_ready = 0;
     g->timer = 0.0f;
     g->frames = 0;
     return c;
@@ -72,6 +74,7 @@ GfCommand gf_step(GameFlow *g, const GfHost *h, float dt) {
             }
             if (g->frames == 0) {
                 GfCommand c = cmd_of(is_track ? GF_CMD_SWITCH_TRACK : GF_CMD_SWITCH_CAR);
+                if (!is_track) g->drive_ready = 0;
                 copy_str(c.name, sizeof c.name, want);
                 g->frames = 1;
                 return c;
@@ -96,10 +99,16 @@ GfCommand gf_step(GameFlow *g, const GfHost *h, float dt) {
             if (rejected(h)) return cmd_error(g, h->race_error);
             g->state = GF_CLOSE;
             continue;
-        case GF_CLOSE:
+        case GF_CLOSE: {
+            GfCommand c = cmd_of(GF_CMD_CLOSE_MENU);
+            /* A prepared lot drive is valid only for this launch of the same car. */
+            c.drive_ready = g->drive_ready && g->launch.free_run && g->launch.car[0] &&
+                            name_matches(g->launch.car, h->car);
+            g->drive_ready = 0;
             g->state = g->launch.free_run ? GF_RUNNING : GF_WAIT_RACE;
             g->timer = 0.0f;
-            return cmd_of(GF_CMD_CLOSE_MENU);
+            return c;
+        }
         case GF_WAIT_RACE:
             if (rejected(h)) return cmd_error(g, h->race_error);
             if (h->race_active) {
@@ -145,10 +154,12 @@ int gf_pause_action(GameFlow *g, FeAction a) {
     if (!g->enabled) return 0;
     switch (a) {
     case FE_ACTION_QUIT:
+        g->drive_ready = 0;
         g->state = GF_QUIT_MAIN;
         return 1;
     case FE_ACTION_RESTART:
         if (g->last.free_run) return 0;
+        g->drive_ready = 0;
         g->launch = g->last;
         g->state = GF_ARM;
         g->timer = 0.0f;

@@ -32,6 +32,7 @@ typedef struct CareerHost {
     double sms_elapsed;
     int  loaded;          /* career data parsed */
     int  active;          /* a career is being played (free roam or a career race) */
+    int  suspend_save_pending;  /* failed final write, still bound to root/profile */
     int  race;            /* race index of the engaged career event, -1 when none */
     int  resolved;        /* ch_on_result already applied for the engaged event */
     int  spawn_valid;     /* ch_return/ch_begin set a spawn the host should use */
@@ -110,6 +111,8 @@ void ch_relocate_open(CareerHost *ch, float sp[4]);
  * The prologue drive is the exception - the hand-over spot is not the pre-race pose, so ch_begin/
  * ch_intro_finish have already queued that spawn and it is used as-is. */
 int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
+/* Leave an unfinished race without a result and return to its city marker. */
+int  ch_explore(CareerHost *ch, const char *car, GfLaunch *out);
 /* Starts a new career (new_career=1) or continues the saved one for profile under root. Fills a free-roam launch
  * into the career city. CH_BEGIN_FAIL (0) when there is no saved career to continue or the save fails/refuses.
  * New career: Stage 0, region picked from the installed cars, no car -> CH_BEGIN_LOT (open the car lot at once,
@@ -137,7 +140,11 @@ int  ch_return(CareerHost *ch, const char *car, GfLaunch *out);
  * left out. */
 #define CH_MAX_MOVIES 2
 int  ch_race_movies(const CareerHost *ch, int after, char out[CH_MAX_MOVIES][40]);
-void ch_suspend(CareerHost *ch, float x, float y, float z, float heading);
+/* A crib exit without autosave releases the session without a write or retry. */
+void ch_suspend(CareerHost *ch, float x, float y, float z, float heading, int save);
+/* Application Quit after the menu's autosave and existing-save checks.
+ * Save only a matching live owner or its failed suspension. Otherwise return ST_OK. */
+int ch_save_on_quit(CareerHost *ch, const char *root, const char *profile);
 /* Map icons for available career events, then open shops (HMI_SHOP). Returns count. */
 int  ch_icons(const CareerHost *ch, HudMapIcon *out, int cap);
 /* Notice text when the player is in an engageable race zone ("<label>: <name>  $purse") or open shop zone
@@ -155,6 +162,12 @@ const char *ch_lot_line(const CrLotCar *c, int n, char *buf, int cap);
  * lot, else the Stage 0 lot, else the first open lot; spawn_valid set, pose saved); logs "career: bought X".
  * 0: refused, ch->lot_rc = CR_LOT_E_*, ch->last says why. */
 int  ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out);
+/* Prepare the proposed purchase before it is saved; return nonzero on success. */
+typedef int (*ChLotPrepare)(void *ctx, const CareerState *proposed, int index);
+/* The callback is required and runs once for an eligible, uniquely resolved model.
+ * A successful save replaces any pending showroom preview. */
+int  ch_lot_buy_for_load(CareerHost *ch, const char *car, char models[][64],
+                         int count, ChLotPrepare prepare, void *ctx, GfLaunch *out, int *pending);
 /* Leaving the career Garage at the crib: completes a crib objective (Stage 0: DDAY_EVENT_B -> stage 1, logs
  * "career: stage 0 -> 1"), saves, and fills a free roam at the crib marker in the career car. 1 ok, 0 no career. */
 int  ch_crib_done(CareerHost *ch, GfLaunch *out);
@@ -166,6 +179,7 @@ int ch_sponsor_choose(CareerHost *, int sponsor);
 int ch_award_confirm(CareerHost *, CrAwardFlow *, int choice);
 int ch_sms_tick(CareerHost *, float x, float y, float z, double seconds);
 int ch_sms_read(CareerHost *, uint32_t hash);
+int ch_sms_delete(CareerHost *, uint32_t hash);
 /* Takes a pending spawn (1) and clears it. */
 int  ch_take_spawn(CareerHost *ch, float spawn[4]);
 /* Read-only view of the same pending pose, which consumes nothing (an operator surveying a hand-over

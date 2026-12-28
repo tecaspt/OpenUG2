@@ -198,6 +198,7 @@ static void offscreen(SDL_Window *win, int half) {
     assert(!gl_error());
 }
 
+#ifndef N2_VULKAN
 /* Each view owns a scene target, including an odd-height divider. The second
  * view must neither sample nor repaint the first view's pixels. */
 static void split_frame(RenderTarget rt[2], SpeedBlur b[2], int moving,
@@ -261,6 +262,8 @@ static void split_offscreen(SDL_Window *win) {
     }
     assert(!gl_error());
 }
+
+#endif
 
 /* The blur's cost at the iPad's scene size. */
 static void bench(SDL_Window *win, int half, int copy) {

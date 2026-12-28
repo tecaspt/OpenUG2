@@ -7,12 +7,16 @@
  * to inputs, advances time, switches packages at exit-complete and renders. If a package, art or font
  * is missing the affected screen is not drawn (no native fallback): input and results keep working. */
 #include "pause_menu.h"
+#include "race_offer.h"
+#include "race_offer_map.h"
 #include "pause_menu_layout.h"
 #include "pause_menu_binding.h"
 #include "gui_timing.h"
 #include "gui_view.h"
 #include "pause_screen.h"
 #include "controls_sdl.h"
+#include "controls_store.h"
+#include "touch_controls.h"
 #include "ugui/ugui_gl.h"
 #include "ugui/ugui_assets.h"
 #include "ugui/ugui_ui.h"
@@ -39,6 +43,16 @@ struct PauseMenu {
     GuiDialog confirm;           /* M6: a host confirmation shown alone, without the pause screen */
     int confirm_only;
     GdResult confirm_result;
+    GvScreen offer_screen;
+    int offer_active, offer_scroll, offer_lines, offer_visible_lines, offer_map, offer_texture;
+    int offer_touch_button; /* button index + 1 while a touch is pending */
+    int offer_touch_count;
+    struct { SDL_TouchID device; SDL_FingerID finger; } offer_contacts[TC_MAX_TOUCHES];
+    float offer_touch_x, offer_touch_y;
+    uint32_t offer_length;
+    const char *offer_body;
+    char offer_from[256], offer_subject[256];
+    char offer_distance[128], offer_purse[32];
     UgAssets assets;
     UgSkin skin;
     UgGL *gl;
@@ -66,7 +80,7 @@ struct PauseMenu {
     StGraphics *opt_gfx; const StGfxCaps *opt_caps; StRegStore *opt_store;
     int options_enabled;         /* the host lent the settings: the Options entry exists */
     int front;                   /* opened by the main menu: the option screens only, no pause screen */
-    int *mouse_look;
+    int *mouse_look; const OmHostRow *resolution;
     CxInput *cx;                 /* bindings and joysticks, lent by the host (Controls screen) */
     int controls_checked;        /* the Controls resources were verified (once, at creation) */
     int capture_actions, capture_last_action;
@@ -78,6 +92,10 @@ struct PauseMenu {
 /* ---- views ------------------------------------------------------------------------------------ */
 
 static void pause_drop_dialog(PauseMenu *p) {
+    p->offer_touch_button = 0; p->offer_touch_count = 0;
+    if (p->offer_screen.loaded) gv_screen_free(&p->offer_screen);
+    p->offer_active = 0;
+    p->offer_map = 0;
     if (p->dlg_loaded) gv_dialog_close(&p->dlg_v);
     p->dlg_loaded = 0;
 }
@@ -143,10 +161,27 @@ static const GuiDialog *pause_current_dialog(const PauseMenu *p) {
     return p->ps.dialog.open ? &p->ps.dialog : NULL;
 }
 
-static void pause_sync_dialog(PauseMenu *p, float ms);
+static void offer_check_touch(PauseMenu *p);
 
 static void pause_sync_dialog(PauseMenu *p, float ms) {
     const GuiDialog *d = pause_current_dialog(p);
+    if (p->offer_active) {
+        if (d) {
+            uint32_t focus_name = p->offer_map ? (d->focus ? 0x949f4947u : 0x949f4946u) :
+                                                (d->focus ? 0x949f4948u : 0x949f4947u);
+            int focus=ug_scene_find_name(&p->offer_screen.scene,focus_name);
+            if (focus>=0) ug_scene_set_focus(&p->offer_screen.scene,focus);
+            for (int i=0;i<2;i++) {
+                int node=ug_scene_find_name(&p->offer_screen.scene,i ? 0x63857de0u : 0xd72f002au);
+                float color[4]={i==d->focus ? 204.f : 225.f, i==d->focus ? 244.f : 225.f, i==d->focus ? 138.f : 225.f, 255.f};
+                if (node>=0) ug_scene_app_write(&p->offer_screen.scene,node,UG_P_COLOR,4,color);
+            }
+        }
+        gv_screen_update(&p->offer_screen, ms);
+        offer_check_touch(p);
+        if (d && d->closing && !p->offer_screen.exit_started) gv_screen_exit(&p->offer_screen);
+        return;
+    }
     if (!d) { pause_drop_dialog(p); p->dlg_failed = 0; return; }
     if (!p->dlg_loaded && !p->dlg_failed) {
         if (!p->assets_open || !p->compatible || !gv_dialog_open(&p->dlg_v, &p->assets, d)) {
@@ -159,6 +194,7 @@ static void pause_sync_dialog(PauseMenu *p, float ms) {
         }
     }
     if (p->dlg_loaded) gv_dialog_sync(&p->dlg_v, d, ms);
+    offer_check_touch(p);
 }
 
 static void pause_entries_to_view(PauseMenu *p, GvEntry out[PE_MAX]) {
@@ -321,7 +357,7 @@ int pause_menu_open_options(PauseMenu *p) {
     om_reset_session(&p->options);
     OmConfig cfg;
     om_config_default(&cfg, OM_CTX_FRONTEND);
-    cfg.mouse_look = p->mouse_look;
+    cfg.mouse_look = p->mouse_look; cfg.resolution = p->resolution; cfg.profile = p->cx ? p->cx->profile : NULL;
     om_open_frontend_hub(&p->options, &cfg, p->opt_gfx, p->opt_caps, p->opt_store);
     p->front = 1;
     p->open = 1;
@@ -346,6 +382,7 @@ void pause_menu_set_options(PauseMenu *p, StGraphics *gfx, const StGfxCaps *caps
     p->options_enabled = gfx && caps;
 }
 void pause_menu_set_mouse_look(PauseMenu *p,int *enabled) { if(p)p->mouse_look=enabled; }
+void pause_menu_set_resolution(PauseMenu *p, const OmHostRow *row) { if (p) p->resolution = row; }
 /* Every original resource the Controls screen needs, checked once (CONTROLS_SPEC R1-R3): the package and its
  * eight textures, the hub icon, the dialog package and every language text it shows. Nothing is substituted: if
  * one is missing the hub simply has no Controls entry. */
@@ -395,7 +432,7 @@ OptionsMenu *pause_menu_options(PauseMenu *p) { return p ? &p->options : NULL; }
 int pause_menu_visual_available(const PauseMenu *p) { return p && p->open && p->visual && p->compatible && p->gl; }
 const char *pause_menu_status(const PauseMenu *p) { return p ? p->status : "pause menu allocation unavailable"; }
 int pause_menu_dialog_open(const PauseMenu *p) { return p && pause_current_dialog(p) != NULL; }
-int pause_menu_dialog_visual_available(const PauseMenu *p) { return p && p->dlg_loaded && p->dlg_v.scr.draw_ok && pause_current_dialog(p); }
+int pause_menu_dialog_visual_available(const PauseMenu *p) { return p && pause_current_dialog(p) && (p->offer_active ? p->offer_screen.draw_ok : p->dlg_loaded && p->dlg_v.scr.draw_ok); }
 const char *pause_menu_dialog_status(const PauseMenu *p) { return p ? p->dlg_status : "pause menu allocation unavailable"; }
 const char *pause_menu_caption_status(const PauseMenu *p) { return p ? p->caption_status : "pause menu allocation unavailable"; }
 const char *pause_menu_caption(const PauseMenu *p) {
@@ -445,15 +482,41 @@ static void pause_pill_clear(PauseMenu *p) {
 static void pause_key(PauseMenu *p, PmKey k) {
     if (!p->open || k == PMK_NONE) return;
     if (p->confirm_only) {
+        if (p->offer_active && (k == PMK_UP || k == PMK_DOWN)) {
+            int last = p->offer_lines - p->offer_visible_lines;
+            p->offer_scroll += k == PMK_UP ? -1 : 1;
+            if (p->offer_scroll > last) p->offer_scroll = last;
+            if (p->offer_scroll < 0) p->offer_scroll = 0;
+            return;
+        }
         GdInput in = k == PMK_LEFT ? GD_IN_LEFT : k == PMK_RIGHT ? GD_IN_RIGHT :
                      k == PMK_UP ? GD_IN_UP : k == PMK_DOWN ? GD_IN_DOWN :
                      k == PMK_ACCEPT ? GD_IN_ACCEPT : k == PMK_BACK ? GD_IN_BACK : GD_IN_NONE;
+        int closing = p->confirm.closing;
         if (in != GD_IN_NONE) gd_input(&p->confirm, in);
+        if (!closing && p->confirm.closing)
+            gv_nav_notify(k == PMK_BACK ? GV_NAV_BACK : GV_NAV_ACCEPT);
         return;
     }
-    if (om_is_open(&p->options)) { om_input(&p->options, om_of(k)); return; }
+    if (om_is_open(&p->options)) {
+        unsigned exit = p->options.exit_serial;
+        int closing = p->options.dialog.closing;
+        om_input(&p->options, om_of(k));
+        if (k == PMK_BACK && (exit != p->options.exit_serial || (!closing && p->options.dialog.closing)))
+            gv_nav_notify(GV_NAV_BACK);
+        return;
+    }
     PsInput in = ps_of(k);
-    if (in != PS_IN_NONE) ps_input(&p->ps, in);
+    if (in != PS_IN_NONE) {
+        unsigned exit = p->ps.exit_serial, dialog = p->ps.dialog_serial;
+        int pending = p->ps.nevents, closing = p->ps.dialog.closing;
+        ps_input(&p->ps, in);
+        if (k == PMK_BACK && (exit != p->ps.exit_serial || (!closing && p->ps.dialog.closing)))
+            gv_nav_notify(GV_NAV_BACK);
+        else if (k == PMK_ACCEPT && (exit != p->ps.exit_serial || dialog != p->ps.dialog_serial ||
+                                    pending != p->ps.nevents || (!closing && p->ps.dialog.closing)))
+            gv_nav_notify(GV_NAV_ACCEPT);
+    }
 }
 
 int pause_menu_browse(const PauseMenu *p) {
@@ -474,11 +537,137 @@ static UgRect pause_button_bounds(const PauseMenu *p, int region) {
     return r;
 }
 static int pause_continue_visible(const PauseMenu *p) { return !om_is_open(&p->options); }
+/* Bounds of the authored button's image pieces, in centred screen space. */
+static int offer_button_bounds_impl(const PauseMenu *p, int button, UgRect *out, int visible_only) {
+    const UgScene *s = &p->offer_screen.scene;
+    uint32_t name = p->offer_map ? (button ? 0x949f4947u : 0x949f4946u) :
+                                   (button ? 0x949f4948u : 0x949f4947u);
+    int parent = ug_scene_find_name(s, name), found = 0;
+    float left = 0, right = 0, top = 0, bottom = 0;
+    if (parent < 0 || (visible_only && !s->nodes[parent].visible)) return 0;
+    for (int i = 0; i < s->n; i++) {
+        const UgNode *n = &s->nodes[i];
+        if (n->parent != parent || n->obj->type != UG_OBJ_IMAGE || (visible_only && (!n->visible || !n->wcolor.a))) continue;
+        float w = fabsf(n->props.w[UG_P_SIZE] * n->wa) + fabsf(n->props.w[UG_P_SIZE+1] * n->wc);
+        float h = fabsf(n->props.w[UG_P_SIZE] * n->wb) + fabsf(n->props.w[UG_P_SIZE+1] * n->wd);
+        float x0=n->we-w*.5f, x1=n->we+w*.5f, y0=n->wf-h*.5f, y1=n->wf+h*.5f;
+        if (!found || x0 < left) left=x0;
+        if (!found || x1 > right) right=x1;
+        if (!found || y0 < top) top=y0;
+        if (!found || y1 > bottom) bottom=y1;
+        found=1;
+    }
+    if (found) *out=(UgRect){left,top,right-left,bottom-top};
+    return found;
+}
+static int offer_button_bounds(const PauseMenu *p, int button, UgRect *out) {
+    return offer_button_bounds_impl(p, button, out, 0);
+}
+static void pause_pointer_press(PauseMenu *p, float x, float y);
+static int offer_button_visible(const PauseMenu *p, int button, UgRect *out) {
+    if (p->offer_active)
+        return p->offer_screen.loaded && p->offer_screen.draw_ok &&
+               offer_button_bounds_impl(p, button, out, 1);
+    const UgScene *s = &p->dlg_v.scr.scene;
+    int id = button ? p->dlg_v.b2 : p->dlg_v.b1;
+    return p->dlg_loaded && p->dlg_v.scr.draw_ok && id >= 0 && id < s->n &&
+           s->nodes[id].visible && s->nodes[id].wcolor.a;
+}
+static void offer_check_touch(PauseMenu *p) {
+    UgRect bounds;
+    if (p->offer_touch_button && !offer_button_visible(p, p->offer_touch_button - 1, &bounds))
+        p->offer_touch_button = 0;
+}
+/* Only a matching release may answer. A swipe or another contact cancels the tap. */
+static int offer_touch_hit(const PauseMenu *p, int button, float x, float y) {
+    UgRect bounds;
+    if (x < 0 || x >= 640 || y < 0 || y >= 480 || !offer_button_visible(p, button, &bounds)) return 0;
+    if (!p->offer_active) {
+        float e[4]; gd_spec_button_extent(&p->confirm.spec, button, e);
+        return x-320 >= e[0] && x-320 <= e[2] && y-240 >= e[1] && y-240 <= e[3];
+    }
+    return ug_rect_hit(bounds, x-320, y-240);
+}
+static void offer_touch_event(PauseMenu *p, const SDL_Event *e, int w, int h) {
+    if (w <= 0 || h <= 0 || p->confirm.closing) { p->offer_touch_button = 0; p->offer_touch_count = 0; return; }
+    float px = e->tfinger.x * w, py = e->tfinger.y * h, x, y;
+    if (!isfinite(px) || !isfinite(py)) { p->offer_touch_button = 0; p->offer_touch_count = 0; return; }
+    pause_menu_to_virtual(pause_menu_transform(w, h), px, py, &x, &y);
+    if (p->offer_touch_count < 0) {
+        /* Once over capacity, drain the entire gesture without interpreting it. */
+        if (e->type == SDL_FINGERUP) ++p->offer_touch_count;
+        else if (e->type == SDL_FINGERDOWN) --p->offer_touch_count;
+        return;
+    }
+    int slot = 0;
+    while (slot < p->offer_touch_count &&
+           (p->offer_contacts[slot].device != e->tfinger.touchId ||
+            p->offer_contacts[slot].finger != e->tfinger.fingerId)) ++slot;
+    if (e->type == SDL_FINGERDOWN) {
+        if (slot < p->offer_touch_count) return;
+        if (slot == TC_MAX_TOUCHES) {
+            p->offer_touch_count = -(TC_MAX_TOUCHES + 1);
+            p->offer_touch_button = 0;
+            return;
+        }
+        p->offer_touch_count++;
+        p->offer_contacts[slot].device = e->tfinger.touchId;
+        p->offer_contacts[slot].finger = e->tfinger.fingerId;
+        if (slot) { p->offer_touch_button = 0; return; }
+        /* Keep the existing offer scroll-on-press behavior. */
+        if (p->offer_active && x >= 560 && x < 640 && y >= 170 && y < 360 && p->offer_lines > p->offer_visible_lines) {
+            pause_pointer_press(p, x, y);
+            return;
+        }
+        for (int i = 0; i < 2; ++i) if (offer_touch_hit(p, i, x, y)) {
+            p->offer_touch_button = i + 1;
+            p->offer_touch_x = px; p->offer_touch_y = py;
+            break;
+        }
+        return;
+    }
+    if (slot == p->offer_touch_count) return;
+    if (e->type == SDL_FINGERUP)
+        p->offer_contacts[slot] = p->offer_contacts[--p->offer_touch_count];
+    if (!p->offer_touch_button) return;
+    float start_x, start_y;
+    pause_menu_to_virtual(pause_menu_transform(w, h), p->offer_touch_x, p->offer_touch_y, &start_x, &start_y);
+    if (!offer_touch_hit(p, p->offer_touch_button - 1, start_x, start_y)) { p->offer_touch_button = 0; return; }
+    float dx = px - p->offer_touch_x, dy = py - p->offer_touch_y;
+    if (fabsf(dx) >= 44.f || fabsf(dy) >= 44.f) { p->offer_touch_button = 0; return; }
+    if (e->type == SDL_FINGERUP) {
+        int button = p->offer_touch_button - 1;
+        p->offer_touch_button = 0;
+        if (offer_touch_hit(p, button, x, y)) {
+            gd_input(&p->confirm, button ? GD_IN_RIGHT : GD_IN_LEFT);
+            gd_input(&p->confirm, GD_IN_ACCEPT);
+            if (p->confirm.closing) gv_nav_notify(GV_NAV_ACCEPT);
+        }
+    }
+}
 static void pause_pointer_press(PauseMenu *p, float x, float y) {
     if (!p->open) return;
     p->press_pill = 0;
     if (x < 0 || x >= 640 || y < 0 || y >= 480) return;
-    if (p->confirm_only) { gd_pointer_click(&p->confirm, x - 320, y - 240); return; }
+    if (p->confirm_only) {
+        int closing = p->confirm.closing;
+        if (p->offer_active) {
+            if (x >= 560 && y >= 170 && y < 360 && p->offer_lines > p->offer_visible_lines) {
+                pause_key(p, y < 265 ? PMK_UP : PMK_DOWN);
+            } else {
+                for (int i=0;i<2;i++) {
+                    UgRect bounds;
+                    if (offer_button_bounds(p,i,&bounds) && ug_rect_hit(bounds,x-320,y-240)) {
+                        gd_input(&p->confirm, i ? GD_IN_RIGHT : GD_IN_LEFT);
+                        gd_input(&p->confirm, GD_IN_ACCEPT);
+                        break;
+                    }
+                }
+            }
+        } else gd_pointer_click(&p->confirm, x - 320, y - 240);
+        if (!closing && p->confirm.closing) gv_nav_notify(GV_NAV_ACCEPT);
+        return;
+    }
     if (om_is_open(&p->options)) {
         if (pause_pills_visible(p) && ug_rect_hit(pause_button_bounds(p, PAUSE_BACK), x, y)) {
             if (om_controls_capturing(&p->options)) om_key_down(&p->options, SDL_SCANCODE_ESCAPE);
@@ -489,8 +678,8 @@ static void pause_pointer_press(PauseMenu *p, float x, float y) {
     }
     if (p->ps.exiting) return;
     if (!p->ps.dialog.open) {
-        if (ug_rect_hit(pause_menu_bounds(PAUSE_BACK), x, y)) { ps_input(&p->ps, PS_IN_BACK); p->press_pill = 1; return; }
-        if (ug_rect_hit(pause_menu_bounds(PAUSE_CONTINUE), x, y)) { ps_input(&p->ps, PS_IN_ACCEPT); p->press_pill = 1; return; }
+        if (ug_rect_hit(pause_menu_bounds(PAUSE_BACK), x, y)) { pause_key(p, PMK_BACK); p->press_pill = 1; return; }
+        if (ug_rect_hit(pause_menu_bounds(PAUSE_CONTINUE), x, y)) { pause_key(p, PMK_ACCEPT); p->press_pill = 1; return; }
     }
     ps_pointer_press(&p->ps, x - 320, y - 240);
 }
@@ -499,7 +688,12 @@ static void pause_pointer_release(PauseMenu *p, float x, float y) {
     int pill = p->press_pill;
     p->press_pill = 0;
     if (om_is_open(&p->options) || pill || p->confirm_only) return;
+    unsigned exit = p->ps.exit_serial, dialog = p->ps.dialog_serial;
+    int pending = p->ps.nevents, closing = p->ps.dialog.closing;
     ps_pointer_release(&p->ps, x - 320, y - 240);
+    if (exit != p->ps.exit_serial || dialog != p->ps.dialog_serial ||
+        pending != p->ps.nevents || (!closing && p->ps.dialog.closing))
+        gv_nav_notify(GV_NAV_ACCEPT);
 }
 /* Complete primary click at a window point (press and release together). */
 void pause_menu_pointer(PauseMenu *p, float px, float py, int w, int h) {
@@ -524,7 +718,17 @@ static void pause_pill_hover(PauseMenu *p, float x, float y) {
 }
 
 void pause_menu_event(PauseMenu *p, const SDL_Event *e, SDL_Window *win) {
-    if (!pause_menu_is_open(p)) return;
+    if (!p) return;
+    if ((e->type == SDL_WINDOWEVENT && e->window.event == SDL_WINDOWEVENT_FOCUS_LOST) ||
+        e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND)
+        p->offer_touch_button = p->offer_touch_count = 0;
+    if (!pause_menu_is_open(p)) { p->offer_touch_button = p->offer_touch_count = 0; return; }
+    if (p->confirm_only && (p->offer_active || p->confirm.spec.kind == GD_ENGAGE_RACE) && (e->type == SDL_FINGERDOWN || e->type == SDL_FINGERUP || e->type == SDL_FINGERMOTION)) {
+        int w = 0, h = 0;
+        if (win) SDL_GetWindowSize(win, &w, &h);
+        offer_touch_event(p, e, w, h);
+        return;
+    }
     /* Keep touch usable during a capture or dialog as well as on browse pages. */
     if (win && (e->type == SDL_FINGERDOWN || e->type == SDL_FINGERUP || e->type == SDL_FINGERMOTION)) {
         int w, h; SDL_GetWindowSize(win, &w, &h);
@@ -573,7 +777,7 @@ void pause_menu_event(PauseMenu *p, const SDL_Event *e, SDL_Window *win) {
     else if (e->type == SDL_MOUSEWHEEL && e->wheel.y) {
         if (om_is_open(&p->options) && om_screen(&p->options) != OM_SCREEN_HUB) return;   /* list wheel: unspecified (SPEC_GUI 11.2) */
         int d = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -e->wheel.y : e->wheel.y;
-        k = d > 0 ? PMK_LEFT : PMK_RIGHT;
+        k = p->offer_active ? (d > 0 ? PMK_UP : PMK_DOWN) : (d > 0 ? PMK_LEFT : PMK_RIGHT);
     } else if ((e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) && e->button.button == SDL_BUTTON_LEFT && win) {
         int w, h;
         SDL_GetWindowSize(win, &w, &h);
@@ -620,7 +824,7 @@ static void pause_open_hub(PauseMenu *p) {
     OmConfig cfg;
     om_config_default(&cfg, OM_CTX_INGAME);
     cfg.unset_level = 5;
-    cfg.mouse_look=p->mouse_look;
+    cfg.mouse_look=p->mouse_look; cfg.resolution=p->resolution; cfg.profile=p->cx ? p->cx->profile : NULL;
     om_open_hub(&p->options, &cfg, p->opt_gfx, p->opt_caps, p->opt_store);
 }
 
@@ -652,6 +856,10 @@ FeAction pause_menu_update(PauseMenu *p, float seconds) {
         while ((oe = om_poll_event(&p->options)) != OM_EV_NONE) {
             if (oe == OM_EV_RESUME_GAME) a = FE_ACTION_RESUME;           /* Start: nothing is written (SPEC_GUI 5.2) */
             else if (oe == OM_EV_CONTROLS_CHANGED) {                     /* Controls left with edited bindings (D4) */
+                if (p->cx && p->options.cfg.profile) {
+                    cs_pads_store(p->options.cfg.profile, &p->cx->b);
+                    p->options.profile_requested = 1;
+                }
                 if (p->cx && cx_save(p->cx)) fprintf(stderr, "controls: could not save the bindings\n");
             } else if (oe == OM_EV_LEAVE_TO_PAUSE && p->front) a = FE_ACTION_RESUME;   /* back to the main menu */
             else if (oe == OM_EV_LEAVE_TO_PAUSE) {                       /* hub Back: the pause screen is built afresh */
@@ -735,12 +943,64 @@ static void pause_draw_pills(PauseMenu *p) {
     }
 }
 
+static int offer_bind_message(PauseMenu *p);
+static void pause_draw_offer(PauseMenu *p, UgCanvas *cv) {
+    if (!gv_screen_draw(&p->offer_screen, &p->ui, cv)) {
+        p->offer_touch_button = 0;
+        if (!p->offer_map) { cv->visual_status=UG_VIS_UNAVAILABLE; return; }
+        gv_screen_free(&p->offer_screen); p->offer_map=0; p->offer_visible_lines=8; p->offer_scroll=0;
+        if (!gv_screen_load(&p->offer_screen,&p->assets,"UI_EngageEventDialog.fng") ||
+            !offer_bind_message(p) || !gv_screen_draw(&p->offer_screen,&p->ui,cv)) {
+            p->offer_screen.draw_ok=0;
+            cv->visual_status=UG_VIS_UNAVAILABLE; return;
+        }
+    }
+    int index=ug_scene_find_name(&p->offer_screen.scene,0xde075b62u);
+    if (index<0) { cv->visual_status=UG_VIS_UNAVAILABLE; return; }
+    const UgNode *n=&p->offer_screen.scene.nodes[index];
+    if (!n->face) { cv->visual_status=UG_VIS_UNAVAILABLE; return; }
+    ug_text_set_face(n->face);
+    float scale=n->props.w[UG_P_SIZE];
+    float x=-280.f, y=-65.f, width=512.f;
+    UgColor color={190,190,190,255};
+    if (p->offer_map) {
+        UgRect button;
+        if (!offer_button_bounds(p,0,&button) || scale<=0) { cv->visual_status=UG_VIS_UNAVAILABLE; return; }
+        x=n->we; y=n->wf; width=n->obj->max_width*scale;
+        color=n->wcolor;
+        UgTextLayout measure;
+        ug_text_layout(&measure,p->offer_body,width/scale,(float)n->obj->leading,UG_GLYPHS_MOUSE);
+        float pitch=measure.pitch*scale;
+        ug_text_layout_free(&measure);
+        if (width<=0 || pitch<=0 || button.y<=y) { cv->visual_status=UG_VIS_UNAVAILABLE; return; }
+        p->offer_visible_lines=(int)((button.y-y)/pitch);
+        if (p->offer_visible_lines<1) p->offer_visible_lines=1;
+    }
+    UgTextLayout layout;
+    ug_text_layout(&layout,p->offer_body,width/scale,(float)n->obj->leading,UG_GLYPHS_MOUSE);
+    float pitch=layout.pitch*scale;
+    p->offer_lines=layout.nlines;
+    ug_text_layout_free(&layout);
+    if (pitch<=0) return;
+    int first=cv->n, keep=first;
+    ug_text_draw(cv,p->offer_body,x,y,scale,color,0,width/scale,(float)n->obj->leading,UG_GLYPHS_MOUSE);
+    for (int q=first;q+6<=cv->n;q+=6) {
+        int line=(int)floorf((0.5f*(cv->v[q].y+cv->v[q+2].y)-y)/pitch);
+        if (line<p->offer_scroll || line>=p->offer_scroll+p->offer_visible_lines) continue;
+        memmove(&cv->v[keep],&cv->v[q],6*sizeof cv->v[0]);
+        for (int v=0;v<6;v++) cv->v[keep+v].y-=p->offer_scroll*pitch;
+        keep+=6;
+    }
+    cv->n=keep;
+}
 /* Composes the current screen, the dialog over it and the pause pills into the canvas. */
 static void pause_compose(PauseMenu *p) {
     UgCanvas *cv = &p->canvas;
     ug_cv_clear(cv);
     if (p->confirm_only) {                                               /* M6: the dialog over the running scene */
-        if (!p->dlg_loaded || !gv_screen_draw(&p->dlg_v.scr, &p->ui, cv)) { ug_cv_clear(cv); cv->visual_status = UG_VIS_UNAVAILABLE; }
+        if (p->offer_active) pause_draw_offer(p, cv);
+        else if (!p->dlg_loaded || !gv_screen_draw(&p->dlg_v.scr, &p->ui, cv)) { ug_cv_clear(cv); cv->visual_status = UG_VIS_UNAVAILABLE; }
+        if (cv->visual_status == UG_VIS_UNAVAILABLE) p->offer_touch_button = 0;
         return;
     }
     if (!p->visual || !p->scr.loaded) { cv->visual_status = UG_VIS_UNAVAILABLE; return; }
@@ -766,6 +1026,7 @@ static void pause_compose(PauseMenu *p) {
 int pause_menu_dialog_prepare(PauseMenu *p) {
     const GuiDialog *d = pause_current_dialog(p);
     if (!d) return 0;
+    if (p->offer_active) return p->offer_screen.loaded && p->offer_screen.draw_ok;
     p->dlg_failed = 0;                                      /* retry the bind after an earlier failure */
     if (p->dlg_loaded) {
         const char *want = d->spec.package;
@@ -844,6 +1105,7 @@ int pause_menu_capture_replay(PauseMenu *p, const char *events, float elapsed_ms
             elapsed_ms, p->ui_ms, om_is_open(&p->options) ? (om_screen(&p->options) == OM_SCREEN_HUB ? "hub" :
             om_screen(&p->options) == OM_SCREEN_DISPLAY ? "display" :
             om_screen(&p->options) == OM_SCREEN_GAMEPLAY ? "gameplay" :
+            om_screen(&p->options) == OM_SCREEN_AUDIO ? "audio" : om_screen(&p->options) == OM_SCREEN_PLAYER ? "player" :
             om_screen(&p->options) == OM_SCREEN_CONTROLS ? "controls" : "customize") : "pause",
             om_is_open(&p->options) ? (om_screen(&p->options) == OM_SCREEN_HUB ? om_hub_focus(&p->options) : om_focus(&p->options)) : ps_selected(&p->ps),
             p->open, pause_menu_dialog_open(p), p->capture_actions, p->capture_last_action, pause_menu_caption(p), p->status);
@@ -865,6 +1127,148 @@ const char *pause_menu_text(const PauseMenu *p, uint32_t key, const char *fallba
     return p && p->assets_open && key ? gv_text(&p->assets, key, fallback) : fallback;
 }
 
+static void offer_fill(char *out, size_t cap, const char *fmt, const char *value) {
+    const char *slot=strstr(fmt,"%s");
+    if (slot) snprintf(out,cap,"%.*s%s%s",(int)(slot-fmt),fmt,value,slot+2);
+    else snprintf(out,cap,"%s",fmt);
+}
+static void offer_number(char *out, size_t cap, const char *number, const char *language) {
+    int french = !strcasecmp(language,"French");
+    int european = french || !strcasecmp(language,"German") || !strcasecmp(language,"Italian") ||
+        !strcasecmp(language,"Spanish") || !strcasecmp(language,"Dutch") ||
+        !strcasecmp(language,"Swedish") || !strcasecmp(language,"Danish");
+    char decimal = european ? ',' : '.';
+    char grouping = french ? ' ' : european ? '.' : ',';
+    const char *point = strchr(number,'.');
+    size_t digits = point ? (size_t)(point-number) : strlen(number), used=0;
+    if (!cap) return;
+    for (size_t i=0;i<digits && used+1<cap;i++) {
+        if (i && (digits-i)%3==0 && used+1<cap) out[used++]=grouping;
+        if (used+1<cap) out[used++]=number[i];
+    }
+    if (point && used+1<cap) {
+        out[used++]=decimal;
+        for (point++; *point && used+1<cap; point++) out[used++]=*point;
+    }
+    out[used]=0;
+}
+static int offer_bind_message(PauseMenu *p) {
+    const uint32_t hidden[]={0xb8a7c6ceu,0xde075b62u,0x47ff4e7cu};
+    for (unsigned i=0;i<sizeof hidden/sizeof hidden[0];i++) {
+        int n=ug_scene_find_name(&p->offer_screen.scene,hidden[i]);
+        if (n>=0) p->offer_screen.scene.nodes[n].app_hidden=1;
+    }
+    int from=ug_scene_find_name(&p->offer_screen.scene,0xfeced617u);
+    int subj=ug_scene_find_name(&p->offer_screen.scene,0x2c167533u);
+    int body=ug_scene_find_name(&p->offer_screen.scene,0xde075b62u);
+    if (from<0 || subj<0 || body<0 || !p->offer_screen.scene.nodes[body].face) return 0;
+    p->offer_screen.scene.nodes[from].text_override=p->offer_from;
+    p->offer_screen.scene.nodes[subj].text_override=p->offer_subject;
+    ug_scene_relayout(&p->offer_screen.scene);
+    return 1;
+}
+static int offer_map_ready(PauseMenu *p) {
+    const uint32_t required[]={0x0ab77dfau,0x5998d5c9u,0x038283aeu,
+        0x15e1351bu,0x080c9daau,0xb54b81a7u};
+    for (unsigned i=0;i<sizeof required/sizeof required[0];i++) {
+        int index=ug_scene_find_name(&p->offer_screen.scene,required[i]);
+        if (index<0) return 0;
+        const UgNode *n=&p->offer_screen.scene.nodes[index];
+        if (!n->face || (i<3 && n->obj->has_label_hash &&
+            !ug_strtab_get(&p->assets.strings,n->obj->label_hash))) return 0;
+    }
+    UgRect bounds;
+    return offer_button_bounds(p,0,&bounds) && offer_button_bounds(p,1,&bounds) &&
+           gv_screen_ready(&p->offer_screen);
+}
+int pause_menu_race_offer_data(PauseMenu *p, const CdRace *race, uint32_t random_value,
+                               int imperial, uint32_t purse) {
+    if (!p || !race || p->open || !p->assets_open || !p->compatible) return 0;
+    RaceOfferKeys keys=race_offer_keys(race,random_value);
+    const char *body=ug_strtab_get(&p->assets.strings,ug_hash_upper(keys.body));
+    const char *subject=ug_strtab_get(&p->assets.strings,ug_hash_upper(keys.subject));
+    const char *sender=keys.sender ? ug_strtab_get(&p->assets.strings,keys.sender) : keys.sender_name;
+    if (!body || !subject || !sender) return 0;
+    pause_drop_dialog(p);
+    uint32_t length=0;
+    unsigned track=race->nheat ? race->heat[0].track : 0;
+    char name[64], path[96];
+    snprintf(name,sizeof name,"TRACKMAP%u",track);
+    snprintf(path,sizeof path,"TRACKS/TRACKMAP%u.BIN",track);
+    int texture=0;
+    if (offer_track_length(p->assets.dir,track,&length)) {
+        texture=gv_texture(&p->assets,ug_hash_upper(name));
+        if (!texture && ug_assets_add_textures(&p->assets,path)>0)
+            texture=gv_texture(&p->assets,ug_hash_upper(name));
+    }
+    const char *unit=ug_strtab_get(&p->assets.strings,ug_hash_upper(imperial ? "UI_MILES_ABBR" : "UI_KILOMETERS_ABBR"));
+    const char *kind_key = race->kind==N2_RACE_SPRINT ? "MINIMAP_SPRINT" :
+        race->kind==N2_RACE_STREETX ? "MINIMAP_STREETX" : race->kind==N2_RACE_DRAG ? "MINIMAP_DRAG" :
+        race->kind==N2_RACE_DRIFT ? "MINIMAP_DRIFT" : "MINIMAP_CIRCUIT";
+    if (!race->suv && (race->category==CD_CAT_URL || race->category==CD_CAT_INTRO)) kind_key="MINIMAP_CIRCUIT";
+    const char *kind=ug_strtab_get(&p->assets.strings,ug_hash_upper(kind_key));
+    if (texture && unit && kind && gv_screen_load(&p->offer_screen,&p->assets,"UI_EngageRaceDialog.fng")) {
+        int map=ug_scene_find_name(&p->offer_screen.scene,0x0f365871u);
+        int type=ug_scene_find_name(&p->offer_screen.scene,0x15e1351bu);
+        int distance=ug_scene_find_name(&p->offer_screen.scene,0x080c9daau);
+        int prize=ug_scene_find_name(&p->offer_screen.scene,0xb54b81a7u);
+        if (map>=0 && type>=0 && distance>=0 && prize>=0) {
+            UgTexture *t=&p->assets.tex.t[texture-1];
+            if (t->fmt==UG_PF_DXT3 && t->rgba) {
+                int all_zero=1; size_t pixels=(size_t)t->w*t->h;
+                for (size_t i=0;i<pixels;i++) if (t->rgba[i*4+3]) { all_zero=0; break; }
+                if (all_zero) { for (size_t i=0;i<pixels;i++) t->rgba[i*4+3]=255; t->opaque_mips=1; }
+            }
+            char raw[64], formatted[96];
+            /* Keep the stored float multiplier: exact division changes rounding
+             * for some courses. The units option selects only the suffix. */
+            snprintf(raw,sizeof raw,"%.3f",(double)length*(double).000625f);
+            offer_number(formatted,sizeof formatted,raw,p->assets.language);
+            snprintf(p->offer_distance,sizeof p->offer_distance,"%s %s",formatted,unit);
+            snprintf(raw,sizeof raw,"%u",purse);
+            offer_number(p->offer_purse,sizeof p->offer_purse,raw,p->assets.language);
+            p->offer_screen.scene.nodes[map].tex_override=texture;
+            p->offer_screen.scene.nodes[type].text_override=kind;
+            p->offer_screen.scene.nodes[distance].text_override=p->offer_distance;
+            p->offer_screen.scene.nodes[prize].text_override=p->offer_purse;
+            p->offer_map=1; p->offer_texture=texture; p->offer_length=length;
+        } else gv_screen_free(&p->offer_screen);
+    }
+    if (!p->offer_map && !gv_screen_load(&p->offer_screen,&p->assets,"UI_EngageEventDialog.fng")) return 0;
+    p->offer_body=body;
+    offer_fill(p->offer_from,sizeof p->offer_from,gv_text(&p->assets,ug_hash_upper("SMS_FROM_HEADER"),"From: %s"),sender);
+    offer_fill(p->offer_subject,sizeof p->offer_subject,gv_text(&p->assets,ug_hash_upper("DEBUG_ASK_ENTER_SUBJECT_HEADER"),"Subject: %s"),subject);
+    int bound=offer_bind_message(p);
+    if (p->offer_map && (!bound || !offer_map_ready(p))) {
+        gv_screen_free(&p->offer_screen); p->offer_map=0;
+        if (!gv_screen_load(&p->offer_screen,&p->assets,"UI_EngageEventDialog.fng")) return 0;
+        bound=offer_bind_message(p);
+    }
+    if (!bound) { gv_screen_free(&p->offer_screen); return 0; }
+    GdSpec spec; gd_spec(&spec,GD_ENGAGE_RACE,NULL); gd_open(&p->confirm,&spec);
+    p->offer_active=1; p->offer_scroll=0; p->offer_lines=0; p->offer_visible_lines=8;
+    p->confirm_only=1; p->confirm_result=GD_RES_NONE; p->open=1; p->press_pill=0;
+    return 1;
+}
+int pause_menu_race_offer(PauseMenu *p, const CdRace *race, uint32_t random_value) {
+    return pause_menu_race_offer_data(p,race,random_value,0,race ? race->purse : 0);
+}
+int pause_menu_offer_map_info(const PauseMenu *p, int *length, const char **distance,
+                              const char **purse, int *texture) {
+    if (!p || !p->offer_active || !p->offer_map) return 0;
+    if (length) *length=(int)p->offer_length;
+    if (distance) *distance=p->offer_distance;
+    if (purse) *purse=p->offer_purse;
+    if (texture) *texture=p->offer_texture;
+    return 1;
+}
+int pause_menu_offer_info(const PauseMenu *p, int *focus, int *lines, int *scroll) {
+    if (!p || !p->offer_active) return 0;
+    if (focus) *focus=p->confirm.focus;
+    if (lines) *lines=p->offer_lines;
+    if (scroll) *scroll=p->offer_scroll;
+    return 1;
+}
 int pause_menu_confirm_spec(PauseMenu *p, const GdSpec *spec) {
     if (!p || p->open) return 0;
     pause_drop_dialog(p); p->dlg_failed = 0;

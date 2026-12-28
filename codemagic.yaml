@@ -155,7 +155,27 @@ workflows:
           # CFBundleVersion must strictly increase, and Apple is the authority on
           # what was already uploaded. Not $BUILD_NUMBER alone: that counter is
           # per Codemagic account. The max() keeps it monotonic if the query fails.
-          latest="$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" 2>/dev/null || echo 0)"
+          # Restrict the one release based on build 33. Ordinary follow-ups keep normal numbering.
+          subject="$(git log -1 --format=%s HEAD)"
+          parents="$(git cat-file commit HEAD | sed -n '/^$/q; s/^parent //p')"
+          test -n "$subject" && test -n "$parents" || exit 1
+          if [ "$parents" = 'e023700e763f4d92e3678b8d6954d41e82bf1e2f' ] || [ "$subject" = 'Package iOS build 34' ]; then
+            test "$parents" = 'e023700e763f4d92e3678b8d6954d41e82bf1e2f'
+            test "$subject" = 'Package iOS build 34'
+            test "$(git rev-parse --verify HEAD)" = "$CM_COMMIT"
+            test "$APP_STORE_APP_ID" = 6834421460
+            test "$BUILD_NUMBER" = 34
+            test "$CM_BRANCH" = ios/main
+            for out in build/ios/verified build/ios/ipa; do
+              test ! -e "$out" && test ! -L "$out" || { echo "An IPA output path already exists" >&2; exit 1; }
+            done
+            latest="$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID")"
+            test "$latest" = 33 || { echo "Build 34 requires TestFlight 33" >&2; exit 1; }
+            printf 'IOS_EXACT_RELEASE=%s\n' "$CM_COMMIT" >> "$CM_ENV"
+          else
+            printf 'IOS_EXACT_RELEASE=ordinary\n' >> "$CM_ENV"
+            latest="$(app-store-connect get-latest-testflight-build-number "$APP_STORE_APP_ID" 2>/dev/null || echo 0)"
+          fi
           case "$latest" in
             ''|*[!0-9]*) latest=0 ;;
           esac
@@ -174,8 +194,44 @@ workflows:
           xcode-project build-ipa \
             --project "$XCODE_PROJECT" \
             --scheme "$XCODE_SCHEME" 2>&1 | tee "$CM_BUILD_DIR/ipa.log"
+          # Only checked packages enter the artifact directory.
+          python3 - <<'PYIPA'
+          import hashlib, os, pathlib, plistlib, re, subprocess, zipfile
+          base = pathlib.Path('build/ios')
+          verified = base / 'verified'
+          expected = os.environ['IOS_EXACT_RELEASE']
+          packages = list((base/'ipa').glob('*.ipa'))
+          if expected != 'ordinary':
+              if not expected or expected != os.environ['CM_COMMIT'] or len(packages) != 1:
+                  raise SystemExit('Release identity or package count mismatch')
+              package = packages[0]
+              if not package.is_file() or package.is_symlink():
+                  raise SystemExit('A regular IPA is required')
+              with zipfile.ZipFile(package) as archive:
+                  plists = [p for p in archive.infolist() if re.fullmatch(r'Payload/[^/]+[.]app/Info[.]plist', p.filename)]
+                  if len(plists) != 1:
+                      raise SystemExit('Expected one application Info.plist')
+                  info = plistlib.loads(archive.read(plists[0]))
+              keys = ('CFBundleIdentifier', 'CFBundleShortVersionString', 'CFBundleVersion')
+              if tuple(info.get(k) for k in keys) != ('com.tecaspt.openug2', '0.1.0', '34'):
+                  raise SystemExit('Release package identity or version mismatch')
+              with package.open('rb') as f:
+                  digest = hashlib.sha256()
+                  for block in iter(lambda: f.read(1024*1024), b''):
+                      digest.update(block)
+              # Signing can take several minutes. Recheck before making this file publishable.
+              latest = subprocess.check_output([
+                  'app-store-connect', 'get-latest-testflight-build-number', '6834421460'
+              ], text=True).rstrip('\n')
+              if latest != '33':
+                  raise SystemExit('TestFlight changed while packaging build 34')
+              print('Verified com.tecaspt.openug2 0.1.0 (34) SHA256', digest.hexdigest())
+          verified.mkdir()
+          for package in packages:
+              package.rename(verified / package.name)
+          PYIPA
     artifacts:
-      - build/ios/ipa/*.ipa
+      - build/ios/verified/*.ipa
       # Published even on failure, so signing or archive problems are visible.
       - $CM_BUILD_DIR/ipa.log
       - $CM_BUILD_DIR/signing.log

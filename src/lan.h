@@ -8,7 +8,7 @@
 #include "lan_outrun.h"
 /* Network-only kind, beside the single-player N2_RACE_* values. */
 #define LAN_RACE_OUTRUN 8
-#define LAN_PROTOCOL 13
+#define LAN_PROTOCOL 14
 #define LAN_OUTRUN_EVENTS 8
 #define LAN_PLAYERS 6
 #define LAN_PACKET 1200
@@ -33,15 +33,16 @@ static inline unsigned lan_tyre_flags(unsigned mask) {
 static inline unsigned lan_tyre_mask(unsigned flags) {
     return (flags & LAN_SMOKE_FRONT ? 3u : 0) | (flags & LAN_SMOKE_REAR ? 12u : 0);
 }
-/* Visual schema 1: numeric catalog values/keys only, never remote strings.
+/* Visual schema 2: numeric catalog values/keys only, never remote strings.
  * Explicit little-endian words on the wire, independent of host struct layout. */
-#define LAN_VISUAL_WORDS 40
+#define LAN_VISUAL_WORDS (40 + 7 + 56 + 56)
 #define LAN_VISUAL_BYTES (LAN_VISUAL_WORDS * 4)
 #define LAN_VISUAL_CHUNK 96
 #define LAN_VISUAL_CHUNKS ((LAN_VISUAL_BYTES + LAN_VISUAL_CHUNK - 1) / LAN_VISUAL_CHUNK)
 typedef struct {
     uint32_t car, kit, hood, spoiler, body_rgb, parts[11], widebody, carbon;
     uint32_t rim, rim_style, paint[4], vinyl[4][4]; /* design, three colour part keys */
+    uint32_t decal_model[7], decal_texture[56], decal_colour[56];
 } LanVisual; /* body_rgb: bit 24 enables low 24-bit RGB fallback/override */
 typedef char lan_visual_size_check[sizeof(LanVisual)==LAN_VISUAL_BYTES?1:-1];
 int lan_visual_valid(const LanVisual *);

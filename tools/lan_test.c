@@ -35,12 +35,14 @@ static void visuals(void) {
     lan_test_lobby(host,guest);
     v.hood=1;v.widebody=3;v.carbon=8;v.body_rgb=0x1234567;
     for(int k=0;k<11;k++)v.parts[k]=(uint32_t)(101+k);
+    for(int k=0;k<7;k++)v.decal_model[k]=(uint32_t)(201+k);
+    for(int k=0;k<56;k++){v.decal_texture[k]=(uint32_t)(301+k);v.decal_colour[k]=(uint32_t)(401+k);}
     assert(lan_set_visual(guest,&v));
-    assert(lan_test_visual_pump(guest,1)==2); /* initial send */
+    assert(lan_test_visual_pump(guest,1)==LAN_VISUAL_CHUNKS); /* initial send */
     assert(!lan_test_visual_pump(guest,1.1));
-    assert(lan_test_visual_pump(guest,1.3)==2); /* lost fragments retry */
-    size_t n0=lan_test_visual_packet(guest,0,1,0,first),n1=lan_test_visual_packet(guest,0,1,1,second);
-    assert(n0==126 && n1==94 && n0<=512 && n1<=512);
+    assert(lan_test_visual_pump(guest,1.3)==LAN_VISUAL_CHUNKS); /* lost fragments retry */
+    size_t n0=lan_test_visual_packet(guest,0,1,0,first),n1=lan_test_visual_packet(guest,0,1,LAN_VISUAL_CHUNKS-1,second);
+    assert(n0==126 && n1==30+LAN_VISUAL_BYTES-(LAN_VISUAL_CHUNKS-1)*LAN_VISUAL_CHUNK && n0<=512 && n1<=512);
     size_t n=lan_test_packet(guest,b);lan_receive(host,b,n,from,1234,1);
     assert(!lan_visual(host,1,&got));
     /* Split; lose the first chunk; last arrives first and is repeated. */
@@ -49,6 +51,7 @@ static void visuals(void) {
     for(size_t cut=0;cut<n0;cut++)lan_receive(host,first,cut,from,1234,1);
     memcpy(b,first,n0);b[n0]=0;lan_receive(host,b,n0+1,from,1234,1);
     assert(!lan_visual(host,1,&got));
+    for(int c=1;c<LAN_VISUAL_CHUNKS-1;c++){n=lan_test_visual_packet(guest,0,1,c,b);lan_receive(host,b,n,from,1234,1);}
     lan_receive(host,first,n0,from,1234,1);
     assert(lan_visual(host,1,&got) && !memcmp(&v,&got,sizeof v));
     n=lan_test_sent(host,ack);lan_receive(guest,ack,n,from,1234,1);
@@ -56,7 +59,11 @@ static void visuals(void) {
     /* Lost ACK: re-send a completed chunk and get another ACK. */
     lan_receive(host,second,n1,from,1234,2);n=lan_test_sent(host,ack);
     lan_receive(guest,ack,n,from,1234,2);lan_receive(guest,ack,n,from,1234,2);
-    assert(lan_test_visual_ack(guest,0,1)==3);
+    for(int c=1;c<LAN_VISUAL_CHUNKS-1;c++) {
+        n=lan_test_visual_packet(guest,0,1,c,b);lan_receive(host,b,n,from,1234,2);
+        n=lan_test_sent(host,ack);lan_receive(guest,ack,n,from,1234,2);
+    }
+    assert(lan_test_visual_ack(guest,0,1)==(1u<<LAN_VISUAL_CHUNKS)-1);
     assert(!lan_test_visual_pump(guest,2));
     /* Unchanged local state has the same revision and exact wire bytes. */
     assert(lan_set_visual(guest,&v));n=lan_test_visual_packet(guest,0,1,0,b);
@@ -64,24 +71,26 @@ static void visuals(void) {
     /* In-room edit announces its revision before the replacement is complete. */
     v.paint[0]=77;assert(lan_set_visual(guest,&v));n=lan_test_packet(guest,b);
     lan_receive(host,b,n,from,1234,3);assert(!lan_visual(host,1,&got));
-    n0=lan_test_visual_packet(guest,0,1,0,first);n1=lan_test_visual_packet(guest,0,1,1,second);
+    n0=lan_test_visual_packet(guest,0,1,0,first);n1=lan_test_visual_packet(guest,0,1,LAN_VISUAL_CHUNKS-1,second);
     lan_receive(host,first,n0,from,1234,3);lan_receive(host,old,n0,from,1234,3);
+    for(int c=1;c<LAN_VISUAL_CHUNKS-1;c++){n=lan_test_visual_packet(guest,0,1,c,b);lan_receive(host,b,n,from,1234,3);}
     assert(!lan_visual(host,1,&got));
     /* Impossible total length and checksum damage refuse the whole document. */
     memcpy(b,second,n1);b[27]=0xff;b[28]=0xff;lan_receive(host,b,n1,from,1234,3);
     assert(!lan_visual(host,1,&got));
     memcpy(b,second,n1);b[40]^=1;lan_receive(host,b,n1,from,1234,3);
     assert(!lan_visual(host,1,&got));
+    for(int c=1;c<LAN_VISUAL_CHUNKS-1;c++){n=lan_test_visual_packet(guest,0,1,c,b);lan_receive(host,b,n,from,1234,3);}
     lan_receive(host,second,n1,from,1234,3);lan_receive(host,first,n0,from,1234,3);
     assert(lan_visual(host,1,&got) && !memcmp(&v,&got,sizeof v));
     /* Host relay to another guest, followed by a byte-identical return trip. */
     Lan *third=lan_create();lan_test_guest(host,third,2);
     n=lan_test_to(host,2,b);lan_receive(third,b,n,from,1234,4);
-    for(int c=1;c>=0;c--){n=lan_test_visual_packet(host,2,1,c,b);lan_receive(third,b,n,from,1234,4);}
+    for(int c=LAN_VISUAL_CHUNKS-1;c>=0;c--){n=lan_test_visual_packet(host,2,1,c,b);lan_receive(third,b,n,from,1234,4);}
     assert(lan_visual(third,1,&got) && !memcmp(&v,&got,sizeof v));
     assert(lan_set_visual(third,&got));
     unsigned char third_addr[4]={127,0,0,2};
-    for(int c=0;c<2;c++){n=lan_test_visual_packet(third,0,2,c,b);lan_receive(host,b,n,third_addr,1234,4);}
+    for(int c=0;c<LAN_VISUAL_CHUNKS;c++){n=lan_test_visual_packet(third,0,2,c,b);lan_receive(host,b,n,third_addr,1234,4);}
     assert(lan_visual(host,2,&got) && !memcmp(&v,&got,sizeof v));
     /* A player leaves halfway: stored partial data and stale relays are unusable. */
     v.kit=3;assert(lan_set_visual(guest,&v));
@@ -800,7 +809,7 @@ int main(int argc, char **argv) {
     for (int n = 0; n < 200000; n++) {
         size_t len = (size_t)(rand() % 700);
         for (size_t k = 0; k < len; k++) b[k] = (unsigned char)rand();
-        memcpy(b, "OUG2\15", len < 5 ? len : 5); if (len > 5) b[5] = (unsigned char)(1 + rand() % 7);
+        memcpy(b, "OUG2", len < 4 ? len : 4); if (len > 4) b[4] = LAN_PROTOCOL; if (len > 5) b[5] = (unsigned char)(1 + rand() % 7);
         if (len > 9 && rand() % 4) for (int k = 0; k < 4; k++) b[6 + k] = (unsigned char)(g[0].id >> 8 * k);
         lan_receive(all[n % 3], b, len, from, (uint16_t)(n & 1 ? lan_port(all[0]) : 9), now);
     }
@@ -817,7 +826,7 @@ int main(int argc, char **argv) {
         unsigned char packet[66] = {0}, from[4] = {127, 0, 0, 2};
         LanGame found;
         assert(lan_games(all[1], &found, 1) == 1);
-        memcpy(packet, "OUG2\15", 5); packet[5] = 3;
+        memcpy(packet, "OUG2", 4); packet[4] = LAN_PROTOCOL; packet[5] = 3;
         for (int k = 0; k < 4; k++) packet[6+k] = (unsigned char)(found.id >> (8*k));
         packet[10] = 42; packet[18] = 3; packet[19] = 'X'; packet[35] = 'X';
         for (int k = 0; k < 4; k++) packet[14+k] = (unsigned char)(lan_race(all[0])->revision >> (8*k));
@@ -885,7 +894,7 @@ int main(int argc, char **argv) {
         assert(identity && !lan_kick(all[1], 1, identity));
         assert(!lan_kick(all[0], 0, identity) && !lan_kick(all[0], LAN_PLAYERS, identity));
         assert(!lan_kick(all[0], 1, identity ^ 1));
-        memcpy(packet, "OUG2\15", 5); packet[5] = 7; /* MSG_KICK from a client must be ignored */
+        memcpy(packet, "OUG2", 4); packet[4] = LAN_PROTOCOL; packet[5] = 7; /* MSG_KICK from a client must be ignored */
         for (int k = 0; k < 4; k++) { packet[6+k] = (unsigned char)(g[0].id >> (8*k)); packet[10+k] = (unsigned char)(identity >> (8*k)); }
         lan_receive(all[0], packet, sizeof packet, from, lan_port(all[1]), now);
         lan_receive(all[1], packet, sizeof packet, from, lan_port(all[1]), now);
@@ -893,7 +902,7 @@ int main(int argc, char **argv) {
         /* Even from the host address, malformed / mismatched removals are ignored. */
         lan_receive(all[1], packet, 13, from, lan_port(all[0]), now);
         packet[10] ^= 1; lan_receive(all[1], packet, sizeof packet, from, lan_port(all[0]), now); packet[10] ^= 1;
-        packet[4] = 4; lan_receive(all[1], packet, sizeof packet, from, lan_port(all[0]), now); packet[4] = 11;
+        packet[4] = 4; lan_receive(all[1], packet, sizeof packet, from, lan_port(all[0]), now); packet[4] = LAN_PROTOCOL;
         packet[6] ^= 1; lan_receive(all[1], packet, sizeof packet, from, lan_port(all[0]), now); packet[6] ^= 1;
         from[3] = 2; lan_receive(all[1], packet, sizeof packet, from, lan_port(all[0]), now); from[3] = 1;
         assert(lan_state(all[1]) == LAN_LOBBY);

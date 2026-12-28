@@ -24,6 +24,14 @@ static void *test_malloc(size_t n) {
 #define rmdir _rmdir
 #endif
 static const char *scratch = "build/settings_boundary_tmp";
+static void fixture_path(char *dst,size_t cap,const char *base,const char *suffix) {
+    size_t n=strlen(base),m=strlen(suffix);
+    if(n>=cap || m>=cap-n) {
+        fputs("settings test path too long\n",stderr);
+        exit(EXIT_FAILURE);
+    }
+    memcpy(dst,base,n);memcpy(dst+n,suffix,m+1);
+}
 static void put_file(const char *path, const char *text) {
     FILE *f = fopen(path,"wb");assert(f);assert(fwrite(text,1,strlen(text),f)==strlen(text));assert(!fclose(f));
 }
@@ -46,7 +54,7 @@ static void test_numeric_and_container(void) {
     assert(st_profile_save(scratch,p)==ST_E_ARG);assert(!st_profile_name_valid(p->name));free(out);free(p);
 }
 static void test_memory_failure(int check_old) {
-    char path[1100];snprintf(path,sizeof path,"%s/oom.ini",scratch);remove(path);
+    char path[1100];fixture_path(path,sizeof path,scratch,"/oom.ini");remove(path);
     StRegStore s={0};assert(st_reg_open_ini(&s,path)==ST_OK);assert(st_reg_set_string(&s,"Language","English US")==ST_OK);
     fail_after=0;assert(st_reg_set_string(&s,"Language","French")==ST_E_NOMEM);fail_after=-1;
     char text[32];if(check_old)assert(st_reg_get_string(&s,"Language",text,sizeof text)&&!strcmp(text,"English US"));
@@ -55,7 +63,7 @@ static void test_memory_failure(int check_old) {
     assert(st_reg_open_ini(&s,scratch)==ST_E_IO);assert(!s.ops);
 }
 static void test_ini_strings(void) {
-    char path[1100];snprintf(path,sizeof path,"%s/text.ini",scratch);remove(path);
+    char path[1100];fixture_path(path,sizeof path,scratch,"/text.ini");remove(path);
     StRegStore s={0};assert(st_reg_open_ini(&s,path)==ST_OK);
     const char *value="path\\quoted\"\nInjected=dword:00000001\r\ttail";
     assert(st_reg_set_string(&s,"Install Dir",value)==ST_OK);
@@ -71,22 +79,22 @@ static void test_ini_strings(void) {
 #ifndef _WIN32
 static void test_link_boundaries(const char *which) {
     char root[1100],victim[1100],dir[1100],file[1100],target[1100];
-    snprintf(root,sizeof root,"%s/root",scratch);snprintf(victim,sizeof victim,"%s/victim",scratch);
+    fixture_path(root,sizeof root,scratch,"/root");fixture_path(victim,sizeof victim,scratch,"/victim");
     assert(make_dirs(root)==ST_OK&&make_dirs(victim)==ST_OK);
-    snprintf(dir,sizeof dir,"%s/Linked",root);snprintf(target,sizeof target,"%s/Linked",victim);
+    fixture_path(dir,sizeof dir,root,"/Linked");fixture_path(target,sizeof target,victim,"/Linked");
     put_file(target,"KEEPTHIS");remove(dir);assert(!symlink("../victim",dir));
     if(!strcmp(which,"delete")) {assert(st_profile_delete(root,"Linked")!=ST_OK);assert(intact(target));}
     else if(!strcmp(which,"save-dir")) {static StProfile p;st_profile_defaults(&p,0);strcpy(p.name,"Linked");assert(st_profile_save(root,&p)!=ST_OK);assert(intact(target));}
     remove(dir);remove(target);
-    snprintf(dir,sizeof dir,"%s/Real",root);assert(make_dir(dir)==ST_OK);
-    snprintf(file,sizeof file,"%s/Real",dir);snprintf(target,sizeof target,"%s/file",victim);put_file(target,"KEEPTHIS");remove(file);
+    fixture_path(dir,sizeof dir,root,"/Real");assert(make_dir(dir)==ST_OK);
+    fixture_path(file,sizeof file,dir,"/Real");fixture_path(target,sizeof target,victim,"/file");put_file(target,"KEEPTHIS");remove(file);
     assert(!symlink("../../victim/file",file));
     if(!strcmp(which,"save-file")) {static StProfile p;st_profile_defaults(&p,0);strcpy(p.name,"Real");assert(st_profile_save(root,&p)!=ST_OK);assert(intact(target));}
     remove(file);remove(target);rmdir(dir);
 }
 static void test_temp(void) {
-    char path[1100],tmp[1100],victim[1100];snprintf(path,sizeof path,"%s/temp.ini",scratch);
-    snprintf(tmp,sizeof tmp,"%s.tmp",path);snprintf(victim,sizeof victim,"%s/untouched",scratch);put_file(victim,"KEEPTHIS");remove(tmp);
+    char path[1100],tmp[1100],victim[1100];fixture_path(path,sizeof path,scratch,"/temp.ini");
+    fixture_path(tmp,sizeof tmp,path,".tmp");fixture_path(victim,sizeof victim,scratch,"/untouched");put_file(victim,"KEEPTHIS");remove(tmp);
     assert(!symlink("untouched",tmp));StRegStore s={0};assert(st_reg_open_ini(&s,path)==ST_OK);
     assert(st_reg_set_dword(&s,"g_RainEnable",1)==ST_OK);st_reg_close(&s);assert(intact(victim));remove(tmp);remove(victim);remove(path);
 }
@@ -95,7 +103,8 @@ static void test_temp(void) {
 static void test_default_path_bounds(void) {
     const char *old_home = getenv("HOME");char *saved = old_home ? dup_str(old_home) : NULL;
     char home[950], out[1200];home[0]='/';
-    for(size_t i=1;i<sizeof home-1;i++)home[i]=i%9==0?'/':'a';home[sizeof home-1]=0;
+    for(size_t i=1;i<sizeof home-1;i++) home[i]=i%9==0?'/':'a';
+    home[sizeof home-1]=0;
     assert(setenv("HOME",home,1)==0);
     assert(st_default_config_path(out,sizeof out)==ST_E_ARG);
     assert(st_default_profile_root(out,sizeof out)==ST_E_ARG);
@@ -103,8 +112,8 @@ static void test_default_path_bounds(void) {
 }
 #endif
 static void test_large_profile(void) {
-    char root[1100],dir[1100],path[1100];snprintf(root,sizeof root,"%s/large",scratch);
-    snprintf(dir,sizeof dir,"%s/Large",root);assert(make_dirs(dir)==ST_OK);snprintf(path,sizeof path,"%s/Large",dir);
+    char root[1100],dir[1100],path[1100];fixture_path(root,sizeof root,scratch,"/large");
+    fixture_path(dir,sizeof dir,root,"/Large");assert(make_dirs(dir)==ST_OK);fixture_path(path,sizeof path,dir,"/Large");
     FILE *f=fopen(path,"wb");assert(f);assert(!fseek(f,16*1024*1024,SEEK_SET));assert(fputc(0,f)!=EOF);assert(!fclose(f));
     static StProfile p;allocation_limit=ST_PROFILE_FILE_SIZE;int rc=st_profile_load(root,"Large",&p);allocation_limit=(size_t)-1;
     assert(rc==ST_E_CORRUPT);remove(path);
@@ -119,13 +128,14 @@ static void test_large_profile(void) {
     assert(!strcmp(p.name,"Large")&&p.audio.master==1.0f);remove(path);rmdir(dir);
 }
 int main(int argc,char **argv) {
-    if(argc>2)scratch=argv[2];assert(make_dirs(scratch)==ST_OK);
+    if(argc>2) scratch=argv[2];
+    assert(make_dirs(scratch)==ST_OK);
     const char *mode=argc>1?argv[1]:"all";
     if(!strcmp(mode,"all")||!strcmp(mode,"numeric"))test_numeric_and_container();
     if(!strcmp(mode,"all")||!strcmp(mode,"oom"))test_memory_failure(1);
     if(!strcmp(mode,"oom-crash"))test_memory_failure(0);
     if(!strcmp(mode,"load-oom")||!strcmp(mode,"read-error")) {
-        char path[1100];snprintf(path,sizeof path,"%s/load.ini",scratch);
+        char path[1100];fixture_path(path,sizeof path,scratch,"/load.ini");
         put_file(path,"[Software\\EA Games\\Need for Speed Underground 2]\nLanguage=\"English US\"\n");
         StRegStore s={0};
         if(!strcmp(mode,"load-oom")){fail_after=1;assert(st_reg_open_ini(&s,path)==ST_E_NOMEM);fail_after=-1;}
@@ -134,7 +144,7 @@ int main(int argc,char **argv) {
     }
     if(!strcmp(mode,"all")||!strcmp(mode,"ini"))test_ini_strings();
     if(!strcmp(mode,"roundtrip")) {
-        char path[1100];snprintf(path,sizeof path,"%s/roundtrip.ini",scratch);StRegStore s={0};
+        char path[1100];fixture_path(path,sizeof path,scratch,"/roundtrip.ini");StRegStore s={0};
         assert(st_reg_open_ini(&s,path)==ST_OK);const char *v="one\nInjected=dword:00000001\r\ttwo";
         assert(st_reg_set_string(&s,"Install Dir",v)==ST_OK);st_reg_close(&s);assert(st_reg_open_ini(&s,path)==ST_OK);
         char text[100];assert(st_reg_get_string(&s,"Install Dir",text,sizeof text)&&!strcmp(text,v));assert(!st_reg_exists(&s,"Injected"));st_reg_close(&s);remove(path);

@@ -497,6 +497,7 @@ static void test_behaviour(void) {
     fx_open(&f, OM_CTX_FRONTEND, 0);
     f.g.v[ST_GFX_PERF_LEVEL] = 3;
     f.g.v[ST_GFX_RESOLUTION] = 3;
+    f.g.v[ST_GFX_VSYNC] = 1;
     om_open(&f.m, &f.cfg, &f.g, &f.caps, &f.store, 0);
     om_input(&f.m, OM_IN_DOWN);
     om_take_reinit_request(&f.m);
@@ -506,7 +507,9 @@ static void test_behaviour(void) {
         st_gfx_defaults(&ref);
         ref.v[ST_GFX_RESOLUTION] = 3;
         st_gfx_set_level(&ref, &f.caps, 4, f.cfg.gpu_score);
+        ref.v[ST_GFX_VSYNC] = 1;
         CHECK(!memcmp(&ref, &f.g, sizeof ref), "LOD 4 == preset + clamp");
+        CHECK(f.g.v[ST_GFX_VSYNC] == 1, "LOD preserves the explicit Vsync choice");
         CHECK(f.g.v[ST_GFX_PERF_LEVEL] == 4 && om_reinit_pending(&f.m), "LOD 4 recorded, re-init requested");
         uint32_t k;
         const char *t = om_row_value_text(&f.m, 0, &k);
@@ -890,6 +893,30 @@ static void test_host_rows(void) {   /* Quick Race's option screens */
     CHECK(om_screen(&m) == OM_SCREEN_QR_MODE && a == 2 && b == 1 && om_poll_event(&m) == OM_EV_NONE && !om_apply_pending(&m), "Accept and Back are the host's");
 }
 
+static void test_window_sizes(void) {
+    Fx f; fx_open(&f, OM_CTX_INGAME, 0);
+    static const OmText size[3] = { { 0, "640x480" }, { 0, "1920x1080" }, { 0, "2560x1440" } };
+    int sel = 1;
+    const OmHostRow row = { 0xA9A76BBAu, "Resolution", size, 3, &sel };
+    int retail = f.g.v[ST_GFX_RESOLUTION];
+    f.cfg.resolution = &row;
+    om_open(&f.m, &f.cfg, &f.g, &f.caps, &f.store, 0);
+    CHECK(!strcmp(om_row_value_text(&f.m, 0, NULL), "1920x1080"), "Display shows the window's own size");
+    om_input(&f.m, OM_IN_RIGHT); om_input(&f.m, OM_IN_RIGHT);
+    CHECK(sel == 2, "the largest size is the end");
+    om_input(&f.m, OM_IN_ACCEPT);
+    CHECK(sel == 2 && f.g.v[ST_GFX_RESOLUTION] == retail, "Accept does nothing; the retail value is left alone");
+    f.g.v[ST_GFX_VSYNC] = 1;
+    press(&f, OM_IN_DOWN, 3);
+    om_input(&f.m, OM_IN_ACCEPT);
+    om_input(&f.m, OM_IN_LEFT);
+    om_input(&f.m, OM_IN_ACCEPT);
+    settle(&f);
+    CHECK(f.g.v[ST_GFX_VSYNC] == 1 && sel == 2, "Default Settings preserves Vsync and the host window size");
+    fx_close(&f);
+}
+
+
 int main(int argc, char **argv) {
     if (argc > 1) g_dir = argv[1];
     test_tvg01();
@@ -903,6 +930,7 @@ int main(int argc, char **argv) {
     test_frontend_hub();
     test_mouse_look_setting();
     test_host_rows();
+    test_window_sizes();
     printf("options_menu_test: %d checks, %d failed -> %s\n", g_checks, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

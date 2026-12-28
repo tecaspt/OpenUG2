@@ -196,6 +196,9 @@ double cam_fbm(double x);
 void cam_wheel_surfaces(const int id[4],unsigned contact_mask,int surf[4]);
 
 typedef struct { float freq1[4], amp1[4], freq2[4], amp2[4]; } CamShakeParams;
+#define CAM_SHAKE_DEFAULT_MPS 100.0f
+/* Reference speed for this model, independent of any fitted limiter removal. */
+float cam_shake_limit(float stock_mph);
 /* `stopped`: car effectively stopped (speed below ~2.2 m/s). */
 void cam_shake_params(float speed, float vmax, const int surf[4], int drag_event,
                       int nitrous, int stopped, CamShakeParams *out);

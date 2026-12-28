@@ -18,7 +18,7 @@ extern "C" {
 typedef struct CxInput {
     CbBindings b;                      /* what the game queries and the Controls screen edits */
     SDL_Joystick *joy[CB_MAX_PADS];
-    SDL_GameController *gc[CB_MAX_PADS];   /* only to ask SDL for axis names */
+    SDL_GameController *gc[CB_MAX_PADS];   /* mapped axes and platform names */
     StProfile *profile;                /* carries the joystick device records (heap) */
     char profile_root[512];
     int have_root;
@@ -45,7 +45,7 @@ typedef struct CxInput {
 #define CX_FAKE_ID_BASE  0x7F000000          /* fake pad i reports SDL instance id CX_FAKE_ID_BASE + i + 1 */
 
 /* Opens the joysticks, applies the defaults, then the persisted keyboard table and device records. The SDL
- * joystick subsystem must be initialised. Never fails: without a store the defaults stay. */
+ * controller subsystem must be initialised. Never fails: without a store the defaults stay. */
 void cx_init(CxInput *c);
 void cx_shutdown(CxInput *c);
 /* Writes the keyboard table (INI store) and the device records (profile OPENUG2). 0 on success. */
@@ -65,9 +65,8 @@ int cx_key_bound(const CxInput *c, int scancode);
 /* A joystick button-down event belongs to the action. */
 int cx_joy_button_is(const CxInput *c, SDL_JoystickID instance, int button, int action);
 /* Bit `a` (actions are < 32) is set when this joystick event newly pressed a control bound to action `a`: a
- * button-down, a hat direction that was not held before, or an analog trigger (virtual button 14/15) that crossed its
- * press threshold. Other events, releases and a held hat or trigger give 0. Use it
- * for actions the host performs once per press; call it once per event. */
+ * button-down, a new hat direction, or a mapped controller trigger press. Raw joystick axis events,
+ * releases and held controls give 0. Use it for actions the host performs once per press; call it once per event. */
 uint32_t cx_joy_edges(CxInput *c, const SDL_Event *e);
 /* Throttle +1 .. brake -1, steering +1 left .. -1 right; the digital actions win, the pad axes fill in. */
 float cx_throttle(const CxInput *c, const Uint8 *keys);

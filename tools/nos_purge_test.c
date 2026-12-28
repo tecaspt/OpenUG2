@@ -91,6 +91,37 @@ static void independent_players(void) {
     CHECK(!memcmp(single, fx, sizeof fx));               /* three ticks, independent of view count */
 }
 
+static void rival_plumes(void) {
+    static NosPurgeFx fx[2],saved[2],grouped[2];
+    float wait[2][NOS_PURGE_EMITTERS][2]={0},oldwait[2][NOS_PURGE_EMITTERS][2];
+    float grouped_wait[2][NOS_PURGE_EMITTERS][2];
+    NosPurge g=made_up();const uint8_t have[2][2]={{1,1},{1,1}};
+    const float velocity[3]={0},eye[3]={5,6,7};
+    nos_rival_step(&fx[0],&g,wait[0],nozzle,have,identity,velocity,eye,1,1/60.0f);
+    CHECK(fx[0].n>0 && fx[1].n==0);
+    memcpy(saved,fx,sizeof fx);memcpy(oldwait,wait,sizeof wait);
+    nos_rival_step(&fx[0],&g,wait[0],nozzle,have,identity,velocity,eye,1,0);
+    CHECK(!memcmp(saved,fx,sizeof fx) && !memcmp(oldwait,wait,sizeof wait));
+    memcpy(grouped,fx,sizeof fx);memcpy(grouped_wait,wait,sizeof wait);
+    for(int t=0;t<3;t++)for(int k=0;k<2;k++)
+        nos_rival_step(&fx[k],&g,wait[k],nozzle,have,identity,velocity,eye,k==0,1/60.0f);
+    for(int k=0;k<2;k++)for(int t=0;t<3;t++)
+        nos_rival_step(&grouped[k],&g,grouped_wait[k],nozzle,have,identity,velocity,eye,k==0,1/60.0f);
+    CHECK(!memcmp(grouped,fx,sizeof fx) && !memcmp(grouped_wait,wait,sizeof wait));
+    int before=fx[0].n;
+    nos_rival_step(&fx[0],&g,wait[0],nozzle,have,identity,velocity,eye,0,1/60.0f);
+    CHECK(fx[0].n<=before && wait[0][0][0]==0 && wait[0][1][1]==0);
+    for(int t=0;t<40;t++)nos_rival_step(&fx[0],&g,wait[0],nozzle,have,identity,velocity,eye,0,1/60.0f);
+    CHECK(!fx[0].n && !fx[1].n);
+    g.emitter[0].def.rate=0;
+    nos_rival_step(&fx[1],&g,wait[1],nozzle,have,identity,velocity,eye,1,1/60.0f);
+    CHECK(fx[1].n>0 && isfinite(wait[1][0][0]));
+    g.emitter[0].def.rate=g.emitter[1].def.rate=240;
+    nos_rival_step(&fx[0],&g,wait[0],nozzle,have,identity,velocity,eye,1,.1f);
+    CHECK(fx[0].n==NOS_PURGE_LIVE && fx[0].live[NOS_PURGE_LIVE-1].emitter==1);
+    CHECK(wait[0][0][0]==0 && wait[0][1][1]==0);
+}
+
 static void split_bursts(void) {
     static NosPurgeFx fx[2], expected[2];
     NosPurge g = made_up();
@@ -98,12 +129,16 @@ static void split_bursts(void) {
     const float zero[3] = {0}, eye[3] = {5, 6, 7};
     for (int car = 0; car < 2; car++) {
         /* Different strengths exercise independent drivetrain events. */
-        nos_purge_emit(&fx[car], &g, nozzle, have, identity, zero, eye, car ? .5f : .25f);
+        float burst = car ? .5f : .25f;
+        CHECK(sv_effect_burst(0, 0, burst) == 0);
+        CHECK(sv_effect_burst(1, 1, burst) == 0);
+        nos_purge_emit(&fx[car], &g, nozzle, have, identity, zero, eye, sv_effect_burst(0, 1, burst));
         expected[car] = fx[car];
     }
     CHECK(fx[0].n == 2 && fx[1].n == 3);
     float left[2] = {fx[0].live[0].p.left, fx[1].live[0].p.left};
     for (int view = 0; view < 2; view++) {
+        CHECK(sv_effect_burst(view, 0, 1) == 0); /* Off stops births without freezing old particles. */
         CHECK(fx[0].live[0].p.left == left[0] && fx[1].live[0].p.left == left[1]);
         for (int car = 0; car < 2; car++)
             for (int t = 0; t < sv_effect_age_ticks(view, 2, 1); t++)
@@ -204,6 +239,7 @@ static int data(const char *root) {
 
 int main(int argc, char **argv) {
     emission();
+    rival_plumes();
     colours();
     independent_players();
     split_bursts();

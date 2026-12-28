@@ -1,5 +1,5 @@
 /* The movie host's PCM ring between the main thread (mpcm_push) and the audio callback
- * (mpcm_fill): lock-free, single producer, single consumer. 32 kHz stereo in, mono out. */
+ * (mpcm_fill): lock-free, single producer, single consumer. 32 kHz stereo in, mono or stereo out. */
 #ifndef MOVIE_PCM_H
 #define MOVIE_PCM_H
 
@@ -35,8 +35,8 @@ static inline void mpcm_push(MoviePcm *r, const int16_t *stereo, int frames)
     r->head = head + frames;        /* slots are filled before the head moves past them */
 }
 
-/* Down-mix and linear resample, fixed point. An empty ring gives silence. */
-static inline void mpcm_fill(MoviePcm *r, int16_t *out, int frames, int in_rate, int out_rate)
+/* Linear resample, fixed point. An empty ring gives silence. */
+static inline void mpcm_fill_channels(MoviePcm *r, int16_t *out, int frames, int in_rate, int out_rate, int channels)
 {
     const long step = (long)((double)in_rate / out_rate * 65536.0 + 0.5);
     const long head = r->head;
@@ -45,15 +45,23 @@ static inline void mpcm_fill(MoviePcm *r, int16_t *out, int frames, int in_rate,
     for (int i = 0; i < frames; i++, pos += step) {
         const long idx = (long)(pos >> 16);
         const long frac = (long)(pos & 0xffff);
-        if (idx >= head) { out[i] = 0; dry++; continue; }
+        if (idx >= head) {
+            for (int c = 0; c < channels; c++) out[i * channels + c] = 0;
+            dry++; continue;
+        }
         const long a = idx % MPCM_CAP, b = (idx + 1 < head ? idx + 1 : idx) % MPCM_CAP;
         int left = r->pcm[a * 2] + (int)(((long)(r->pcm[b * 2] - r->pcm[a * 2]) * frac) >> 16);
         int right = r->pcm[a * 2 + 1] + (int)(((long)(r->pcm[b * 2 + 1] - r->pcm[a * 2 + 1]) * frac) >> 16);
-        int v = (left + right) / 2;
-        out[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+        if (channels == 2) { out[2*i] = (int16_t)left; out[2*i+1] = (int16_t)right; }
+        else out[i] = (int16_t)((left + right) / 2);
     }
     r->tail = (long)(pos >> 16);
     if (dry && !r->eof) { r->underruns++; r->missing += dry; }
 }
 
+/* Legacy mono capture interface uses exactly the same resampler and accounting. */
+static inline void mpcm_fill(MoviePcm *r, int16_t *out, int frames, int in_rate, int out_rate)
+{
+    mpcm_fill_channels(r, out, frames, in_rate, out_rate, 1);
+}
 #endif

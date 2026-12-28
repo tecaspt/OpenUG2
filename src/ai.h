@@ -19,6 +19,14 @@
 static inline int ai_traffic_is_racer(int k) { return k>=N_AI && k<N_ROAM_VISUALS; }
 static inline int ai_traffic_visual(int k) { return k<N_ROAM_VISUALS?k:k%N_AI; }
 static inline int ai_event_visual(int k) { return N_AI+k%(N_ROAM_VISUALS-N_AI); }
+/* Measured full-throttle acceleration for a model, in m/s². A zero bin count
+ * leaves the existing chassis response in charge. The curve travels with its
+ * car when grids, recovery candidates and forecasts are copied. */
+#define AI_ENGINE_BINS 40
+#define AI_ENGINE_STEP 2.5f
+typedef struct { int bins; float accel[AI_ENGINE_BINS], top; } AiEngine;
+typedef struct { float capacity, left; int active; } AiNitrous;
+int ai_race_engine_kind(int kind);
 /* an AI racer following the racing line */
 struct AiCar {
     float pos[3], head, spd, wheel_angle, turn_rate, col[3];
@@ -29,10 +37,14 @@ struct AiCar {
     PhysVehicle vehicle;
     N2PhysicsAttr powertrain;
     int has_powertrain;float tyre_radius;
+    AiEngine engine, boosted;
+    AiNitrous nos;
     PhysRideState ride;
     PhysRideSupport support;
     int ride_ready;
     float wall_speed; /* m/s removed by walls in the last step, along ride.wall_normal */
+    float contact_impulse; /* sum of pair impulses in the most recent shared solve, tonne m/s */
+    int traffic_hit; /* a traffic counterpart delivered a positive impulse in the shared solve */
     float wheel_steer[2]; /* actual player front angles for render interpolation */
     int render_visible; /* renderer's last conservative frustum test; never simulation input */
     int traffic; /* free-roam traffic: career closure quads let it through */
@@ -44,6 +56,17 @@ void ai_render_pose(AiCar *out,const AiCar *before,const AiCar *after,float alph
 
 /* Road nodes read from the game's shared RoutesFreeRoam.bin files. A record's
  * points are ordered; next[] joins consecutive points within that record. */
+typedef struct { int node; float score; } AiSpawnCandidate;
+typedef struct {
+    float distance;
+    uint32_t flags;
+    int road_start;
+    unsigned char lanes[8], speed[8], reversed, off_route;
+} AiTrafficNode;
+typedef struct {
+    float *points;
+    int count, gap_index[3];
+} AiTrafficZone;
 typedef struct {
     float *xy; int *next, n; float *half_width;
     /* Explicit source route-point joins; packed traffic flags remain undecoded. */
@@ -54,6 +77,14 @@ typedef struct {
        predecessors per node and a uniform node grid. Never changes results. */
     int *pred_start, *pred_list, *cell_start, *cell_list, gw, gh;
     float gx0, gy0;
+    /* Mutable scratch for sequential traffic queries. Shallow copies share it;
+       only the owning road network may free it. Queries are not reentrant. */
+    AiSpawnCandidate *spawn_scratch;
+    size_t spawn_capacity;
+    AiTrafficNode *traffic_nodes;
+    int traffic_metadata_valid;
+    AiTrafficZone *traffic_zones; int traffic_zone_count;
+    float traffic_gaps[3][3][2]; int traffic_gaps_valid;
 } AiRoadNet;
 /* Append one free-roam file with authored heights and directed joins.
    Caller owns *height and passes a shared capacity initialized to zero. */
@@ -61,6 +92,10 @@ int ai_roads_append_3d(AiRoadNet *roads, const unsigned char *data, long len,
                        int *capacity, float **height);
 int ai_roads_index(AiRoadNet *roads);
 int ai_roads_load(AiRoadNet *roads, const char *tracks_root);
+int ai_roads_load_event(AiRoadNet *roads,const char *tracks_root,int event_id,int reverse);
+int ai_roads_traffic_global(AiRoadNet *roads,const unsigned char *data,long len);
+/* Load-time inferred membership of the prepared event corridor. */
+void ai_roads_traffic_course(AiRoadNet *roads,const N2Path *path);
 void ai_roads_free(AiRoadNet *roads);
 
 #define AI_RACER_PLAN 40
@@ -99,6 +134,10 @@ typedef struct {
     float goal[2]; /* rival chase target */
     int avoid[AI_RACER_AVOID][2], navoid; /* racer's banned dead-end branches */
     unsigned avoid_next;
+    int traffic_direction, traffic_lane, traffic_authored;
+    unsigned traffic_cursor;
+    unsigned traffic_last_tick; int traffic_tick_valid;
+    float traffic_placement_distance;
 } AiTraffic;
 typedef struct {
     N2Scene *scene;
@@ -107,6 +146,7 @@ typedef struct {
     const int *obstsrc;
     int nobst;
     float eye[3], view[2];
+    float recovery_eye[2][3], recovery_view[2][2]; int recovery_views;
     int traffic_target; /* 0..N_TRAFFIC_MAX, roaming racers are independent */
     int ambient_only; /* road races retain traffic, without free-roam rivals */
     const RaceAiSource *race_source;
@@ -120,10 +160,33 @@ typedef struct {
     int ambient_count;
     const RrOptions *race_options; /* borrowed opt-in; NULL preserves legacy policy */
     int race_humans; /* 0: local policy; otherwise complete network field, including owner */
+    int race_split; /* local second player, kept separate from network allocation */
     /* Career road closures (0x3414d): lines with closed_bit set in their stage
        mask turn free-roam racers away. Borrowed; 0 bits means all open. */
     const CdBarrier *closed; int nclosed; uint32_t closed_bit;
+    const N2EventInfo *traffic_info;
+    int traffic_density,traffic_direction;
+    float traffic_loop_length,traffic_grid_distance;
+    const AiCar *local_players; int local_player_count;
+    const AiCar *racers; int racer_count;
+    const struct UG2TrackCollision *drift_collision; int drift_event_group;
+    unsigned traffic_tick;
 } AiTrafficWorld;
+/* Only spawned traffic with a usable route contributes, never racers. */
+static inline int ai_drift_traffic_distances(const AiTrafficWorld *world,const float pos[3],float out[N_OPENWORLD_AI]) {
+    if(!world || !pos || !world->ambient || !world->ambient_routes)return 0;
+    int count=0,limit=world->ambient_count;
+    if(limit>N_OPENWORLD_AI)limit=N_OPENWORLD_AI;
+    for(int k=0;k<limit;k++) {
+        const AiCar *car=world->ambient+k;const AiTraffic *route=world->ambient_routes+k;
+        if(!route->present || !car->traffic || (route->to<0 && route->stop_reason!=9))continue;
+        float x=car->pos[0]-pos[0],y=car->pos[1]-pos[1],z=car->pos[2]-pos[2];
+        float d=sqrtf(x*x+y*y+z*z);if(isfinite(d))out[count++]=d;
+    }
+    return count;
+}
+float ai_traffic_route_delta(float distance,float reference,float loop);
+int ai_traffic_zone_gap(const AiRoadNet *roads,float x,float y,int density,float out[2]);
 static inline int ai_actor_slot(int k,int racing) { return racing?k-N_RACE_AI:k; }
 static inline int ai_actor_present(int k,int racing,int racers,const AiTraffic *routes) {
     if(racing && k>=0 && k<racers)return 1;
@@ -162,6 +225,19 @@ extern AiPerf g_ai_perf;
    Pass each car once. player may be NULL for AI-only simulation. */
 float ai_car_contacts(AiCar *const cars[], int count, const AiTrafficWorld *world,
                        const AiCar *player);
+/* One observation per player/other pair in this call, including near pairs
+ * within 0.02 m. `other` is borrowed from cars; caller owns the output array.
+ * normal points from player to other. The velocity and impulse fields describe
+ * the greatest observed speed over the solver's relaxation passes; impulse
+ * sums the magnitudes actually delivered by the solver before world fixes. */
+typedef struct {
+    const AiCar *other;
+    float normal[2], closing_mps, tangent_mps, player_momentum, normal_impulse;
+    int overlapping;
+    float heading_dot, end_dot_player, end_dot_other;
+} AiCarContact;
+float ai_car_contacts_observed(AiCar *const cars[], int count, const AiTrafficWorld *world,
+                               const AiCar *player, AiCarContact *out, int capacity, int *out_count);
 int ai_traffic_offscreen(const float eye[3], const float view[2],
                          const float pos[3]);
 /* Reset/spawn the requested traffic plus two rivals. Returns a slot range,
@@ -235,9 +311,13 @@ typedef struct {
     float offset,finish_at,pass_side; int blocked,finishing;
     float turn_speed; /* m/s, zero when no lane-speed limit is active */
     int drop_phase,drop_ticks; /* 0: normal, 1: validated launch, 2: airborne; bounded by the forecast */
+    int back_ticks,back_tries; /* backing away from what the nose is against, and how often at this place */
+    float back_from[2],back_progress;
+    int lost_ticks;            /* since the driver gave up: off the road, or no way on */
     const RaceAiSource *source;
     float source_scale;
     int source_skill,source_catch_up;
+    int drift_class; float drift_reference_speed;
     int eliminated,entrant_id; /* optional KO state; 0 preserves ordinary field */
 } AiRace;
 /* [inferred] Eliminated racers leave all host actor lists; traffic is unchanged. */
@@ -247,6 +327,11 @@ static inline int ai_actor_present_rules(int k,int racing,int racers,const AiTra
     return !racing || k>=racers || !drivers || !drivers[k].eliminated;
 }
 void ai_race_eliminate(AiCar *car,AiRace *driver);
+/* Produce a temporary chassis with fitted acceleration for ordinary local
+ * race opponents. Returns zero when the caller should use the existing car. */
+int ai_race_engine_vehicle(const AiCar *car,const AiRace *driver,
+                           const AiTrafficWorld *world,float throttle,int handbrake,
+                           PhysVehicle *vehicle);
 /* Nominal intent from source settings; shared turn/body/braking limits still apply. */
 float ai_race_pace(const AiCar *car,const AiRace *driver,int index,
                   const AiTrafficWorld *world,const AiCar *player);
@@ -258,6 +343,7 @@ float ai_race_pace(const AiCar *car,const AiRace *driver,int index,
 int ai_race_prepare(const char *tracks_root,const WEvent *event,WRace *race,
         const AiTrafficWorld *world,N2Path *path,AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],
         AiCar *player,const int *slot);
+int ai_nitrous_step(AiCar *car, const AiRace *driver, const AiTrafficWorld *world, int slot, float target_mps, float throttle, float steer, float lead, float remaining);
 void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int count,
         int circuit,const AiTrafficWorld *world,const AiCar *player);
 

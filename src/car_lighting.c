@@ -344,6 +344,12 @@ uint32_t cl_paint_material(uint32_t material, uint32_t paint_material) {
     return material == N2_MAT_CARSKIN && paint_material ? paint_material : material;
 }
 
+void cl_audio_light_scale(UG2Params *p,int audio_lit,float trunk_open) {
+    if(!p || !audio_lit || p->uCarModel<.5f)return;
+    float scale=.9f*fmaxf(0.f,fminf(1.f,trunk_open));
+    for(int i=0;i<10;i++)for(int j=0;j<4;j++)p->uCarSH[i][j]*=scale;
+}
+
 int cl_draw_setup(const ClData *data,const ClLightSet *set,const ClWorldLight *extra,int nextra,
                   int rgb_normalise,float eye_max,UG2Params *p,const float view[16],const float model[16],
                   const float eye[3],uint32_t material,unsigned draw_flags) {

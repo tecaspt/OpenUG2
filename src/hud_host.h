@@ -9,6 +9,8 @@
 #include <math.h>
 #include "hud.h"
 #include "hud_asset.h"
+#include "ugui/ugui_core.h"
+#include <string.h>
 #include "drivetrain.h"
 
 /* Retail 0x4f7027 tests the maximum of the fitted secondary torque curve. */
@@ -52,7 +54,33 @@ static inline void hud_host_tuned_shift(HudState *s, float optimal, int top,
     s->shift_rpm = optimal;
     s->have_shift_window = 1;
     s->shift_window = hud_host_shift_window(performance_class, s->gear, scale);
-    s->transmission = drag ? HA_TRANSMISSION_MANUAL : HA_TRANSMISSION_AUTOMATIC;
+    if (drag) s->transmission = HA_TRANSMISSION_MANUAL;
+}
+
+/* Countdown consumes the current serial so a stale grade cannot reappear at GO. */
+static inline void hud_host_drag_caption(UgPlayer *player, UgProps *props,
+                                         const HudState *s, int countdown,
+                                         unsigned *seen, int *late, const char **text) {
+    if (countdown || !s->drag_shift_serial) {
+        player->running = 0;
+        *seen = s->drag_shift_serial;
+        *late = 0;
+        *text = NULL;
+        return;
+    }
+    if (s->drag_shift_serial == *seen) return;
+    *seen = s->drag_shift_serial;
+    if (!player->running && s->shift_quality_seconds > 0 &&
+        s->shift_quality_text && ug_player_start(player, ug_hash_upper("ZoomIn"), props)) {
+        *late = s->drag_late_shift;
+        *text = s->shift_quality_text;
+    }
+}
+
+/* The sampled pose starts at the authored node pose when no track changes it. */
+static inline void hud_host_caption_pose(HaNode *node, const UgProps *props) {
+    memcpy(node->position, props->w + UG_P_POS, sizeof node->position);
+    memcpy(node->size, props->w + UG_P_SIZE, sizeof node->size);
 }
 
 /* 0x60177b converts the signed accepted score delta; 0x592640 applies

@@ -63,6 +63,8 @@ void cl_local_eye_clamp(const float eye_object[3], float eye_max, float out[4]);
 /* Fills the UG2Params car-model uniforms (SH in part space, eye, view rows, material constants)
  * for one draw. Returns 0 (and clears uCarModel) without a usable light material. */
 struct UG2Params;
+/* Apply the trunk animation's light scale to the regular audio group. */
+void cl_audio_light_scale(struct UG2Params *p, int audio_lit, float trunk_open);
 /* Resolve a painted CARSKIN slice; a missing paint leaves its authored material. */
 uint32_t cl_paint_material(uint32_t material, uint32_t paint_material);
 

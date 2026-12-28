@@ -624,6 +624,14 @@ int stage1_drag_config(const Stage1Drive *s,N2PhysicsAttr *source,PhysDragConfig
     if(!phys_drag_config_valid(&candidate))return 0;
     *source=next;candidate.source=source;*config=candidate;return 1;
 }
+float stage1_drag_nos_torque(const void *state,float rpm,int gear) {
+    const Stage1Drive *s=state;
+    if(!s || !s->ready || !s->nos_on || !(s->nos_remaining>0) || s->drivetrain.nos_level<=0)return 0;
+    const Drivetrain *d=&s->drivetrain;
+    double full=drv_engine_torque_nos_at(&d->car,&d->tune,gear+1,0,rpm,1,d->nos_level);
+    double stock=drv_engine_torque_nos_at(&d->car,&d->tune,gear+1,0,rpm,1,0);
+    return isfinite(full-stock) && full>stock?(float)(full-stock):0;
+}
 void stage1_nos_fill(Stage1Drive *s){
     if(!s)return;
     s->nos_remaining=s->nos_capacity;s->nos_on=0;s->drivetrain.nos_level=0;

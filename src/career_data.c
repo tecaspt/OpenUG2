@@ -596,7 +596,7 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
 
     for (size_t i = 0; i + 14 <= ps && cd->nvisual_part < CD_MAX_VISUAL_PARTS; i += 14) {
         const uint8_t *row = buf + po + i;
-        if (!(row[5] >> 5) && row[4] != 65) continue;
+        if (!(row[5] >> 5) && row[4] != 65 && (row[4] < 37 || row[4] > 47)) continue;
         CdVisualPart part = {.key = rd32(row), .slot = row[4],
                              .level = row[5] >> 5, .variant = row[5] & 31,
                              .order = (uint16_t)(i / 14)};
@@ -793,7 +793,7 @@ int cd_parse_globalb(CareerData *cd, const uint8_t *buf, size_t len) {
         d->category = r[0x34]; d->stage = r[0x37];
         d->nai = r[0x7C]; d->hidden = r[0x7F];
         d->kind = kind_from_type(d->type);
-        for (k = 0; k < d->nai && k < CD_MAX_OPPONENTS; k++)
+        for (k = 0; (k < d->nai || k == 0) && k < CD_MAX_OPPONENTS; k++)
             if (!blob_str(buf + bo, bs, rd16(r + 0x40 + 12 * k), d->opponent[k], sizeof d->opponent[k])) d->opponent[k][0] = 0;
     }
     for (i = 0; i < ns; i++) {
@@ -858,18 +858,48 @@ static const char *const hood_names[] = {
     "EL_NORTE", "SOUTH_MARKET", "STADIUM", "AIRPORT", "COAL_HARBOUR_EAST", "COAL_HARBOUR_WEST" };
 static void parse_hoods(CareerData *cd, const uint8_t *buf, size_t co, size_t cs) {
     cd->nhood = 0;
+    /* Only a record reached by the structured walk can supply the unnamed
+       neighbourhood. The legacy scan below remains available to named rows. */
+    size_t unnamed = (size_t)-1;
+    int named_north=0;
+    for(size_t at=co; at<=co+cs && co+cs-at>=68;) {
+        unsigned n=rd16(buf+at+64),sz=rd16(buf+at+66);
+        if(sz<68 || sz>co+cs-at)break;
+        if(rd32(buf+at)==17 && n>=3 && n<=16 && sz==68+8*n) {
+            uint32_t code=rd32(buf+at+48);
+            int valid=1;
+            double area=0;
+            for(int j=0;j<4;j++)if(!finite_f(rdf(buf+at+32+4*j)))valid=0;
+            for(unsigned j=0;j<n;j++) {
+                float x=rdf(buf+at+68+8*j),y=rdf(buf+at+72+8*j);
+                if(!finite_f(x) || !finite_f(y)){valid=0;break;}
+                unsigned next=(j+1)%n;
+                area+=(double)x*rdf(buf+at+72+8*next)-(double)y*rdf(buf+at+68+8*next);
+            }
+            if(valid && area!=0) {
+                if(code==cd_hash("EL_NORTE"))named_north=1;
+                if(!code && unnamed==(size_t)-1)unnamed=at+32;
+            }
+        }
+        at+=sz;
+    }
     for (size_t p = co; p + 36 <= co + cs && cd->nhood < 16; p += 4) {
         const uint8_t *r = buf + p;
         uint32_t h = rd32(r + 16);
         unsigned n = rd16(r + 32), sz = rd16(r + 34);
         if (n < 3 || n > 16 || sz != 0x44 + 8 * n || p + 36 + 8 * n > co + cs) continue;
         for (unsigned k = 0; k < sizeof hood_names / sizeof hood_names[0]; k++) {
-            if (cd_hash(hood_names[k]) != h) continue;
+            uint32_t name_hash=cd_hash(hood_names[k]);
+            /* Upstream's unnamed polygon convention yields to an explicit name. */
+            if (name_hash != h && !(p==unnamed && !named_north && !strcmp(hood_names[k],"EL_NORTE"))) continue;
+            int valid=1;
+            for (unsigned q=0;q<n;q++) if(!finite_f(rdf(r+36+8*q)) || !finite_f(rdf(r+40+8*q))) valid=0;
+            if(!valid)break;
             int dup = 0;
-            for (int j = 0; j < cd->nhood; j++) if (cd->hood[j].hash == h) dup = 1;
+            for (int j = 0; j < cd->nhood; j++) if (cd->hood[j].hash == name_hash) dup = 1;
             if (dup) break;
             int i = cd->nhood++;
-            cd->hood[i].hash = h; cd->hood[i].n = (int)n;
+            cd->hood[i].hash = name_hash; cd->hood[i].n = (int)n;
             snprintf(cd->hood[i].name, sizeof cd->hood[i].name, "%s", hood_names[k]);
             for (unsigned q = 0; q < n; q++) {
                 cd->hood[i].poly[q][0] = rdf(r + 36 + 8 * q); cd->hood[i].poly[q][1] = rdf(r + 40 + 8 * q);
@@ -906,7 +936,7 @@ int cd_parse_zones(CareerData *cd, const uint8_t *buf, size_t len) {
         const uint8_t *r = buf + p;
         float bb[4], pt[8], x0 = 1e30f, x1 = -1e30f, y0 = 1e30f, y1 = -1e30f;
         uint32_t h = rd32(r + 16);
-        int k, dup = 0, is_shop = 0, is_race = 0;
+        int k, dup = 0, is_shop = 0, is_race = 0, is_tip = 0;
         if (!h || rd16(r + 32) != 4 || rd16(r + 34) != 100) continue;
         for (k = 0; k < 4; k++) bb[k] = rdf(r + 4 * k);
         for (k = 0; k < 8; k++) pt[k] = rdf(r + 36 + 4 * k);
@@ -924,14 +954,17 @@ int cd_parse_zones(CareerData *cd, const uint8_t *buf, size_t len) {
             fabsf(y1 - bb[3]) > 0.01f || x1 - x0 > CD_SHOP_ZONE_MAX || y1 - y0 > CD_SHOP_ZONE_MAX) continue;
         for (j = 0; j < cd->nshop; j++) if (cd->shop[j].zone_hash == h) { is_shop = 1; break; }
         for (j = 0; j < cd->nrace; j++) if (cd->race[j].locator_hash == h) { is_race = 1; break; }
+        for (j = 0; j < cd->nsms; j++)
+            if (cd->sms[j].kind == CD_SMS_TIP && cd->sms[j].trigger == 15 && cd->sms[j].arg == h) { is_tip = 1; break; }
         if (!is_shop && (x1 - x0 > CD_RACE_ZONE_MAX || y1 - y0 > CD_RACE_ZONE_MAX)) continue;
-        if (filter && !is_race && !is_shop && !is_award_zone(cd, h)) continue;
+        if (filter && !is_race && !is_shop && !is_tip && !is_award_zone(cd, h)) continue;
         for (j = 0; j < n; j++) if (cd->zone[j].hash == h) { dup = 1; break; }
         if (dup) continue;
         if (n >= CD_MAX_ZONES) break;
         cd->zone[n].hash = h;
         cd->zone[n].cx = (bb[0] + bb[2]) * 0.5f;
         cd->zone[n].cy = (bb[1] + bb[3]) * 0.5f;
+        cd->zone[n].z = p >= co + 32 && rd32(r - 32) == 13 && finite_f(rdf(r - 12)) ? rdf(r - 12) : 0;
         for (k = 0; k < 4; k++) { cd->zone[n].poly[k][0] = pt[2 * k]; cd->zone[n].poly[k][1] = pt[2 * k + 1]; }
         for (k = 0; k < 3; k++) cd->zone[n].gps[k] = (int32_t)rd32(r + 20 + 4 * k);
         n++;

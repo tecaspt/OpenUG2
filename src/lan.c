@@ -619,7 +619,7 @@ static void chat_update(Lan *l, double now) {
         for(int k=1;k<LAN_PLAYERS;k++)if(l->player[k].present && l->chat_queue[k].count){chat_packet(l,k,&o,b);send_to(l,&o,l->peer[k].addr,l->peer[k].port);}
     } else if(l->chat_waiting && now-l->chat_sent>=.2){chat_packet(l,0,&o,b);send_to(l,&o,l->peer[0].addr,l->peer[0].port);l->chat_sent=now;}
 }
-/* Two bounded fragments. Each is acknowledged independently and retried every
+/* Bounded fragments. Each is acknowledged independently and retried every
  * 200 ms. The host relays verified complete documents to each current member. */
 static void visual_words(const LanVisual *v, uint32_t w[LAN_VISUAL_WORDS]) {
     int n=0;
@@ -628,6 +628,9 @@ static void visual_words(const LanVisual *v, uint32_t w[LAN_VISUAL_WORDS]) {
     w[n++]=v->widebody;w[n++]=v->carbon;w[n++]=v->rim;w[n++]=v->rim_style;
     for(int k=0;k<4;k++)w[n++]=v->paint[k];
     for(int k=0;k<4;k++)for(int c=0;c<4;c++)w[n++]=v->vinyl[k][c];
+    for(int k=0;k<7;k++)w[n++]=v->decal_model[k];
+    for(int k=0;k<56;k++)w[n++]=v->decal_texture[k];
+    for(int k=0;k<56;k++)w[n++]=v->decal_colour[k];
 }
 static void visual_decode(const unsigned char *b, LanVisual *v) {
     In i={b,LAN_VISUAL_BYTES,0,0};
@@ -636,11 +639,15 @@ static void visual_decode(const unsigned char *b, LanVisual *v) {
     v->widebody=get(&i,4);v->carbon=get(&i,4);v->rim=get(&i,4);v->rim_style=get(&i,4);
     for(int k=0;k<4;k++)v->paint[k]=get(&i,4);
     for(int k=0;k<4;k++)for(int c=0;c<4;c++)v->vinyl[k][c]=get(&i,4);
+    for(int k=0;k<7;k++)v->decal_model[k]=get(&i,4);
+    for(int k=0;k<56;k++)v->decal_texture[k]=get(&i,4);
+    for(int k=0;k<56;k++)v->decal_colour[k]=get(&i,4);
 }
 int lan_visual_valid(const LanVisual *v) {
     if(!v || !v->car || v->kit>99 || v->hood>999 || v->spoiler>999 || v->body_rgb>0x1ffffffu ||
        v->widebody>100 || v->carbon>= (1u<<13) || v->rim_style>999 || (!v->rim && v->rim_style))return 0;
     for(int k=0;k<11;k++)if(v->parts[k]>5999)return 0;
+    for(int k=0;k<56;k++)if(v->decal_colour[k]>0x1ffffffu)return 0;
     return 1;
 }
 static uint32_t visual_checksum(const unsigned char *b) {

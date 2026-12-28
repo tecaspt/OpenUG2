@@ -41,10 +41,15 @@ typedef enum { FEM_REQ_NONE = 0, FEM_REQ_QUICK_RACE, FEM_REQ_FREE_RUN, FEM_REQ_Q
                FEM_REQ_CRIB_CAR,      /* selected owned car */
                FEM_REQ_CRIB_REWARD,   /* crib View Rewards entry chosen: event_id = FE_REWARD_* */
                FEM_REQ_CRIB_SAVE_WRITE, /* write the current career, then report its result */
-               FEM_REQ_PROFILE_DELETE /* profile manager: the retail three-button question answered Delete;
+               FEM_REQ_PROFILE_DELETE, /* profile manager: the retail three-button question answered Delete;
                                        * name carries the profile; the host calls fem_profile_delete_result */
+               FEM_REQ_CLEAR_DESTINATION
 } FemReqKind;
-typedef struct FemRequest { FemReqKind kind; int event_id; char car2[32];   /* split screen: player two's car, else empty */
+typedef struct FemCarAuxSnapshot {
+    GarageConfig config; uint32_t paint[3]; int career;
+    uint32_t decal_layout[CR_DECAL_ZONES],decal_part[CR_DECAL_SLOTS],decal_colour[CR_DECAL_SLOTS];
+} FemCarAuxSnapshot;
+typedef struct FemRequest { FemReqKind kind; int event_id; char car2[32]; FemCarAuxSnapshot car2_aux;   /* split screen: player two's car, else empty */
                             char car[32], track[16]; int laps, difficulty; RrOptions rules; FeMapDestination destination;
                             int sponsor_index; int paint_index; int perf_cat, perf_lvl, perf_comp; FeVinylRequest vinyl; } FemRequest;
 struct ChyronSong;                       /* music_chyron.h */
@@ -122,6 +127,9 @@ enum { FEM_APPLY_GRAPHICS=1, FEM_APPLY_REINIT=2, FEM_APPLY_PROFILE=4, FEM_APPLY_
 /* Optional storage/caps overrides before opening Options/Profile. No writes on creation. */
 int fem_set_storage(FeMenu *,const char *settings_path,const char *profile_root);
 void fem_set_caps(FeMenu *,const StGfxCaps *);
+struct OmHostRow;
+void fem_set_resolution(FeMenu *,const struct OmHostRow *);
+void fem_set_camera_option(FeMenu *,const int *);
 void fem_set_graphics(FeMenu *,const StGraphics *);
 unsigned fem_take_apply(FeMenu *);
 const StGraphics *fem_graphics(const FeMenu *);
@@ -174,6 +182,7 @@ void fem_set_lan(FeMenu *, struct Lan *);   /* borrowed; the host updates it eve
  * CAR_SELECT_SAME_CAR. `bank` fills PLAYER_CASH. The menu is locked after a request until the host reopens. */
 void fem_open_lot(FeMenu *, const FeLotCar *cars, int n, int must_buy, long long bank);
 void fem_lot_full(FeMenu *);
+void fem_lot_buy_failed(FeMenu *, const char *model, int save_failed);
 /* Retail sponsor popup -> choice -> saved signing reward. */
 void fem_open_sponsor(FeMenu *, const CareerData *, const CareerState *);
 void fem_open_signed_sponsors(FeMenu *, const CareerData *, const CareerState *);
@@ -212,6 +221,11 @@ const char *fem_vinyl_preview(const FeMenu *);
 int fem_vinyl_preview_layer(const FeMenu *);
 void fem_vinyl_preview_colours(const FeMenu *, uint32_t colour[CR_VINYL_COLORS]);
 /* Career mailbox, with host-owned transactional read/save callback. */
+void fem_set_sms_delete(FeMenu *, int (*remove)(void *,uint32_t));
+const FeSms *fem_sms_state(const FeMenu *);
+int fem_sms_delete_question(const FeMenu *);
+/* Centre in 640x480 of a help-bar pill of the last draw (GV_BAR_*); 0 when it is not shown. */
+int fem_bar_point(const FeMenu *,unsigned bit,float *x,float *y);
 void fem_open_sms(FeMenu *, const CareerData *, const CareerState *, int (*read)(void *,uint32_t), void *);
 int fem_open_sms_message(FeMenu *, const CareerData *, const CareerState *, int (*read)(void *,uint32_t), void *, uint32_t);
 /* M6: the Garage hub opened from career free roam; leaving it returns FEM_REQ_CAREER_ROAM, not Main. */
@@ -222,6 +236,8 @@ void fem_open_career_shop(FeMenu *,int type,uint32_t slots,
  * heading radians. Accept requests a destination; Back requests CAREER_ROAM. */
 void fem_open_world_map(FeMenu *, const FeMapIcon *icons, int n,
                         float player_x, float player_y, float heading);
+/* Host supplies whether GPS guidance is active, including an unsolved request. */
+void fem_world_map_guidance(FeMenu *, int active);
 /* Task AS: career Status family (UI_Status_Master/Career/Region/DVD). `cs`/`cd`/`profile_name` are
  * borrowed and must outlive the screen. Back from the master requests FEM_REQ_CAREER_ROAM. The host
  * calls this wherever retail opens it: the career pause/career-hub route documented in decision 8 of
@@ -262,6 +278,11 @@ int fem_garage_page(const FeMenu *);
 int fem_input_locked(const FeMenu *);
 
 
+enum { FEM_CAR_STOCK, FEM_CAR_CUSTOM, FEM_CAR_CAREER };
+int fem_car_setup(const FeMenu *);
+int fem_take_car_reload(FeMenu *);
+const CareerState *fem_car_career(FeMenu *);
+
 typedef struct FeChoice {
     const GameCatalog *cat;
     const CareerState *owned_filter;
@@ -273,6 +294,9 @@ typedef struct FeChoice {
     const CareerData *track_career_data;
     const CareerState *track_career_state;
     int cars[64], ncars, selected;
+    uint8_t custom_cars[64];
+    const CareerState *filter_career;
+    int car_filter, filter_ready, car_region;
     uint32_t make_logo[64];
     float preview_wait;
     char preview[32], label[96], laps_text[16], distance[32], best[64];
@@ -314,6 +338,7 @@ int fet_row_enabled(const FeChoice *, int row);
 int fec_open(FeChoice *, GvScreen *, const UgAssets *);
 void fec_sync(FeChoice *, GvScreen *, float seconds);
 void fec_move(FeChoice *, int direction);
+int fec_filter(FeChoice *, int filter);
 #ifdef __cplusplus
 }
 #endif

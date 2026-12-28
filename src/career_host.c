@@ -1,6 +1,8 @@
 /* career_host.c -- see career_host.h. */
 #include "career_host.h"
+#include "world_tips.h"
 #include "settings.h"
+#include "decal_shop.h"
 #include <dirent.h>
 #include <math.h>
 #include <stdio.h>
@@ -83,14 +85,19 @@ void career_intro_movie(const char *name)
     printf("career: intro movie %s (not played)\n", name && name[0] ? name : CH_INTRO_MOVIE);
 }
 
-static int ch_save(CareerHost *ch)
+static int ch_save_state(CareerHost *ch, const CareerState *state)
 {
-    int rc = cr_save_file(ch->root, ch->profile, &ch->st);
+    int rc = cr_save_file(ch->root, ch->profile, state);
     if (rc != ST_OK) {
         snprintf(ch->last, sizeof ch->last, "career: save failed (%d) for profile %s", rc, ch->profile);
         fprintf(stderr, "%s\n", ch->last);
     }
     return rc == ST_OK;
+}
+
+static int ch_save(CareerHost *ch)
+{
+    return ch_save_state(ch, &ch->st);
 }
 
 static void free_roam_launch(const char *car, GfLaunch *out)
@@ -164,6 +171,9 @@ void ch_relocate_open(CareerHost *ch, float sp[4])
 int ch_begin(CareerHost *ch, int new_career, const char *root, const char *profile, const char *car, GfLaunch *out)
 {
     if (!ch || !ch->loaded || !root || !profile || !out) return CH_BEGIN_FAIL;
+    /* A failed start must not leave the previous session active under a new name. */
+    ch->active = 0;
+    ch->suspend_save_pending = 0;
     snprintf(ch->root, sizeof ch->root, "%s", root);
     snprintf(ch->profile, sizeof ch->profile, "%s", profile);
     ch->sms_elapsed = 0;
@@ -553,11 +563,30 @@ int32_t ch_on_outrun(CareerHost *ch, int won)
     if (!ch || !ch->active || ch->race >= 0 || !ch->st.intro_done) return 0;
     CareerState before = ch->st;
     int32_t delta = cr_apply_outrun(&ch->st, &ch->cd, won);
-    if ((delta || won || ch->st.nsms != before.nsms) && !ch_save(ch)) {
+    if ((delta || won || ch->st.nsms != before.nsms ||
+         ch->st.outrun_result_seen != before.outrun_result_seen) && !ch_save(ch)) {
         ch->st = before;
         return 0;
     }
     return delta;
+}
+
+int ch_explore(CareerHost *ch, const char *car, GfLaunch *out)
+{
+    if (!ch || !ch->active || !out || ch->race < 0 || ch->race >= ch->cd.nrace || ch->resolved) return 0;
+    const CdRace *race = &ch->cd.race[ch->race];
+    int marker = cd_find_marker(&ch->cd, race->name_hash);
+    int zone = cd_find_zone(&ch->cd, race->locator_hash);
+    if (marker >= 0) {
+        const CdMarker *m = &ch->cd.marker[marker];
+        ch->st.pose[0] = m->x; ch->st.pose[1] = m->y;
+        ch->st.pose[2] = m->z; ch->st.pose[3] = m->heading;
+    } else if (zone >= 0) {
+        ch->st.pose[0] = ch->cd.zone[zone].cx; ch->st.pose[1] = ch->cd.zone[zone].cy;
+        ch->st.pose[2] = ch->cd.zone[zone].z;
+    }
+    ch->resolved = 1; /* ch_return must not apply an aborted result or count an attempt. */
+    return ch_return(ch, car, out);
 }
 
 int ch_return(CareerHost *ch, const char *car, GfLaunch *out)
@@ -616,16 +645,28 @@ int ch_race_movies(const CareerHost *ch, int after, char out[CH_MAX_MOVIES][40])
     return n;
 }
 
-void ch_suspend(CareerHost *ch, float x, float y, float z, float heading)
+void ch_suspend(CareerHost *ch, float x, float y, float z, float heading, int save)
 {
     if (!ch || !ch->active) return;
-    if (ch->race >= 0) {
+    if (save && ch->race >= 0) {
         if (!ch->resolved) ch_on_result(ch, (CrResult){.aborted = 1});
-    } else {
+    } else if (save) {
         ch->st.pose[0] = x; ch->st.pose[1] = y; ch->st.pose[2] = z; ch->st.pose[3] = heading;
     }
-    ch_save(ch);
+    ch->suspend_save_pending = save && !ch_save(ch);
     ch->active = 0; ch->race = -1; ch->spawn_valid = 0;
+}
+
+int ch_save_on_quit(CareerHost *ch, const char *root, const char *profile)
+{
+    /* The menu may show a different profile or only a loaded catalogue. A
+     * successful return to Main has already saved the suspended career. */
+    if (!ch || !ch->loaded || (!ch->active && !ch->suspend_save_pending) ||
+        !ch->st.started || !root || !profile ||
+        strcmp(root, ch->root) || strcmp(profile, ch->profile)) return ST_OK;
+    int rc = cr_save_file(root, profile, &ch->st);
+    if (rc == ST_OK) ch->suspend_save_pending = 0;
+    return rc;
 }
 
 int ch_icons(const CareerHost *ch, HudMapIcon *out, int cap)
@@ -719,30 +760,68 @@ static const char *lot_err(int rc)
     }
 }
 
-int ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out)
+static int lot_buy(CareerHost *ch, const char *car, GfLaunch *out,
+                   ChLotPrepare prepare, void *ctx, int index)
 {
-    if (!ch || !ch->loaded || !ch->active || !out) return 0;
     const char *inst[CH_MAX_INST];
     int ni = inst_list(ch, inst), lot = lot_shop(ch), before = ch->st.stage;
-    CareerState previous = ch->st;
-    memset(&ch->outcome, 0, sizeof ch->outcome);
-    ch->lot_rc = cr_lot_buy(&ch->st, &ch->cd, inst, ni, car, &ch->outcome);
-    if (ch->lot_rc != CR_LOT_OK) {
+    CareerState proposed = ch->st;
+    CrOutcome purchase = {0};
+    int rc = cr_lot_buy(&proposed, &ch->cd, inst, ni, car, &purchase);
+    if (rc != CR_LOT_OK) {
+        ch->lot_rc = rc;
         snprintf(ch->last, sizeof ch->last, "career: lot refused %s (%s)", car ? car : "(null)", lot_err(ch->lot_rc));
         return 0;
     }
-    if (!ch_save(ch)) {
-        ch->st = previous;
+    if (prepare && !prepare(ctx, &proposed, index)) {
+        ch->lot_rc = CR_LOT_E_ARG;
+        snprintf(ch->last, sizeof ch->last, "career: selected car is unavailable");
+        return 0;
+    }
+    if (!ch_save_state(ch, &proposed)) {
+        ch->lot_rc = CR_LOT_E_SAVE;
         snprintf(ch->last, sizeof ch->last, "career: lot purchase could not be saved");
         return 0;
     }
+    int64_t previous_bank = ch->st.bank;
+    ch->lot_rc = CR_LOT_OK;
+    ch->st = proposed;
+    ch->outcome = purchase;
     ch->at_shop = lot;
     free_roam_launch(ch->st.car, out);
     spawn_at_shop(ch, lot);
     snprintf(ch->last, sizeof ch->last, "career: bought %s for $%d at %s, bank %lld stage %d%s", ch->st.car,
-             (int)(previous.bank - ch->st.bank), lot >= 0 ? ch->cd.shop[lot].name : "?", (long long)ch->st.bank,
+             (int)(previous_bank - ch->st.bank), lot >= 0 ? ch->cd.shop[lot].name : "?", (long long)ch->st.bank,
              ch->st.stage, ch->outcome.first_win ? (before == 0 ? " (DDAY_A done)" : " (objective done)") : "");
     return 1;
+}
+
+int ch_lot_buy_for_load(CareerHost *ch, const char *car, char models[][64],
+                        int count, ChLotPrepare prepare, void *ctx, GfLaunch *out, int *pending)
+{
+    if (!ch) return 0;
+    int index = -1;
+    if (car && car[0] && models && count > 0 && prepare && pending && out && ch->loaded && ch->active) {
+        for (int i = 0; i < count; ++i) {
+            if (strcmp(models[i], car)) continue;
+            if (index >= 0) { index = -1; break; }
+            index = i;
+        }
+        if (index >= 0) {
+            if (!lot_buy(ch, car, out, prepare, ctx, index)) return 0;
+            *pending = index;
+            return 1;
+        }
+    }
+    ch->lot_rc = CR_LOT_E_ARG;
+    snprintf(ch->last, sizeof ch->last, "career: selected car is unavailable");
+    return 0;
+}
+
+int ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out)
+{
+    if (!ch || !ch->loaded || !ch->active || !out) return 0;
+    return lot_buy(ch, car, out, NULL, NULL, -1);
 }
 
 int ch_crib_done(CareerHost *ch, GfLaunch *out)
@@ -770,7 +849,9 @@ int ch_visual_buy(CareerHost *ch,int group,unsigned slot,uint32_t key)
 {
     if (!ch || !ch->active || ch->race >= 0) return CR_PERF_E_ARG;
     CareerState before = ch->st;
-    int rc = cr_visual_buy(&ch->st, &ch->cd, ch->at_shop, group, slot, key);
+    int rc = decal_group_zone(group)>=0
+        ? decal_shop_buy(&ch->st,&ch->cd,ch->dataroot,ch->at_shop,group,slot,key)
+        : cr_visual_buy(&ch->st, &ch->cd, ch->at_shop, group, slot, key);
     if (rc != CR_PERF_OK) return rc;
     if (cr_save_file(ch->root, ch->profile, &ch->st) != ST_OK) {
         ch->st = before;
@@ -800,6 +881,7 @@ int ch_sms_tick(CareerHost *ch, float x, float y, float z, double seconds)
     CareerState before = ch->st;
     int first = ch->st.nsms;
     int n = cr_sms_deliver(&ch->st, &ch->cd, ch_shop_zone(ch,x,y,z,0), ch->sms_elapsed, 0);
+    if (world_tip_collect(&ch->cd, &ch->st, x, y) >= 0) n++;
     if (n && !ch_save(ch)) { ch->st = before; return 0; }
     for (int i = first; i < ch->st.nsms; i++) {
         int at = cd_find_sms(&ch->cd, ch->st.sms[i].hash);
@@ -815,6 +897,15 @@ int ch_sms_read(CareerHost *ch, uint32_t hash)
     if (!ch_save(ch)) { ch->st = before; return 0; }
     int at = cd_find_sms(&ch->cd,hash);
     if (at >= 0) printf("career: sms read %s unread %d\n",ch->cd.sms[at].name,cr_sms_unread(&ch->st));
+    return 1;
+}
+
+int ch_sms_delete(CareerHost *ch, uint32_t hash)
+{
+    if (!ch || !ch->active) return 0;
+    CareerState before = ch->st;
+    if (!cr_sms_delete(&ch->st, hash)) return 0;
+    if (!ch_save(ch)) { ch->st = before; return 0; }
     return 1;
 }
 
@@ -835,14 +926,11 @@ static const char *loan_slot(const PresetCar *pc, int off) {
     for (int i = 0; i < pc->nslot; i++) if (pc->slot[i].off == off) return pc->slot[i].name;
     return "";
 }
-/* The preset row's customisation uses retail encodings; the engine's are one step
-   off, so the same three conversions make every preset look readable here. */
+/* Preserve the decoded record and translate its selectors for runtime assembly. */
 static void preset_look_apply(PresetCar *pc) {
-    int sp = pc->cfg.spoiler_style;   /* decoder: 101+nn; the spoiler library entry is 1000+nn (car_mod.h) */
-    if (pc->cfg.body_kit > 0) pc->cfg.body_kit -= 1;   /* decoder: 1+nn; the engine's kit number is nn */
-    pc->cfg.spoiler_style = 0;
-    if (sp >= 101) pc->cfg.parts[N2_PART_SPOILER] = 1000 + (sp - 101);
-    pc->cfg.widebody = pc->widebody >= 0 ? pc->widebody + 1 : 0;
+    N2CarConfig config;
+    pc_runtime_config(pc, &config);
+    pc->cfg = config;
 }
 const PresetCar *ch_preset_look(const char *dataroot, const char *preset) {
     static PresetCar pc;

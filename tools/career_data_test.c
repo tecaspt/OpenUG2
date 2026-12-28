@@ -89,6 +89,8 @@ static void build_career(Buf *b, int with_decoy_first) {
     race(b, OFF_RB, "RACE_B", OFF_LB, "LOC_B", 2, 4, 1, 2, 750, 4201, 1, 4202);
     g_preset = hs("PRESET_CAR"); g_shop = hs("LOT_X");
     race(b, OFF_RC, "RACE_C", OFF_LC, "LOC_C", 3, 3, 3, 5, 10000, 4311, 2, 0);
+    b->p[b->n - CD_RACE_BYTES + 0x40] = OFF_RA;
+    b->p[b->n - CD_RACE_BYTES + 0x7C] = 0;
     g_preset = g_shop = 0;
     end(b, s);
     if (g_tables) {
@@ -150,7 +152,7 @@ static void build_zones(Buf *b) {
     s = begin(b, 0x3414Au);
     pad(b, 8);                                   /* unrelated header words */
     zone(b, hs("LOC_A"), -632, 228, -624, 236, 4);
-    pad(b, 12);                                  /* other record kind in between */
+    u32(b, 13); pad(b, 16); f32(b, 21.5f); pad(b, 8); /* type-13 trigger prefix */
     zone(b, hs("LOC_B"), 100, 200, 108, 208, 4);
     zone(b, 0, 1, 2, 9, 10, 4);                  /* hash 0: ignored */
     zone(b, hs("LOC_C"), 0, 0, 500, 500, 4);     /* too large: ignored */
@@ -204,6 +206,7 @@ static void test_good(void) {
     Buf b = { 0, 0, 0 };
     static CareerData cd;
     build_career(&b, 1);
+    memset(cd.race, 0xa5, sizeof cd.race);   /* reused rows must not retain old fields */
     CHECK(cd_parse_globalb(&cd, b.p, b.n) == 3);
     CHECK(cd.nrace == 3 && cd.nstage == 2);
     CHECK(cd.ntune_desc == 3 && cd.tune_default_display[0] && !cd.tune_default_display[1]);
@@ -223,6 +226,7 @@ static void test_good(void) {
     CHECK(cd.race[1].nheat == 2 && cd.race[1].heat[1].track == 4202 && cd.race[1].heat[1].laps == 2);
     CHECK(cd.race[1].kind == N2_RACE_DRAG && cd.race[1].purse == 750 && cd.race[1].category == CD_CAT_SPONSOR);
     CHECK(cd.race[2].kind == N2_RACE_UNKNOWN && cd.race[2].stage == 5 && cd.race[2].unlock_mode == CD_UNLOCK_URL);
+    CHECK(cd.race[2].nai == 0 && !strcmp(cd.race[2].opponent[0], "RACE_A"));
     CHECK(cd.race[0].raw[0x0F] == 0 && cd.race[1].raw[0x0F] == 4);
     CHECK(cd.stage[0].index == 0 && cd.stage[0].nsponsors == 0 && cd.stage[0].req_total == 1);
     CHECK(cd.stage[1].index == 1 && cd.stage[1].nsponsors == 2 && cd.stage[1].sponsor[0] == 0xAABB0000u &&
@@ -302,6 +306,7 @@ static void test_good(void) {
     CHECK(cd_find_zone(&cd, hs("CRIB_X_ZONE")) == 2 && cd_find_zone(&cd, hs("Z3")) == -1 &&
           cd_find_zone(&cd, hs("LOC_B2")) == -1);
     CHECK(near(cd.zone[0].cx, -628) && near(cd.zone[0].cy, 232));
+    CHECK(cd.zone[0].z == 0 && near(cd.zone[1].z, 21.5f));
     CHECK(near(cd.zone[0].poly[0][0], -632) && near(cd.zone[0].poly[2][1], 236) && near(cd.zone[0].poly[1][0], -624));
     CHECK(cd_find_zone(&cd, hs("LOC_B")) == 1 && cd_find_zone(&cd, hs("OTHER")) == -1 &&
           cd_find_zone(&cd, hs("LOC_C")) == -1);
@@ -370,14 +375,40 @@ static void fuzz(const Buf *b, int which) {
 static int any_part(uint32_t part, void *ctx) { (void)part; (void)ctx; return 1; }
 static int part_c(uint32_t part, void *ctx) { (void)ctx; return part == 0xC; }
 
-/* Retail data, when OPENUG2_DATA is set: the 0x34A1A tuning descriptors. */
+static void hood_row(Buf *b,unsigned kind,uint32_t name,float x) {
+    u32(b,kind);pad(b,28);f32(b,x);f32(b,0);f32(b,x+10);f32(b,10);u32(b,name);pad(b,12);
+    u16(b,4);u16(b,100);f32(b,x);f32(b,0);f32(b,x+10);f32(b,0);
+    f32(b,x+10);f32(b,10);f32(b,x);f32(b,10);
+}
+static void test_hoods_synthetic(void) {
+    static const char *names[]={"JACKSON_HEIGHTS","PIGEON_PARK","BEACON_HILL_EAST","BEACON_HILL_WEST",
+        "HOTELS","FINANCE","FORT_UNION","SOUTH_MARKET","STADIUM","AIRPORT","COAL_HARBOUR_EAST","COAL_HARBOUR_WEST"};
+    Buf b={0};size_t chunk=begin(&b,0x3414a);static CareerData cd;memset(&cd,0,sizeof cd);
+    hood_row(&b,2,0,500); /* zero hash outside the neighbourhood type */
+    hood_row(&b,17,0,NAN); /* malformed candidate cannot claim the name */
+    hood_row(&b,17,0,0);hood_row(&b,17,0,200); /* first valid unnamed wins */
+    for(int i=0;i<12;i++)hood_row(&b,17,hs(names[i]),20.0f*(i+1));
+    end(&b,chunk);cd_parse_zones(&cd,b.p,b.n);
+    CHECK(cd.nhood==13);
+    int n=cd_hood_at(&cd,5,5);CHECK(n>=0 && !strcmp(cd.hood[n].name,"EL_NORTE"));
+    CHECK(cd_hood_at(&cd,205,5)!=n);
+    for(int i=0;i<12;i++){int found=0;for(int j=0;j<cd.nhood;j++)found+=!strcmp(cd.hood[j].name,names[i]);CHECK(found==1);}
+    b.n=0;chunk=begin(&b,0x3414a);
+    hood_row(&b,17,0,0);hood_row(&b,17,hs("EL_NORTE"),20);
+    end(&b,chunk);cd_parse_zones(&cd,b.p,b.n);
+    CHECK(cd.nhood==1 && cd_hood_at(&cd,5,5)<0 && cd_hood_at(&cd,25,5)==0);
+    cd_parse_zones(&cd,b.p,b.n-1);
+    CHECK(cd.error[0]);
+    free(b.p);
+}
+
 static void test_hoods(void) {
     static CareerData cd;
     const char *root = getenv("OPENUG2_DATA");
     if (!root || !cd_load(&cd, root)) { printf("career_data_test: neighbourhoods skipped (no data)\n"); return; }
     int air = -1;
     for (int i = 0; i < cd.nhood; i++) if (!strcmp(cd.hood[i].name, "AIRPORT")) air = i;
-    CHECK(cd.nhood == 12);                 /* 13 names, EL_NORTE has no polygon in this map */
+    CHECK(cd.nhood == 13);                 /* 12 named zones plus the project fallback */
     CHECK(air >= 0 && cd.hood[air].n == 6);
     if (air >= 0) {
         float x = 0, y = 0;
@@ -386,6 +417,7 @@ static void test_hoods(void) {
     }
     CHECK(cd_hood_at(&cd, 1e6f, 1e6f) == -1);
 }
+/* Retail data, when OPENUG2_DATA is set: the 0x34A1A tuning descriptors. */
 static void test_tune_desc(void) {
     static CareerData cd;
     const char *root = getenv("OPENUG2_DATA");
@@ -420,12 +452,32 @@ static void test_car_costs(void) {
     free(b.p);
 }
 
+static void test_empty_race_row(void) {
+    Buf b = {0};
+    static CareerData cd;
+    build_career(&b, 0);
+    size_t off = 0;
+    for (size_t i = 0; i + 8 + 3 * CD_RACE_BYTES <= b.n; i++)
+        if (b.p[i] == 0x11 && b.p[i+1] == 0x4a && b.p[i+2] == 3 && !b.p[i+3]) { off = i + 8; break; }
+    CHECK(off != 0);
+    if (off) {
+        memset(b.p + off + CD_RACE_BYTES, 0, CD_RACE_BYTES);
+        memset(cd.race, 0xa5, sizeof cd.race);
+        CHECK(cd_parse_globalb(&cd, b.p, b.n) == 3);
+        CHECK(!strcmp(cd.race[0].name, "RACE_A") && !strcmp(cd.race[2].name, "RACE_C"));
+        CHECK(!cd.race[1].name[0] && !cd.race[1].locator[0] && cd.race[1].nheat == 0 && cd.race[1].nai == 0);
+    }
+    free(b.p);
+}
+
 int main(void) {
     Buf b = { 0, 0, 0 };
     test_good();
+    test_empty_race_row();
     test_car_costs();
     test_errors();
     test_tune_desc();
+    test_hoods_synthetic();
     test_hoods();
     build_career(&b, 0); fuzz(&b, 0); free(b.p);
     b.p = NULL; b.n = b.cap = 0; build_zones(&b); fuzz(&b, 1); free(b.p);

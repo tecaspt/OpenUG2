@@ -69,8 +69,11 @@ int ug_strtab_load(UgStrTab *t, const uint8_t *chunk, size_t len,
     uint32_t hdr = rd32(p), count = rd32(p + 4), tab = rd32(p + 8), area = rd32(p + 12);
     /* 0x20: header carries a 16-byte table name; 0x10 (PC retail): no name. */
     if (hdr != 0x20 && hdr != 0x10) return fail(err, errlen, "string table: bad header size");
-    if (psize < (uint64_t)hdr + 4 + 512) return fail(err, errlen, "string table: payload too small");
-    if (rd32(p + hdr) != 256) return fail(err, errlen, "string table: bad code map length");
+    if (psize < (uint64_t)hdr + 4) return fail(err, errlen, "string table: payload too small");
+    uint32_t mapsize = rd32(p + hdr);
+    if (mapsize < 256 || (uint64_t)hdr + 4 + (uint64_t)mapsize * 2 > psize ||
+        (uint64_t)hdr + 4 + (uint64_t)mapsize * 2 > tab)
+        return fail(err, errlen, "string table: bad code map length");
     if ((uint64_t)tab + (uint64_t)count * 8 > psize) return fail(err, errlen, "string table: entry table out of range");
     if (area > psize) return fail(err, errlen, "string table: string area out of range");
 
@@ -81,8 +84,7 @@ int ug_strtab_load(UgStrTab *t, const uint8_t *chunk, size_t len,
         nt.name[16] = 0;
     }
 
-    uint16_t map[256];
-    for (int i = 0; i < 256; i++) map[i] = (uint16_t)rd16(p + hdr + 4 + 2 * i);
+    const uint8_t *map = p + hdr + 4;
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t hash = rd32(p + tab + i * 8);
@@ -97,7 +99,25 @@ int ug_strtab_load(UgStrTab *t, const uint8_t *chunk, size_t len,
         if (!buf) { ug_strtab_free(&nt); return fail(err, errlen, "string table: out of memory"); }
         for (size_t k = 0; k < n; k++) {
             uint32_t cp = s[k];
-            if (cp >= 0x80 && map[cp]) cp = map[cp];   /* else Latin-1 */
+            if (cp >= 0x80) {
+                uint32_t mapped = rd16(map + 2 * cp);
+                if (mapped > 0 && mapped < 0x80) {
+                    if (++k >= n || s[k] < 0x80) {
+                        free(buf); ug_strtab_free(&nt);
+                        return fail(err, errlen, "string table: invalid multibyte character");
+                    }
+                    uint32_t index = (mapped - 1) * 128 + s[k];
+                    if (index >= mapsize || !(mapped = rd16(map + 2 * index))) {
+                        free(buf); ug_strtab_free(&nt);
+                        return fail(err, errlen, "string table: multibyte map out of range");
+                    }
+                }
+                if (mapped) cp = mapped; /* zero retains the source byte */
+            }
+            if (cp >= 0xd800 && cp <= 0xdfff) {
+                free(buf); ug_strtab_free(&nt);
+                return fail(err, errlen, "string table: invalid Unicode code point");
+            }
             o += ug_utf8_encode(cp, o);
         }
         *o = 0;

@@ -14,6 +14,7 @@
 typedef struct {
     /* Approved bounded HUD inputs; map axes are translated at this boundary. */
     int skin_index, hide_map, hide_gauge;
+    int hide_position, hide_laps, hide_leaderboard, hide_score;   /* the Player options, race HUD only */
     int career_context, suppress_cash;
     int engage_icon; /* 0 none; 1..7 shop types, 8..13 race kinds */
     int map_heading_explicit;
@@ -68,12 +69,17 @@ typedef struct {
     float sprint_progress;    /* sprint only, 0..1 */
     int   position, cars;     /* 0 = unknown/no opponents */
     int race_phase;           /* HUD_RACE_*; zero withholds phase/banner */
+    int show_race_outcome;    /* ordinary race result, excluding Outrun */
+    int race_failure;         /* RR_FAIL_* for this player */
     unsigned char have_race_time;
     double elapsed_seconds, countdown_seconds;
     int intro_scene, gauge_only;   /* race intro: no 3/2/1/GO text; before GO only the tachometer */
     /* Ordered race progress: player first, then rivals. Negative count means unavailable. */
     int leaderboard_count, leaderboard_event;
-    float leaderboard_progress[6];
+    float leaderboard_progress[6]; /* route progress used for gap sampling */
+    float leaderboard_sort_value[6]; /* route progress or drift score */
+    int leaderboard_place[6];
+    unsigned char leaderboard_out[6], leaderboard_drift;
     unsigned char leaderboard_finished[6];
     const char *leaderboard_finished_text; /* localized retail status */
     const char *leaderboard_name[6]; /* borrowed racer names */
@@ -100,6 +106,8 @@ typedef struct {
 
     /* --- navigation --- */
     int   nav_active;         /* a destination is set AND a route was solved */
+    int gps_destination;      /* a free-roam destination exists */
+    int gps_state;            /* 0 searching, 1 unavailable, 2 no path, 3 connected, 4 inactive */
     float nav_target_x, nav_target_y;
     float nav_bearing;        /* radians, world bearing to the next route node */
     float nav_dist_m;
@@ -131,6 +139,10 @@ typedef struct {
     unsigned char gear_change_in_progress;
     unsigned char gear_clutch_locked;  /* retail gauge tint input */
     double clock_ms;
+    /* Optional simulation clock for style popups and awards. Other HUD timing
+       continues to use clock_ms. */
+    double style_clock_ms;
+    unsigned char have_style_clock;
     /* Capture set 7 (H3/H4): clock_ms also times the shift-icon flash.
        Optional transmission mode, HA_TRANSMISSION_* (0 = absent). */
     unsigned char transmission;
@@ -158,6 +170,9 @@ typedef struct {
     double outrun_remaining_seconds;
     float outrun_gaps[6];
 } HudState;
+static inline double hud_style_clock(const HudState *s) {
+    return s->have_style_clock?s->style_clock_ms:s->clock_ms;
+}
 
 /* Named HUD settings from the capture amendments. Gear and shift colours
  * replace RGB only (authored alpha kept; the shift icon's alpha also follows
@@ -260,12 +275,18 @@ void hud_configure(Hud *h, const HudSettings *settings);
 /* Queue a signed style award for the authored Gamebreaker response. */
 void hud_style_award(Hud *h, int points, double now_ms);
 void hud_reset_style(Hud *h);
+void hud_reset_neighbourhood(Hud *h);
 typedef enum { HUD_POPUP_NEAR_MISS, HUD_POPUP_POWER_SLIDE } HudPopupKind;
 void hud_style_popup(Hud *h, HudPopupKind kind, double now_ms);
 void hud_style_slide_score(Hud *h, int score, double now_ms);
 void hud_style_slide_bank(Hud *h, int score, double now_ms);
 void hud_style_slide_crash(Hud *h, double now_ms);
 void hud_style_collision(Hud *h);
+struct StyleConfig;
+const struct StyleConfig *hud_style_config(const Hud *h);
+/* Row-backed caption in the active display package; phases: show/update/bank/crash. */
+enum { HUD_STYLE_SHOW=1, HUD_STYLE_UPDATE, HUD_STYLE_BANK, HUD_STYLE_CRASH };
+void hud_style_row(Hud *h,int row,int score,int multiplier,int phase,double now_ms);
 
 /* Retained preview request flag; telemetry is never fabricated by this HUD. */
 void hud_set_preview(Hud *h, int on);

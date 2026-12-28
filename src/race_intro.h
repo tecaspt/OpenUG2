@@ -10,7 +10,7 @@
 #include "nis_flyover.h"
 
 #define RACE_INTRO_CARS 6
-#define RACE_INTRO_FALLBACK_B 81   /* no scene: 162 ticks = 3 x 0.9 s (0x7a5688) */
+#define RACE_INTRO_FALLBACK_B 81   /* no scene: 162 ticks = 3 x 0.9 s */
 
 enum { RACE_INTRO_CINEMATIC, RACE_INTRO_COUNTDOWN, RACE_INTRO_GO, RACE_INTRO_DONE };
 
@@ -27,25 +27,47 @@ typedef struct {
     NisCarPath path[RACE_INTRO_CARS];   /* ZPM_Car1..npath; car k+1 stands in grid slot k */
 } RaceIntro;
 
-/* Selector 0x436d20: candidates of InGameCommon.bun chunk 0x37070 filtered by the per-event mask, car count and
- * event type (GLOBALB record +0xf6). slot1 = the player's 1-based driver slot, which picks the camera track
- * (row byte +0x0b+slot, 0x436fdd-0x436fe9). `seed` picks between several candidates [inferred]. Sets
- * scene and track; returns 0 when the event has no intro. */
+typedef struct {
+    unsigned slots;       /* one bit per local human grid slot */
+    int primary_slot;     /* one-based */
+    int views;            /* local view count */
+    int suv_event;
+    int hydraulics_level;
+    int alternate_masks;
+} RaceIntroContext;
+
+/* Select an opening from the first table using the player's one-based grid slot.
+ * `seed` selects among eligible rows. Returns zero if there is no candidate. */
 int race_intro_select(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
                       int slot1, unsigned seed);
+/* slots is a bit mask of all human grid slots; players is the local player count. */
+int race_intro_select_players(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
+                              const RaceIntroContext *ctx, unsigned seed);
+/* Existing second-table selection, used when an opening cannot be loaded. */
+int race_intro_select_fallback(RaceIntro *ri, const uint8_t *common, size_t size, int event_id, int type, int cars,
+                               int slot1, unsigned seed);
 /* Record 0x37030 of the selected scene: a, b, c and cars. */
 int race_intro_timing(RaceIntro *ri, const uint8_t *scene, size_t size);
 /* Reads every file of the selected scene from `dataroot` and sets ready. 0 when anything is missing. */
 int race_intro_load(RaceIntro *ri, const char *dataroot, int event_id, int type, int cars, int slot1,
                     unsigned seed);
-/* Starts the hold. A restart begins at StartCountdown (0x43b9a0). Works without a scene (162 ticks). */
+/* opening selects the first table; zero directly selects the existing fallback. */
+int race_intro_load_players(RaceIntro *ri, const char *dataroot, int event_id, int type, int cars, int slot1,
+                            const RaceIntroContext *ctx, int opening, unsigned seed);
+/* Reload a previously selected scene during race preparation. */
+int race_intro_reload(RaceIntro *ri, const char *dataroot, int scene, int track);
+/* Starts the hold. A restart begins at StartCountdown. Works without a scene (162 ticks). */
 void race_intro_start(RaceIntro *ri, int restart);
-/* Seeks to StartCountdown (0x603c50-0x603c7d); never shortens the countdown itself. */
+/* Seeks to StartCountdown; never shortens the countdown itself. */
 void race_intro_skip(RaceIntro *ri);
 /* Advances one tick. GO is returned once, at tick 2*b. */
 int race_intro_step(RaceIntro *ri);
 /* 1 while the scripted camera and car paths are in control (tick < 2*c). */
 int race_intro_cinematic(const RaceIntro *ri);
+/* The crowd may remain on screen after GO. Vehicle and screen cues stop at skip or GO. */
+static inline int race_intro_cues_enabled(const RaceIntro *ri, int skipped, int scene_tick) {
+    return ri->ready && ri->running && !skipped && scene_tick >= 0;
+}
 /* World position and heading of path car `car` (0-based) at the current tick; z is the anchor's. */
 int race_intro_car_pose(const RaceIntro *ri, int car, float pos[3], float *heading);
 

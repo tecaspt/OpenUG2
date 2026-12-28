@@ -151,8 +151,11 @@ static void test_carousel_view(void) {
         e[i].label = ps.entries[i].label;
     }
     CHECK(e[0].tex > 0 && e[1].tex > 0 && e[2].tex > 0 && e[3].tex > 0, "icon textures resolved by key");
+    gv_set_nav_hook(nav_capture, NULL);
+    nav_reset();
     gv_screen_update(&s, 0);
     gv_carousel_apply(&v, &ps.car, e, ps.n, "Pause", ps.move_serial, ps.move_dir);
+    CHECK(g_nav_count == 0, "initial carousel sync is silent (events %s)", nav_dump());
     const UgScene *sc = &s.scene;
     const UgNode *n0 = &sc->nodes[v.slot[0]], *n1 = &sc->nodes[v.slot[1]], *n2 = &sc->nodes[v.slot[2]], *n3 = &sc->nodes[v.slot[3]], *n4 = &sc->nodes[v.slot[4]];
     CHECK(NEAR(n0->we, 0.388, 0.002) && NEAR(n0->wf, -14.296, 0.002) && NEAR(n0->props.w[UG_P_SIZE], 118, 0.001) && NEAR(n0->props.w[UG_P_SIZE + 1], 59, 0.001), "focused slot at the master, 118x59");
@@ -173,8 +176,10 @@ static void test_carousel_view(void) {
     CHECK(s.enter_done, "the package's enter-complete message was seen after 400 ms");
 
     /* a move to the right: caption, tab, arrows, blink and the tween */
+    nav_reset();
     ps_input(&ps, PS_IN_RIGHT);
     gv_carousel_apply(&v, &ps.car, e, ps.n, "Pause", ps.move_serial, ps.move_dir);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_RIGHT, "one right event for focus and serial (events %s)", nav_dump());
     CHECK(!strcmp(sc->nodes[v.title].text_override, "Options"), "caption changes at once");
     CHECK(NEAR(n0->props.w[UG_P_SIZE], 94.4, 0.001) && NEAR(n1->props.w[UG_P_SIZE], 118, 0.001), "focus (size) changes at once");
     CHECK(NEAR(n1->we, 158.388, 0.002), "the scroll offset has not moved yet at the input frame");
@@ -194,6 +199,13 @@ static void test_carousel_view(void) {
     /* disabled Replay is skipped: Right goes to Quit (entry 4); its slot neighbours Options */
     gv_carousel_apply(&v, &ps.car, e, ps.n, "Pause", ps.move_serial, ps.move_dir);
     CHECK(ps_selected(&ps) == 3 && !strcmp(sc->nodes[v.title].text_override, "Quit to Main Menu") && sc->nodes[v.arrow_r].app_hidden, "last entry: right arrow hidden");
+    nav_reset();
+    ps_input(&ps, PS_IN_LEFT);
+    gv_carousel_apply(&v, &ps.car, e, ps.n, "Pause", ps.move_serial, ps.move_dir);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_LEFT, "one left event for focus and serial (events %s)", nav_dump());
+    ps_input(&ps, PS_IN_RIGHT);
+    gv_carousel_apply(&v, &ps.car, e, ps.n, "Pause", ps.move_serial, ps.move_dir);
+    gv_set_nav_hook(NULL, NULL);
     /* edge fade after a cancelled dialog: slot colour alpha written as base */
     ps_input(&ps, PS_IN_ACCEPT);
     ps_input(&ps, PS_IN_BACK);
@@ -343,7 +355,15 @@ static void test_list_view(void) {
     /* focus moves: UnHighlight / Highlight, arrows linger while fading, tab moves */
     om_input(&x.m, OM_IN_DOWN);
     gv_list_sync(&v, &x.m, 0);
-    CHECK(nav_find(GV_NAV_MOVE) == 0 && g_nav_count == 1, "a focus move emits exactly MOVE (events %s)", nav_dump());
+    CHECK(nav_find(GV_NAV_DOWN) == 0 && g_nav_count == 1, "a focus move emits exactly DOWN (events %s)", nav_dump());
+    nav_reset();
+    om_input(&x.m, OM_IN_UP);
+    gv_list_sync(&v, &x.m, 0);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_UP, "list Up emits UP (events %s)", nav_dump());
+    nav_reset();
+    om_input(&x.m, OM_IN_DOWN);
+    gv_list_sync(&v, &x.m, 0);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_DOWN, "list Down emits DOWN (events %s)", nav_dump());
     nav_reset();
     CHECK(ug_scene_script_id(sc, v.row[1].name) != hn("Highlight"), "old row no longer highlighted");
     CHECK(!sc->nodes[v.row[1].left].app_hidden, "old row's arrows linger for the fade-out");
@@ -359,7 +379,7 @@ static void test_list_view(void) {
     om_input(&x.m, OM_IN_RIGHT);
     gv_list_sync(&v, &x.m, 0);
     CHECK(ug_scene_script_id(sc, v.row[2].right) == hn("Blink"), "right arrow blinks");
-    CHECK(nav_find(GV_NAV_TAB) == 0 && g_nav_count == 1, "a Left/Right change emits exactly TAB (events %s)", nav_dump());
+    CHECK(nav_find(GV_NAV_RIGHT) == 0 && g_nav_count == 1, "a Right change emits exactly RIGHT (events %s)", nav_dump());
     nav_reset();
     CHECK(NEAR(sc->nodes[v.row[2].handle].props.w[UG_P_SIZE], om_row_fill(&x.m, 1) * 142.92, 0.03), "slider follows the new value");
     /* dialog: DIM then UNDIM on the handler */
@@ -485,8 +505,14 @@ static void test_dialog_view(void) {
     CHECK(sc->nodes[v.b3].app_hidden && sc->nodes[v.lbl3].app_hidden, "third button and label hidden");
     CHECK(sc->focus == v.b2, "initial focus on the second button");
     CHECK(ug_scene_script_id(sc, v.b2) == hn("Focus"), "the authored focus response ran");
+    gv_set_nav_hook(nav_capture, NULL);
+    nav_reset();
+    gv_dialog_sync(&v, &d, 0);
+    CHECK(g_nav_count == 0, "initial dialog sync is silent (events %s)", nav_dump());
     gd_input(&d, GD_IN_LEFT);
     gv_dialog_sync(&v, &d, 0);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_LEFT, "two-button left (events %s)", nav_dump());
+    gv_set_nav_hook(NULL, NULL);
     CHECK(sc->focus == v.b1 && ug_scene_script_id(sc, v.b1) == hn("Focus") && ug_scene_script_id(sc, v.b2) == hn("Unfocus"), "Left moves the focus (and its scripts)");
     gd_input(&d, GD_IN_ACCEPT);
     gv_dialog_sync(&v, &d, 0);
@@ -668,7 +694,7 @@ static void test_controls_view(void) {
     gv_controls_sync(&v, &m, 16);
     CHECK(!strcmp(sc->nodes[v.instr].text_override, "Assign!") && ug_scene_script_id(sc, v.row[1].data) == hn("Highlight"), "after the capture: third instruction, Highlight");
     /* several devices: arrows shown, a change blinks the arrow of its direction */
-    cb_pad_defaults(&b->pad[0].dev, &(CbPadInfo){ 0, 0, 10, 0x3, 0 });
+    cb_pad_defaults(&b->pad[0].dev, &(CbPadInfo){ .buttons = 10, .axes_mask = 0x3 });
     b->pad[0].present = 1;
     cm_open(&m, b, &plat);
     gv_controls_bind(&v, &s, &m);
@@ -723,13 +749,19 @@ static void test_three_button_view(void) {
           !strcmp(sc->nodes[v.lbl3].text_override, "Cancel"), "three-button texts: table first, English fallback");
     CHECK(sc->focus == v.b2, "initial scene focus on the middle row");
     CHECK(ug_scene_script_id(sc, v.b2) == hn("Focus"), "the authored row focus response ran");
+    gv_set_nav_hook(nav_capture, NULL);
+    nav_reset();
     gd_input(&d, GD_IN_UP);                                    /* toward L3 (top) */
     gv_dialog_sync(&v, &d, 0);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_UP, "three-button up (events %s)", nav_dump());
     CHECK(sc->focus == v.b3 && ug_scene_script_id(sc, v.b3) == hn("Focus") &&
           ug_scene_script_id(sc, v.b2) == hn("UnFocus"), "Up moves the scene focus to the top row (scripts run)");
+    nav_reset();
     gd_input(&d, GD_IN_DOWN);
     gd_input(&d, GD_IN_DOWN);                                  /* past the bottom: no wrap, stays L1 */
     gv_dialog_sync(&v, &d, 0);
+    CHECK(g_nav_count == 1 && g_nav_events[0] == GV_NAV_DOWN, "three-button down (events %s)", nav_dump());
+    gv_set_nav_hook(NULL, NULL);
     CHECK(sc->focus == v.b1, "Down steps to the bottom row and stops there");
     gd_input(&d, GD_IN_ACCEPT);                                /* focus on L1 -> first result */
     gv_dialog_sync(&v, &d, 0);

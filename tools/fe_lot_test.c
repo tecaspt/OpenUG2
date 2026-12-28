@@ -186,7 +186,143 @@ static void synthetic_logo(void) {
        "manufacturer selection preserves authored placement");
 }
 
+/* The lot uses the same authored rail as the other car selectors. */
+static void synthetic_rail(int lot_names) {
+    GvScreen screen = {0};
+    UgAssets assets = {0};
+    UgNode nodes[4] = {0};
+    UgFngObject objects[4] = {0};
+    int order[] = {0, 1, 2, 3};
+    const char *names[] = {"ScrollBar_Backing", "ScrollBar_Handle", "ScrollBar_Arrow_1", "ScrollBar_Arrow_2"};
+    screen.loaded = 1; screen.assets = &assets;
+    screen.scene.nodes = nodes; screen.scene.order = order; screen.scene.n = 4;
+    for (int i = 0; i < 4; i++) {
+        nodes[i].obj = &objects[i]; nodes[i].parent = -1; nodes[i].app_opacity = 1;
+        static const uint32_t lot_hash[] = {0x66eaf210u,0x95043b2du,0x42aa46bcu,0x42aa46bdu};
+        objects[i].name_hash = lot_names ? lot_hash[i] : ug_hash_upper(names[i]);
+    }
+    objects[0].size[0] = 564; objects[0].pos[0] = 3;
+    objects[1].pos[0] = 277; /* authored sample at the right end */
+    nodes[0].props.w[UG_P_POS] = 3;
+    nodes[1].props.w[UG_P_POS] = 277;
+    ug_scene_relayout(&screen.scene);
+    FeLotCar cars[3] = {0}; FeLot lot;
+    fel_open(&lot, cars, 3, 0, 0);
+    const float expected[] = {-271, 3, 277};
+    for (int i = 0; i < 3; i++) {
+        lot.sel = i; fel_sync(&lot, &screen);
+        CK(fabsf(nodes[1].we - expected[i]) < .001f, "lot scroll dot follows selection");
+        CK(nodes[2].app_hidden == (i == 0), "lot left arrow at boundary");
+        CK(nodes[3].app_hidden == (i == 2), "lot right arrow at boundary");
+    }
+    lot.n = 1; lot.sel = 0; fel_sync(&lot, &screen);
+    CK(nodes[0].app_hidden && nodes[1].app_hidden, "single car hides rail");
+}
+
+/* Run the same SDL event decoder as the live question, in an 800x480 letterboxed window. */
+static GdInput dialog_event(FeLot *lot, SDL_Event e, Uint32 type) {
+    e.type = type;
+    return fel_dialog_event(lot, &e, 800, 480);
+}
+
+static void purchase_events(void) {
+    FeLotCar car = { .name = "FOCUS", .price = 100 };
+    FeLot lot;
+    fel_open(&lot, &car, 1, 0, 500);
+    fel_input(&lot, FES_IN_ACCEPT);
+    float yes[4], no[4];
+    gd_spec_button_extent(&lot.purchase.spec, 0, yes);
+    gd_spec_button_extent(&lot.purchase.spec, 1, no);
+    int x = (int)(400 + (yes[0] + yes[2]) / 2), y = (int)(240 + (yes[1] + yes[3]) / 2);
+    SDL_Event finger = {0}, mouse = {0}, other = {0};
+    finger.tfinger.touchId = 3;
+    finger.tfinger.fingerId = 42;
+    finger.tfinger.x = x / 800.f;
+    finger.tfinger.y = y / 480.f;
+    mouse.button.button = SDL_BUTTON_LEFT;
+    mouse.button.x = x;
+    mouse.button.y = y;
+    mouse.button.which = SDL_TOUCH_MOUSEID;
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "generated mouse events alone cannot confirm");
+    dialog_event(&lot, finger, SDL_FINGERDOWN);
+    CK(!lot.purchase.closing && fel_advance(&lot, 1) == FEL_EV_NONE, "finger down stays pending");
+    other = finger;
+    other.tfinger.touchId++;
+    dialog_event(&lot, other, SDL_FINGERUP);
+    CK(!lot.purchase.closing, "another touch device cannot release the first contact");
+    other = finger;
+    other.tfinger.fingerId++;
+    dialog_event(&lot, other, SDL_FINGERDOWN);
+    dialog_event(&lot, finger, SDL_FINGERUP);
+    dialog_event(&lot, other, SDL_FINGERUP);
+    CK(!lot.purchase.closing, "another finger down cancels the gesture");
+    dialog_event(&lot, finger, SDL_FINGERDOWN);
+    other = finger;
+    other.tfinger.x += .1f;
+    dialog_event(&lot, other, SDL_FINGERMOTION);
+    dialog_event(&lot, finger, SDL_FINGERUP);
+    CK(!lot.purchase.closing, "swipe returning inside Yes cannot buy");
+    dialog_event(&lot, finger, SDL_FINGERDOWN);
+    dialog_event(&lot, other, SDL_APP_WILLENTERBACKGROUND);
+    dialog_event(&lot, finger, SDL_FINGERUP);
+    CK(!lot.purchase.closing, "backgrounding disarms the press");
+    dialog_event(&lot, finger, SDL_FINGERDOWN);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    dialog_event(&lot, finger, SDL_FINGERUP);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    dialog_event(&lot, finger, SDL_FINGERUP);
+    CK(fel_advance(&lot, 1) == FEL_EV_BUY && fel_advance(&lot, 1) == FEL_EV_NONE,
+       "one tap with duplicate releases buys once");
+
+    fel_input(&lot, FES_IN_ACCEPT);
+    mouse.button.which = 7;
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    other = mouse;
+    other.button.x = (int)(400 + (no[0] + no[2]) / 2);
+    dialog_event(&lot, other, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "release on the other button cancels");
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    other = (SDL_Event){0};
+    other.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    dialog_event(&lot, other, SDL_WINDOWEVENT);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "focus loss clears a mouse hold");
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    other = mouse;
+    other.button.button = SDL_BUTTON_RIGHT;
+    dialog_event(&lot, other, SDL_MOUSEBUTTONDOWN);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(fel_advance(&lot, 1) == FEL_EV_NONE && !lot.purchase.open, "Back precedes release in one poll");
+
+    fel_input(&lot, FES_IN_ACCEPT);
+    mouse.type = SDL_MOUSEBUTTONDOWN;
+    fel_dialog_event(&lot, &mouse, 0, 0);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "an invisible button cannot acquire the press");
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    fel_open(&lot, &car, 1, 0, 500);
+    fel_input(&lot, FES_IN_ACCEPT);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "a reopened dialog cannot accept the old release");
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    other = (SDL_Event){0};
+    other.motion.which = 7;
+    other.motion.x = x;
+    other.motion.y = y;
+    dialog_event(&lot, other, SDL_MOUSEMOTION);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(!lot.purchase.closing, "motion with left up clears a missed release");
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONDOWN);
+    dialog_event(&lot, mouse, SDL_MOUSEBUTTONUP);
+    CK(fel_advance(&lot, 1) == FEL_EV_BUY, "fresh press recovers a missing release");
+}
+
 static void synthetic_checks(void) {
+    synthetic_rail(0);
+    synthetic_rail(1);
     synthetic_bars();
     synthetic_selection_ratings();
     synthetic_logo();
@@ -269,6 +405,8 @@ static void synthetic_checks(void) {
     const char *names[4] = { "PEUGOT", "FOCUS", "COROLLA", "240SX" };
     for (int i = 0; i < 4; i++) { snprintf(cars[i].name, sizeof cars[i].name, "%s", names[i]); cars[i].starter = 1; }
 
+    purchase_events();
+
     /* ---- state machine ---- */
     FeLot l;
     fel_open(&l, cars, 4, 1, 0);
@@ -320,6 +458,7 @@ static void synthetic_checks(void) {
     CK(!strcmp(fem_preview_car(m), "FOCUS"), "lot preview follows the browsed car");
     key(m, SDLK_ESCAPE); FemRequest r = step(m, 2);
     CK(r.kind == FEM_REQ_NONE && fem_screen(m) == FEM_SCR_CAREER_LOT, "must_buy: Back stays on the lot");
+    CK(!strcmp(fem_preview_car(m), "FOCUS"), "blocked Back preserves the lot preview");
     key(m, SDLK_RETURN); r = step(m, 2);
     CK(r.kind == FEM_REQ_NONE && fem_lot_confirming(m), "first Accept only asks");
     key(m, SDLK_RETURN); r = step(m, 2);
@@ -330,8 +469,109 @@ static void synthetic_checks(void) {
     key(m, SDLK_LEFT); step(m, 2);
     key(m, SDLK_RETURN); r = step(m, 8);
     CK(r.kind == FEM_REQ_LOT_BUY && !strcmp(r.car, "FOCUS"), "Yes requests the selected car");
+    CK(fem_is_open(m) && !fem_preview_car(m)[0], "purchase request suppresses preview while open");
     key(m, SDLK_RETURN); r = step(m, 2);
     CK(r.kind == FEM_REQ_NONE, "locked after the request");
+    fem_open_lot(m, cars, 4, 0, 500);
+    fem_lot_buy_failed(m, "FOCUS", 1);
+    CK(!fem_lot_confirming(m) && !fem_preview_car(m)[0], "save failure clears confirmation and preview");
+    r = step(m, 20);
+    CK(r.kind == FEM_REQ_NONE && !strcmp(fem_preview_car(m), "FOCUS"), "retry restores attempted car after dwell");
+    key(m, SDLK_RETURN); r = step(m, 2);
+    CK(r.kind == FEM_REQ_NONE && fem_lot_confirming(m), "retry asks before purchase");
+    fem_open_lot(m, cars, 4, 0, 500);
+    fem_lot_buy_failed(m, "FOCUS", 1);
+    key(m, SDLK_ESCAPE); r = step(m, 2);
+    CK(r.kind == FEM_REQ_CAREER_ROAM, "failed purchase still permits exit");
+    FeLot retry_lot;
+    fel_open(&retry_lot, cars, 4, 1, 500);
+    int first=retry_lot.sel;
+    UgAssets empty_assets = {0};
+    GvScreen notice = {.loaded=1,.assets=&empty_assets};
+    UgFngObject title = {.guid=0xddf04};
+    UgNode node = {.obj=&title,.parent=-1,.app_opacity=1};
+    int title_order = 0;
+    notice.scene.nodes = &node; notice.scene.order = &title_order; notice.scene.n = 1;
+    retry_lot.car[first].price = 100;
+    fel_buy_failed(&retry_lot, "missing", 1);
+    fel_sync(&retry_lot, &notice);
+    CK(node.text_override && !strcmp(node.text_override, "Save Failed"),
+       "a save refusal replaces the price in the displayed header");
+    CK(retry_lot.sel==first && retry_lot.msg==FEL_MSG_SAVE_FAILED, "missing retry model retains safe focus and failure notice");
+    fel_advance(&retry_lot, 1);
+    CK(retry_lot.preview[0], "save failure retains normal dwell preview");
+    fel_buy_failed(&retry_lot, "missing", 0);
+    CK(!retry_lot.preview[0] && retry_lot.preview_wait == 0, "asset failure clears an existing preview request");
+    fel_sync(&retry_lot, &notice);
+    CK(node.text_override && strstr(node.text_override, "unavailable") && !strchr(node.text_override, '$'),
+       "an unavailable model explains why no purchase was made");
+    CK(retry_lot.sel==first && retry_lot.msg==FEL_MSG_UNAVAILABLE, "unavailable model retains safe focus and explains refusal");
+    for (int i = 0; i < 10; i++) fel_advance(&retry_lot, 1);
+    CK(!retry_lot.preview[0] && retry_lot.preview_wait == 0, "asset failure suppresses repeated dwell previews");
+    fel_input(&retry_lot, FES_IN_LEFT);
+    fel_advance(&retry_lot, 1);
+    CK(retry_lot.sel == first && !retry_lot.preview[0], "moving past the boundary keeps the failed row blocked");
+    fel_input(&retry_lot, FES_IN_ACCEPT);
+    fel_input(&retry_lot, FES_IN_BACK);
+    fel_advance(&retry_lot, 1);
+    CK(!retry_lot.purchase.open && !retry_lot.preview[0], "cancel keeps the failed row blocked");
+    fel_input(&retry_lot, FES_IN_ACCEPT);
+    fel_input(&retry_lot, FES_IN_LEFT);
+    fel_input(&retry_lot, FES_IN_ACCEPT);
+    CK(fel_advance(&retry_lot, 1) == FEL_EV_BUY && !retry_lot.preview[0], "explicit retry can buy without restoring dwell preview");
+    fel_input(&retry_lot, FES_IN_RIGHT);
+    fel_advance(&retry_lot, 1);
+    CK(!strcmp(retry_lot.preview, "FOCUS"), "moving to another row restores dwell preview");
+    fel_input(&retry_lot, FES_IN_LEFT);
+    CK(!retry_lot.preview[0], "moving back clears the previous row's pending preview");
+    fel_advance(&retry_lot, 1);
+    CK(!strcmp(retry_lot.preview, "PEUGOT"), "returning to the failed row allows a fresh dwell preview");
+    fel_buy_failed(&retry_lot, "PEUGOT", 0);
+    fel_open(&retry_lot, cars, 4, 1, 500);
+    fel_advance(&retry_lot, 1);
+    CK(!strcmp(retry_lot.preview, "PEUGOT"), "fresh open clears the failure block");
+    fel_buy_failed(&retry_lot, "PEUGOT", 0);
+    fel_buy_failed(&retry_lot, "PEUGOT", 1);
+    fel_advance(&retry_lot, 1);
+    CK(!strcmp(retry_lot.preview, "PEUGOT"), "save failure clears a previous asset failure block");
+    CK(fel_input(&retry_lot,FES_IN_BACK)==FEL_EV_NONE && retry_lot.msg==FEL_MSG_MUST_BUY, "save failure preserves must-buy restriction");
+    /* A real catalogue with missing views cannot authorize a blind purchase. */
+    static GameCatalog catalog;
+    FeMenu *blind = fem_create("/nonexistent-openug2-data", &catalog, 0);
+    CK(blind != NULL, "missing-view menu");
+    if (blind) {
+        fem_open_lot(blind, cars, 4, 0, 500);
+        key(blind, SDLK_RETURN); step(blind, 1);
+        key(blind, SDLK_LEFT); key(blind, SDLK_RETURN);
+        r = step(blind, 12);
+        CK(r.kind == FEM_REQ_NONE && !fem_lot_confirming(blind), "missing lot cannot confirm");
+        fem_destroy(blind);
+    }
+    fem_open_lot(m, cars, 4, 0, 500);key(m,SDLK_RETURN);step(m,2);
+    SDL_Event pad={0};pad.type=SDL_CONTROLLERBUTTONDOWN;pad.cbutton.button=SDL_CONTROLLER_BUTTON_A;
+    fem_event(m,&pad,NULL);r=step(m,8);
+    CK(r.kind==FEM_REQ_NONE && !fem_lot_confirming(m),"controller accepts default No once");
+    fem_open_lot(m, cars, 4, 0, 500);key(m,SDLK_RETURN);step(m,2);
+    pad.cbutton.button=SDL_CONTROLLER_BUTTON_B;fem_event(m,&pad,NULL);r=step(m,8);
+    CK(r.kind==FEM_REQ_NONE && !fem_lot_confirming(m),"controller Back cancels");
+    FeLotCar boundary[2] = {0};
+    snprintf(boundary[0].name, sizeof boundary[0].name, "CIVIC");
+    snprintf(boundary[1].name, sizeof boundary[1].name, "COROLLA");
+    fem_open_lot(m, boundary, 2, 0, 500);
+    key(m, SDLK_RIGHT);
+    for (int i = 0; i < 17; i++) fem_update(m, 1.0f / 60);
+    CK(!fem_preview_car(m)[0], "preview is pending before the 18th update");
+    r = fem_update(m, 1.0f / 60);
+    CK(r.kind == FEM_REQ_NONE && !strcmp(fem_preview_car(m), "COROLLA"),
+       "18th update delivers the preview without Back");
+    fem_open_lot(m, boundary, 2, 0, 500);
+    key(m, SDLK_RIGHT);
+    for (int i = 0; i < 17; i++) fem_update(m, 1.0f / 60);
+    CK(!fem_preview_car(m)[0], "preview is pending before Back");
+    key(m, SDLK_ESCAPE);
+    r = fem_update(m, 1.0f / 60);
+    CK(r.kind == FEM_REQ_CAREER_ROAM && fem_is_open(m) && !fem_preview_car(m)[0],
+       "Back on the 18th update suppresses the due preview while open");
     fem_open_lot(m, cars, 4, 0, 500);
     key(m, SDLK_ESCAPE); r = step(m, 2);
     CK(r.kind == FEM_REQ_CAREER_ROAM, "leaving the lot requests roam");
@@ -614,6 +854,27 @@ static void retail_fade_check(const char *root) {
             gv_screen_update(&screen, 70);
             CK(node->props.w[UG_P_COLOR + 3] > midpoint, "final opacity at 180 ms");
             CK(screen.enter_done, "CALL posts INIT_COMPLETE at 180 ms");
+        }
+        int rail=ug_scene_find_name(&screen.scene,0x66eaf210u);
+        int tab=ug_scene_find_name(&screen.scene,0x95043b2du);
+        int left=ug_scene_find_name(&screen.scene,0x42aa46bcu);
+        int right=ug_scene_find_name(&screen.scene,0x42aa46bdu);
+        CK(rail>=0 && tab>=0 && left>=0 && right>=0,"retail lot rail objects found");
+        if(rail>=0 && tab>=0 && left>=0 && right>=0) {
+            CK(ug_scene_start_script(&screen.scene,tab,fade),"lot tab fade starts");
+            const int selected[]={0,1,3};
+            for(unsigned k=0;k<sizeof selected/sizeof *selected;k++) {
+                lot.sel=selected[k];fel_sync(&lot,&screen);
+                float cx=screen.scene.nodes[rail].we;
+                float width=screen.scene.nodes[rail].obj->size[0];
+                float expected=cx-width*.5f+8.f+(width-16.f)*selected[k]/3.f;
+                CK(fabsf(screen.scene.nodes[tab].we-expected)<.01f,"retail lot dot follows selected car");
+                CK(screen.scene.nodes[left].app_hidden==(selected[k]==0),"retail lot left boundary");
+                CK(screen.scene.nodes[right].app_hidden==(selected[k]==3),"retail lot right boundary");
+                gv_screen_update(&screen,40);
+                CK(fabsf(screen.scene.nodes[tab].we-expected)<.01f,"lot fade preserves dot position");
+            }
+            lot.sel=0;
         }
     }
     if (bound) retail_selection_check(&lot, &screen);

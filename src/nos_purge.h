@@ -182,23 +182,27 @@ static inline int nos_purge_read_effect(NosPurge *g, const unsigned char *d, lon
 /* One call of the effect: retail hands each emitter `seconds` of emitter time, one for the purge, so `rate` times that is
  * the number of particles per call (0x615de0, 0x491fa1). nozzle: positions in the car's axes [place][left, right]; have: which exist.
  * car: column-major model matrix of the body; velocity in m/s. */
-static inline void nos_purge_emit(NosPurgeFx *fx, const NosPurge *g, const float nozzle[NOS_PURGE_PLACES][2][3],
-                                  const uint8_t have[NOS_PURGE_PLACES][2], const float car[16], const float velocity[3],
+static inline void nos_purge_placement(ShopPlacement *at,const NosPurge *g,const NosPurgeEmitter *e,
+                                        const float (*nozzle)[2][3],int side,const float car[16]) {
+    memset(at,0,sizeof *at);
+    for(int a=0;a<3;a++) {
+        at->pos[a]=car[12+a];
+        for(int k=0;k<3;k++) {
+            at->pos[a]+=nozzle[e->place][side][k]*car[4*k+a];
+            /* Wheel left and hood right mirror the car's y column. */
+            float sign=!g->plain && k==1 && side==(e->place==NOS_PURGE_HOOD)?-1.0f:1.0f;
+            for(int row=0;row<3;row++)at->axis[row][a]+=sign*e->axis[row][k]*car[4*k+a];
+        }
+    }
+}
+static inline void nos_purge_emit(NosPurgeFx *fx, const NosPurge *g, const float (*nozzle)[2][3],
+                                  const uint8_t (*have)[2], const float car[16], const float velocity[3],
                                   const float cam[3], float seconds) {
     ShopEmitter one = { .rng = fx->rng ? fx->rng : 2654435761u };
     for (int i = 0; i < g->nemitter; i++) for (int side = 0; side < 2; side++) {
         const NosPurgeEmitter *e = &g->emitter[i];
         if (!g->part.nozzle[e->place][side] || !have[e->place][side]) continue;
-        ShopPlacement at = {0};
-        for (int a = 0; a < 3; a++) {
-            at.pos[a] = car[12 + a];
-            for (int k = 0; k < 3; k++) {
-                at.pos[a] += nozzle[e->place][side][k] * car[4 * k + a];
-                /* the marked side mirrors the car's y column (0x615eb2): the wheel's left, the hood's right */
-                float sign = !g->plain && k == 1 && side == (e->place == NOS_PURGE_HOOD) ? -1.0f : 1.0f;
-                for (int row = 0; row < 3; row++) at.axis[row][a] += sign * e->axis[row][k] * car[4 * k + a];
-            }
-        }
+        ShopPlacement at;nos_purge_placement(&at,g,e,nozzle,side,car);
         if (!shop_fx_near(&at, cam, e->def.reach)) continue;
         float left = seconds, wait = 0;
         while (left >= wait) {
@@ -223,6 +227,36 @@ static inline int nos_purge_step(NosPurgeFx *fx, const NosPurge *g, float dt) {
         if (fx->live[i].emitter < g->nemitter && shop_fx_move(&fx->live[i].p, &g->emitter[fx->live[i].emitter].def, dt))
             fx->live[kept++] = fx->live[i];
     return fx->n = kept;
+}
+/* One simulation tick for a continuously burning rival. Each rival owns its
+ * effect and waits. The 60 Hz emitter clock follows the selected effect rate. */
+static inline void nos_rival_step(NosPurgeFx *fx,const NosPurge *g,float wait[NOS_PURGE_EMITTERS][2],
+                                 const float (*nozzle)[2][3],const uint8_t (*have)[2],const float car[16],
+                                 const float velocity[3],const float cam[3],int active,float dt) {
+    if(!fx || !g || !wait || !(dt>0) || !isfinite(dt))return;
+    dt=fminf(dt,.1f);nos_purge_step(fx,g,dt);
+    if(!active){memset(wait,0,sizeof(float)*NOS_PURGE_EMITTERS*2);return;}
+    ShopEmitter one={.rng=fx->rng?fx->rng:2654435761u};
+    int count=g->nemitter<NOS_PURGE_EMITTERS?g->nemitter:NOS_PURGE_EMITTERS;
+    for(int i=0;i<count;i++)for(int side=0;side<2;side++) {
+        const NosPurgeEmitter *e=&g->emitter[i];
+        if(e->place>=NOS_PURGE_PLACES || !g->part.nozzle[e->place][side] || !have[e->place][side])continue;
+        ShopPlacement at;nos_purge_placement(&at,g,e,nozzle,side,car);
+        if(!shop_fx_near(&at,cam,e->def.reach))continue;
+        float *w=&wait[i][side];if(isnan(*w) || *w<0)*w=0;
+        *w-=dt*60;
+        /* Bound a very high rate on one tip so the other tips can emit. */
+        int budget=NOS_PURGE_LIVE/(count*2);
+        while(*w<=0 && fx->n<NOS_PURGE_LIVE && budget-->0) {
+            one.n=0;shop_fx_emit(&one,&at,&e->def);
+            for(int a=0;a<3;a++)one.live[0].v[a]+=velocity[a]*e->inherit;
+            fx->live[fx->n].p=one.live[0];fx->live[fx->n++].emitter=(uint8_t)i;
+            float rate=shop_fx_vary(&one,e->def.rate,e->def.rate_var);
+            *w+=rate>0?1/fminf(rate,240):.1f;
+        }
+        if(*w<0)*w=0;
+    }
+    fx->rng=one.rng;
 }
 /* Simulation calls owed by one frame, independent of how many views draw it. */
 static inline void nos_purge_update(NosPurgeFx *fx, const NosPurge *g,

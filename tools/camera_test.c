@@ -289,7 +289,7 @@ static void test_car_data_tv01b(const char *dir) {
     char names[8][32]; int nn = 0;
     for (int i = 0; i < n; i++) {
         int seen = 0; for (int k = 0; k < nn; k++) if (!strcmp(names[k], rows[i].rec)) seen = 1;
-        if (!seen && nn < 8) snprintf(names[nn++], 32, "%s", rows[i].rec);
+        if (!seen && nn < 8) snprintf(names[nn++], 32, "%.31s", rows[i].rec);
     }
     CHECK(nn == 2, "tv01b records %d", nn);
     Image im = image_new(nn);
@@ -620,23 +620,23 @@ static void test_behaviour(void) {
     CamSettings st, rd; cam_settings_defaults(&st);
     CHECK(st.opt[0] == CAM_OPT_FAR && st.opt[1] == CAM_OPT_FAR, "default option is FAR for both players");
     st.opt[0] = CAM_OPT_HOOD; st.opt[1] = CAM_OPT_DRIFT;
-    CHECK(cam_settings_save(&st, "build/camera_test_settings/camera.cfg"), "settings save");
-    FILE *saved=fopen("build/camera_test_settings/camera.cfg","r");
+    CHECK(cam_settings_save(&st, "build/scratch/camera_test_settings/camera.cfg"), "settings save");
+    FILE *saved=fopen("build/scratch/camera_test_settings/camera.cfg","r");
     char saved_text[256]={0};
-    if(saved){fread(saved_text,1,sizeof saved_text-1,saved);fclose(saved);}
+    if(saved){size_t got=fread(saved_text,1,sizeof saved_text-1,saved);saved_text[got]=0;fclose(saved);}
     CHECK(strstr(saved_text,"right_mouse_look=0\n")!=NULL,"mouse look is explicitly off by default in saved settings");
-    CHECK(cam_settings_load(&rd, "build/camera_test_settings/camera.cfg") && rd.opt[0] == CAM_OPT_HOOD && rd.opt[1] == CAM_OPT_DRIFT, "settings round trip");
+    CHECK(cam_settings_load(&rd, "build/scratch/camera_test_settings/camera.cfg") && rd.opt[0] == CAM_OPT_HOOD && rd.opt[1] == CAM_OPT_DRIFT, "settings round trip");
     CHECK(!rd.mouse_look,"mouse look defaults off");
     st.mouse_look=1;
-    CHECK(cam_settings_save(&st,"build/camera_test_settings/camera.cfg") &&
-          cam_settings_load(&rd,"build/camera_test_settings/camera.cfg") && rd.mouse_look,"mouse look persists on");
-    saved=fopen("build/camera_test_settings/camera.cfg","w");
+    CHECK(cam_settings_save(&st,"build/scratch/camera_test_settings/camera.cfg") &&
+          cam_settings_load(&rd,"build/scratch/camera_test_settings/camera.cfg") && rd.mouse_look,"mouse look persists on");
+    saved=fopen("build/scratch/camera_test_settings/camera.cfg","w");
     if(saved){fputs("camera_option_p1=1\nright_mouse_look=7\n",saved);fclose(saved);}
-    CHECK(cam_settings_load(&rd,"build/camera_test_settings/camera.cfg") && !rd.mouse_look && rd.opt[0]==CAM_OPT_HOOD,"invalid mouse setting stays off");
-    saved=fopen("build/camera_test_settings/camera.cfg","w");
+    CHECK(cam_settings_load(&rd,"build/scratch/camera_test_settings/camera.cfg") && !rd.mouse_look && rd.opt[0]==CAM_OPT_HOOD,"invalid mouse setting stays off");
+    saved=fopen("build/scratch/camera_test_settings/camera.cfg","w");
     if(saved){fputs("camera_option_p1=2\n",saved);fclose(saved);}
-    CHECK(cam_settings_load(&rd,"build/camera_test_settings/camera.cfg") && !rd.mouse_look && rd.opt[0]==CAM_OPT_CLOSE,"old configs keep camera and default mouse look off");
-    CHECK(!cam_settings_load(&rd, "build/camera_test_settings/none.cfg") && rd.opt[0] == CAM_OPT_FAR, "missing settings -> defaults");
+    CHECK(cam_settings_load(&rd,"build/scratch/camera_test_settings/camera.cfg") && !rd.mouse_look && rd.opt[0]==CAM_OPT_CLOSE,"old configs keep camera and default mouse look off");
+    CHECK(!cam_settings_load(&rd, "build/scratch/camera_test_settings/none.cfg") && rd.opt[0] == CAM_OPT_FAR, "missing settings -> defaults");
 
     /* First tick cuts: no smoothing lag on creation. */
     CamState s; cam_init(&s); cam_set_requested(&s, CAM_FAR);
@@ -857,6 +857,21 @@ static void test_mouse_look(void) {
     }
 }
 
+static void test_shake_limit(void) {
+    const int road[4] = {CAM_SURF_ROAD, CAM_SURF_ROAD, CAM_SURF_ROAD, CAM_SURF_ROAD};
+    float limit = cam_shake_limit(130);
+    CHECK(near(limit, 58.1152, 1e-5), "130 mph shake reference in m/s: %g", limit);
+    CamShakeParams own, faster, fallback;
+    cam_shake_params(limit, limit, road, 1, 0, 0, &own);
+    cam_shake_params(limit, cam_shake_limit(160), road, 1, 0, 0, &faster);
+    cam_shake_params(limit, cam_shake_limit(0), road, 1, 0, 0, &fallback);
+    CHECK(near(own.amp1[2], .7, 1e-5) && faster.amp1[2] < own.amp1[2] &&
+          fallback.amp1[2] < faster.amp1[2], "shake follows the car's stock limit");
+    CHECK(cam_shake_limit(0) == 100 && cam_shake_limit(-1) == 100 &&
+          cam_shake_limit(NAN) == 100 && cam_shake_limit(INFINITY) == 100,
+          "missing and invalid limits use the default");
+}
+
 /* Shake surface comes from the contact id of each wheel, not from the mesh class. */
 static void test_wheel_surfaces(void) {
     CamShakeParams p; int surf[4]; const float v = 20/3.6f;
@@ -879,6 +894,7 @@ int main(int argc, char **argv) {
     load_rows(&g_tv01, dir, "tv01_car_camera_entries.csv");
     CHECK(g_nrows == 36, "tv01 rows %d", g_nrows);
     test_wheel_surfaces();
+    test_shake_limit();
     RowSet full = {NULL, 0};
     if (full_path) {   /* optional local full per-car table: any readable path, same columns as tv01 */
         char dirbuf[1024], base[1024]; const char *sl = strrchr(full_path, '/');

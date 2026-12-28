@@ -81,7 +81,13 @@ static int res_cmp64(const void *a, const void *b) { return strcmp((const char *
 static int res_cmp256(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
 static void res_sort64(char (*list)[64], int n, const char *cur, int *sel) {
     qsort(list, (size_t)n, sizeof list[0], res_cmp64);
-    if (cur && sel) for (int i = 0; i < n; i++) if (!strcmp(list[i], cur)) *sel = i;
+    if (!cur || !sel) return;
+    int folded = -1;
+    for (int i = 0; i < n; i++) {
+        if (!strcmp(list[i], cur)) { *sel = i; return; }
+        if (folded < 0 && n2_path_equal(list[i], cur)) folded = i;
+    }
+    if (folded >= 0) *sel = folded;
 }
 
 int res_list_tracks(const char *troot, char (*list)[64], int max,
@@ -95,7 +101,6 @@ int res_list_tracks(const char *troot, char (*list)[64], int max,
         int L = (int)(dot - de->d_name); if (L > 63) L = 63;
         for (int i = 0; i < L; i++) list[n][i] = (char)toupper((unsigned char)de->d_name[i]);
         list[n][L] = 0;
-        if (!strcmp(list[n], cur)) *sel = n;
         n++;
     }
     if (td) closedir(td);
@@ -121,7 +126,6 @@ int res_list_cars(const char *dataroot, char (*list)[64], int max,
         FILE *f = n2_data_fopen(gp, "rb"); if (!f) continue; fclose(f);
         int L = (int)strlen(de->d_name); if (L > 63) L = 63;
         memcpy(list[n], de->d_name, L); list[n][L] = 0;
-        if (!strcmp(list[n], cur)) *sel = n;
         n++;
     }
     if (cd) closedir(cd);

@@ -96,11 +96,14 @@ typedef struct {
     uint32_t tierid;
     uint16_t car_material_flags; /* Authored IDI_CAR_FX gate bits. */
     unsigned char car_material_flags_valid;
+    unsigned char car_lod; /* source suffix A..D, 1..4; uses existing padding */
     uint32_t car_material; /* trusted 0x134013 hash; 0 for absent/mixed/invalid data */
     long car_source; /* payload offset of the owning car object, for its attachments */
     char car_external_name[64]; /* part name when its source is a separate library */
     unsigned char car_mount; /* N2_MOUNT_*; shared by every slice of a car part */
+    float wheel_face, wheel_brake; /* prepared wheel: outer face and brake origin, metres outward of its centre */
     unsigned char car_part; /* independent modification slot + 1, or zero */
+    unsigned char car_audio_lit; /* trunk audio uses the trunk's light scale */
     unsigned char showroom_panel; /* explicit moving panel + 1 for a showroom attachment */
     unsigned char car_kit_skin; /* paint on body-kit trim: the part a carbon kit covers */
     unsigned char car_under; /* hood underside, retained beneath replacement skins */
@@ -118,6 +121,8 @@ typedef struct {
     /* Source-marked knockdown panel; all material slices share the placement id. */
     uint64_t placement_id; /* All world placement slices, including fixed scenery. */
     uint64_t prop_id;
+    uint32_t sound_material_hash; /* physical-object material from installed track data */
+    unsigned char sound_object; /* physical record linked to this placement */
     float prop_angle;
     float prop_offset[3]; /* Applied debris translation, relative to the source placement. */
     unsigned prop_revision;
@@ -417,9 +422,31 @@ static int n2_event_info(const unsigned char *data,long len,int id,N2EventInfo *
                 flags&8 ? N2_RACE_DRIFT : flags&2 ? N2_RACE_DRAG :
                 flags&1 ? N2_RACE_CIRCUIT : flags&4 ? N2_RACE_SPRINT : N2_RACE_UNKNOWN;
             info.downhill=info.kind==N2_RACE_DRIFT && n2_u32(b+128)==1;
+            info.point_to_point=b[133]!=0;
             /* The retail FE looks up the signed track ID at +0x8a and tests +0x86. */
             info.allows_reverse=b[134]==1 && (b[138] | b[139]<<8)==id;
             info.hidden=b[136]!=0; info.intro_type=(signed char)b[246];   /* race-intro selector 0x436d20 */
+            for(int density=0;density<4;density++)
+                for(int direction=0;direction<2;direction++)
+                    info.traffic_count[density][direction]=(int8_t)b[236+2*density+direction];
+            info.traffic_valid=1;
+            info.traffic_skip_start_forward=b[0xf4]!=0;
+            info.traffic_placement_valid=1;
+            for(int direction=0;direction<2;direction++) {
+                memcpy(&info.traffic_start_distance[direction],b+0xf8+4*direction,4);
+                memcpy(&info.traffic_start_spacing[direction],b+0x100+4*direction,4);
+                float start=info.traffic_start_distance[direction];
+                float spacing=info.traffic_start_spacing[direction];
+                if(!isfinite(start) || start<0 || start>100000 ||
+                   !isfinite(spacing) || spacing<0 || spacing>100000)
+                    info.traffic_placement_valid=0;
+            }
+            for(int density=0;density<4;density++) {
+                memcpy(&info.traffic_oncoming_share[density],b+0x108+4*density,4);
+                float share=info.traffic_oncoming_share[density];
+                if(!isfinite(share) || share<0 || share>1)
+                    info.traffic_placement_valid=0;
+            }
             *out=info;return 1;
         }
     }
@@ -1768,6 +1795,10 @@ static int n2_car_part(const char *name) {
     return -1;
 }
 
+static int n2_car_audio_lit(const char *name) {
+    return strstr(name,"_TRUNK_AUDIO") && !strstr(name,"_TRUNK_AUDIO_UN");
+}
+
 /* Car names are uppercase. The generic world-name reader also accepts
  * lowercase and can mistake binary header bytes for a name (HUMMER KIT16). */
 static void n2_car_mesh_name(const unsigned char *d,long beg,long end,char out[64]) {
@@ -1775,6 +1806,24 @@ static void n2_car_mesh_name(const unsigned char *d,long beg,long end,char out[6
     n2_find_leaves(d,beg,end,0x00134011u,leaves,&count,4);
     for(int k=0;k<count;k++) {
         const unsigned char *p=d+leaves[k].off;long size=leaves[k].size;
+        /* The stored name can end before AUDIO or UNLIT. The header key
+         * still identifies the complete object, including its detail tier. */
+        if(size>=0xa4+28) {
+            char stored[29];memcpy(stored,p+0xa4,28);stored[28]=0;
+            char *audio=strstr(stored,"_TRUNK_AUD");
+            if(audio) {
+                *audio=0;
+                for(int unlit=0;unlit<2;unlit++)for(char tier='A';tier<='D';tier++) {
+                    char candidate[64];
+                    int n=snprintf(candidate,sizeof candidate,"%s_TRUNK_AUDIO%s_%c",
+                                   stored,unlit?"_UNLIT":"",tier);
+                    if(n<0 || n>=(int)sizeof candidate)continue;
+                    uint32_t hash=0xffffffffu;
+                    for(int i=0;i<n;i++)hash=hash*33u+(unsigned char)candidate[i];
+                    if(hash==n2_u32(p+16)) {memcpy(out,candidate,(size_t)n+1);return;}
+                }
+            }
+        }
         for(long i=0;i+5<size;i++)if(p[i]>='A' && p[i]<='Z') {
             long j=i;
             while(j<size && (p[j]=='_' || (p[j]>='A'&&p[j]<='Z') || (p[j]>='0'&&p[j]<='9')))j++;
@@ -1970,7 +2019,7 @@ static float n2_bbox_overlap(const float *a, const float *b) {
  * preference: it lets a spatially-unrelated third tier get pulled into (and
  * dropped from) a group purely because the running best changed. */
 #define N2_LOD_OVERLAP 0.4f
-static void n2_car_dedupe_lod(N2Scene *s) {
+static void n2_car_dedupe_lod_policy(N2Scene *s, int low) {
     int n = s->count;
     if (n < 2) return;
     float (*bb)[6] = (float (*)[6])malloc((size_t)n * sizeof *bb);
@@ -2019,7 +2068,11 @@ static void n2_car_dedupe_lod(N2Scene *s) {
             if (tdrop[c]) continue;
             if (s->meshes[tiers[c].rep].namekey != s->meshes[tiers[a].rep].namekey) continue;
             if (n2_bbox_overlap(tiers[a].bb, tiers[c].bb) < N2_LOD_OVERLAP) continue;
-            if (tiers[c].score > tiers[best].score) { tdrop[best] = 1; best = c; }
+            int clod = s->meshes[tiers[c].rep].car_lod;
+            int blod = s->meshes[tiers[best].rep].car_lod;
+            int crank = low && clod >= 2 && clod <= 4 ? 5 - clod : 0;
+            int brank = low && blod >= 2 && blod <= 4 ? 5 - blod : 0;
+            if (crank > brank || (crank == brank && tiers[c].score > tiers[best].score)) { tdrop[best] = 1; best = c; }
             else tdrop[c] = 1;
         }
     }
@@ -2039,6 +2092,8 @@ static void n2_car_dedupe_lod(N2Scene *s) {
     s->count = w;
     free(bb); free(drop);
 }
+
+static void n2_car_dedupe_lod(N2Scene *s) { n2_car_dedupe_lod_policy(s, 0); }
 
 /* FULLROOF is the closed-panel alternative to ROOF's sunroof assembly.
  * Four stock cars contain both; drawing both puts opaque triangles over the
@@ -2310,6 +2365,7 @@ static int n2_mesh_matslots(const unsigned char *d, long beg, long end,
 #define N2_MAT_RUBBER      0x78743ca1u
 #define N2_MAT_MAGSILVER   0x22719fa9u
 #define N2_MAT_MAGCHROME   0xfd102a92u
+#define N2_MAT_MAGGUNMETAL 0x12049251u
 #define N2_MAT_DULLPLASTIC 0x0fedee40u
 #define N2_MAT_CHROME      0x54949afdu
 #define N2_MAT_MOLDINGS    0x12c9453cu
@@ -2383,10 +2439,14 @@ static int n2_car_dark_trim(uint32_t mat) {
            mat==N2_MAT_RUBBER || mat==N2_MAT_WINDOWMASK || mat==N2_MAT_GRILL;
 }
 
+/* Only the wheel face receives the selected rim paint. */
+static int n2_car_rim_metal(uint32_t mat) {
+    return mat==N2_MAT_MAGSILVER || mat==N2_MAT_MAGCHROME || mat==N2_MAT_MAGGUNMETAL;
+}
+
 /* Bare metal also occurs on bumpers, badges and lamp housings. */
 static int n2_car_metal_trim(uint32_t mat) {
-    return mat==N2_MAT_CHROME || mat==N2_MAT_ALUMINUM ||
-           mat==N2_MAT_MAGCHROME || mat==N2_MAT_MAGSILVER;
+    return mat==N2_MAT_CHROME || mat==N2_MAT_ALUMINUM || n2_car_rim_metal(mat);
 }
 
 /* The transparent outer cover of a lamp unit, front or rear. It must not be
@@ -2478,6 +2538,19 @@ typedef struct {
     int prelight;
     int exact_object;
 } N2CarWalk;
+/* "MARKER_BRAKE" of a wheel model: how far inside the outer face the brake sits. 0 = none. */
+static float n2_brake_marker(const unsigned char *d,long beg,long end) {
+    N2Leaf leaf[4];int n=0;n2_find_leaves(d,beg,end,0x0013401Au,leaf,&n,4);
+    for(int i=0;i<n;i++) {
+        long at=leaf[i].off,stop=at+leaf[i].size;
+        while(at+4<=stop && n2_u32(d+at)==0x11111111u)at+=4;
+        for(;at+80<=stop;at+=80)if(n2_u32(d+at)==0xEA8DFB05u) {
+            float y;memcpy(&y,d+at+68,4);
+            return isfinite(y) && y>0 && y<1?y:0;
+        }
+    }
+    return 0;
+}
 static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,void *context) {
     N2CarWalk *walk=(N2CarWalk *)context;
     N2Scene *scene=walk->scene;
@@ -2588,6 +2661,11 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
            atomically instead of resolving each split slice on its own. */
         static uint32_t g_car_tierid_next = 1;
         uint32_t tierid = g_car_tierid_next++;
+        float brake_marker = n2_brake_marker(d, ds, end);
+        size_t partlen = strlen(part);
+        unsigned char car_lod = partlen >= 2 && part[partlen-2] == '_' &&
+            part[partlen-1] >= 'A' && part[partlen-1] <= 'D'
+            ? (unsigned char)(part[partlen-1] - 'A' + 1) : 0;
         if (part_ok && nsub > 1 && (differ || clsdiffer || matdiffer || gates_differ)) {
             for (int k = 0; k < nsub; k++) {
                 int before = scene->count;
@@ -2601,7 +2679,9 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     scene->meshes[before].car_material_flags = sub[k].material_flags;
                     scene->meshes[before].car_material_flags_valid = 1;
                     scene->meshes[before].car_source = ds;
+                    scene->meshes[before].wheel_brake = brake_marker;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
+                    scene->meshes[before].car_audio_lit=(unsigned char)n2_car_audio_lit(part);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
                     scene->meshes[before].car_door=n2_car_door_of(part);
                     /* The dominant slice keeps the plain family key so it
@@ -2619,6 +2699,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     scene->meshes[before].vnum = vnum;
                     scene->meshes[before].famkey = vfam;
                     scene->meshes[before].tierid = tierid;
+                    scene->meshes[before].car_lod = car_lod;
                     scene->meshes[before].car_mount = (unsigned char)mount;
                 }
             }
@@ -2637,7 +2718,9 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                         scene->meshes[before].car_material_flags_valid = 1;
                     }
                     scene->meshes[before].car_source = ds;
+                    scene->meshes[before].wheel_brake = brake_marker;
                     scene->meshes[before].car_part=(unsigned char)(part_slot+1);
+                    scene->meshes[before].car_audio_lit=(unsigned char)n2_car_audio_lit(part);
                     scene->meshes[before].car_under=strstr(part,"_HOOD_UNDER")!=NULL;
                     scene->meshes[before].car_door=n2_car_door_of(part);
                     scene->meshes[before].namekey = nk2;
@@ -2645,6 +2728,7 @@ static int n2_car_chunk(const unsigned char *d,uint32_t tag,long ds,long end,voi
                     scene->meshes[before].vnum = vnum;
                     scene->meshes[before].famkey = vfam;
                     scene->meshes[before].tierid = tierid;
+                    scene->meshes[before].car_lod = car_lod;
                     scene->meshes[before].car_mount = (unsigned char)mount;
                 }
             }
@@ -2831,7 +2915,62 @@ static void n2_car_widebody_shell(const unsigned char *d,long len,N2Scene *s,con
     s->count=w;
 }
 
-static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
+/* Low-detail visuals share this scene with collision and wheel preparation.
+ * Compare bounds by mount and tyre/plate class before accepting a lower tier. */
+static int n2_car_lod_bounds_match(const N2Scene *a, const N2Scene *b) {
+    float bounds[2][4][3][6];
+    int present[2][4][3] = {{{0}}};
+    const N2Scene *scenes[2] = {a, b};
+    for (int s = 0; s < 2; s++) for (int i = 0; i < scenes[s]->count; i++) {
+        const N2Mesh *m = &scenes[s]->meshes[i];
+        int mount = m->car_mount;
+        int type = m->cat == N2_CAR_TIRE ? 1 : m->car_material == N2_MAT_LICENSEPLATE ? 2 : 0;
+        if (mount >= 4 || m->nverts < 0 || (m->nverts && !m->verts)) return 0;
+        for (int v = 0; v < m->nverts; v++) {
+            const float *p = m->verts + v * 5;
+            for (int c = 0; c < 3; c++) {
+                if (!isfinite(p[c])) return 0;
+                if (!present[s][mount][type]) bounds[s][mount][type][c] = bounds[s][mount][type][c+3] = p[c];
+                else {
+                    if (p[c] < bounds[s][mount][type][c]) bounds[s][mount][type][c] = p[c];
+                    if (p[c] > bounds[s][mount][type][c+3]) bounds[s][mount][type][c+3] = p[c];
+                }
+            }
+            present[s][mount][type] = 1;
+        }
+    }
+    for (int m = 0; m < 4; m++) for (int t = 0; t < 3; t++) {
+        if (present[0][m][t] != present[1][m][t]) return 0;
+        if (present[0][m][t]) for (int c = 0; c < 6; c++)
+            if (bounds[0][m][t][c] != bounds[1][m][t][c]) return 0;
+    }
+    return 1;
+}
+
+/* Changed attachment-bearing objects and wheel/brake sources can change
+ * socket placement or wheel preparation even if aggregate bounds match. */
+static int n2_car_lod_sources_safe(const unsigned char *data, long len,
+                                   const N2Scene *a, const N2Scene *b) {
+    const N2Scene *scenes[2] = {a, b};
+    for (int s = 0; s < 2; s++) for (int i = 0; i < scenes[s]->count; i++) {
+        const N2Mesh *m = &scenes[s]->meshes[i];
+        int found = 0;
+        for (int j = 0; j < scenes[1-s]->count; j++)
+            if (scenes[1-s]->meshes[j].car_source == m->car_source) { found = 1; break; }
+        if (found) continue;
+        if (m->car_mount != N2_MOUNT_BODY || m->cat == N2_CAR_TIRE || !data || m->car_source < 8 || m->car_source > len) return 0;
+        long off = m->car_source;
+        uint32_t size = n2_u32(data + off - 4);
+        if ((long)size > len - off) return 0;
+        N2Leaf leaf[1]; int n = 0;
+        n2_find_leaves(data, off, off + size, 0x0013401au, leaf, &n, 1);
+        if (n) return 0;
+    }
+    return 1;
+}
+
+static void n2_free_scene(N2Scene *s);
+static int n2_load_car_colored_once(const unsigned char *d, long len, N2Scene *scene,
                        const uint32_t *keys, int nkeys, const N2CarConfig *cfg,
                        int prelight) {
     static const N2CarConfig stock = {0};
@@ -2839,12 +2978,36 @@ static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
     memset(scene, 0, sizeof(*scene));
     n2_walk_car(d, 0, len, scene, keys, nkeys, cfg, prelight);
     n2_car_apply_config(scene, cfg);   /* aftermarket parts shadow stock ones */
-    n2_car_dedupe_lod(scene);          /* collapse each LOD family to its best tier */
+    n2_car_dedupe_lod_policy(scene, cfg->min_lod); /* keep whole source tiers */
     n2_car_select_roof(d,len,scene);
     n2_car_widebody_shell(d,len,scene,cfg);
     n2_car_attach_spoiler(d,len,scene);
     if(n2_car_attach_exhaust(d,len,scene)<0)
         fprintf(stderr,"car exhaust: unresolved attachment; keeping source geometry\n");
+    return scene->count;
+}
+static int n2_load_car_colored(const unsigned char *d, long len, N2Scene *scene,
+                       const uint32_t *keys, int nkeys, const N2CarConfig *cfg,
+                       int prelight) {
+    if (!cfg || !cfg->min_lod) return n2_load_car_colored_once(d, len, scene, keys, nkeys, cfg, prelight);
+    N2CarConfig high = *cfg; high.min_lod = 0;
+    /* External modifications are assembled after this loader. Keep their
+     * existing source geometry until that complete assembly can be compared. */
+    int custom = cfg->body_kit || cfg->hood_style || cfg->spoiler_style || cfg->widebody;
+    for (int i = 0; i < N2_PART_COUNT; i++) if (cfg->parts[i]) custom = 1;
+    if (custom) return n2_load_car_colored_once(d, len, scene, keys, nkeys, &high, prelight);
+    N2Scene baseline = {0};
+    if (n2_load_car_colored_once(d, len, &baseline, keys, nkeys, &high, prelight) <= 0) {
+        *scene = baseline; return baseline.count;
+    }
+    N2Scene low = {0};
+    n2_load_car_colored_once(d, len, &low, keys, nkeys, cfg, prelight);
+    if (low.count > 0 && n2_car_lod_bounds_match(&baseline, &low) &&
+        n2_car_lod_sources_safe(d, len, &baseline, &low)) {
+        n2_free_scene(&baseline); *scene = low;
+    } else {
+        n2_free_scene(&low); *scene = baseline;
+    }
     return scene->count;
 }
 static int n2_load_car(const unsigned char *d, long len, N2Scene *scene,
@@ -2872,6 +3035,29 @@ static int n2_rim_select_tier(N2Scene *s) {
     s->count=w;
     return s->count;
 }
+/* A style comes in sizes, <brand>_STYLEnn_<rim inches>_<tyre inches>; the first is a 15 inch rim in a 23 inch tyre.
+ * Keep the one whose tyre is nearest the car's own (radius in m), with the largest rim made for that tyre: what the
+ * story cars wear (Celica and 3000GT 19_25, Eclipse 18_24, 350Z, GTO and TT 20_26). Untagged names keep the first. */
+static int n2_rim_select_size(const unsigned char *d,N2Scene *s,float tyre) {
+    if(!d || !s || s->count<=0 || !s->meshes)return 0;
+    int best=0,best_rim=0;float best_off=1e30f;
+    for(int i=0;i<s->count;i++) {
+        const N2Mesh *m=s->meshes+i;char name[64]="";int rim=0,inch=0;
+        if(m->car_source)n2_car_mesh_name(d,m->car_source,m->car_source+n2_u32(d+m->car_source-4),name);
+        const char *style=strstr(name,"STYLE");
+        if(!style || sscanf(style,"STYLE%*2d_%2d_%2d",&rim,&inch)!=2)continue;
+        float off=fabsf((float)inch*.0127f-tyre);
+        if(off<best_off-1e-4f || (off<best_off+1e-4f && rim>best_rim)){best=i;best_off=off;best_rim=rim;}
+    }
+    uint32_t tier=s->meshes[best].tierid;int w=0;
+    if(!tier)return 0;
+    for(int i=0;i<s->count;i++) {
+        if(s->meshes[i].tierid!=tier){free(s->meshes[i].verts);free(s->meshes[i].idx);free(s->meshes[i].vcol);continue;}
+        if(w!=i)s->meshes[w]=s->meshes[i];
+        w++;
+    }
+    return s->count=w;
+}
 
 /* Stock and library wheels share this source-to-hub transform: turn the
  * source's +Y backing inward and centre its width. Split slices retain the
@@ -2881,6 +3067,8 @@ static void n2_prepare_wheel_mesh(N2Mesh *m) {
     m->car_mount=N2_MOUNT_WHEEL; /* includes selected aftermarket library slices */
     float bb[6]; n2_mesh_bbox(m,bb);
     float ymid=0.5f*(bb[2]+bb[3]);
+    m->wheel_face=ymid;                        /* the authored outer face is y 0 */
+    m->wheel_brake=m->wheel_brake!=0 ? ymid-m->wheel_brake : ymid-0.092f;   /* no marker: half the tyre width */
     for (int v=0;v<m->nverts;v++) {
         m->verts[v*5] = -m->verts[v*5];
         m->verts[v*5+1] = ymid-m->verts[v*5+1];
@@ -3372,7 +3560,8 @@ static long n2_global_car_record(const unsigned char *g,long glen,const char *ca
  * No render bounds, contact footprint or handling constants are replaced here.
  * The four wheel entries stay in source index order. Wheel Z is the hub height
  * above the body origin (the Stage5 contact mount Z). */
-typedef struct { float x,y,z,radius,width; } N2WheelShapeAttr;
+/* outer: lateral position of the wheel's outer face, stock body and wide body kit (record +0x1c/+0x20). */
+typedef struct { float x,y,z,radius,width,outer,outer_wide; } N2WheelShapeAttr;
 typedef struct {
     long record_offset;
     float mass_tonnes,body[3],inertia[3]; /* L/W/H metres; Ixx/Iyy/Izz tonne*m^2 */
@@ -3398,6 +3587,8 @@ static int n2_global_car_shape(const unsigned char *g,long glen,const char *name
         N2WheelShapeAttr *v=&a.wheel[k];
         memcpy(&v->x,g+w,4);memcpy(&v->y,g+w+4,4);memcpy(&v->z,g+w+8,4);
         memcpy(&v->radius,g+w+0x10,4);memcpy(&v->width,g+w+0x14,4);
+        memcpy(&v->outer,g+w+0x1c,4);memcpy(&v->outer_wide,g+w+0x20,4);
+        if(!isfinite(v->outer) || !isfinite(v->outer_wide))v->outer=v->outer_wide=0;
         if(!isfinite(v->x) || !isfinite(v->y) || !isfinite(v->z) || !isfinite(v->radius) ||
            v->radius<=0 || !isfinite(v->width) || v->width<=0)return 0;
     }
@@ -3903,7 +4094,7 @@ static int n2_load_car_tex_from_slots(const unsigned char *d,long len,
             int w = rec[0x38] | rec[0x39] << 8, h = rec[0x3a] | rec[0x3b] << 8;
             uint32_t fmt = n2_u32(rec + 0x84);
             if (w >= 8 && h >= 8 && w <= 2048 && h <= 2048 &&
-                n2_u32(rec + 0x18) == key && rec[0] >= 'A' && rec[0] <= 'Z') {
+                n2_u32(rec + 0x18) == key && ((rec[0] >= 'A' && rec[0] <= 'Z') || (rec[0] >= '0' && rec[0] <= '9'))) {   /* 350Z_... */
                 long n = (long)w * h;
                 if (fmt == 0x31545844) {                         /* "DXT1" */
                     long blocks=(long)((w+3)/4)*((h+3)/4)*8;
@@ -3925,22 +4116,17 @@ static int n2_load_car_tex_from_slots(const unsigned char *d,long len,
                     memcpy(t->dxt, raw, t->dxtlen);
                     free(raw); return 1;
                 }
-                if (n + 144 <= dec) {
-                    /* Debug texture preview uses a synthetic grey ramp. The
-                       preset compositor reads the authored palette separately.
-                       Most-frequent index = transparent background. */
-                    long hist[256] = {0};
-                    for (long i = 0; i < n; i++) hist[raw[i]]++;
-                    int bg = 0;
-                    for (int i = 1; i < 256; i++) if (hist[i] > hist[bg]) bg = i;
+                /* Palette indices (vinyls): 256 B G R A colours follow the mip chain, where the record's two
+                   file offsets (+0x24 pixels, +0x28 palette) say. The byte count of the pixels ends 64 bytes
+                   earlier and reads as an all-zero palette. */
+                uint32_t pal = n2_u32(rec + 0x28) - n2_u32(rec + 0x24);
+                if (n + 144 <= dec && (long)pal >= n && (long)pal + 1024 + 144 <= dec) {
                     t->w = w; t->h = h;
                     t->rgb = (unsigned char *)malloc(n * 3);
                     t->alpha = (unsigned char *)malloc(n);
                     for (long i = 0; i < n; i++) {
-                        int ix = raw[i];
-                        unsigned char v = (unsigned char)(20 + (ix & 15) * 8);
-                        t->rgb[i*3] = v; t->rgb[i*3+1] = v; t->rgb[i*3+2] = v;
-                        t->alpha[i] = ix == bg ? 0 : 255;
+                        const unsigned char *c = raw + pal + 4 * raw[i];
+                        t->rgb[i*3] = c[2]; t->rgb[i*3+1] = c[1]; t->rgb[i*3+2] = c[0]; t->alpha[i] = c[3];
                     }
                     free(raw); return 1;
                 }

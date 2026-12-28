@@ -1,10 +1,12 @@
 /* input_script_test -- parser and event generation; no SDL init. */
 #include <stdio.h>
 #include <stdint.h>
+#include <math.h>
 #include <string.h>
 #include "../src/input_script.h"
 #include "controls_bind.h"
 #include "controls_sdl.h"
+#include "touch_controls.h"
 
 static int fails, checks;
 #define CHECK(c) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
@@ -55,6 +57,7 @@ int main(int argc, char **argv) {
     CHECK(ev[0].tfinger.x > 0.099f && ev[0].tfinger.x < 0.101f && ev[0].tfinger.y > 0.899f && ev[0].tfinger.y < 0.901f);
     n = is_events(&s, 31, ev, 8, 800, 600);
     CHECK(n == 1 && ev[0].type == SDL_FINGERUP && ev[0].tfinger.fingerId == 2);
+    CHECK(ev[0].tfinger.x > 0.099f && ev[0].tfinger.x < 0.101f && ev[0].tfinger.y > 0.899f && ev[0].tfinger.y < 0.901f);
 
     /* touch buttons by name and by number */
     n = is_events(&s, 40, ev, 8, 800, 600);
@@ -68,6 +71,33 @@ int main(int argc, char **argv) {
     CHECK(!is_quit(&s, 59) && is_quit(&s, 60) && is_quit(&s, 61));
     n = is_events(&s, 50, ev, 8, 800, 600); CHECK(n == 0);
 
+    /* Each release uses its own active finger, including a reused ID and
+     * scripts whose commands are not written in frame order. */
+    CHECK(is_parse(&s, "8:fup=2 1:fdown=1:0.5:0.6 2:fdown=2:0.2:0.3 3:fup=1 4:fdown=1:0.8:0.9 5:fup=1 6:fup=1", err, sizeof err));
+    n = is_events(&s, 3, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.x == 0.5f && ev[0].tfinger.y == 0.6f);
+    n = is_events(&s, 5, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.x == 0.8f && ev[0].tfinger.y == 0.9f);
+    n = is_events(&s, 6, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.x == 0.8f && ev[0].tfinger.y == 0.9f);
+    n = is_events(&s, 8, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.x == 0.2f && ev[0].tfinger.y == 0.3f);
+
+    /* A scripted tap must reach menu browsing as a click, not a swipe. */
+    {
+        TouchControls touch;
+        SDL_Event translated[2];
+        tc_init(&touch, 1, 1, 0);
+        CHECK(is_parse(&s, "1:fdown=7:0.5:0.6 2:fup=7", err, sizeof err));
+        n = is_events(&s, 1, ev, 8, 800, 600);
+        CHECK(n == 1 && tc_browse_events(&touch, &ev[0], 800, 600, translated) == 0);
+        n = is_events(&s, 2, ev, 8, 800, 600);
+        CHECK(n == 1 && tc_browse_events(&touch, &ev[0], 800, 600, translated) == 2);
+        CHECK(translated[0].type == SDL_MOUSEBUTTONDOWN && translated[1].type == SDL_MOUSEBUTTONUP);
+        CHECK(translated[0].button.x == 400 && translated[0].button.y == 360 &&
+              translated[1].button.x == 400 && translated[1].button.y == 360);
+    }
+
     /* several events in one frame, and max limit */
     CHECK(is_parse(&s, "5:key=A 5:key=B\n5:pad=start", err, sizeof err) == 1);
     n = is_events(&s, 5, ev, 8, 100, 100); CHECK(n == 3);
@@ -75,6 +105,16 @@ int main(int argc, char **argv) {
     n = is_events(&s, 6, ev, 8, 100, 100); CHECK(n == 3 && ev[0].type == SDL_KEYUP);
     CHECK(is_parse(&s, "3:key=Left_Shift", err, sizeof err) == 1);
     n = is_events(&s, 3, ev, 8, 100, 100); CHECK(n == 1 && ev[0].key.keysym.sym == SDLK_LSHIFT);
+
+    /* Text is delivered once, with the full bounded payload and no key events. */
+    CHECK(is_parse(&s, "3:text=Driver 5:text=1234567890123456789012345678901", err, sizeof err));
+    n = is_events(&s, 3, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].type == SDL_TEXTINPUT && strcmp(ev[0].text.text, "Driver") == 0);
+    n = is_events(&s, 4, ev, 8, 100, 100); CHECK(n == 0);
+    n = is_events(&s, 5, ev, 8, 100, 100);
+    CHECK(n == 1 && ev[0].type == SDL_TEXTINPUT && strcmp(ev[0].text.text, "1234567890123456789012345678901") == 0);
+    CHECK(bad("1:text="));
+    CHECK(bad("1:text=12345678901234567890123456789012"));
 
     /* @file */
     snprintf(atspec, sizeof atspec, "@%s", at);
@@ -262,6 +302,14 @@ int main(int argc, char **argv) {
     CHECK(bad("1:wait=RESULTS"));   /* not a screen token */
     CHECK(bad("1:wait"));           /* = required, like every other command */
     CHECK(bad("1:wait="));
+
+    CHECK(is_parse(&s, "20:fup=7,10:fdown=7:0.7:0.6,12:fdown=8:0.2:0.3,21:fup=8,30:fdown=7:0.4:0.5,31:fup=7", err, sizeof err));
+    n = is_events(&s, 20, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.fingerId == 7 && fabsf(ev[0].tfinger.x - 0.7f) < 0.001f && fabsf(ev[0].tfinger.y - 0.6f) < 0.001f);
+    n = is_events(&s, 21, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.fingerId == 8 && fabsf(ev[0].tfinger.x - 0.2f) < 0.001f && fabsf(ev[0].tfinger.y - 0.3f) < 0.001f);
+    n = is_events(&s, 31, ev, 8, 800, 600);
+    CHECK(n == 1 && ev[0].tfinger.fingerId == 7 && fabsf(ev[0].tfinger.x - 0.4f) < 0.001f && fabsf(ev[0].tfinger.y - 0.5f) < 0.001f);
 
     printf("input_script_test: %d checks, %d failed\n", checks, fails);
     printf(fails ? "FAIL\n" : "PASS\n");

@@ -25,16 +25,21 @@ static void machine(void) {
         ri.ready=1;ri.b=bc[i][0];ri.c=bc[i][1];
         race_intro_start(&ri,0);
         CHECK(race_intro_cinematic(&ri) && ri.tick==0);
+        CHECK(race_intro_cues_enabled(&ri,0,ri.tick));
+        CHECK(!race_intro_cues_enabled(&ri,0,-1));
         CHECK(hold(&ri)==first[i]);
+        CHECK(!race_intro_cues_enabled(&ri,0,ri.tick));
         CHECK(!ri.running && race_intro_step(&ri)==RACE_INTRO_DONE);
         race_intro_start(&ri,1);
         CHECK(!race_intro_cinematic(&ri) && hold(&ri)==again[i]);
         race_intro_start(&ri,0);
         for(int t=0;t<50;t++) CHECK(race_intro_step(&ri)==RACE_INTRO_CINEMATIC);
         race_intro_skip(&ri);
+        CHECK(!race_intro_cues_enabled(&ri,1,ri.tick));
         CHECK(!race_intro_cinematic(&ri) && hold(&ri)==again[i]);
         race_intro_start(&ri,0);
         while(race_intro_step(&ri)==RACE_INTRO_CINEMATIC) {}
+        CHECK(race_intro_cues_enabled(&ri,0,ri.tick));
         int at=ri.tick; race_intro_skip(&ri); CHECK(ri.tick==at && at==2*ri.c);   /* no countdown skip */
     }
     memset(&ri,0,sizeof ri);
@@ -59,6 +64,74 @@ static void anchors(const char *root) {
     }
     free(d);
 }
+static int load_fallback(RaceIntro *ri,const char *root,int event,int type,int cars,int slot,unsigned seed) {
+    return race_intro_load_players(ri,root,event,type,cars,slot,NULL,0,seed);
+}
+static unsigned char *find_candidates(unsigned char *d,size_t n) {
+    for(size_t at=0;at+8<=n;) {
+        uint32_t tag=race_intro_u32(d+at),len=race_intro_u32(d+at+4); at+=8;
+        if(len>n-at) return NULL;
+        if(tag==0x37070 && len>=0x388) return d+at;
+        if(tag&0x80000000u) { unsigned char *p=find_candidates(d+at,len); if(p) return p; }
+        at+=len;
+    }
+    return NULL;
+}
+static uint32_t hash_name(const char *s) {
+    uint32_t h=~0u;
+    for(;*s;s++) h=h*33u+(unsigned char)*s;
+    return h;
+}
+static int only_row(unsigned char *table,const char *name,int track) {
+    uint32_t n=race_intro_u32(table),hash=hash_name(name);
+    if(n>48) return -1;
+    for(uint32_t i=0;i<n;i++) {
+        unsigned char *r=table+0x1c+12*i;
+        if(race_intro_u32(r)==hash && r[4]==track) {
+            unsigned char *m=table+0x37c;
+            m[0]=0xe8; m[1]=0xfd;
+            memset(m+4,0,6); m[4+i/8]=(unsigned char)(1u<<(i%8));
+            return (int)i;
+        }
+    }
+    return -1;
+}
+static void selector_filters(const char *root) {
+    char path[1024]; long len=0; static RaceIntro ri;
+    snprintf(path,sizeof path,"%s/GLOBAL/InGameCommon.bun",root);
+    unsigned char *d=n2_read_file(path,&len),*table=d&&len>0?find_candidates(d,(size_t)len):NULL;
+    CHECK(table);
+    if(!table) { free(d); return; }
+    RaceIntroContext ctx={8,4,1,0,0,0};
+    int row=only_row(table,"IntroNis27",0);
+    CHECK(row>=32);
+    CHECK(race_intro_select_players(&ri,d,(size_t)len,65000,1,4,&ctx,0) && ri.scene==27);
+    CHECK(race_intro_reload(&ri,root,ri.scene,ri.track));
+    race_intro_start(&ri,1);
+    CHECK(ri.scene==27 && ri.track==0 && ri.tick==2*ri.c && !race_intro_cinematic(&ri));
+    if(row>=0) {
+        unsigned char *flags=table+0x1c+12*row+5, saved=*flags;
+        *flags &= (unsigned char)~0x40u;
+        CHECK(!race_intro_select_players(&ri,d,(size_t)len,65000,1,4,&ctx,0));
+        *flags=saved;
+    }
+    ctx.slots=1; ctx.primary_slot=1;
+    CHECK(!race_intro_select_players(&ri,d,(size_t)len,65000,1,4,&ctx,0));
+    ctx.slots=8; ctx.primary_slot=4; ctx.suv_event=1;
+    CHECK(!race_intro_select_players(&ri,d,(size_t)len,65000,1,4,&ctx,0));
+    CHECK(only_row(table,"IntroNis12",2)>=0);
+    CHECK(race_intro_select_players(&ri,d,(size_t)len,65000,2,4,&ctx,0) && ri.scene==12);
+    ctx.suv_event=0; ctx.views=2; ctx.slots=3; ctx.primary_slot=1;
+    CHECK(race_intro_select_players(&ri,d,(size_t)len,65000,1,4,&ctx,0) && ri.scene==12 && ri.track==2);
+    CHECK(only_row(table,"IntroNis15",0)>=0);
+    ctx.views=1; ctx.slots=2; ctx.primary_slot=2;
+    CHECK(!race_intro_select_players(&ri,d,(size_t)len,65000,2,4,&ctx,0));
+    ctx.hydraulics_level=2;
+    CHECK(race_intro_select_players(&ri,d,(size_t)len,65000,2,4,&ctx,0) && ri.scene==15);
+    ctx.views=2;
+    CHECK(!race_intro_select_players(&ri,d,(size_t)len,65000,2,4,&ctx,0));
+    free(d);
+}
 static void scenes(const char *root) {
     static RaceIntro ri;
     static const struct { int ev,type,cars,slot,scene,track,a,b,c; unsigned seed; } s[]={
@@ -66,16 +139,16 @@ static void scenes(const char *root) {
         {4013,2,4,1,12,0,450,322,200,0},{4013,2,4,1,13,1,429,265,180,1},
         {4701,3,4,1,20,0,450,311,200,0},{4701,3,2,1,13,1,429,265,180,0}};
     for(unsigned i=0;i<sizeof s/sizeof *s;i++) {
-        CHECK(race_intro_load(&ri,root,s[i].ev,s[i].type,s[i].cars,s[i].slot,s[i].seed));
+        CHECK(load_fallback(&ri,root,s[i].ev,s[i].type,s[i].cars,s[i].slot,s[i].seed));
         CHECK(ri.scene==s[i].scene && ri.track==s[i].track);
         CHECK(ri.a==s[i].a && ri.b==s[i].b && ri.c==s[i].c);
         CHECK(ri.npath>=ri.cars && ri.camera.local && ri.camera.ticks==2*ri.c);
     }
-    CHECK(!race_intro_load(&ri,root,4174,6,4,1,0) && !ri.ready);
-    CHECK(!race_intro_load(&ri,root,4090,7,4,1,0));
-    CHECK(!race_intro_load(&ri,"/nonexistent",4011,1,4,3,0));
+    CHECK(!load_fallback(&ri,root,4174,6,4,1,0) && !ri.ready);
+    CHECK(!load_fallback(&ri,root,4090,7,4,1,0));
+    CHECK(!load_fallback(&ri,"/nonexistent",4011,1,4,3,0));
 
-    CHECK(race_intro_load(&ri,root,4011,1,4,3,0));
+    CHECK(load_fallback(&ri,root,4011,1,4,3,0));
     NisAnchor origin={{0,0,0},0}; NisFlyoverPose p;
     nis_scene_camera_sample(&ri.camera,0,&origin,&p);
     CHECK(near3(p.eye,-2.133f,2.668f,1.532f,0.002f) && near3(p.look,1.966f,-6.453f,-0.465f,0.002f));
@@ -95,9 +168,23 @@ static void scenes(const char *root) {
     }
     CHECK(!race_intro_car_pose(&ri,6,pos,&yaw));
 }
+static void cue_clock(void) {
+    RaceIntro ri={0}; NisEventTrack events; NisSceneCues cues;
+    const char *text="EVENT: 1 CAR_HYDRAULIC_EXTEND 2 CAR_WHEEL_FR 1\nEVENT: 2 CAR_AUDIO_PATTERN 2 5 1\n";
+    nis_events_parse(&events,text,strlen(text));
+    ri.ready=1; ri.c=3; ri.b=5; race_intro_start(&ri,0);
+    nis_scene_cues_sample(&events,ri.tick,&cues); CHECK(cues.car[1].extend[1]==0);
+    race_intro_step(&ri); nis_scene_cues_sample(&events,ri.tick,&cues); CHECK(cues.car[1].extend[1]==0);
+    race_intro_step(&ri); nis_scene_cues_sample(&events,ri.tick,&cues); CHECK(cues.car[1].extend[1]==1 && cues.car[1].pattern==0);
+    race_intro_skip(&ri); nis_scene_cues_sample(&events,ri.tick,&cues); CHECK(cues.car[1].pattern==5);
+    while(ri.running) race_intro_step(&ri);
+    CHECK(race_intro_step(&ri)==RACE_INTRO_DONE);
+    nis_scene_cues_sample(NULL,-1,&cues); CHECK(cues.car[1].pattern==0 && cues.car[1].extend[1]==0);
+}
 int main(int argc,char **argv) {
     machine();
-    if(argc>1 && argv[1][0]) { anchors(argv[1]); scenes(argv[1]); }
+    cue_clock();
+    if(argc>1 && argv[1][0]) { anchors(argv[1]); scenes(argv[1]); selector_filters(argv[1]); }
     else printf("race_intro_test: no data root, data checks skipped\n");
     printf("race_intro_test: %s\n",fails?"FAIL":"PASS");
     return fails!=0;

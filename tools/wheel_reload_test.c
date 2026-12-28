@@ -96,6 +96,14 @@ static GLuint test_texture_name(RhiTexture t) {
 static void test_tex_parameter(GLenum target, GLenum name, GLint value) {
     (void)target; (void)name; (void)value;
 }
+static UG2Params wheel_draw_params;
+static int wheel_draws;
+static void capture_wheel_draw(const RProg *rp,GpuMesh *mesh,RhiTexture tex,int mode) {
+    (void)mesh; (void)tex; (void)mode;
+    wheel_draw_params=*rp->p;
+    wheel_draws++;
+}
+#define render_wheel_mesh capture_wheel_draw
 #define n2_load_car test_load_car
 #define n2_load_car_colored test_load_car_colored
 #define n2_load_car_tex_by_key test_load_texture
@@ -112,13 +120,79 @@ static void test_tex_parameter(GLenum target, GLenum name, GLint value) {
 #define main openug_application_main
 #include "../src/main.c"
 #undef main
+#undef render_wheel_mesh
+
+static void test_wheel_support(void) {
+    GpuMesh wheel[]={
+        {.nidx=6,.cat=N2_CAR_TIRE,.car_material=N2_MAT_MAGGUNMETAL},
+        {.nidx=6,.cat=N2_CAR_BODY,.car_material=N2_MAT_RUBBER},
+        {.nidx=6,.cat=N2_CAR_TIRE,.car_material=N2_MAT_INTERIOR}
+    };
+    /* With just one support slice present only the other is borrowed. */
+    for(int mask=0;mask<4;mask++){
+        wheel[1].nidx=(mask&1)?6:0;
+        wheel[2].nidx=(mask&2)?6:0;
+        assert(wheel_has_support(wheel,3,N2_CAR_TIRE)==!!(mask&1));
+        assert(wheel_has_support(wheel,3,N2_CAR_INTERIOR)==!!(mask&2));
+    }
+    wheel[0].car_material=N2_MAT_ALUMINUM;
+    assert(!wheel_support(&wheel[0]));
+    wheel[0].car_material=0;
+    assert(wheel_support(&wheel[0])==N2_CAR_TIRE);
+    wheel[0].cat=N2_CAR_INTERIOR;
+    assert(wheel_support(&wheel[0])==N2_CAR_INTERIOR);
+}
+
+static void test_wheel_lighting(void) {
+    const uint32_t metal=N2_MAT_MAGGUNMETAL;
+    ClMaterial materials[]={{.hash=metal,.f={1,.25f}},{.hash=123,.f={1,.75f}}};
+    ClData previous=g_cfx;
+    int was_on=g_cfx_on,was_loaded=g_cfx_loaded;
+    g_cfx=(ClData){.mats=materials,.nmats=2};
+    g_cfx_on=g_cfx_loaded=1;
+    CdPaint paint={.rgb={0,255,0},.material=123,.gloss=77};
+    GpuMesh face={.car_material=metal,.car_material_flags=N2_CAR_MAT_GATES};
+    const float identity[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    const float eye[]={2,3,4},silver[]={.85f,.88f,.92f};
+    const UG2Params initial={.uAlpha=.75f,.uPoolOn=1,.uColor={1,1,1}};
+    UG2Params params=initial;
+    RProg rp={.p=&params};
+    for(int i=0;i<6;i++) {
+        if(i==2)paint.material=456;       /* missing paint material */
+        if(i==3)face.cbo.id=1;           /* prelit */
+        if(i==4){face.cbo.id=0;g_cfx_on=0;}
+        if(i==5){g_cfx_on=1;face.car_material=N2_MAT_RUBBER;}
+        wheel_draws=0;
+        road_wheel_draw(&rp,&face,(RhiTexture){1},N2_DRAW_OPAQUE,identity,identity,eye,i?&paint:NULL,silver);
+        assert(wheel_draws==1 && !memcmp(&params,&initial,sizeof params));
+        assert(wheel_draw_params.uCarModel==(i<3?1.f:0.f));
+        if(i<3)assert(wheel_draw_params.uCarMat[0][0]==(i==1?.75f:.25f));
+        if(i==0 || i==5) {
+            assert(wheel_draw_params.uRimTint==0);
+            assert(!memcmp(wheel_draw_params.uColor,initial.uColor,sizeof initial.uColor));
+        } else {
+            assert(wheel_draw_params.uRimTint==1 && wheel_draw_params.uColor[1]==1);
+            assert(wheel_draw_params.uColor[0]==0 && wheel_draw_params.uColor[2]==0);
+            assert(wheel_draw_params.uAlpha==77/255.f);
+        }
+    }
+    g_cfx=previous;g_cfx_on=was_on;g_cfx_loaded=was_loaded;
+}
 
 /* Optional local-data census; GPU handles remain simulated, no window needed. */
+static void car_archive_path(char *path, size_t cap, const char *root, const char *name, const char *archive) {
+    int n = snprintf(path, cap, "%s/CARS/%s/%s", root, name, archive);
+    if (n < 0 || (size_t)n >= cap) {
+        fprintf(stderr, "car census: archive path too long\n");
+        abort();
+    }
+}
+
 static void test_kit_archive(const char *root,const char *name) {
     char path[1024];long len=0,tlen=0;
-    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,name);
+    car_archive_path(path,sizeof path,root,name,"GEOMETRY.BIN");
     unsigned char *data=n2_read_file(path,&len);assert(data);
-    snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",root,name);
+    car_archive_path(path,sizeof path,root,name,"TEXTURES.BIN");
     unsigned char *tex=n2_read_file(path,&tlen);assert(tex);
     uint32_t keys[512],cached[128];RhiTexture cached_tex[128];int ncached=0,first_cache=0;
     int nk=n2_car_tex_keys(tex,tlen,keys,512),kits[100];
@@ -154,9 +228,9 @@ static void test_kit_archive(const char *root,const char *name) {
 
 static void test_parts_archive(const char *root,const char *name) {
     char path[1024];long len=0,tlen=0;
-    snprintf(path,sizeof path,"%s/CARS/%s/GEOMETRY.BIN",root,name);
+    car_archive_path(path,sizeof path,root,name,"GEOMETRY.BIN");
     unsigned char *data=n2_read_file(path,&len);assert(data);
-    snprintf(path,sizeof path,"%s/CARS/%s/TEXTURES.BIN",root,name);
+    car_archive_path(path,sizeof path,root,name,"TEXTURES.BIN");
     unsigned char *tex=n2_read_file(path,&tlen);assert(tex);
     uint32_t keys[512];int nk=n2_car_tex_keys(tex,tlen,keys,512);
     test_real_assets=1;test_stage=0;
@@ -260,8 +334,10 @@ static void test_car_switch_archive(const char *root) {
         assert(fabsf(candidate.wheel.rear_track-expected.rear_track)<1e-6f);
         N2CarShapeAttr shape;
         if(n2_global_car_shape(global,len,cars[i],&shape))for(int k=0;k<4;k++){
-            assert(fabsf(candidate.profile.wheel_r*candidate.wheel.visual_radius_scale[k]-shape.wheel[k].radius)<1e-6f);
-            assert(fabsf(candidate.profile.wheel_w*candidate.wheel.visual_width_scale[k]-shape.wheel[k].width)<1e-6f);
+            assert(candidate.wheel.visual_radius_scale[k]==1.f);
+            assert(candidate.wheel.visual_width_scale[k]==1.f);
+            assert(candidate.wheel.fitted_radius[k]==shape.wheel[k].radius);
+            assert(candidate.wheel.fitted_mount_z[k]==shape.wheel[k].z);
         }
         /* Same car, zero travel: AI body bottom vs the Stage5 player body
            bottom. Only the tyre-mesh vs source radius may separate them. */
@@ -277,6 +353,9 @@ static void test_car_switch_archive(const char *root) {
         }
         Stage1Drive untouched=g_stage1;
         publish_performance_source(candidate.has_physics?&candidate.physics:NULL,global,len,cars[i]);
+        ResCar stock_air;
+        float mph=stage2_car_read(global,len,cars[i],&stock_air)?stock_air.limit_mph:0;
+        assert(g_shake_vmax==cam_shake_limit(mph));
         assert(!memcmp(&untouched,&g_stage1,sizeof untouched));
         if(!strcmp(cars[i],"CIVIC")||!strcmp(cars[i],"A3")){
             assert(g_dbg.perf_stock_available&&g_dbg.perf_mass==shape.mass_tonnes);
@@ -348,11 +427,29 @@ static void test_source_wheel_visual_fit(void) {
     for(int i=0;i<4;i++){
         float radius=sqrtf(actual[i][0]*actual[i][0]+actual[i][1]*actual[i][1]+actual[i][2]*actual[i][2])*.4f;
         float width=sqrtf(actual[i][4]*actual[i][4]+actual[i][5]*actual[i][5]+actual[i][6]*actual[i][6])*.2f;
-        assert(fabsf(radius-(i<2?.3f:.32f))<1e-6f);assert(fabsf(width-(i<2?.24f:.26f))<1e-6f);
+        assert(fabsf(radius-.4f)<1e-6f);assert(fabsf(width-.2f)<1e-6f);
         assert(actual[i][12]==brake[i][12]&&actual[i][13]==brake[i][13]&&actual[i][14]==brake[i][14]);
         assert(fabsf(sqrtf(brake[i][0]*brake[i][0]+brake[i][1]*brake[i][1])-1)<1e-6f);
     }
     assert(profile.wheel_r==.4f&&profile.wheel_w==.2f&&ride.compression[0]==.02f);
+    /* With recorded faces the wheel hangs inward from them, wider with a wide kit, and the brake follows
+       the wheel's marker with its outer side out. Neither side is mirrored. */
+    {
+        for(uint32_t i=0;i<4;i++){float o=i<2?.85f:.9f,wide=.95f;if(i==1||i==2){o=-o;wide=-wide;}
+            memcpy(row+0x120+0x30*i+0x1c,&o,4);memcpy(row+0x120+0x30*i+0x20,&wide,4);}
+        int from=0;VehicleWheelConfig w=wheel_config_for("FITCAR",&profile,data,sizeof data,&from);
+        assert(from&&w.outer_valid);
+        N2Mesh m={.car_mount=N2_MOUNT_WHEEL,.wheel_face=.09f,.wheel_brake=.012f};N2Scene one={.meshes=&m,.count=1};
+        wheel_config_mount(&w,&one,0,0);ai_wheel_matrices(&w,1,0,0,NULL,actual,brake);
+        const float centre[4]={.76f,-.76f,.81f,-.81f};
+        for(int i=0;i<4;i++){
+            float side=i&1?-1.f:1.f;
+            assert(fabsf(actual[i][13]-centre[i])<1e-6f&&fabsf(brake[i][13]-centre[i]-side*.012f)<1e-6f);
+            assert(actual[i][0]==side&&actual[i][5]==side&&brake[i][0]==1&&brake[i][5]==-side);
+        }
+        wheel_config_mount(&w,&one,0,2);ai_wheel_matrices(&w,1,0,0,NULL,actual,brake);
+        assert(fabsf(actual[0][13]-.86f)<1e-6f&&fabsf(actual[3][13]+.86f)<1e-6f);
+    }
     /* AI body sits the source mount height below its rest hub, as the Stage5
        player body does; it must not take the tyre-mesh hub as its origin. */
     ai_wheel_matrices(&wheel,1,0,0,NULL,actual,brake);
@@ -362,10 +459,22 @@ static void test_source_wheel_visual_fit(void) {
     assert(ai_body_ride(&profile,-.1f,&wheel,1)==body_ride_height(.4f,-.1f,0));
     ai_wheel_matrices(&wheel,1,0,0,NULL,actual,brake);assert(actual[0][0]==1&&actual[0][5]==1&&actual[0][10]==1);
     assert(g_dbg.body_drop==0);
+    g_shake_vmax=cam_shake_limit(130);
     publish_performance_source(NULL,NULL,0,"missing");assert(!g_dbg.perf_source_available&&!g_dbg.perf_stock_available);
-    puts("source wheel visual fit: per-wheel diameter/width, unchanged hubs/brakes/physics, missing-source fallback and zero default lowering PASS");
+    assert(g_shake_vmax==CAM_SHAKE_DEFAULT_MPS);
+    puts("stock wheel fit: authored mesh scale, unchanged hubs/brakes/physics, missing-source fallback PASS");
 }
 int main(int argc,char **argv) {
+    /* A rejected decode must preserve all three selectors without a reload. */
+    CarSkinBinding original_skin=car_skin_current();
+    CarSkinBinding before={.slot=101,.atlas=102,.name="ACTIVE"};
+    car_skin_select(&before);
+    CarSwitchCandidate rejected={0};
+    assert(!prepare_car_switch(&rejected,"/dev/null","MISSING",NULL));
+    assert(g_car_skin_slot==101 && g_car_skin_atlas==102 && !strcmp(g_car_skin_name,"ACTIVE"));
+    car_skin_select(&original_skin);
+    test_wheel_support();
+    test_wheel_lighting();
     test_source_wheel_visual_fit();
     RhiTexture roaming_tex={new_handle(2)}, player_tex={new_handle(2)};
     RhiTexture texmap[]={roaming_tex,player_tex};

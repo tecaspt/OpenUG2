@@ -218,6 +218,23 @@ int gv_screen_draw(GvScreen *s, UgCtx *ctx, UgCanvas *cv) {
     return 1;
 }
 
+int gv_image_hit(const GvScreen *s, int node, float x, float y) {
+    if (!s || !s->loaded || !s->draw_ok || node < 0 || node >= s->scene.n) return 0;
+    const UgNode *n = &s->scene.nodes[node];
+    if (!n->obj || (n->obj->type != UG_OBJ_IMAGE && n->obj->type != UG_OBJ_SIMPLEIMAGE) ||
+        !n->visible || !n->wcolor.a || (!n->untextured && n->tex_override <= 0 && n->tex <= 0)) return 0;
+    /* Application visibility can change between relayouts (including on a containing group). */
+    for (int i = node; i >= 0; i = s->scene.nodes[i].parent)
+        if (s->scene.nodes[i].app_hidden) return 0;
+    float det = n->wa * n->wd - n->wb * n->wc;
+    if (fabsf(det) < 1e-8f) return 0;
+    float dx = x - n->we, dy = y - n->wf;
+    float lx = (n->wd * dx - n->wc * dy) / det;
+    float ly = (n->wa * dy - n->wb * dx) / det;
+    float w = fabsf(n->props.w[UG_P_SIZE]), h = fabsf(n->props.w[UG_P_SIZE + 1]);
+    return w > 0 && h > 0 && fabsf(lx) <= w / 2 && fabsf(ly) <= h / 2;
+}
+
 /* ---- node helpers ------------------------------------------------------------------------------- */
 
 static void hide(UgScene *sc, int node, int on) { if (node >= 0) sc->nodes[node].app_hidden = on; }
@@ -386,6 +403,12 @@ void gv_carousel_apply(GvCarousel *v, const GuiCarousel *car, const GvEntry *ent
         GcSlot g = gc_slot(car, i);
         int node = v->slot[i];
         UgNode *nd = &sc->nodes[node];
+        unsigned bit = 1u << i;
+        if (v->scr->enter_done && !v->scr->exit_started && !nd->pl.running && !(v->enter_applied & bit)) {
+            /* A slot's entry fade may outlast the package's entry message. */
+            v->last_alpha[i] = -1;
+            v->enter_applied |= bit;
+        }
         nd->tex_override = entries ? entries[i].tex : 0;
         hide(sc, node, !g.visible || nd->tex_override <= 0);   /* no art: omitted, never replaced */
         ug_scene_app_set_size(sc, node, g.w, g.h);
@@ -404,15 +427,17 @@ void gv_carousel_apply(GvCarousel *v, const GuiCarousel *car, const GvEntry *ent
     if (rail) ug_scene_app_set_world_pos(sc, v->tab, gc_tab_x(car), sc->nodes[v->tab].wf);
     if (car->cur >= 0 && car->cur < v->nslots) {
         if (sc->focus != v->slot[car->cur]) ug_scene_set_focus(sc, v->slot[car->cur]);
-        if (car->cur != v->seen_cur) {                             /* AQ: entry change; -1 at bind = no churn on first sync */
+        if (car->cur != v->seen_cur) {
+            int previous = v->seen_cur;
             v->seen_cur = car->cur;
-            if (v->seen_cur >= 0) nav_emit(GV_NAV_MOVE);
+            if (previous >= 0 && move_serial == v->seen_move)
+                nav_emit(car->cur < previous ? GV_NAV_LEFT : GV_NAV_RIGHT);
         }
     }
     /* the arrow of the move direction blinks (unless already blinking), the other one idles (3.2) */
     if (move_serial != v->seen_move) {
         v->seen_move = move_serial;
-        nav_emit(GV_NAV_TAB);                                    /* authored Left/Right on an entry */
+        nav_emit(move_dir < 0 ? GV_NAV_LEFT : GV_NAV_RIGHT);
         int moved = move_dir > 0 ? v->arrow_r : v->arrow_l, other = move_dir > 0 ? v->arrow_l : v->arrow_r;
         int visible = move_dir > 0 ? gc_right_arrow_visible(car) : gc_left_arrow_visible(car);
         if (visible && ug_scene_script_id(sc, moved) != H_BLINK) start(sc, moved, H_BLINK);
@@ -565,7 +590,7 @@ void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms) {
     UgScene *sc = &s->scene;
     const UgAssets *as = s->assets;
     const GlAnchors *a = &v->anchors;
-    int ingame_display = m->cfg.ctx == OM_CTX_INGAME && m->screen == OM_SCREEN_DISPLAY;
+    int ingame_display = m->cfg.ctx == OM_CTX_INGAME && m->screen != OM_SCREEN_PLAYER && m->screen != OM_SCREEN_CUSTOMIZE;   /* SPEC_GUI_ART 4.5 */
 
     /* headers (5) */
     uint32_t key;
@@ -575,16 +600,11 @@ void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms) {
     if (t1) settext(sc, v->header2, gv_text(as, key, t1));
 
     int focus = om_focus(m);
-    /* AQ: one MOVE per focus change. On an OptionsMenu list the scene-focus site below is the
-     * single source. The gv_list_sync_rows adapter builds a slot-0 throwaway menu, so that site
-     * never fires there and the adapter itself emits through nav_rows_diff -- without this diff
-     * firing first, it would read every ordinary frame as a first sight. The first sight of a
-     * focus is the screen arriving with a row already focused: the enter animation tells that
-     * story, so no blip. */
     if (focus != v->seen_focus) {
-        int first = v->seen_focus == -1 && focus >= 0;
+        int previous = v->seen_focus;
         v->seen_focus = focus;
-        if (focus >= 0 && !first && m->rows[focus].slot < 1) nav_emit(GV_NAV_MOVE); /* adapter path */
+        if (previous >= 0 && focus >= 0)
+            nav_emit(focus < previous ? GV_NAV_UP : GV_NAV_DOWN);
     }
 
     /* focus scripts (4.4): UnHighlight the old row, Highlight the new one. The data's focus response does not
@@ -595,7 +615,6 @@ void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms) {
         GvRow *cur = &v->row[m->rows[focus].slot];
         if (cur->name >= 0 && sc->focus != cur->name) {
             ug_scene_set_focus(sc, cur->name);                   /* the name object is the current button */
-            nav_emit(GV_NAV_MOVE);                               /* AQ; a real focus move (the adapter never reaches here) */
         }
         if (ready && v->highlighted != focus) {
             int old = v->highlighted;
@@ -693,7 +712,7 @@ void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms) {
     /* Left/Right: the arrow of that direction blinks */
     if (m->blink_serial != v->seen_blink) {
         v->seen_blink = m->blink_serial;
-        nav_emit(GV_NAV_TAB);                                    /* an authored change happened, AQ */
+        nav_emit(m->blink_dir < 0 ? GV_NAV_LEFT : GV_NAV_RIGHT);
         if (focus >= 0 && focus < m->nrows) {
             const GvRow *r = &v->row[m->rows[focus].slot];
             start(sc, m->blink_dir < 0 ? r->left : r->right, H_BLINK);
@@ -725,7 +744,7 @@ void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms) {
     hide(sc, v->tab, !bar);
     hide(sc, v->end1, !bar);
     hide(sc, v->end2, !bar);
-    hide(sc, v->arrow1, !bar || ingame_display);             /* in-game Display page: arrows hidden */
+    hide(sc, v->arrow1, !bar || ingame_display);             /* in game only Player and Customize show them */
     hide(sc, v->arrow2, !bar || ingame_display);
     if (bar && v->tab >= 0 && v->rail >= 0) {
         const UgNode *rail = &sc->nodes[v->rail];
@@ -749,7 +768,7 @@ int gv_controls_bind(GvControls *v, GvScreen *s, const ControlsMenu *m) {
     memset(v, 0, sizeof *v);
     v->scr = s;
     v->hl_row = v->hl_col = -1;
-    v->nav_hl_row = v->nav_hl_col = -1;                          /* task AQ: nothing observed yet */
+    v->nav_hl_row = v->nav_hl_col = -2;                          /* task AQ: nothing observed yet */
     v->seen_build = m->build_serial;
     v->seen_blink = m->blink_serial;
     v->seen_scroll = m->scroll_serial;
@@ -844,7 +863,7 @@ void gv_controls_sync(GvControls *v, const ControlsMenu *m, float dt_ms) {
     if (m->build_serial != v->seen_build) {                           /* a device change rebuilt the rows */
         v->seen_build = m->build_serial;
         v->hl_row = v->hl_col = -1;
-        v->nav_hl_row = v->nav_hl_col = -1;                       /* task AQ: a rebuild is a re-entry, not a move */
+        v->nav_hl_row = v->nav_hl_col = -2;                       /* task AQ: a rebuild is a re-entry, not a move */
         for (int n = 1; n <= v->nslots; n++) {
             GvCtlRow *r = &v->row[n];
             int o[4] = { r->name, r->data, r->data2, r->backing };
@@ -906,14 +925,13 @@ void gv_controls_sync(GvControls *v, const ControlsMenu *m, float dt_ms) {
             }
             v->hl_row = row;
             v->hl_col = col;
-            if (v->nav_hl_row < 0) {                                 /* first real move after a bind or rebuild */
-                v->nav_hl_row = row;
-                v->nav_hl_col = col;
-            } else if (row != v->nav_hl_row || col != v->nav_hl_col) {
-                v->nav_hl_row = row;
-                v->nav_hl_col = col;
-                nav_emit(GV_NAV_MOVE);                              /* AQ; the Controls cell moved (title <-> cell included) */
+            if (v->nav_hl_row != -2 && (row != v->nav_hl_row || col != v->nav_hl_col)) {
+                int event = row != v->nav_hl_row ? (row < v->nav_hl_row ? GV_NAV_UP : GV_NAV_DOWN)
+                                                   : (col < v->nav_hl_col ? GV_NAV_LEFT : GV_NAV_RIGHT);
+                nav_emit(event);
             }
+            v->nav_hl_row = row;
+            v->nav_hl_col = col;
         }
     }
     /* capture: the cell starts Pulse (keyboard Accept only); when it ends the focused cell is highlighted again */
@@ -935,6 +953,7 @@ void gv_controls_sync(GvControls *v, const ControlsMenu *m, float dt_ms) {
     hide(sc, v->arrow_r, !arrows);
     if (m->blink_serial != v->seen_blink) {
         v->seen_blink = m->blink_serial;
+        nav_emit(m->blink_dir < 0 ? GV_NAV_LEFT : GV_NAV_RIGHT);
         if (arrows) {
             start(sc, m->blink_dir < 0 ? v->arrow_l : v->arrow_r, H_BLINK);
             start(sc, m->blink_dir < 0 ? v->arrow_r : v->arrow_l, H_STATIC);
@@ -1091,7 +1110,7 @@ static int dialog_bind(GvDialog *v, const GuiDialog *d) {
         ug_scene_set_focus(sc, d->spec.single || (d->focus == 2 && three) ? v->b3 : d->focus == 1 ? v->b2 : v->b1);
         v->seen_focus = d->focus;
     }
-    v->seen_focus = -2;                                     /* task AQ: the bind's own focus is not a move */
+    v->seen_focus = d->focus;
     ug_scene_relayout(sc);
     v->bound = 1;
     v->open = 1;
@@ -1138,7 +1157,11 @@ void gv_dialog_sync(GvDialog *v, const GuiDialog *d, float dt_ms) {
     if (focus_changed) {                                    /* authored focus responses run as data */
         int node = d->focus < 0 ? -1 : d->spec.single || d->focus == 2 ? v->b3 : d->focus == 1 ? v->b2 : v->b1;
         ug_scene_set_focus(&v->scr.scene, node);
-        if (v->seen_focus != -2) nav_emit(GV_NAV_MOVE);      /* AQ; -2 at bind = first sight is not a move */
+        if (v->seen_focus >= 0 && d->focus >= 0) {
+            int three = d->spec.frame && d->spec.frame->buttons == 3;
+            nav_emit(three ? (d->focus > v->seen_focus ? GV_NAV_UP : GV_NAV_DOWN)
+                           : (d->focus < v->seen_focus ? GV_NAV_LEFT : GV_NAV_RIGHT));
+        }
         v->seen_focus = d->focus;
     }
     if (!d->closing && v->scr.enter_done && (!entered || focus_changed) &&
@@ -1294,8 +1317,11 @@ void gv_helpbar_mask(GvScreen *s,const UgAssets *a,unsigned mask,unsigned shown,
         case GV_BAR_PART: key=0x7eff16c2u;fallback="Install Part";break;
         case GV_BAR_PACKAGE: key=0x9e067677u;fallback="Install Package";break;
         case GV_BAR_READ: key=0xe24b4bd5u;fallback="Read Message";break;
+        case GV_BAR_DELETE: key=0x4100ada8u;fallback="Delete";break;
         case GV_BAR_RESET_KEYS: key=0xb7d0d273u;fallback="Reset Keys To Default";break;
         case GV_BAR_BACK: key=0x1c0787e6u;fallback="Back";break;
+        case GV_BAR_ACTIVATE_GPS: key=0x43512519u;fallback="Activate GPS";break;
+        case GV_BAR_DEACTIVATE_GPS: key=0x11159f62u;fallback="Deactivate GPS";break;
         default: break;
         }
         if(!(shown&bits[k]) || !key)continue;

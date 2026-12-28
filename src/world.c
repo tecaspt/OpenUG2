@@ -549,10 +549,10 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
         if (options->scenery_event) {
             /* Missing-own-group requests still select common scenery only. */
             int eff = w->neighborhood.inst_stats.scenery_effective;
-            printf("SCENERY SELECTION mode=%s event=%d hidden-placements=%ld "
-                   "[load-time only; shared/unknown groups and direction flags unchanged]\n",
+            printf("SCENERY SELECTION mode=%s event=%d%s hidden-placements=%ld "
+                   "[load-time only; shared/unknown groups unchanged]\n",
                    eff == -1 ? "free" : eff < -1 ? "career" : eff ? "event" : "unfiltered",
-                   options->scenery_event, w->neighborhood.inst_stats.scenery_hidden);
+                   eff, options->scenery_event > 0xffff ? " backward" : "", w->neighborhood.inst_stats.scenery_hidden);
         }
         if (options->scenery_markers) {
             const WRegion *g = w->neighborhood.rgn;
@@ -633,7 +633,7 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
         }
         uint32_t bundle=wce_bundle_hash(trackname);
         int before=w->neighborhood.scene.count;
-        int event=instance_world?w->neighborhood.inst_stats.scenery_effective:options?options->scenery_event:0;
+        int event=instance_world?w->neighborhood.inst_stats.scenery_effective:options?options->scenery_event>0?options->scenery_event&0xffff:options->scenery_event:0;
         if(!wce_bun(&w->neighborhood.scene,&w->neighborhood.track_collision,bundle,event))return 0;
         printf("BUN collision: %zu groups, %zu source polygons, %zu local polygons, %d wall meshes; %zu activation groups, event=%d effective=%d\n",
             w->neighborhood.track_collision.groups,w->neighborhood.track_collision.total,
@@ -1209,6 +1209,10 @@ void world_ground_grid_activate(const WGroundGrid *grid) {
     g_phys_prop_impact_hook=grid?world_prop_impact:NULL;
     g_phys_wall_buried_hook=grid?world_wall_buried:NULL;
 }
+int world_ground_grid_matches(const N2Scene *scene) {
+    return scene && scene->meshes && g_grid.start && g_grid.meshes==scene->meshes &&
+           g_grid.mesh_count==scene->count;
+}
 
 /* Per-mesh triangle buckets for the ground scans below. A query point only
    visits triangles whose wg_tri_far box (slightly widened) overlaps its
@@ -1340,8 +1344,75 @@ void world_ground_grid_free(WGroundGrid *grid) {
     free(grid->tri);
     free(grid->start);
     free(grid->list);
+    free(grid->support_start);
+    free(grid->support_list);
     free(grid->bounds);
     memset(grid, 0, sizeof *grid);
+}
+
+/* A support query outside the original grid may still be covered by the
+ * barycentric edge tolerance. Put both that query and padded mesh bounds in
+ * the closest edge cell, then keep the exact mesh and triangle checks. */
+static int wg_support_cell(float value, float origin, int n) {
+    if (!isfinite(value) || !isfinite(origin) || n <= 0) return -1;
+    double cell=((double)value-origin)/GCELL;
+    if (cell <= 0) return 0;
+    if (cell >= n-1) return n-1;
+    return (int)cell;
+}
+
+static int wg_support_range(const WGroundGrid *grid, int i, int cell[4]) {
+    const float *b=grid->bounds[i];
+    if (!isfinite(b[0]) || !isfinite(b[1]) || !isfinite(b[2]) || !isfinite(b[3]) ||
+        b[0]>b[2] || b[1]>b[3]) return 0;
+    /* This is the same conservative envelope used by wg_mesh_far. */
+    float mx=.05f*(b[2]-b[0])+.01f, my=.05f*(b[3]-b[1])+.01f;
+    cell[0]=wg_support_cell(b[0]-mx,grid->x0,grid->gw);
+    cell[1]=wg_support_cell(b[1]-my,grid->y0,grid->gh);
+    cell[2]=wg_support_cell(b[2]+mx,grid->x0,grid->gw);
+    cell[3]=wg_support_cell(b[3]+my,grid->y0,grid->gh);
+    return cell[0]>=0 && cell[1]>=0 && cell[2]>=cell[0] && cell[3]>=cell[1];
+}
+
+/* Optional point-query index. Failure leaves it absent and callers scan the
+ * scene. The original grid remains the source for walls, sweeps and camera. */
+static void wg_support_build(WGroundGrid *grid, const N2Scene *scene) {
+    if (!grid->bounds || grid->gw <= 0 || grid->gh <= 0 ||
+        (size_t)grid->gw > SIZE_MAX/(size_t)grid->gh) return;
+    size_t cells=(size_t)grid->gw*grid->gh;
+    if (cells>1048576 || cells >= SIZE_MAX/sizeof(int)) return;
+    int *start=calloc(cells+1,sizeof *start);
+    if (!start) return;
+    size_t refs=0;
+    for (int i=0;i<scene->count;i++) {
+        const N2Mesh *m=&scene->meshes[i];
+        if ((m->cat!=N2_ROAD && m->cat!=N2_TERRAIN) || m->nidx<3) continue;
+        int c[4];
+        if (!wg_support_range(grid,i,c)) { free(start); return; }
+        size_t add=(size_t)(c[2]-c[0]+1)*(size_t)(c[3]-c[1]+1);
+        if (add>8388608-refs) { free(start); return; }
+        refs+=add;
+        for (int y=c[1];y<=c[3];y++) for (int x=c[0];x<=c[2];x++)
+            start[(size_t)y*grid->gw+x+1]++;
+    }
+    for (size_t c=0;c<cells;c++) start[c+1]+=start[c];
+    int *list=refs?malloc(refs*sizeof *list):NULL;
+    if (refs && !list) { free(start); return; }
+    /* The offsets double as write cursors and are restored afterwards. */
+    for (int i=0;i<scene->count;i++) {
+        const N2Mesh *m=&scene->meshes[i];
+        if ((m->cat!=N2_ROAD && m->cat!=N2_TERRAIN) || m->nidx<3) continue;
+        int c[4];
+        if (!wg_support_range(grid,i,c)) { free(list); free(start); return; }
+        for (int y=c[1];y<=c[3];y++) for (int x=c[0];x<=c[2];x++) {
+            size_t cell=(size_t)y*grid->gw+x;
+            list[start[cell]++]=i;
+        }
+    }
+    for (size_t c=cells;c>0;c--) start[c]=start[c-1];
+    start[0]=0;
+    grid->support_start=start;
+    grid->support_list=list;
 }
 
 int world_ground_grid_build(WGroundGrid *grid, const N2Scene *scene,
@@ -1420,6 +1491,7 @@ int world_ground_grid_build(WGroundGrid *grid, const N2Scene *scene,
     next.x0 = x0; next.y0 = y0;
     next.gw = gw; next.gh = gh;
     next.start = start; next.list = list;
+    wg_support_build(&next,scene);
     wci_build(&next, scene, mbb);
     world_ground_grid_free(grid);
     *grid = next;
@@ -1429,8 +1501,12 @@ int world_ground_grid_build(WGroundGrid *grid, const N2Scene *scene,
 static void grid_build(World *w) {
     if (!world_ground_grid_build(&w->neighborhood.grid, &w->neighborhood.scene,
                                  (const float (*)[4])w->neighborhood.mbb)) return;
-    printf("ground grid: %dx%d cells, %d mesh refs\n", w->neighborhood.grid.gw, w->neighborhood.grid.gh,
-           w->neighborhood.grid.start[w->neighborhood.grid.gw*w->neighborhood.grid.gh]);
+    const WGroundGrid *built=&w->neighborhood.grid;
+    size_t cells=(size_t)built->gw*built->gh;
+    size_t support_bytes=built->support_start?
+        (cells+1+(size_t)built->support_start[cells])*sizeof(int):0;
+    printf("ground grid: %dx%d cells, %d mesh refs, %zu support index bytes\n",
+           built->gw,built->gh,built->start[cells],support_bytes);
     if (w->neighborhood.vista.count) {
         float mn[3]={1e30f,1e30f,1e30f}, mx[3]={-1e30f,-1e30f,-1e30f}; long tri=0;
         for (int i = 0; i < w->neighborhood.vista.count; i++) {
@@ -2063,8 +2139,11 @@ int world_race_start_direction(World *w,const char *troot,int evidx,int maxlaps,
         if(!R->grid_named){if(error && cap)snprintf(error,cap,"Backward starting grid unavailable");memset(R,0,sizeof *R);return 0;}
     } else R->ngrid = race_load_grid(w, troot, e->id, R);
     NisAnchor from,to;
-    if(!e->circuit && race_line_load(w,troot,e->id,reverse,RACE_LINE_START,&from) &&
-       race_line_load(w,troot,e->id,reverse,RACE_LINE_FINISH,&to)) {
+    R->has_start_line=race_line_load(w,troot,e->id,reverse,RACE_LINE_START,&from);
+    if(R->has_start_line)memcpy(R->start_line,from.pos,sizeof R->start_line);
+    R->has_finish_line=!e->circuit && race_line_load(w,troot,e->id,reverse,RACE_LINE_FINISH,&to);
+    if(R->has_finish_line)memcpy(R->finish_line,to.pos,sizeof R->finish_line);
+    if(R->has_start_line && R->has_finish_line) {
         memcpy(R->line[0],from.pos,sizeof R->line[0]);memcpy(R->line[1],to.pos,sizeof R->line[1]);R->has_lines=1;
     }
     R->active = R->ngate > 0;
@@ -2079,10 +2158,7 @@ int world_race_start(World *w,const char *root,int index,int laps) {
     return world_race_start_direction(w,root,index,laps,0,NULL,0);
 }
 
-/* The outline is a coarse map line, not a decoded retail checkpoint table.
-   Project its runtime gates onto the actual ordered course and use the local
-   tangent. Player/opponents then cross the same planes in source course order. */
-int world_race_bind_course(WRace *race,const N2Path *path,float half) {
+static int race_bind_legacy_lines(WRace *race,const N2Path *path,float half) {
     if(!race || !race->active || race->lap || !path || !path->xy ||
        path->n<2 || path->n>4096 || race->ngate<2 || race->ngate>WORLD_MAXGATE ||
        !isfinite(half) || half<=0)return 0;
@@ -2101,7 +2177,7 @@ int world_race_bind_course(WRace *race,const N2Path *path,float half) {
     struct { WGate gate;float along; } projected[WORLD_MAXGATE+2];
     for(int k=0;k<count;k++) {
         if(!isfinite(source[k].x) || !isfinite(source[k].y) || !isfinite(source[k].half))return 0;
-        float best=INFINITY,along=0;projected[k].gate=source[k];projected[k].along=0;
+        float best=INFINITY,along=0;projected[k].gate=source[k];projected[k].gate.course_segment=0;projected[k].along=0;
         for(int j=0;j<path->n-1;j++) {
             float x=path->xy[2*j],y=path->xy[2*j+1];
             float dx=path->xy[2*j+2]-x,dy=path->xy[2*j+3]-y,d=hypotf(dx,dy);
@@ -2111,7 +2187,7 @@ int world_race_bind_course(WRace *race,const N2Path *path,float half) {
             if(error<best) {
                 best=error;projected[k].along=along+t*d;
                 projected[k].gate=(WGate){.x=x+t*dx,.y=y+t*dy,.dx=dx/d,.dy=dy/d,
-                    .half=fmaxf(source[k].half,half),.node=-1};
+                    .half=fmaxf(source[k].half,half),.node=-1,.course_segment=j+1};
             }
             along+=d;
         }
@@ -2140,6 +2216,86 @@ int world_race_bind_course(WRace *race,const N2Path *path,float half) {
     }
     int n=0;WGate ordered[WORLD_MAXGATE+2];
     for(int k=0;k<count;k++) {
+        if(k && projected[k].along-projected[k-1].along<.5f)continue;
+        if(loop && k && length-projected[k].along<.5f)continue;
+        ordered[n++]=projected[k].gate;
+    }
+    if(n<2 || n>WORLD_MAXGATE)return 0;
+    memcpy(race->gate,ordered,(size_t)n*sizeof *ordered);race->ngate=n;return 1;
+}
+
+
+/* The point of a course nearest to (x,y), as a gate across it, and how far along it lies; `heading` leaves
+   out the stretches driven the other way. Returns the distance to it. */
+static float course_project(const N2Path *path,float px,float py,float half,const float *heading,WGate *gate,float *along) {
+    float best=INFINITY,at=0;
+    for(int j=0;j<path->n-1;j++) {
+        float x=path->xy[2*j],y=path->xy[2*j+1];
+        float dx=path->xy[2*j+2]-x,dy=path->xy[2*j+3]-y,d=hypotf(dx,dy);
+        if(d<.01f)continue;
+        float t=fmaxf(0,fminf(1,((px-x)*dx+(py-y)*dy)/(d*d)));
+        float error=hypotf(x+t*dx-px,y+t*dy-py);
+        if(error<best && (!heading || dx*cosf(*heading)+dy*sinf(*heading)>0)) {
+            best=error;*along=at+t*d;
+            *gate=(WGate){.x=x+t*dx,.y=y+t*dy,.dx=dx/d,.dy=dy/d,.half=half,.node=-1,.course_segment=j+1};
+        }
+        at+=d;
+    }
+    return best;
+}
+
+/* The outline is a coarse map line, not a decoded retail checkpoint table.
+   Project its runtime gates onto the actual ordered course and use the local
+   tangent. Player/opponents then cross the same planes in source course order. */
+int world_race_bind_course(WRace *race,const N2Path *path,float half) {
+    if(race && race->has_lines && !race->has_start_line && !race->has_finish_line)
+        return race_bind_legacy_lines(race,path,half);
+    if(!race || !race->active || race->lap || !path || !path->xy ||
+       path->n<2 || path->n>4096 || race->ngate<2 || race->ngate>WORLD_MAXGATE ||
+       !isfinite(half) || half<=0)return 0;
+    float length=0;
+    for(int j=0;j<path->n;j++) {
+        if(!isfinite(path->xy[2*j]) || !isfinite(path->xy[2*j+1]))return 0;
+        if(j)length+=hypotf(path->xy[2*j]-path->xy[2*j-2],path->xy[2*j+1]-path->xy[2*j-1]);
+    }
+    if(length<1)return 0;
+    struct { WGate gate;float along; } projected[WORLD_MAXGATE+1];int n=0;
+    for(int k=0;k<race->ngate;k++) {
+        if(!isfinite(race->gate[k].x) || !isfinite(race->gate[k].y) || !isfinite(race->gate[k].half))return 0;
+        projected[n].gate=race->gate[k];projected[n].gate.course_segment=0;projected[n].along=0;
+        course_project(path,race->gate[k].x,race->gate[k].y,fmaxf(race->gate[k].half,half),NULL,&projected[n].gate,&projected[n].along);
+        n++;
+    }
+    int loop=hypotf(path->xy[0]-path->xy[2*path->n-2],path->xy[1]-path->xy[2*path->n-1])<.01f;
+    /* The outline's ends are only where the map line begins and stops, up to hundreds of metres from the
+       lines the race is driven between. The authored ones take their place wherever the course passes them. */
+    WGate line;float along;const float *facing=race->grid_named && isfinite(race->grid_heading)?&race->grid_heading:NULL;
+    if(race->has_start_line && course_project(path,race->start_line[0],race->start_line[1],half,facing,&line,&along)<=half) {
+        /* an open course counts nothing before its start; the map line's own first point is not a gate there */
+        if(loop && n<WORLD_MAXGATE)memmove(projected+1,projected,(size_t)n++*sizeof *projected);
+        else if(!loop) {
+            int kept=1;for(int k=1;k<n;k++)if(projected[k].along>along)projected[kept++]=projected[k];
+            n=kept;
+        }
+        projected[0].gate=line;projected[0].along=along;
+    }
+    if(!loop && race->has_finish_line && course_project(path,race->finish_line[0],race->finish_line[1],half,NULL,&line,&along)<=half &&
+       along>projected[0].along+.5f) {
+        int kept=1;for(int k=1;k<n;k++)if(projected[k].along<along-.5f)projected[kept++]=projected[k];
+        n=kept;projected[n].gate=line;projected[n++].along=along;
+    }
+    float origin=projected[0].along;
+    if(loop)for(int k=0;k<n;k++) {
+        projected[k].along-=origin;if(projected[k].along<0)projected[k].along+=length;
+    }
+    /* Stable insertion sort; gate zero remains the authored start/finish. */
+    for(int k=1;k<n;k++) {
+        WGate gate=projected[k].gate;float at=projected[k].along;int j=k;
+        while(j>0 && projected[j-1].along>at) {projected[j]=projected[j-1];j--;}
+        projected[j].gate=gate;projected[j].along=at;
+    }
+    int total=n;WGate ordered[WORLD_MAXGATE+1];n=0;
+    for(int k=0;k<total;k++) {
         if(k && projected[k].along-projected[k-1].along<.5f)continue;
         if(loop && k && length-projected[k].along<.5f)continue;
         ordered[n++]=projected[k].gate;
@@ -2529,13 +2685,14 @@ static int wg_pick(const N2Scene *s, const int *srcmap, float x, float y, float 
    rule above: from is the marker's own height. */
 static int wg_marker_road(const N2Scene *scene,float x,float y,float from,float *z) {
     float below=-INFINITY,high=-INFINITY;int begin=0,end=scene->count,indexed=0;
-    if(scene->meshes==g_grid.meshes && g_grid.start) {
-        int cx=(int)((x-g_grid.x0)/GCELL),cy=(int)((y-g_grid.y0)/GCELL);
-        if(cx<0 || cy<0 || cx>=g_grid.gw || cy>=g_grid.gh)return 0;
-        int cell=cy*g_grid.gw+cx;begin=g_grid.start[cell];end=g_grid.start[cell+1];indexed=1;
+    if(world_ground_grid_matches(scene) && g_grid.support_start) {
+        int cx=wg_support_cell(x,g_grid.x0,g_grid.gw),cy=wg_support_cell(y,g_grid.y0,g_grid.gh);
+        if(cx<0 || cy<0)return 0;
+        size_t cell=(size_t)cy*g_grid.gw+cx;
+        begin=g_grid.support_start[cell];end=g_grid.support_start[cell+1];indexed=1;
     }
     for(int k=begin;k<end;k++) {
-        int id=indexed?g_grid.list[k]:k;
+        int id=indexed?g_grid.support_list[k]:k;
         if(scene->meshes[id].cat!=N2_ROAD)continue;
         N2Scene one={scene->meshes+id,1,1};float top,bottom;const int *src=indexed?&id:NULL;
         if(!wg_pick(&one,src,x,y,N2_GROUND_HIGHEST,&top,NULL,NULL))continue;
@@ -2558,18 +2715,20 @@ static int wg_at(const N2Scene *s, float x, float y, float fallback,
     if (outn) { outn[0]=0.0f; outn[1]=0.0f; outn[2]=1.0f; }
     if (hit) { hit->mesh=-1; hit->tri=-1; hit->cat=WSURF_NONE; hit->z=fallback;
                hit->normal[0]=0.0f; hit->normal[1]=0.0f; hit->normal[2]=1.0f; }
-    if (s->meshes != g_grid.meshes)                        /* not the loaded world */
+    if (!world_ground_grid_matches(s) || !g_grid.support_start) /* no point index */
         return wg_pick(s, NULL, x, y, refz, outz, outn, hit);
-    int cx = (int)((x - g_grid.x0) / GCELL), cy = (int)((y - g_grid.y0) / GCELL);
-    if (cx < 0 || cy < 0 || cx >= g_grid.gw || cy >= g_grid.gh) return WSURF_NONE;
+    int cx=wg_support_cell(x,g_grid.x0,g_grid.gw),cy=wg_support_cell(y,g_grid.y0,g_grid.gh);
+    if (cx<0 || cy<0) return wg_pick(s,NULL,x,y,refz,outz,outn,hit);
     /* borrow the cell's meshes into a scratch scene and reuse the exact scan */
     static N2Mesh scratch[512];
     static int srcmap[512];
     N2Scene sub = { scratch, 0, 512 };
-    int c = cy*g_grid.gw + cx;
-    for (int k = g_grid.start[c]; k < g_grid.start[c+1] && sub.count < 512; k++) {
-        int src = g_grid.list[k];
+    size_t c=(size_t)cy*g_grid.gw+cx;
+    for (int k=g_grid.support_start[c];k<g_grid.support_start[c+1];k++) {
+        int src=g_grid.support_list[k];
         if (wg_mesh_far(src, x, y)) continue;
+        if (sub.count == 512)
+            return wg_pick(s, NULL, x, y, refz, outz, outn, hit);
         srcmap[sub.count] = src;
         scratch[sub.count++] = s->meshes[src];
     }
@@ -2715,24 +2874,27 @@ int world_wheel_support(const N2Scene *s, float x, float y, float wheel_z,
     if (hit) { hit->mesh=-1; hit->tri=-1; hit->cat=WSURF_NONE; hit->z=wheel_z;
                hit->normal[0]=0; hit->normal[1]=0; hit->normal[2]=1; }
     int cat;
-    if (s->meshes != g_grid.meshes)
+    if (!world_ground_grid_matches(s) || !g_grid.support_start)
         cat = wws_pick(s, NULL, x, y, wheel_z, reach_up, reach_down, hit, &near, &neard);
     else {
-        int cx = (int)((x - g_grid.x0) / GCELL), cy = (int)((y - g_grid.y0) / GCELL);
-        if (cx < 0 || cy < 0 || cx >= g_grid.gw || cy >= g_grid.gh) {
-            if (cand) *cand = near;
-            if (verdict) *verdict = WWS_NOCOVER;
-            return WSURF_NONE;
-        }
+        int cx=wg_support_cell(x,g_grid.x0,g_grid.gw),cy=wg_support_cell(y,g_grid.y0,g_grid.gh);
         static N2Mesh scratch[512];
         static int srcmap[512];
         N2Scene sub = { scratch, 0, 512 };
-        int c = cy*g_grid.gw + cx;
-        for (int k = g_grid.start[c]; k < g_grid.start[c+1] && sub.count < 512; k++) {
-            int src = g_grid.list[k]; if (wg_mesh_far(src, x, y)) continue;
-            srcmap[sub.count] = src; scratch[sub.count++] = s->meshes[src];
+        if (cx<0 || cy<0) sub.count=-1;
+        else {
+            size_t c=(size_t)cy*g_grid.gw+cx;
+            for (int k=g_grid.support_start[c];k<g_grid.support_start[c+1];k++) {
+                int src=g_grid.support_list[k]; if (wg_mesh_far(src, x, y)) continue;
+                if (sub.count == 512) {
+                    sub.count = -1;
+                    break;
+                }
+                srcmap[sub.count] = src; scratch[sub.count++] = s->meshes[src];
+            }
         }
-        cat = wws_pick(&sub, srcmap, x, y, wheel_z, reach_up, reach_down, hit, &near, &neard);
+        cat = sub.count < 0 ? wws_pick(s, NULL, x, y, wheel_z, reach_up, reach_down, hit, &near, &neard)
+                            : wws_pick(&sub, srcmap, x, y, wheel_z, reach_up, reach_down, hit, &near, &neard);
     }
     if (cand) *cand = near;                  /* attribution, reachable or not */
     if (cat != WSURF_NONE) { if (verdict) *verdict = WWS_CONTACT; return cat; }
@@ -3130,10 +3292,40 @@ int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
             hit->mesh=mi;hit->tri=c.tri;hit->nz=len>1e-9f?nz/len:0;
             hit->zlo=fminf(a[2],fminf(b[2],d[2]));
             hit->zhi=fmaxf(a[2],fmaxf(b[2],d[2]));hit->edged=c.dist;
+            hit->contact=c;
         }
         pushed=1;
     }
     return pushed;
+}
+
+int world_sound_contacts(const N2Scene *scene,const float old[3],const float pos[3],
+        const float velocity[2],float heading,const float bb[6],float z0,float z1,
+        PhysWallContact *out,int capacity) {
+    if (!scene || !old || !pos || !velocity || !bb || !out || capacity<=0 ||
+        scene->meshes!=g_grid.meshes || !g_grid.bounds || !isfinite(heading) ||
+        !isfinite(old[0]) || !isfinite(old[1]) || !isfinite(pos[0]) || !isfinite(pos[1])) return 0;
+    float reach=hypotf(fmaxf(fabsf(bb[0]),fabsf(bb[3])),fmaxf(fabsf(bb[1]),fabsf(bb[4])))+.02f;
+    float lo[2]={fminf(old[0],pos[0])-reach,fminf(old[1],pos[1])-reach};
+    float hi[2]={fmaxf(old[0],pos[0])+reach,fmaxf(old[1],pos[1])+reach};
+    float length=hypotf(pos[0]-old[0],pos[1]-old[1]);
+    int steps=1+(int)fminf(128,ceilf(length/.25f)),count=0;
+    for (int mi=0;mi<scene->count && count<capacity;mi++) {
+        const N2Mesh *m=scene->meshes+mi;
+        if (m->prop_broken || m->prop_door || (m->wall_policy==1 && !m->sound_object) ||
+            (!m->sound_object && m->scen!=N2_SC_WALL && m->scen!=N2_SC_BUILDING &&
+             m->scen!=N2_SC_STRUCT && m->cat!=N2_COLLISION)) continue;
+        const float *bounds=g_grid.bounds[mi];
+        if (bounds[2]<lo[0] || bounds[0]>hi[0] || bounds[3]<lo[1] || bounds[1]>hi[1]) continue;
+        uint64_t id=n2_world_source_id(m);int duplicate=0;
+        for (int j=0;j<count;j++) if (id && n2_world_source_id(scene->meshes+out[j].mesh)==id) duplicate=1;
+        if (duplicate) continue;
+        for (int step=0;step<=steps;step++) {
+            float t=(float)step/steps,p[3]={old[0]+t*(pos[0]-old[0]),old[1]+t*(pos[1]-old[1]),pos[2]};
+            if (phys_body_mesh_observe(p,velocity,heading,bb,z0,z1,scene,mi,out+count)) { count++;break; }
+        }
+    }
+    return count;
 }
 
 int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],

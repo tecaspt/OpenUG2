@@ -8,6 +8,36 @@
 #include <unistd.h>
 static unsigned hash(const char *s){unsigned h=~0u;while(*s)h=h*33+(unsigned char)*s++;return h;}
 static void word(unsigned char *b,int at,unsigned x){memcpy(b+at,&x,4);}
+static void recovery_test(World *w) {
+    WRace *r=&w->city.race;
+    w->city.ev[0].circuit=0;
+    *r=(WRace){0};
+    r->active=1;r->ev=0;r->lap=1;r->maxlaps=1;r->ngate=3;r->next=1;
+    r->havep=1;r->px=-1;r->py=-2;
+    r->gate[1]=(WGate){.x=0,.dx=1,.half=5};
+    r->gate[2]=(WGate){.x=10,.dx=1,.half=5};
+    world_race_rebase(r,1,2);
+    assert(r->px==1 && r->py==2 && r->havep && r->lap==1);
+    assert(!world_race_update(w,1,2));
+    assert(r->next==1 && r->cleared==0 && !r->finished);
+    assert(!world_race_update(w,-1,2));
+    assert(world_race_update(w,1,2));
+    assert(r->next==2 && r->cleared==1 && !r->finished);
+    world_race_rebase(r,11,2);
+    assert(!world_race_update(w,11,2));
+    assert(r->next==2 && r->cleared==1 && !r->finished);
+    world_race_rebase(r,9,2);
+    assert(world_race_update(w,11,2));
+    assert(r->cleared==2 && r->finished);
+    world_race_rebase(r,3,4);
+    assert(r->px==11 && r->py==2 && r->finished);
+    r->finished=0;r->havep=0;
+    world_race_rebase(r,3,4);
+    assert(r->px==3 && r->py==4 && !r->havep);
+    r->active=0;
+    world_race_rebase(r,5,6);
+    assert(r->px==3 && r->py==4 && !r->active);
+}
 int main(void) {
     char root[192],dir[256],file[280];snprintf(root,sizeof root,"%.140s/m7-direction-XXXXXX",getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp");assert(mkdtemp(root));
     snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!mkdir(dir,0700));
@@ -35,6 +65,7 @@ int main(void) {
     assert(!unlink(file));assert(!world_race_start_direction(w,root,0,1,1,error,sizeof error));
     assert(!w->city.race.active && strstr(error,"Backward"));
     assert(!world_race_start_direction(w,root,0,1,2,error,sizeof error));
+    recovery_test(w);
     free(w);assert(!rmdir(dir)&&!rmdir(root));
     puts("race_direction_test: PASS (forward compatibility/backward markers/gates/fail-closed)");return 0;
 }

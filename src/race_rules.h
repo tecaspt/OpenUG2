@@ -74,7 +74,9 @@ typedef struct {
     float multiplier_cooldown;
     float directional_elapsed;
     int directional_active;
+    int bonus_active; /* wheel or traffic proximity factor exceeds one */
     RrDriftWall wall;
+    float best_score,longest_seconds;
 } RrDrift;
 /* Distances are metres, speed is m/s, angles and angular state are radians.
  * Initialize with rr_drift_inputs_default: zero is meaningful for factors. */
@@ -295,6 +297,8 @@ static inline void rr_drift_bank(RrDrift *d) {
     if(d->initialized && d->state==RR_DRIFT_ACTIVE) {
         float value=truncf(d->chain);
         d->bank=fminf(RR_SCORE_LIMIT,d->bank+value);d->banked_chains++;
+        d->best_score=fmaxf(d->best_score,d->chain);
+        d->longest_seconds=fmaxf(d->longest_seconds,d->duration);
         d->state=RR_DRIFT_BANKED;
     }
 }
@@ -315,8 +319,8 @@ static inline void rr_drift_directional_tick(uint32_t *stamp,float *remaining,
     uint32_t difference=now-*stamp;int32_t signed_difference;
     memcpy(&signed_difference,&difference,sizeof signed_difference);
     double elapsed=(double)signed_difference*(double).00025f;
-    if(elapsed>5.0)*stamp=0;
-    if(elapsed>1.0)*remaining=(float)(5.0-elapsed);
+    if(elapsed>4.0)*stamp=0;
+    if(elapsed>1.0)*remaining=(float)(4.0-elapsed);
 }
 /* 0x56ed40 product and row-0 points update. Positive products refresh the
  * input timestamp; state 1 must qualify before state 0 can bank. */
@@ -342,13 +346,15 @@ static inline void rr_drift_step_inputs(RrDrift *d,const RrDriftInputs *i,float 
     /* 0x56dee0: approximate the retail clock with the caller's elapsed time. */
     if(!i->directional_trigger){d->directional_active=0;d->directional_elapsed=0;}
     else if(!d->directional_active){d->directional_active=1;d->directional_elapsed=0;}
-    else if((d->directional_elapsed+=dt)>5.0f){d->directional_active=0;d->directional_elapsed=0;}
+    else if((d->directional_elapsed+=dt)>4.0f){d->directional_active=0;d->directional_elapsed=0;}
     RrDriftInputs angle_input=*i;
     angle_input.previous_gate=i->previous_gate || d->directional_active;
     float angle=rr_drift_angle_factor(d,&angle_input);
     float other=(!i->other_present || (i->other_eligible && i->other_distance<30))?1:0;
     float proximity=rr_drift_proximity_factor(i,d->state==RR_DRIFT_ACTIVE);
-    float product=i->object_factor*rr_drift_wheel_factor(i)*proximity*1.0f*other*angle*i->edge_zone_factor;
+    float wheel=rr_drift_wheel_factor(i);
+    d->bonus_active=wheel>1 || proximity>1;
+    float product=i->object_factor*wheel*proximity*1.0f*other*angle*i->edge_zone_factor;
     if(i->wall_cancel) {
         rr_drift_cancel(d);
         return;
@@ -452,6 +458,8 @@ int rr_round_project(RrRound *,float course_length);
 #define RR_RACER_NAME_COUNT 53
 int rr_racer_names_load(const char *root,char names[RR_RACER_NAME_COUNT][32]);
 void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t seed,int count,char out[RR_MAX_CARS][32]);
+/* Rank recorded successful finishers so far; unfinished, failed or invalid entrants return zero. */
+int rr_round_finish_place(const RrRound *,int entrant);
 int rr_round_places(const RrRound *,int places[RR_MAX_CARS]);
 
 /* [inferred] Explicit selections; -1 preserves authored/host defaults. */
@@ -489,6 +497,7 @@ int rr_grid_order_career(int type);   /* career, by record byte +0xf (table 0x53
  * and later, 0x526568-0x52662e) puts the player on that slot, whatever the order. */
 void rr_grid(int order,int total,uint32_t draw,int prev_place,int slot[]);
 int rr_traffic_target(const RrOptions *,int host_default);
+int rr_roam_traffic_target(int host_default,int career_free_roam,int explicit_target,int multiplayer);
 float rr_catchup_fallback(float gap);
 /* [inferred] Reverse index; circuits retain the start/finish at index zero. */
 static inline int rr_direction_index(int index,int count,int circuit,int reverse) {

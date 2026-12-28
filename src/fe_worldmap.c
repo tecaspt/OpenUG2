@@ -108,7 +108,7 @@ int fwm_input(FeWorldMap *m,int in,FeMapDestination *out) {
  return FWM_EV_NONE;
 }
 
-struct FeWorldMapView { UgBuf buffers[2]; int nbuf; int map,mini,highlight,car,mini_node,highlight_node,accept_node; };
+struct FeWorldMapView { UgBuf buffers[2]; int nbuf; int map,mini,highlight,car,mini_node,highlight_node,pulse_node,accept_node; };
 typedef struct MapRead { int count,bad; double x,y,extent; } MapRead;
 static uint32_t rd32(const unsigned char *p){return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static float rdf(const unsigned char *p){uint32_t v=rd32(p);float f;memcpy(&f,&v,4);return f;}
@@ -132,6 +132,7 @@ static int add_pack(FeWorldMap *m,UgAssets *a,const char *name){
 #define WM_MAP 0x90fe80f3u      /* Track4000_map.tga, 352.75 square at (116,6) */
 #define WM_ICON 0x2c225880u     /* Minimap_Icon_Circuit.tga 10x10 template */
 #define WM_SELECTOR 0x4f649313u /* Minimap_GPS_Selector.tga 50x50 */
+#define WM_SELECTOR_2 0x4f649314u
 static int find_name(GvScreen *s,uint32_t h){for(int i=0;i<s->scene.n;i++)if(s->scene.nodes[i].obj->name_hash==h)return i;return -1;}
 static int fail(FeWorldMap *m,GvScreen *s,const char *msg){snprintf(m->status,sizeof m->status,"%s",msg);if(s)snprintf(s->status,sizeof s->status,"%s",msg);return 0;}
 int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
@@ -163,7 +164,7 @@ int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
  int ids[]={v->map,v->mini,v->highlight,v->car};for(unsigned i=0;i<4;i++)if(!ug_texlib_pixels(&a->tex,ids[i]-1))return fail(m,s,"world map required retail texture undecodable");
  UgTexture *map=&a->tex.t[v->map-1];if(map->fmt==UG_PF_DXT3){int zero=1;size_t count=(size_t)map->w*map->h;for(size_t i=0;i<count;i++)if(map->rgba[4*i+3]){zero=0;break;}if(zero){for(size_t i=0;i<count;i++)map->rgba[4*i+3]=255;map->opaque_mips=1;}}
  int node=find_name(s,WM_MAP);if(node<0)return fail(m,s,"world map node missing");s->scene.nodes[node].tex_override=v->map;
- v->mini_node=find_name(s,WM_ICON);v->highlight_node=find_name(s,WM_SELECTOR);v->accept_node=-1;
+ v->mini_node=find_name(s,WM_ICON);v->highlight_node=find_name(s,WM_SELECTOR);v->pulse_node=find_name(s,WM_SELECTOR_2);v->accept_node=-1;
  if(v->mini_node<0||v->highlight_node<0)return fail(m,s,"world map icon templates missing");
  /* The in-game package draws InGameCommon minimap art (selector, car, icons). */
  int sel=ug_assets_texture_for(a,"Minimap_GPS_Selector.tga")+1,icon=ug_assets_texture_for(a,"Minimap_Icon_Circuit.tga")+1;
@@ -172,6 +173,8 @@ int fwm_bind(FeWorldMap *m,GvScreen *s,UgAssets *a){
  for(int i=0;i<s->scene.n;i++){UgNode *q=&s->scene.nodes[i];if(q->tex)continue;
   if(q->obj->name_hash==0x4f649313u||q->obj->name_hash==0x4f649314u)q->tex_override=sel;
   else if(q->obj->name_hash==0x7e34c30fu||q->obj->name_hash==0x83f0594bu)q->tex_override=v->car;}
+ /* Both rings follow the selection; their parking place is beside the 4:3 frame, which a wide screen shows. */
+ s->scene.nodes[v->highlight_node].app_hidden=1;if(v->pulse_node>=0)s->scene.nodes[v->pulse_node].app_hidden=1;
  m->status[0]=0;return fwm_sync(m,s);
 }
 /* Category rows (retail 0x4ee46f-0x4ee5b6): all 14 authored slots are hidden (0x4ee480), then
@@ -272,15 +275,20 @@ static int clip_images(UgCanvas *cv,int first,const FeMapProjection *p) {
  memcpy(cv->v+first,result,(size_t)written*sizeof result[0]);cv->n=first+written;
  return 1;
 }
+static void selector_ring(const struct FeWorldMapView *v,const GvScreen *s,UgCanvas *cv,int node,float x,float y){
+ if(node<0)return;
+ const float *w=s->scene.nodes[node].props.w; /* current values of the ring's own animation */
+ ug_cv_image_rect(cv,UG_RECT_C(x,y,w[UG_P_SIZE],w[UG_P_SIZE+1]),v->highlight,
+  UG_RGBA(ug_clamp8(w[0]),ug_clamp8(w[1]),ug_clamp8(w[2]),ug_clamp8(w[3])));
+}
 int fwm_draw(FeWorldMap *m,GvScreen *s,UgCanvas *cv){
  if(!m||!m->view||!s||!cv||m->status[0]||!valid_projection(&m->projection))return 0;
  struct FeWorldMapView *v=m->view;
  const UgFngObject *mini=s->scene.nodes[v->mini_node].obj;
- const UgFngObject *highlight=s->scene.nodes[v->highlight_node].obj;
  for(int i=0;i<m->n;i++){FeMapIcon *q=&m->icon[i];float x,y;if(!visible(&m->projection,q->x,q->y)||!fwm_project(&m->projection,q->x,q->y,&x,&y))continue;
   unsigned char rgb[3];int type=q->kind==FWM_ICON_EVENT?HMI_EVENT:HMI_SHOP;if(!hud_minimap_tint(type,q->variant,rgb))hud_minimap_tint(type,0,rgb);
   int first=cv->n;
-  if(i==m->selected)ug_cv_image_rect(cv,UG_RECT_C(x,y,highlight->size[0],highlight->size[1]),v->highlight,highlight->color);
+  if(i==m->selected){selector_ring(v,s,cv,v->highlight_node,x,y);selector_ring(v,s,cv,v->pulse_node,x,y);}
   ug_cv_image_rect(cv,UG_RECT_C(x,y,mini->size[0],mini->size[1]),v->mini,UG_RGBA(rgb[0],rgb[1],rgb[2],mini->color.a));
   if(!clip_images(cv,first,&m->projection))return fail(m,s,"world map icon clipping allocation failed");
  }

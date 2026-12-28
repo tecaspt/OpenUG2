@@ -4,6 +4,8 @@
 #include "car_rating.h"
 #include "fe_binding.h"
 #include "fe_screen.h"
+#include "fe_menu.h"
+#include "pause_menu_layout.h"
 #include "gui_view.h"
 #include "ugui/ugui_core.h"
 #include "ugui/ugui_canvas.h"
@@ -30,6 +32,18 @@ void fel_open(FeLot *l, const FeLotCar *cars, int n, int must_buy, long long ban
     for (int i = 0; i < n; i++) if (!l->car[i].owned) { l->sel = i; break; }
 }
 
+void fel_buy_failed(FeLot *l, const char *model, int save_failed) {
+    if (!l) return;
+    if (model && model[0]) for (int i = 0; i < l->n; i++)
+        if (!l->car[i].owned && !strcmp(l->car[i].name, model)) { l->sel = i; break; }
+    l->press.button = 0;
+    memset(&l->purchase, 0, sizeof l->purchase);
+    l->preview_wait = 0;
+    l->preview[0] = 0;
+    l->preview_blocked = !save_failed;
+    l->msg = save_failed ? FEL_MSG_SAVE_FAILED : FEL_MSG_UNAVAILABLE;
+}
+
 const char *fel_selected(const FeLot *l) { return l && l->n ? l->car[l->sel].name : ""; }
 
 void fel_format_cash(char *out, unsigned cap, long long bank) {
@@ -43,11 +57,108 @@ void fel_format_cash(char *out, unsigned cap, long long bank) {
     if (cap) out[pos] = 0;
 }
 
+/* Lot buttons share the window-space swipe threshold with menu browsing.
+ * Track the originating touch device as well as the finger (or the mouse).
+ * Once disarmed, only a new down can supply another answer. */
+static int lot_dialog_hit(const GuiDialog *dialog, float x, float y) {
+    for (int i = 0; i < 2; i++) {
+        float e[4];
+        gd_spec_button_extent(&dialog->spec, i, e);
+        if (x >= e[0] && x <= e[2] && y >= e[1] && y <= e[3]) return i + 1;
+    }
+    return 0;
+}
+
+static GdInput lot_dialog_key(const SDL_Event *e) {
+    if (e->type == SDL_KEYDOWN && !e->key.repeat) {
+        switch (e->key.keysym.sym) {
+        case SDLK_LEFT: return GD_IN_LEFT;
+        case SDLK_RIGHT: return GD_IN_RIGHT;
+        case SDLK_RETURN: case SDLK_KP_ENTER: return GD_IN_ACCEPT;
+        case SDLK_ESCAPE: return GD_IN_BACK;
+        }
+    } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
+        switch (e->cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: return GD_IN_LEFT;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: return GD_IN_RIGHT;
+        case SDL_CONTROLLER_BUTTON_A: case SDL_CONTROLLER_BUTTON_START: return GD_IN_ACCEPT;
+        case SDL_CONTROLLER_BUTTON_B: case SDL_CONTROLLER_BUTTON_BACK: return GD_IN_BACK;
+        }
+    } else if (e->type == SDL_MOUSEBUTTONDOWN && e->button.which != SDL_TOUCH_MOUSEID &&
+               e->button.button == SDL_BUTTON_RIGHT) return GD_IN_BACK;
+    return GD_IN_NONE;
+}
+
+GdInput fel_dialog_event(FeLot *l, const SDL_Event *e, int w, int h) {
+    if (!l || !e || !l->purchase.open || l->purchase.closing) return GD_IN_NONE;
+    GdInput in = lot_dialog_key(e);
+    if (in) {
+        l->press.button = 0;
+        gd_input(&l->purchase, in);
+        return in;
+    }
+    if (e->type == SDL_APP_WILLENTERBACKGROUND || e->type == SDL_APP_DIDENTERBACKGROUND ||
+        (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
+          e->window.event == SDL_WINDOWEVENT_HIDDEN || e->window.event == SDL_WINDOWEVENT_SIZE_CHANGED))) {
+        l->press.button = 0;
+        return GD_IN_NONE;
+    }
+    float px, py;
+    int64_t device, finger = 0;
+    int touch = e->type == SDL_FINGERDOWN || e->type == SDL_FINGERMOTION || e->type == SDL_FINGERUP;
+    if (touch) {
+        if (e->tfinger.touchId == SDL_MOUSE_TOUCHID) return GD_IN_NONE;
+        device = e->tfinger.touchId;
+        finger = e->tfinger.fingerId;
+        px = e->tfinger.x * w;
+        py = e->tfinger.y * h;
+    } else if (e->type == SDL_MOUSEMOTION) {
+        if (e->motion.which == SDL_TOUCH_MOUSEID) return GD_IN_NONE;
+        device = e->motion.which;
+        px = e->motion.x;
+        py = e->motion.y;
+    } else if ((e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) &&
+               e->button.which != SDL_TOUCH_MOUSEID && e->button.button == SDL_BUTTON_LEFT) {
+        device = e->button.which;
+        px = e->button.x;
+        py = e->button.y;
+    } else return GD_IN_NONE;
+
+    if (w <= 0 || h <= 0 || !isfinite(px) || !isfinite(py)) {
+        l->press.button = 0;
+        return GD_IN_NONE;
+    }
+    float x, y;
+    pause_menu_to_virtual(pause_menu_transform(w, h), px, py, &x, &y);
+    int hit = lot_dialog_hit(&l->purchase, x - 320, y - 240);
+    int same = l->press.touch == touch && l->press.device == device && l->press.finger == finger;
+    if (e->type == SDL_FINGERDOWN || e->type == SDL_MOUSEBUTTONDOWN) {
+        if (l->press.button && !same) {
+            l->press.button = 0;
+            return GD_IN_NONE;
+        }
+        l->press = (FelPress){ .button = hit, .touch = touch, .device = device, .finger = finger, .x = px, .y = py };
+        return GD_IN_NONE;
+    }
+    if (!l->press.button || !same) return GD_IN_NONE;
+    if (hit != l->press.button || fabsf(px - l->press.x) >= 44.f || fabsf(py - l->press.y) >= 44.f ||
+        (e->type == SDL_MOUSEMOTION && !(e->motion.state & SDL_BUTTON_LMASK))) {
+        l->press.button = 0;
+        return GD_IN_NONE;
+    }
+    if (e->type != SDL_MOUSEBUTTONUP && e->type != SDL_FINGERUP) return GD_IN_NONE;
+    l->press.button = 0;
+    gd_input(&l->purchase, hit == 1 ? GD_IN_LEFT : GD_IN_RIGHT);
+    gd_input(&l->purchase, GD_IN_ACCEPT);
+    return GD_IN_ACCEPT;
+}
+
 int fel_leave_allowed(int must_buy) { return !must_buy; }
 
 FelEvent fel_input(FeLot *l, int in) {
     if (!l) return FEL_EV_NONE;
     if (l->purchase.open) {
+        l->press.button = 0;
         switch (in) {
         case FES_IN_LEFT: gd_input(&l->purchase, GD_IN_LEFT); break;
         case FES_IN_RIGHT: gd_input(&l->purchase, GD_IN_RIGHT); break;
@@ -60,7 +171,7 @@ FelEvent fel_input(FeLot *l, int in) {
     case FES_IN_LEFT: case FES_IN_RIGHT: {
         int next = l->sel + (in == FES_IN_LEFT ? -1 : 1);
         l->msg = FEL_MSG_NONE;
-        if (next >= 0 && next < l->n) { l->sel = next; l->preview_wait = 0; l->preview[0] = 0; }
+        if (next >= 0 && next < l->n) { l->sel = next; l->preview_wait = 0; l->preview[0] = 0; l->preview_blocked = 0; }
         return FEL_EV_NONE;
     }
     case FES_IN_ACCEPT: {
@@ -69,6 +180,7 @@ FelEvent fel_input(FeLot *l, int in) {
         if (l->car[l->sel].price > l->bank) { l->msg = FEL_MSG_NO_FUNDS; return FEL_EV_NONE; }
         GdSpec spec;
         gd_spec(&spec, GD_LOT_PURCHASE, NULL);
+        l->press.button = 0;
         gd_open(&l->purchase, &spec);
         l->msg = FEL_MSG_NONE;
         return FEL_EV_NONE;
@@ -83,8 +195,10 @@ FelEvent fel_input(FeLot *l, int in) {
 
 FelEvent fel_advance(FeLot *l, float seconds) {
     if (!l || !l->n) return FEL_EV_NONE;
-    if (seconds > 0) l->preview_wait += seconds;
-    if (l->preview_wait >= FEL_PREVIEW_DELAY) snprintf(l->preview, sizeof l->preview, "%s", l->car[l->sel].name);
+    if (!l->preview_blocked) {
+        if (seconds > 0) l->preview_wait += seconds;
+        if (l->preview_wait >= FEL_PREVIEW_DELAY) snprintf(l->preview, sizeof l->preview, "%s", l->car[l->sel].name);
+    }
     gd_update(&l->purchase, seconds);
     return gd_poll(&l->purchase) == GD_RES_FIRST ? FEL_EV_BUY : FEL_EV_NONE;
 }
@@ -240,6 +354,8 @@ void fel_sync(FeLot *l, GvScreen *s) {
     case FEL_MSG_SAME_CAR: fill_arg(l->caption, sizeof l->caption, gv_text(a, 0x7ee84e4eu, "You're already driving your %s!"), display); break;  /* CAR_SELECT_SAME_CAR */
     case FEL_MSG_MUST_BUY: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x272ebebau, "Rachel needs her car back. You have to select a new car before you leave.")); break;  /* CAR_LOT_MUST_BUY */
     case FEL_MSG_NO_FUNDS: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0xd1ac60beu, "You do not have enough bank to purchase this item.")); break;
+    case FEL_MSG_UNAVAILABLE: snprintf(l->caption, sizeof l->caption, "This car is unavailable. Please choose another car."); break;
+    case FEL_MSG_SAVE_FAILED: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0xa959b6beu, "Save Failed")); break;
     case FEL_MSG_FULL: snprintf(l->caption, sizeof l->caption, "Garage is full"); break; /* [inferred] */
     default: snprintf(l->caption, sizeof l->caption, "%s", gv_text(a, 0x7edc9715u, "Car Lot")); break;  /* CAREER_CAR_LOT_TITLE */
     }
@@ -297,5 +413,7 @@ void fel_sync(FeLot *l, GvScreen *s) {
         }
     }
     if (l->n && l->car[l->sel].rated) fe_rating_bars(s, l->car[l->sel].rating);
+    ug_scene_relayout(&s->scene);
+    fet_rail(s, l->n, l->sel);
     ug_scene_relayout(&s->scene);
 }

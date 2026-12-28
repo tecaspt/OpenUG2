@@ -1,6 +1,8 @@
 #include "nis_anim.h"
 #include "nis_bank.h"
 #include <math.h>
+#include <limits.h>
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -178,10 +180,31 @@ void nis_car_path_sample(const NisCarPath *p, int tick, float pos[3], float *yaw
 static const char *nis_ev_tok(const char *p, const char *e, char *out, size_t cap) {
     size_t n = 0;
     while (p < e && (*p == ' ' || *p == '\t')) p++;
-    while (p < e && !isspace((unsigned char)*p)) { if (n + 1 < cap) out[n++] = *p; p++; }
+    while (p < e && !isspace((unsigned char)*p)) {
+        if (n + 1 >= cap || !*p) { out[0] = 0; return e; }
+        out[n++] = *p++;
+    }
     out[n] = 0; return p;
 }
+static int nis_ev_float(const char *s, float *out) {
+    char *end; float value = strtof(s, &end);
+    if (end == s || (*end && !(*end == 'f' && !end[1])) || !isfinite(value)) return 0;
+    *out = value; return 1;
+}
+static int nis_ev_car(const char *s, int *out) {
+    char *end; errno = 0;
+    long value = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end || value < 1 || value > NIS_SCENE_CARS) return 0;
+    *out = (int)value; return 1;
+}
+static int nis_ev_int(const char *s, int *out) {
+    char *end; errno = 0;
+    long value = strtol(s, &end, 10);
+    if (errno == ERANGE || end == s || *end || value < INT_MIN || value > INT_MAX) return 0;
+    *out=(int)value; return 1;
+}
 int nis_events_parse(NisEventTrack *t, const char *text, size_t size) {
+    if (size && !text[size-1]) size--;  /* A caller may include the terminator. */
     const char *p = text, *end = text + size;
     t->n = 0;
     while (p < end) {
@@ -189,22 +212,46 @@ int nis_events_parse(NisEventTrack *t, const char *text, size_t size) {
         char tok[7][48]; const char *q = p; int nt = 0;
         while (nt < 7) { q = nis_ev_tok(q, le, tok[nt], sizeof tok[nt]); if (!tok[nt][0]) break; nt++; }
         if (nt >= 3 && !strcmp(tok[0], "EVENT:") && t->n < NIS_MAX_EVENTS) {
-            NisEvent ev; memset(&ev, 0, sizeof ev); ev.frame = strtof(tok[1], NULL);
-            if (nt >= 6 && !strcmp(tok[2], "WORLD_MESSAGE") && !strcmp(tok[3], "DOOR_POSITION")) {
-                ev.kind = NIS_EV_DOOR; ev.target = strtof(tok[4], NULL); ev.duration = strtof(tok[5], NULL);
-            } else if (nt >= 6 && !strcmp(tok[2], "CAR_AUDIO_PATTERN")) {
-                ev.kind = NIS_EV_CAR_AUDIO; ev.car = atoi(tok[3]); ev.pattern = atoi(tok[4]);
-                ev.param = (int)strtof(tok[5], NULL);          /* float truncated to int (0x75bed4) */
+            NisEvent ev; memset(&ev, 0, sizeof ev);
+            if (!nis_ev_float(tok[1], &ev.frame) || ev.frame < 0 || (double)ev.frame * 2 > INT_MAX) {
+                p = le < end ? le + 1 : end;
+                continue;
             }
-            if (nt >= 5 && (!strcmp(tok[2], "SEQ_CAR_NITRO") || !strcmp(tok[2], "SEQ_CAR_BURNOUT"))) {
-                ev.kind = !strcmp(tok[2], "SEQ_CAR_NITRO") ? NIS_EV_NITRO : NIS_EV_BURNOUT;
-                ev.car = atoi(tok[3]); ev.value = strtof(tok[4], NULL);
+            if (nt >= 6 && !strcmp(tok[2], "WORLD_MESSAGE") && !strcmp(tok[3], "DOOR_POSITION")) {
+                if (nis_ev_float(tok[4],&ev.target) && nis_ev_float(tok[5],&ev.duration)) ev.kind = NIS_EV_DOOR;
+            } else if (nt >= 6 && !strcmp(tok[2], "CAR_AUDIO_PATTERN")) {
+                float param;
+                if (nis_ev_car(tok[3],&ev.car) && nis_ev_int(tok[4],&ev.pattern) &&
+                    nis_ev_float(tok[5],&param) && (double)param >= INT_MIN && (double)param < (double)INT_MAX+1.0) {
+                    ev.param = (int)param;  /* Truncate the authored floating-point argument. */
+                    ev.kind = NIS_EV_CAR_AUDIO;
+                }
+            }
+            if (nt >= 5 && !strcmp(tok[2], "SEQ_CAR_NITRO")) {
+                if(nis_ev_car(tok[3],&ev.car) && nis_ev_float(tok[4],&ev.value))
+                    ev.kind=NIS_EV_NITRO;
+            } else if(nt >= 5 && !strcmp(tok[2], "SEQ_CAR_BURNOUT")) {
+                if (nis_ev_car(tok[3], &ev.car) && nis_ev_float(tok[4], &ev.value))
+                    ev.kind = NIS_EV_BURNOUT;
             } else if (nt >= 7 && !strcmp(tok[2], "CAR_TRIGGER_EFFECT")) {
                 if (!strcmp(tok[4], "CARFX_NITRO")) ev.effect = NIS_FX_NITRO;
                 else if (!strcmp(tok[4], "CARFX_NOS_BLOWOFF")) ev.effect = NIS_FX_NOS_BLOWOFF;
-                if (ev.effect) {
-                    ev.kind = NIS_EV_EFFECT; ev.car = atoi(tok[3]);
-                    ev.value = strtof(tok[5], NULL); ev.param = atoi(tok[6]);
+                if (ev.effect && nis_ev_car(tok[3],&ev.car) && nis_ev_float(tok[5],&ev.value) &&
+                    nis_ev_int(tok[6],&ev.param)) ev.kind = NIS_EV_EFFECT;
+            } else if (nt >= 6 && (!strcmp(tok[2], "CAR_HYDRAULIC_BOUNCE") ||
+                                   !strcmp(tok[2], "CAR_HYDRAULIC_EXTEND"))) {
+                static const char *wheel[] = {"CAR_WHEEL_FL", "CAR_WHEEL_FR", "CAR_WHEEL_RL", "CAR_WHEEL_RR"};
+                int w; for (w = 0; w < 4 && strcmp(tok[4], wheel[w]); w++);
+                ev.wheel = w;
+                if (w < 4 && nis_ev_car(tok[3], &ev.car) && nis_ev_float(tok[5], &ev.value))
+                    ev.kind = !strcmp(tok[2], "CAR_HYDRAULIC_BOUNCE") ? NIS_EV_HYD_BOUNCE : NIS_EV_HYD_EXTEND;
+            } else if (nt >= 5 && (!strcmp(tok[2], "CAR_BURNOUT_ADDITIVE") ||
+                                   !strcmp(tok[2], "CAR_BRAKE_LOCK"))) {
+                if (nis_ev_car(tok[3], &ev.car) && nis_ev_float(tok[4], &ev.value))
+                    ev.kind = !strcmp(tok[2], "CAR_BURNOUT_ADDITIVE") ? NIS_EV_BURNOUT_ADDITIVE : NIS_EV_BRAKE_LOCK;
+            } else if (nt >= 5 && !strcmp(tok[2], "SCREEN_FLASH")) {
+                if (!strcmp(tok[3], "1") && nis_ev_float(tok[4], &ev.value)) {
+                    ev.param = 1; ev.kind = NIS_EV_FLASH;
                 }
             }
             if (ev.kind) t->ev[t->n++] = ev;
@@ -212,6 +259,70 @@ int nis_events_parse(NisEventTrack *t, const char *text, size_t size) {
         p = le < end ? le + 1 : end;
     }
     return t->n;
+}
+
+float nis_flash_gain(int ticks) {
+    static const float step[6] = { 1, 1, 1, .7f, .3f, .1f };   /* docs/parity/RACE-INTRO.md, "Screen flash" */
+    return ticks >= 0 && ticks < 6 ? step[ticks] * (255.0f / 128.0f - 1) : 0;
+}
+void nis_scene_cues_sample(const NisEventTrack *track, int tick, NisSceneCues *out) {
+    float latest[NIS_SCENE_CARS][14], flash = -1;
+    memset(out, 0, sizeof *out); out->flash_tick = -1;
+    for (int c = 0; c < NIS_SCENE_CARS; c++) for (int k = 0; k < 14; k++) latest[c][k] = -INFINITY;
+    if (!track || tick < 0) return;
+    for (int i = 0; i < track->n && i < NIS_MAX_EVENTS; i++) {
+        const NisEvent *e = &track->ev[i];
+        if (!isfinite(e->frame) || e->frame < 0 || (double)e->frame * 2 > INT_MAX) continue;
+        if (e->kind == NIS_EV_FLASH) {
+            if (e->frame > tick * .5f) continue;
+            if (e->frame >= flash) { flash = e->frame; out->flash_tick = e->value > 0 ? (int)(e->frame * 2) : -1; }
+            continue;
+        }
+        if (e->car < 1 || e->car > NIS_SCENE_CARS) continue;
+        int c = e->car - 1, field = -1;
+        NisSceneCarCues *car = &out->car[c];
+        if (e->kind == NIS_EV_NITRO && isfinite(e->value)) {
+            float offsets[2] = { 2, 5 }, values[2] = { 2 * e->value, 0 };
+            for (int j = 0; j < 2; j++) {
+                float when = e->frame + offsets[j];
+                if (when <= tick * .5f && when >= latest[c][12]) {
+                    latest[c][12] = when; car->nitro = values[j];
+                }
+            }
+            continue;
+        }
+        if (e->kind == NIS_EV_BURNOUT && isfinite(e->value)) {
+            float offsets[7] = { 0, 3, e->value-20, e->value-15, e->value-10, e->value-5, e->value };
+            float values[7] = { 5, 10, 10, 8, 6, 3, 0 };
+            for (int j = 0; j < 7; j++) {
+                float when = e->frame + offsets[j];
+                if (when <= tick * .5f && when >= latest[c][10]) {
+                    latest[c][10] = when; car->burnout_additive = values[j];
+                }
+            }
+            continue;
+        }
+        switch (e->kind) {
+        case NIS_EV_CAR_AUDIO: field = 0; break;
+        case NIS_EV_HYD_BOUNCE: if (e->wheel >= 0 && e->wheel < 4) field = 1 + e->wheel; break;
+        case NIS_EV_HYD_EXTEND: if (e->wheel >= 0 && e->wheel < 4) field = 5 + e->wheel; break;
+        case NIS_EV_BURNOUT_ADDITIVE: field = 10; break;
+        case NIS_EV_BRAKE_LOCK: field = 11; break;
+        case NIS_EV_EFFECT:
+            field = e->effect == NIS_FX_NITRO ? 12 : e->effect == NIS_FX_NOS_BLOWOFF ? 13 : -1;
+            break;
+        default: break;
+        }
+        if (field < 0 || e->frame > tick * .5f || e->frame < latest[c][field]) continue;
+        latest[c][field] = e->frame;
+        if (field == 0) { car->pattern = (unsigned)e->pattern; car->pattern_tick = (int)(e->frame * 2); }
+        else if (field < 5) car->bounce[field-1] = e->value;
+        else if (field < 9) car->extend[field-5] = e->value;
+        else if (field == 10) car->burnout_additive = e->value;
+        else if (field == 11) car->brake_lock = e->value;
+        else if (field == 12) car->nitro = e->value;
+        else car->blowoff = e->value;
+    }
 }
 static void nis_door_advance(NisDoor *d, float frames) {
     if (d->rate <= 0 || frames <= 0) return;

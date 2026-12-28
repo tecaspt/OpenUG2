@@ -7,7 +7,7 @@
 #include "career_data.h"
 #include "garage.h"
 
-#define CR_SCHEMA       11u           /* 11: five tuning records per owned car */
+#define CR_SCHEMA       13u           /* 13: decal layouts and colours */
 #define CR_PAINT_SLOTS  9             /* 0 body, 1 rims, 2 calipers, 3 muffler, 4..8 reserved; value = part key, 0 = stock */
 #define CR_STARS_MAX    10            /* [data] "Every car is rated on a ten-star visual system" (LOADING_GAMEPLAY_VISUAL_RATING) */
 #define CR_MAG_COVERS   CD_MAG_COVERS
@@ -20,6 +20,7 @@
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
 #define CR_ACTIVE_MAX 64
+enum { CR_DECAL_FIRST = 97, CR_DECAL_ZONES = 7, CR_DECAL_SLOTS = 56 };
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
 
 /* One graphics-shop vinyl layer of an owned car (docs/parity/VINYLS.md). */
@@ -43,7 +44,7 @@ typedef struct CareerState {
     GarageConfig config[CR_MAX_OWNED]; /* schema 3: career-only installed configurations */
     char     owned[CR_MAX_OWNED][32];    /* car folder names */
     uint16_t nsms; uint8_t sms_ready; /* false: host must migrate after loading CareerData */
-    struct { uint32_t hash; uint8_t read; } sms[CD_MAX_SMS];
+    struct { uint32_t hash; uint8_t read, deleted; } sms[CD_MAX_SMS];
     /* schema 4 (TLV 7): per owned car, installed performance components (bit i = CareerData.perf_comp[i]) and paint */
     uint32_t perf[CR_MAX_OWNED][3];
     uint32_t paint[CR_MAX_OWNED][CR_PAINT_SLOTS];
@@ -55,9 +56,12 @@ typedef struct CareerState {
      * design token (0 = empty layer); colour[] = part keys into cd->paint[] of the VINYL group (0 = stock). */
     CrVinyl vinyl[CR_MAX_OWNED][CR_VINYL_LAYERS];
     uint8_t outrun_wins[CD_MAX_STAGES]; /* TLV 13, wins per stage */
+    uint8_t outrun_result_seen; /* CORE byte 3 from schema 12, previously reserved */
     uint32_t stage_rep[CD_MAX_STAGES];  /* TLV 16, reputation and number of the race wins of each stage */
     uint16_t stage_wins[CD_MAX_STAGES];
     uint32_t extra_visual[CR_MAX_OWNED][CD_VISUAL_SLOTS]; /* TLV 12, retail slot to part key */
+    uint32_t decal_layout[CR_MAX_OWNED][CR_DECAL_ZONES]; /* zero retains the earlier layout */
+    uint32_t decal_colour[CR_MAX_OWNED][CR_DECAL_SLOTS]; /* zero uses the original texture */
     uint32_t unique_done[CD_UNIQUE_OPPORTUNITIES];
     uint16_t unique_perf[CR_MAX_OWNED];
     uint8_t tuning[CR_MAX_OWNED][5][41]; /* retail normalized tuning records, neutral = 100 */
@@ -87,6 +91,7 @@ typedef struct CrOutcome { CrReward reward; int first_win, stage_before, stage_a
 
 uint32_t cr_race_purse(const CareerState *s, const CareerData *cd, const CdRace *race);
 int32_t cr_apply_outrun(CareerState *s, const CareerData *cd, int won);
+int cr_outrun_result_seen(const CareerState *s, const CareerData *cd);
 
 /* started=1, stage=1, intro_done=1 (Stage 0 skipped); owned = {car}, region unknown. */
 void cr_new(CareerState *s, const CareerData *cd, const char *car);
@@ -289,7 +294,10 @@ int cr_visual_menu_locked(const CareerState *, const CareerData *, int group, un
 int cr_audio_mount_available(const CareerState *, const CareerData *, unsigned slot);
 int cr_visual_offers(const CareerState *, const CareerData *, int group, unsigned slot,
                      CrVisualOffer out[CR_VIS_MAX_OFFERS]);
-enum { CR_DECAL_FIRST = 97, CR_DECAL_SLOTS = 56 };
+enum { CR_DECAL_LAYOUT_FIRST = CD_VISUAL_SLOTS + 64,
+       CR_DECAL_COLOUR_FIRST = CR_DECAL_LAYOUT_FIRST + CR_DECAL_ZONES };
+int cr_decal_layout_set(CareerState *, unsigned zone, uint32_t key);
+int cr_decal_colour_set(CareerState *, unsigned placement, uint32_t key);
 uint32_t cr_visual_decal_texture(const CdVisualPart *,unsigned slot);
 uint32_t cr_visual_decal_model(const char *car,unsigned zone,int widebody);
 const CdVisualPart *cr_visual_preview_part(const CareerState *,const CareerData *,
@@ -373,6 +381,7 @@ int  cr_vinyl_buy(CareerState *s, const CareerData *cd, int shop, int layer, con
  * Receive returns 1 only for a new receipt. Read returns 1 only for a held message. */
 int cr_sms_receive(CareerState *, uint32_t hash, int read);
 int cr_sms_read(CareerState *, uint32_t hash);
+int cr_sms_delete(CareerState *, uint32_t hash);
 int cr_sms_unread(const CareerState *);
 /* Evaluate progress-backed conditions. shop is a discovered shop index, or -1.
  * migrate marks implied receipts read; elapsed is seconds in this roam session.
@@ -381,7 +390,7 @@ int cr_sms_deliver(CareerState *, const CareerData *, int shop, double elapsed, 
 
 /* ---- car lot ---- */
 typedef struct CrLotCar { char name[32]; int32_t price; uint8_t owned, starter; } CrLotCar;
-enum { CR_LOT_OK = 0, CR_LOT_E_SAME = -1, CR_LOT_E_LOCKED = -2, CR_LOT_E_FUNDS = -3, CR_LOT_E_ARG = -4, CR_LOT_E_FULL = -5 };
+enum { CR_LOT_OK = 0, CR_LOT_E_SAME = -1, CR_LOT_E_LOCKED = -2, CR_LOT_E_FUNDS = -3, CR_LOT_E_ARG = -4, CR_LOT_E_FULL = -5, CR_LOT_E_SAVE = -6 };
 /* Stock-car cost from GLOBAL 0x34600 +0x87c; 0 when absent/invalid. The first lot choice is free. */
 int32_t cr_rule_car_price(const CareerData *cd, const char *car);
 int  cr_owns(const CareerState *s, const char *car);

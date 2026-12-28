@@ -133,6 +133,12 @@ palette=bytearray(1024)
 indexed=texture['indexed'];indices=bytes(indexed['indices'])
 for i,pixel in enumerate(indexed['palette_entries_bgra']):palette[i*4:i*4+4]=bytes(pixel)
 out=Pixels();assert lib.ha_texture_decode(41,2,2,indices,4,bytes(palette),1024,C.byref(out))==1;assert rgba(out)==indexed['expected_rgba'];release(out)
+bgra=bytes([1,2,3,4, 5,6,7,8, 9,10,11,12, 13,14,15,16])
+assert lib.ha_texture_decode(21,2,2,bgra,len(bgra),None,0,C.byref(out))==1
+assert (out.width,out.height,out.format)==(2,2,21)
+assert rgba(out)==[[3,2,1,4],[7,6,5,8],[11,10,9,12],[15,14,13,16]];release(out)
+assert lib.ha_texture_decode(21,2,2,bgra,len(bgra)-1,None,0,C.byref(out))==-1
+assert not out.rgba
 dxt3=int.from_bytes(b'DXT3','little');compressed=bytes.fromhex(texture['dxt3']['block_hex']);assert lib.ha_texture_decode(dxt3,4,4,compressed,len(compressed),None,0,C.byref(out))==1;assert rgba(out)==[texture['dxt3']['expected_rgb_each_pixel']+[a] for a in texture['dxt3']['expected_alpha_row_major']];release(out)
 low=bytes.fromhex(texture['dxt3_low_first_endpoint']['block_hex']);assert lib.ha_texture_decode(dxt3,4,4,low,16,None,0,C.byref(out))==1;assert rgba(out)==[texture['dxt3_low_first_endpoint']['expected_rgba_each_pixel']]*16;release(out)
 assert lib.ha_texture_decode(41,2,2,indices,4,bytes(palette),1023,C.byref(out))==-1

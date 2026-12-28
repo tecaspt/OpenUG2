@@ -5,6 +5,7 @@
 
 #include "physics.h"
 #include "ai.h"
+#include "inplace_sort.h"
 
 /* handbrake: rear grip lets go, the lateral velocity survives → drift */
 #define HANDBRAKE_GRIP   0.985f
@@ -395,9 +396,10 @@ int phys_drag_config_read(PhysDragConfig *out,const N2PhysicsAttr *a,
     if(!phys_drag_config_valid(&next))return 0;
     *out=next;return 1;
 }
-float phys_drag_step(PhysManual *manual,const PhysDragConfig *c,float pos[3],float vel[2],
+float phys_drag_step_nos(PhysManual *manual,const PhysDragConfig *c,float pos[3],float vel[2],
         float *heading,float *speed,float pedal,float steer,int handbrake,int shift,
-        const PhysSurface *surface,const PhysVehicle *vehicle,const PhysRideState *ride) {
+        const PhysSurface *surface,const PhysVehicle *vehicle,const PhysRideState *ride,
+        PhysDragTorqueDelta extra,const void *context) {
     if(!manual || !phys_drag_config_valid(c) || !pos || !vel || !heading || !speed ||
        !isfinite(*heading) || !isfinite(*speed) || !isfinite(vel[0]) || !isfinite(vel[1]) ||
        !isfinite(pedal) || !isfinite(steer))return 0;
@@ -415,7 +417,9 @@ float phys_drag_step(PhysManual *manual,const PhysDragConfig *c,float pos[3],flo
         int i=(int)sample,j=i<8?i+1:i;float t=sample-i;
         float lo=a->torque[i]+(c->power_level?a->torque_gain[c->power_level][i]:0);
         float hi=a->torque[j]+(c->power_level?a->torque_gain[c->power_level][j]:0);
-        force=(lo+(hi-lo)*t)*box->forward[manual->gear-1]*box->final_drive/c->wheel_radius;
+        float torque=lo+(hi-lo)*t;
+        if(extra) { float delta=extra(context,manual->rpm,manual->gear); if(isfinite(delta) && delta>0)torque+=delta; }
+        force=torque*box->forward[manual->gear-1]*box->final_drive/c->wheel_radius;
         force*=pedal*surface->accel*g_phys_tune.accel;
         force=fminf(force,a->mass_tonnes*PHYS_DRAG_GRAVITY*PHYS_DRAG_LAUNCH_GRIP);
     } else if(pedal<0 && forward>0) {
@@ -428,6 +432,12 @@ float phys_drag_step(PhysManual *manual,const PhysDragConfig *c,float pos[3],flo
     float change=(next-forward)/PHYS_TICKRATE;
     vel[0]+=x*change;vel[1]+=y*change;
     return phys_stage1_chassis_step(pos,vel,heading,speed,steer,handbrake,surface,vehicle);
+}
+
+float phys_drag_step(PhysManual *manual,const PhysDragConfig *c,float pos[3],float vel[2],
+        float *heading,float *speed,float pedal,float steer,int handbrake,int shift,
+        const PhysSurface *surface,const PhysVehicle *vehicle,const PhysRideState *ride) {
+    return phys_drag_step_nos(manual,c,pos,vel,heading,speed,pedal,steer,handbrake,shift,surface,vehicle,ride,NULL,NULL);
 }
 
 static float chassis_step(float pos[3], float vel[2], float *heading, float *speed,
@@ -466,11 +476,14 @@ static float chassis_step(float pos[3], float vel[2], float *heading, float *spe
     /* decompose velocity in the new heading frame, clamp forward, scrub side */
     float nf[2] = { cosf(*heading), sinf(*heading) }, nr[2] = { nf[1], -nf[0] };
     float vf = vel[0]*nf[0]+vel[1]*nf[1], vl = vel[0]*nr[0]+vel[1]*nr[1];
-    /* Changing surface must not instantly delete half the car's speed.
-       Above its surface limit, lose speed at the normal braking rate. */
+    /* A large thrust step cannot drive through the surface speed limit.
+       Preserve momentum on entry to a slower surface, where the car
+       should slow at the usual rate even with the accelerator held. */
     float limit = vf < 0 ? top*REVERSE_SPD_FRAC : top;
-    if (!stage1 && fabsf(vf) > limit)
+    if (!stage1 && fabsf(vf) > limit) {
+        if (vf > 0 && throttle > 0) vf = fminf(vf, fmaxf(limit, fwd));
         vf = copysignf(fmaxf(limit,fabsf(vf)-PHYS_ACCEL*BRAKE_ACCEL),vf);
+    }
     /* surface and vehicle both scale retention; keep the product a contraction
        so a slide can never be amplified. */
     if(stage1!=2) { float lat = sf->lat * vh->lat;
@@ -1048,7 +1061,7 @@ static int wall_face_geometry(const float *A,const float *B,const float *C,
     for(int a=0;a<3;a++){e1[a]=B[a]-A[a];e2[a]=C[a]-A[a];}
     n[0]=e1[1]*e2[2]-e1[2]*e2[1];n[1]=e1[2]*e2[0]-e1[0]*e2[2];n[2]=e1[0]*e2[1]-e1[1]*e2[0];
     float L=sqrtf(n[0]*n[0]+n[1]*n[1]+n[2]*n[2]);
-    if(L<1e-9f || fabsf(n[2]/L)>=.30f)return 0;
+    if(L<1e-9f || (face_min>=0 && fabsf(n[2]/L)>=.30f))return 0;
     *zlo=fminf(A[2],fminf(B[2],C[2]));*zhi=fmaxf(A[2],fmaxf(B[2],C[2]));
     if(*zhi-*zlo<face_min || *zhi-*zlo>face_max)return 0;
     return face_min<=0 || phys_wall_face_height(A,B,C)>=face_min;
@@ -1075,13 +1088,14 @@ static int cw_shape_feature(const N2Scene *s, int mi, float px, float py,
                     float face_min,float face_max,PhysWallContact *out) {
     if (mi < 0 || mi >= s->count) return 0;
     const N2Mesh *m = &s->meshes[mi];
-    if(m->prop_broken || n2_world_effect_only(m) || n2_world_body_disabled(m))return 0;
-    const float *verts=m->wall_verts?m->wall_verts:m->verts;
-    const uint16_t *idx=m->wall_verts?m->wall_idx:m->idx;
-    int nidx=m->wall_verts?m->wall_nidx:m->nidx;
+    int object_sound=face_min<0 && m->sound_object;
+    if(m->prop_broken || n2_world_effect_only(m) || (!object_sound && n2_world_body_disabled(m)))return 0;
+    const float *verts=m->wall_verts && !object_sound?m->wall_verts:m->verts;
+    const uint16_t *idx=m->wall_verts && !object_sound?m->wall_idx:m->idx;
+    int nidx=m->wall_verts && !object_sound?m->wall_nidx:m->nidx;
     /* These meshes can contain curbs as well as walls. Reject thin faces by
        thickness rather than by their elevation change along a slope. */
-    if(embedded_prop_mesh(m))face_min=fmaxf(face_min,WALL_MIN_FACE_SPAN);
+    if(!object_sound && embedded_prop_mesh(m))face_min=fmaxf(face_min,WALL_MIN_FACE_SPAN);
     float r2 = r*r;
     /* Rounding closest points at city coordinates tilts the contact normal. */
     double bestd2 = 1e30f, bcx = 0, bcy = 0, bodyx=px, bodyy=py; int btri = -1;
@@ -1128,14 +1142,14 @@ static int cw_shape_feature(const N2Scene *s, int mi, float px, float py,
             if(px!=qx || py!=qy)
                 d2=cw_segment_pair(px,py,qx,qy,p0,p1,&hx,&hy,&sx,&sy);
             if (d2 > r2) continue;
-            if(g_phys_wall_buried_hook && isnan(model_top)) {
+            if(!object_sound && g_phys_wall_buried_hook && isnan(model_top)) {
                 model_top=INFINITY;
                 if(m->wall_verts && m->wall_height>0) {
                     model_top=-INFINITY;
                     for(int v=0;v<m->nverts;v++)model_top=fmaxf(model_top,m->verts[v*5+2]);
                 }
             }
-            if(g_phys_wall_buried_hook && g_phys_wall_buried_hook(s,
+            if(!object_sound && g_phys_wall_buried_hook && g_phys_wall_buried_hook(s,
                 (px+qx)*.5f,(py+qy)*.5f,cz0,sx,sy,fminf(zhi,model_top)))continue;
             touched = 1;
             /* closest feature wins; ties go to the lower triangle index, so the
@@ -1150,9 +1164,10 @@ static int cw_shape_feature(const N2Scene *s, int mi, float px, float py,
     }
     if (btri < 0) return 0;
     float span = uhi - ulo;
-    if (span < WALL_MIN_FACE_SPAN) return 0;     /* a seam, not a barrier */
+    if (!object_sound && span < WALL_MIN_FACE_SPAN) return 0; /* a seam, not a barrier */
     if (out) {
         double distance=sqrt(bestd2);
+        out->incoming_mps=out->tangent_mps=0;out->first_prop_hit=0;
         out->mesh = mi; out->tri = btri; out->cx = bcx; out->cy = bcy;
         out->dist = (float)distance; out->pen = r - out->dist; out->span = span;
         double ox = bodyx - bcx, oy = bodyy - bcy;
@@ -1225,11 +1240,14 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
                                   pos[0]+bx,pos[1]+by,r,cz0,cz1,0,INFINITY,&c))
                 return 0;
             float vn = vel[0]*c.nx + vel[1]*c.ny;
+            c.incoming_mps=fmaxf(0,-vn*PHYS_TICKRATE);
+            c.tangent_mps=fabsf((vel[0]*c.ny-vel[1]*c.nx)*PHYS_TICKRATE);
             if(!preview && scene->meshes[src[o]].prop_id && g_phys_prop_impact_hook) {
                 float incoming[]={vel[0]*PHYS_TICKRATE,vel[1]*PHYS_TICKRATE};
                 int impact=g_phys_prop_impact_hook(scene,src[o],incoming,c.nx,c.ny);
                 if(impact==2)return 0; /* resident reload of an already fallen panel */
                 if(impact) {
+                    c.first_prop_hit=1;
                     vel[0]*=.9f;vel[1]*=.9f;
                     if(log && *hits<maxlog)log[*hits]=c;
                     return 1;
@@ -1335,7 +1353,7 @@ static int cw_resolve(float *pos, float *vel, const float obst[][4],
                 if (g_cwi.stamp[o]!=g_cwi.tick) { g_cwi.stamp[o]=g_cwi.tick; g_cwi.cand[nc++]=o; }
             }
         }
-        qsort(g_cwi.cand,(size_t)nc,sizeof *g_cwi.cand,cwi_int_cmp);
+        inplace_sort(g_cwi.cand,(size_t)nc,sizeof *g_cwi.cand,cwi_int_cmp);
         from = nobst;                        /* no linear tail unless pushed far */
         for (int k=0;k<nc;k++) {
             int o=g_cwi.cand[k];
@@ -1375,6 +1393,19 @@ int collide_body_walls_preview(float *pos,float *vel,float heading,const float b
     return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,NULL,0,ax,ay,bx,by,1);
 }
 
+int phys_body_mesh_observe(const float pos[3],const float vel[2],float heading,
+        const float bb[6],float z0,float z1,const N2Scene *scene,int mesh,PhysWallContact *out) {
+    float r,ax,ay,bx,by;
+    if (!scene || !scene->meshes || mesh<0 || mesh>=scene->count || !pos || !vel ||
+        !out || !cw_body_shape(heading,bb,&r,&ax,&ay,&bx,&by)) return 0;
+    if (!cw_shape_feature(scene,mesh,pos[0]+ax,pos[1]+ay,pos[0]+bx,pos[1]+by,
+                         r+.02f,z0,z1,scene->meshes[mesh].sound_object?-1:0,INFINITY,out)) return 0;
+    out->incoming_mps=fmaxf(0,-(vel[0]*out->nx+vel[1]*out->ny)*PHYS_TICKRATE);
+    if (out->pen<=.02f) out->incoming_mps=0;
+    out->tangent_mps=fabsf((vel[0]*out->ny-vel[1]*out->nx)*PHYS_TICKRATE);
+    return 1;
+}
+
 int collide_body_mesh_wall(float *pos,float *vel,float heading,const float bb[6],
         float z0,float z1,const N2Scene *scene,int mesh,float face_min,
         float face_max,PhysWallContact *contact) {
@@ -1383,6 +1414,8 @@ int collide_body_mesh_wall(float *pos,float *vel,float heading,const float bb[6]
     if(!cw_shape_feature(scene,mesh,pos[0]+ax,pos[1]+ay,pos[0]+bx,pos[1]+by,
                          r,z0,z1,face_min,face_max,&hit)) return 0;
     float vn=vel[0]*hit.nx+vel[1]*hit.ny;
+    hit.incoming_mps=fmaxf(0,-vn*PHYS_TICKRATE);
+    hit.tangent_mps=fabsf((vel[0]*hit.ny-vel[1]*hit.nx)*PHYS_TICKRATE);
     if(hit.pen<=1e-4f && vn>=-1e-6f) return 0;
     if(hit.pen>0){pos[0]+=hit.nx*hit.pen;pos[1]+=hit.ny*hit.pen;}
     if(vn<0){vel[0]-=vn*hit.nx;vel[1]-=vn*hit.ny;}
@@ -1552,6 +1585,56 @@ float phys_car_contacts(float carpos[3], float vel[2], float speed,
         if(0.3f+s*0.5f>thud)thud=0.3f+s*0.5f;
     }
     return thud;
+}
+
+int phys_car_observe(const AiCar *a, const AiCar *b, PhysCarObservation *out) {
+    if (!a || !b || !out) return 0;
+    float ah=a->height>1.0f?a->height:1.6f, bh=b->height>1.0f?b->height:1.6f;
+    if (a->pos[2]+ah<b->pos[2]+0.05f || b->pos[2]+bh<a->pos[2]+0.05f) return 0;
+    float al=a->half_length>1.0f?a->half_length:2.2f;
+    float aw=a->half_width>0.5f?a->half_width:1.0f;
+    float bl=b->half_length>1.0f?b->half_length:2.2f;
+    float bw=b->half_width>0.5f?b->half_width:1.0f;
+    float af[2]={cosf(a->head),sinf(a->head)}, as[2]={af[1],-af[0]};
+    float bf[2]={cosf(b->head),sinf(b->head)}, bs[2]={bf[1],-bf[0]};
+    const float axes[4][2]={{af[0],af[1]},{as[0],as[1]},{bf[0],bf[1]},{bs[0],bs[1]}};
+    float dx=b->pos[0]-a->pos[0], dy=b->pos[1]-a->pos[1];
+    float best=1e30f, nx=0, ny=0;
+    for (int i=0;i<4;i++) {
+        float ux=axes[i][0], uy=axes[i][1], dist=dx*ux+dy*uy;
+        float ar=al*fabsf(af[0]*ux+af[1]*uy)+aw*fabsf(as[0]*ux+as[1]*uy);
+        float br=bl*fabsf(bf[0]*ux+bf[1]*uy)+bw*fabsf(bs[0]*ux+bs[1]*uy);
+        float pen=ar+br-fabsf(dist);
+        if (pen < -0.02f) return 0;
+        if (pen<best) { best=pen; nx=ux*(dist>=0?1:-1); ny=uy*(dist>=0?1:-1); }
+    }
+    float vx=(a->vel[0]-b->vel[0])*PHYS_TICKRATE;
+    float vy=(a->vel[1]-b->vel[1])*PHYS_TICKRATE;
+    float closing=fmaxf(0,vx*nx+vy*ny);
+    float inva=1.0f/(a->mass>0?a->mass:1.4f), invb=1.0f/(b->mass>0?b->mass:1.4f);
+    *out=(PhysCarObservation){.normal={nx,ny},.closing_mps=closing,
+        .tangent_mps=fabsf(vx*ny-vy*nx),
+        .normal_impulse=best>0?1.1f*closing/(inva+invb):0,.overlapping=best>0};
+    /* Port contact point: midpoint of the opposing support planes and of
+       their overlapping tangent intervals. This observes the same OBBs as
+       the solver; it does not change separation or momentum. */
+    float ar=al*fabsf(af[0]*nx+af[1]*ny)+aw*fabsf(as[0]*nx+as[1]*ny);
+    float br=bl*fabsf(bf[0]*nx+bf[1]*ny)+bw*fabsf(bs[0]*nx+bs[1]*ny);
+    float at=a->pos[0]*-ny+a->pos[1]*nx,bt=b->pos[0]*-ny+b->pos[1]*nx;
+    float atr=al*fabsf(-af[0]*ny+af[1]*nx)+aw*fabsf(-as[0]*ny+as[1]*nx);
+    float btr=bl*fabsf(-bf[0]*ny+bf[1]*nx)+bw*fabsf(-bs[0]*ny+bs[1]*nx);
+    float tangent=.5f*(fmaxf(at-atr,bt-btr)+fminf(at+atr,bt+btr));
+    float normal=.5f*(a->pos[0]*nx+a->pos[1]*ny+ar+b->pos[0]*nx+b->pos[1]*ny-br);
+    out->point[0]=normal*nx-tangent*ny;out->point[1]=normal*ny+tangent*nx;
+    out->point[2]=.5f*(fmaxf(a->pos[2],b->pos[2])+fminf(a->pos[2]+ah,b->pos[2]+bh));
+    out->heading_dot=af[0]*bf[0]+af[1]*bf[1];
+    float ax=out->point[0]-a->pos[0],ay=out->point[1]-a->pos[1],az=out->point[2]-a->pos[2];
+    float bx=out->point[0]-b->pos[0],by=out->point[1]-b->pos[1],bz=out->point[2]-b->pos[2];
+    float da=sqrtf(ax*ax+ay*ay+az*az),db=sqrtf(bx*bx+by*by+bz*bz);
+    float ap=a->ride_ready?a->ride.pitch:0,bp=b->ride_ready?b->ride.pitch:0;
+    out->end_dot_a=da>0?((ax*af[0]+ay*af[1])*cosf(ap)+az*sinf(ap))/da:0;
+    out->end_dot_b=db>0?((bx*bf[0]+by*bf[1])*cosf(bp)+bz*sinf(bp))/db:0;
+    return 1;
 }
 
 int phys_ai_overlap(const AiCar *a, const AiCar *b) {

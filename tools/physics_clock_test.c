@@ -90,8 +90,30 @@ static void test_invalid_time_and_stalls(void) {
     assert(fabs(clock.remainder) < 1e-12);
 }
 
+static void test_thrust_at_limit(void) {
+    PhysVehicle car = {30, 1, 1, 1, 1, 1};
+    PhysSurface slower = PHYS_SURF_ROAD;
+    slower.topfrac = .5f;
+    float limit = g_phys_tune.top_kmh / 3.6f / PHYS_TICKRATE;
+    float p[3] = {0}, v[2] = {limit - .001f, 0}, h = 0, speed = v[0];
+    for (int tick = 0; tick < 3; tick++) {
+        phys_car_step(p, v, &h, &speed, 1, 0, 0, &PHYS_SURF_ROAD, &car);
+        assert(fabsf(speed - limit) < 1e-6f && speed == v[0]);
+    }
+    float brake = phys_vehicle_brake_decel(NULL);
+    phys_car_step(p, v, &h, &speed, 1, 0, 0, &slower, &car);
+    assert(fabsf(speed - (limit - brake)) < 1e-6f);
+    for (int tick = 0; tick < 400; tick++) {
+        float before = speed;
+        phys_car_step(p, v, &h, &speed, 1, 0, 0, &slower, &car);
+        assert(speed <= before && speed >= limit * slower.topfrac - 1e-6f);
+    }
+    assert(fabsf(speed - limit * slower.topfrac) < 1e-6f);
+}
+
 int main(void) {
     phys_selftest();
+    test_thrust_at_limit();
     test_render_cadence();
     test_invalid_time_and_stalls();
     puts("physics_clock_test: PASS (synthetic OpenUG2 contracts; no retail equivalence claim)");

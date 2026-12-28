@@ -242,6 +242,10 @@ static int specialty_preview(void)
 
 int main(void) {
     int fails = specialty_preview();
+    CHECK(fe_showroom_career_look(0,0,0));
+    CHECK(!fe_showroom_career_look(1,0,1));
+    CHECK(!fe_showroom_career_look(1,1,0));
+    CHECK(fe_showroom_career_look(1,1,1));
     /* A 350Z-shaped car: 0.333 m tyre, body shell reaching 0.317 m below its origin
        (the scene bounds carry that as the minimum, -0.317), hub at the radius. */
     const float body_bottom = -0.317f;
@@ -278,6 +282,28 @@ int main(void) {
     float wheel[4][16]; memset(wheel, 0, sizeof wheel);
     for (int k = 0; k < 4; k++) { wheel[k][0] = wheel[k][5] = wheel[k][10] = wheel[k][15] = 1; wheel[k][14] = 0.05f * k; }
     CHECK(near(fe_showroom_tyre_lowest(&scene, 0, (const float (*)[16])wheel), -0.4f));
+
+    /* Unequal source radii set one level body height; mounts remain individual. */
+    const float radii[4]={.265f,.265f,.334f,.334f};
+    const float mounts[4]={.275f,.275f,.275f,.275f};
+    float fitted_body=fe_showroom_fitted_body_z(radii,mounts);
+    CHECK(near(fitted_body,.1845f));
+    for(int k=0;k<4;k++)CHECK(near(fitted_body+mounts[k],.4595f));
+    /* Direct Eclipse draw heights and the older lot PEUGOT matrix capture. */
+    const float eclipse_r[4]={.3234f,.3234f,.3234f,.3234f};
+    const float eclipse_z[4]={.18f,.18f,.17f,.17f};
+    fitted_body=fe_showroom_fitted_body_z(eclipse_r,eclipse_z);
+    CHECK(near(fitted_body,.3084f));
+    for(int k=0;k<4;k++)CHECK(near(fitted_body+eclipse_z[k],k<2?.4884f:.4784f));
+    const float peugot_r[4]={.29545f,.29545f,.29545f,.29545f};
+    const float peugot_z[4]={.09754f,.09754f,.09754f,.09754f};
+    fitted_body=fe_showroom_fitted_body_z(peugot_r,peugot_z);
+    CHECK(near(fitted_body,.35791f));
+    CHECK(near(fitted_body+peugot_z[0],.45545f));
+    /* A pitched/rolled road pose receives only a world-Z render translation. */
+    float tilted[16]={.8f,.3f,.2f,0, -.2f,.9f,.3f,0, .3f,-.2f,.9f,0, 4,5,6,1};
+    float lifted[16];memcpy(lifted,tilted,sizeof lifted);n2_car_render_lift(lifted);
+    for(int k=0;k<16;k++)CHECK(near(lifted[k],tilted[k]+(k==14?.01f:0)));
 
     /* A wheel tier with nothing to draw cannot seat the car. */
     mesh.nidx = 0;

@@ -15,6 +15,81 @@
 #include "pause_menu_behavior_test.inc"
 #include "pause_menu_options_test.inc"
 
+static void offer_touch_checks(void) {
+    static PauseMenu p; UgNode nodes[4] = {0}; UgFngObject objects[4] = {0};
+    memset(&p, 0, sizeof p);
+    p.open = p.confirm_only = p.offer_active = 1;
+    p.offer_screen.loaded = p.offer_screen.draw_ok = 1;
+    p.offer_screen.scene.nodes = nodes; p.offer_screen.scene.n = 4;
+    for (int i = 0; i < 4; ++i) { nodes[i].obj = &objects[i]; nodes[i].visible = 1; nodes[i].wcolor.a = 255; }
+    objects[0].name_hash = 0x949f4947u; objects[1].name_hash = 0x949f4948u;
+    for (int i = 0; i < 2; ++i) {
+        objects[i+2].type = UG_OBJ_IMAGE; nodes[i+2].parent = i;
+        nodes[i+2].wa = nodes[i+2].wd = 1;
+        nodes[i+2].we = i ? 100 : -100;
+        nodes[i+2].props.w[UG_P_SIZE] = 80; nodes[i+2].props.w[UG_P_SIZE+1] = 60;
+    }
+    GdSpec spec; gd_spec(&spec, GD_ENGAGE_RACE, NULL);
+    SDL_Event e = {0}; e.tfinger.touchId = 1; e.tfinger.fingerId = 2;
+#define TOUCH(kind, px, py) do { e.type = (kind); e.tfinger.x = (px)/640.f; e.tfinger.y = (py)/480.f; offer_touch_event(&p, &e, 640, 480); } while (0)
+#define RESET_OFFER() do { gd_open(&p.confirm, &spec); p.offer_touch_button = p.offer_touch_count = 0; } while (0)
+    RESET_OFFER(); TOUCH(SDL_FINGERDOWN, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERUP, 220, 240); assert(p.confirm.closing);
+    RESET_OFFER(); TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 420, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 220, 300); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERMOTION, 264, 240);
+    TOUCH(SDL_FINGERMOTION, 220, 240); TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); e.tfinger.fingerId = 3;
+    TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 220, 240);
+    e.tfinger.fingerId = 2; TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); offer_touch_event(&p, &e, 0, 480);
+    TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); SDL_Event lost = {0};
+    lost.type = SDL_WINDOWEVENT; lost.window.event = SDL_WINDOWEVENT_FOCUS_LOST;
+    pause_menu_event(&p, &lost, NULL); TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); lost.type = SDL_APP_WILLENTERBACKGROUND;
+    pause_menu_event(&p, &lost, NULL); TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERDOWN, 220, 240); p.offer_screen.loaded = 0; pause_drop_dialog(&p); p.offer_active = 1; p.offer_screen.loaded = 1;
+    TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    nodes[2].visible = 0; TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 220, 240);
+    assert(!p.confirm.closing); nodes[2].visible = 1;
+    TOUCH(SDL_FINGERDOWN, 220, 240); nodes[2].visible = 0;
+    TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing); nodes[2].visible = 1;
+    TOUCH(SDL_FINGERDOWN, 220, 240); p.offer_screen.draw_ok = 0;
+    TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing); p.offer_screen.draw_ok = 1;
+    TOUCH(SDL_FINGERDOWN, 220, 240); e.tfinger.fingerId = 99;
+    TOUCH(SDL_FINGERUP, 220, 240); e.tfinger.fingerId = 3;
+    TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 220, 240);
+    e.tfinger.fingerId = 2; TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    for (int i = 0; i < 3; i++) { e.tfinger.fingerId = i; TOUCH(SDL_FINGERDOWN, 220, 240); }
+    for (int i = 0; i < 2; i++) { e.tfinger.fingerId = i; TOUCH(SDL_FINGERUP, 220, 240); }
+    e.tfinger.fingerId = 3; TOUCH(SDL_FINGERDOWN, 220, 240); TOUCH(SDL_FINGERUP, 220, 240);
+    e.tfinger.fingerId = 2; TOUCH(SDL_FINGERUP, 220, 240);
+    assert(!p.confirm.closing && !p.offer_touch_count);
+    for (int i = 0; i <= TC_MAX_TOUCHES; i++) { e.tfinger.fingerId = i; TOUCH(SDL_FINGERDOWN, 220, 240); }
+    for (int i = 0; i <= TC_MAX_TOUCHES; i++) { e.tfinger.fingerId = i; TOUCH(SDL_FINGERUP, 220, 240); }
+    assert(!p.confirm.closing && !p.offer_touch_count);
+    TOUCH(SDL_FINGERDOWN, 220, 240); nodes[2].wcolor.a = 0; offer_check_touch(&p);
+    nodes[2].wcolor.a = 255; TOUCH(SDL_FINGERUP, 220, 240); assert(!p.confirm.closing);
+    p.offer_lines = 12; p.offer_visible_lines = 8; p.offer_scroll = 0;
+    TOUCH(SDL_FINGERDOWN, 600, 300); TOUCH(SDL_FINGERUP, 600, 300);
+    assert(p.offer_scroll == 1 && !p.confirm.closing);
+    p.offer_active = 0; float extent[4]; gd_spec_button_extent(&p.confirm.spec, 0, extent);
+    float fx = 320 + (extent[0]+extent[2])/2, fy = 240 + (extent[1]+extent[3])/2;
+    TOUCH(SDL_FINGERDOWN, fx, fy); TOUCH(SDL_FINGERUP, fx, fy); assert(!p.confirm.closing);
+    p.dlg_loaded = p.dlg_v.scr.draw_ok = 1; p.dlg_v.scr.scene = p.offer_screen.scene;
+    p.dlg_v.b1 = 0; p.dlg_v.b2 = 1;
+    TOUCH(SDL_FINGERDOWN, fx, fy); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERUP, fx, fy); assert(p.confirm.closing);
+    RESET_OFFER(); p.offer_active = 1;
+    p.offer_map = 1; objects[0].name_hash = 0x949f4946u; objects[1].name_hash = 0x949f4947u;
+    TOUCH(SDL_FINGERDOWN, 420, 240); assert(!p.confirm.closing);
+    TOUCH(SDL_FINGERUP, 420, 240); assert(p.confirm.closing);
+#undef TOUCH
+#undef RESET_OFFER
+}
+
 static void focused_checks(void) {
     authored_checks();
     PauseMenu *duration = (PauseMenu *)calloc(1, sizeof *duration);
@@ -130,7 +205,7 @@ int main(int argc, char **argv) {
     if (!strcmp(argv[1], "behavior-timeline")) { behavior_timeline(argc, argv); return 0; }
     if (!strcmp(argv[1], "behavior-blink")) { behavior_blink(argv[2]); return 0; }
     if (!strcmp(argv[1], "behavior-resume")) { behavior_resume(argv[2]); return 0; }
-    if (!strcmp(argv[1], "checks")) { focused_checks(); touch_back_checks(); return 0; }
+    if (!strcmp(argv[1], "checks")) { focused_checks(); touch_back_checks(); offer_touch_checks(); return 0; }
     if (!strcmp(argv[1], "confirm")) {   /* M6: a lone confirmation dialog, no resources: logic only */
         PauseMenu *c = (PauseMenu *)calloc(1, sizeof *c);
         int fails = 0;

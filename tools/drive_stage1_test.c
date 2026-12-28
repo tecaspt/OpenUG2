@@ -8,6 +8,7 @@
 #include <string.h>
 #include "drive_stage1.h"
 #include "car_rating.h"
+#include "rival_engine.h"
 #ifdef NDEBUG
 #error assertions required
 #endif
@@ -28,6 +29,52 @@ static int configured_init(Stage1Drive *s,const DrvCar *car,const ResCar *air,fl
     return result?result:stage3_drive_brakes(s,&brakes,0,0);
 }
 static const ResCar resistance={.drag=.0005f,.front=.12f,.rear=.18f,.limit_mph=0};
+static void rival_engine_fit_test(void) {
+    assert(!rival_nitrous_stage(0) && !rival_nitrous_stage(2));
+    assert(rival_nitrous_stage(3)==1.0f/3 && rival_nitrous_stage(4)==2.0f/3);
+    assert(rival_nitrous_stage(5)==1 && rival_nitrous_stage(6)==1);
+    DrvCar light=car(1.2f),heavy=car(1.8f);
+    AiEngine a={0},b={0};
+    assert(rival_engine_build(&a,&light,&resistance));
+    assert(rival_engine_build(&b,&heavy,&resistance));
+    assert(a.bins>=4 && b.bins>=4 && isfinite(a.top) && isfinite(b.top));
+    for(int i=0;i<a.bins;i++)assert(isfinite(a.accel[i]) && a.accel[i]>0);
+    for(int i=0;i<b.bins;i++)assert(isfinite(b.accel[i]) && b.accel[i]>0);
+    assert(memcmp(&a,&b,sizeof a)!=0);
+    DrvCar nitrous=car(1.2f);nitrous.nos_capacity=5;nitrous.nos_torque=.7f;
+    AiEngine boosted={0};assert(rival_engine_build_level(&boosted,&nitrous,&resistance,1));
+    assert(memcmp(&a,&boosted,sizeof a));
+    RivalFit queue[2]={0};
+    rival_engine_store(queue,2,"A",&a);
+    rival_engine_store(queue,2,"AB",&b);
+    rival_engine_store(queue,2,"C",&a);
+    assert(!rival_engine_find(queue,2,"C") && !rival_engine_find(queue,2,""));
+    const AiEngine *read=rival_engine_find(queue,2,"AB");
+    assert(read && !memcmp(read,&b,sizeof b));
+    read=rival_engine_find(queue,2,"A");
+    assert(read && !memcmp(read,&a,sizeof a));
+    rival_engine_store(queue,2,"A",&b);
+    read=rival_engine_find(queue,2,"A");
+    assert(read && !memcmp(read,&b,sizeof b));
+    queue[0].boosted=boosted;queue[0].fraction=.5f;queue[0].capacity=5;
+    AiCar racer={0};racer.engine=a;
+    assert(rival_bottle_cached(queue,2,"A",.5f,&racer));
+    assert(racer.nos.capacity==5 && racer.nos.left==5 && !memcmp(&racer.engine,&a,sizeof a));
+    assert(!rival_bottle_cached(queue,2,"AB",.5f,&racer) && !racer.nos.capacity && !racer.boosted.bins);
+    assert(!rival_bottle_cached(queue,2,"A",NAN,&racer));
+    assert(!rival_bottle_fit(queue,2,"A",1,&racer,NULL,0) && !racer.boosted.bins);
+    assert(!rival_bottle_fit(queue,2,"",.5f,&racer,NULL,0) && !racer.nos.left);
+    assert(rival_bottle_cached(queue,2,"A",.5f,&racer));
+    assert(!memcmp(&racer.engine,&a,sizeof a));
+    rival_engine_store(queue,2,"A",&a);
+    assert(!rival_bottle_cached(queue,2,"A",.5f,&racer));
+    AiEngine saved=a;
+    light.mass=0;
+    assert(!rival_engine_build(&a,&light,&resistance));
+    assert(!memcmp(&a,&saved,sizeof a));
+    assert(!rival_engine_build(&a,NULL,&resistance));
+    assert(!rival_engine_build(NULL,&heavy,&resistance));
+}
 typedef struct { Stage1Drive drive;float p[3],v[2],h,s;int tick; } Trace;
 static void init(Trace *t,float mass){memset(t,0,sizeof *t);DrvCar c=car(mass);assert(configured_init(&t->drive,&c,&resistance,0)==0);}
 /* Invented resources: neutral composition except a half-grip tyre profile.
@@ -548,13 +595,22 @@ static void tests(void){
     }
     Trace reference;init(&reference,1.2f);
     for(int k=0;k<600;k++)step(&reference,k<420?1:0,0,15);
-    int rates[]={30,60,90,144,240};
+    int rates[]={15,30,60,90,144,240};
     for(unsigned r=0;r<sizeof rates/sizeof *rates;r++){
         Trace t;init(&t,1.2f);clock=(PhysClock){0};
+        Stage1Drive bottle={.ready=1,.nos_capacity=3.0f};
+        stage1_nos_fill(&bottle);
         for(int frame=0;frame<10*rates[r];frame++){
             int n=phys_clock_steps(&clock,1.0/rates[r]);
-            for(int k=0;k<n;k++)step(&t,t.tick<420?1:0,0,15);
+            for(int k=0;k<n;k++){
+                /* Hold for one simulated second, then release for the rest. */
+                int held=t.tick<60;
+                int level=stage1_nos_tick(&bottle,held);
+                assert(level==held);
+                step(&t,t.tick<420?1:0,0,15);
+            }
         }
+        assert(fabsf(bottle.nos_remaining-2.0f)<1e-5f && !bottle.nos_on);
         assert(t.tick==reference.tick&&t.s==reference.s&&t.p[0]==reference.p[0]);
         assert(!memcmp(&t.drive,&reference.drive,sizeof t.drive));
     }
@@ -675,6 +731,20 @@ static void retail_car(long row,const char *name){
     DrvCar stock,up;DrvUpgrade full={0},part={0};
     unsigned char *rec=malloc(0x890);assert(rec);
     assert(stage1_car_read(g_data,g_len,name,&stock));
+    { RivalFit cache[1]={0};AiCar trial={0};AiEngine marker={.bins=1};trial.engine=marker;
+      rival_engine_store(cache,1,name,&marker);
+      DrvUpgrade kit={0};kit.nitrous=1;DrvCar fitted;
+      if(stage1_car_read_upgraded(g_data,g_len,name,&kit,&fitted) && fitted.nos_capacity>0 && fitted.nos_torque>0) {
+        int ok=rival_bottle_fit(cache,1,name,1,&trial,g_data,g_len);
+        if(strcmp(name,"TAXI"))assert(ok);
+        if(ok) {
+          assert(trial.nos.capacity==fitted.nos_capacity && trial.boosted.bins>=4);
+          assert(rival_bottle_cached(cache,1,name,1,&trial));
+          assert(!rival_bottle_cached(cache,1,name,.5f,&trial) && !trial.nos.capacity);
+        }
+      } else assert(!strcmp(name,"TAXI"));
+      assert(!memcmp(&trial.engine,&marker,sizeof marker)); }
+
     assert(stage1_car_read_upgraded(g_data,g_len,name,NULL,&up)&&same_car(&up,&stock));
     DrvUpgrade z={0};
     assert(stage1_car_read_upgraded(g_data,g_len,name,&z,&up)&&same_car(&up,&stock));
@@ -958,6 +1028,35 @@ static void drag_composition_test(void){
     assert(!stage1_drag_config(&tuned.drive,&b,&bc));
     assert(!memcmp(&b,&old,sizeof b)&&!memcmp(&bc,&old_config,sizeof bc));
 }
+static float drag_nos_trial(const PhysDragConfig *config,const Stage1Drive *drive,
+                            PhysManual *manual,float mps,int shift,int boosted) {
+    float p[3]={0},v[2]={mps/PHYS_TICKRATE,0},heading=0,speed=v[0];
+    phys_drag_step_nos(manual,config,p,v,&heading,&speed,.05f,0,0,shift,NULL,NULL,NULL,
+                       boosted?stage1_drag_nos_torque:NULL,drive);
+    return speed;
+}
+static void drag_nos_test(void) {
+    Trace t;init(&t,1.2f);Stage1Drive *drive=&t.drive;
+    drive->drivetrain.car.nos_torque=.7f;drive->nos_capacity=drive->nos_remaining=4;
+    drive->nos_on=1;drive->drivetrain.nos_level=1;
+    N2PhysicsAttr source;PhysDragConfig config;assert(stage1_drag_config(drive,&source,&config));
+    PhysManual a={0},b={0};
+    float normal=drag_nos_trial(&config,drive,&a,5,0,0);
+    float boost=drag_nos_trial(&config,drive,&b,5,0,1);
+    assert(boost>normal && a.rpm==b.rpm && a.gear==b.gear);
+    drive->nos_on=0;a=(PhysManual){0};b=(PhysManual){0};
+    assert(drag_nos_trial(&config,drive,&a,5,0,0)==drag_nos_trial(&config,drive,&b,5,0,1));
+    drive->nos_on=1;drive->nos_remaining=0;a=(PhysManual){0};b=(PhysManual){0};
+    assert(drag_nos_trial(&config,drive,&a,5,0,0)==drag_nos_trial(&config,drive,&b,5,0,1));
+    drive->nos_remaining=4;a=(PhysManual){0};b=(PhysManual){0};
+    assert(drag_nos_trial(&config,drive,&a,5,1,0)==drag_nos_trial(&config,drive,&b,5,1,1));
+    a=(PhysManual){0};b=(PhysManual){0};
+    assert(drag_nos_trial(&config,drive,&a,100,0,0)==drag_nos_trial(&config,drive,&b,100,0,1));
+    a=(PhysManual){.failed=1};b=(PhysManual){.failed=1};
+    assert(drag_nos_trial(&config,drive,&a,5,0,0)==drag_nos_trial(&config,drive,&b,5,0,1));
+    a=(PhysManual){0};b=(PhysManual){0};
+    assert(drag_nos_trial(&config,drive,&a,5,0,0)<drag_nos_trial(&config,drive,&b,5,0,1));
+}
 static void press(Stage1Drive *s,int up,int down){stage1_drive_controls(s,1,up,down);stage1_drive_controls(s,1,0,0);}
 static void manual_tests(void){
     Trace t,other;init(&t,1.2f);init(&other,1.2f);Stage1Drive *s=&t.drive;
@@ -1022,7 +1121,8 @@ static void automatic_trace_test(void){
 int main(int argc,char **argv){
     parser_test();
     if(argc>1 && !strcmp(argv[1],"--parser-only")) { puts("Stage 1 parser tests passed"); return 0; }
-    automatic_trace_test();manual_tests();numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();phys_selftest();drift_parser1();drift_mode1();
+    rival_engine_fit_test();
+    automatic_trace_test();manual_tests();numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();drag_nos_test();phys_selftest();drift_parser1();drift_mode1();
     if(argc>1&&argv[1]&&argv[1][0])setenv("OPENUG2_TEST_DATA",argv[1],1);
     retail_test();
     puts("Stage 1 gameplay adapter tests passed");return 0;

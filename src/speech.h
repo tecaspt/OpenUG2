@@ -6,6 +6,7 @@
 #include <stdint.h>
 
 typedef struct Speech Speech;   /* opaque */
+typedef struct SpeechOutrun SpeechOutrun;
 
 typedef enum SpeechCue {
     SPEECH_INTRO_SMS,
@@ -26,9 +27,35 @@ int speech_intro_offset(unsigned scene, unsigned camera, int race_mode_three,
                         const unsigned char *idx, size_t size, uint32_t *offset);
 /* Loads one selected race-intro clip; caller owns it and mixes/stops it as other Speech clips. */
 Speech *speech_load_intro(const char *root, unsigned scene, unsigned camera, int race_mode_three);
+/* Load one indexed NIS tuple using the installed stream index. Caller owns the clip. */
+Speech *speech_load_nis(const char *root, uint16_t event, const unsigned char bits[3], unsigned unit);
+/* A valid index may have no entry for a tuple. ERROR also covers malformed data
+ * and a mapped stream that could not be decoded. Caller owns any returned clip. */
+enum { SPEECH_NIS_ERROR = -1, SPEECH_NIS_UNMAPPED = 0, SPEECH_NIS_LOADED = 1 };
+Speech *speech_load_nis_checked(const char *root, uint16_t event, const unsigned char bits[3],
+                                unsigned unit, int *status);
 
 /* Load the mapped clips in one archive pass. Each unavailable clip is NULL. */
 void speech_load_cues(const char *dataroot, Speech *clips[SPEECH_CUE_COUNT]);
+
+/* Indexed Outrun takes; only the selected take is decoded. */
+SpeechOutrun *speech_outrun_load(const char *dataroot);
+SpeechOutrun *speech_outrun_from_index(const unsigned char *idx, size_t idx_size,
+                                      const unsigned char *bank, size_t bank_size);
+void speech_outrun_destroy(SpeechOutrun *bank);
+SpeechOutrun *speech_outrun_load_file(const char *path);
+int speech_outrun_select_id(SpeechOutrun *bank, unsigned moment_mask,
+                            unsigned voice_mask, uint32_t random_value, size_t *id);
+size_t speech_outrun_count(const SpeechOutrun *bank);
+int speech_outrun_info(const SpeechOutrun *bank, size_t index,
+                       unsigned *moment_mask, unsigned *voice_mask);
+size_t speech_outrun_bytes(const SpeechOutrun *bank);
+Speech *speech_outrun_decode(const SpeechOutrun *bank, size_t index);
+typedef struct SpeechOutrunSession { unsigned voice; int active, first; } SpeechOutrunSession;
+int speech_outrun_start(SpeechOutrunSession *state, int result_seen, uint32_t random_value,
+                        unsigned *moment, unsigned *voice);
+int speech_outrun_result(SpeechOutrunSession *state, int won, uint32_t random_value,
+                         unsigned *moment, unsigned *voice);
 
 /* Decode a MicroTalk stream by zero-based SCHl ordinal at its native rate. */
 Speech *speech_create(const char *dataroot, int stream);
@@ -47,12 +74,14 @@ void speech_stop(Speech *s);
 /* ADDS the line's current samples into out[0..n) (mono S16), saturating, never overwriting —
  * sfx_play.h's sfx_mix_s16 with the voice bookkeeping this module owns. Audio thread only. */
 void speech_render(Speech *s, int16_t *out, int n);
+/* Interleaved stereo; mono cues are duplicated at their existing level. */
+void speech_render_stereo(Speech *s, int16_t *out, int n);
 
 /* The voice handle of the last accepted request, 0 once it has ended or never played.
  * Read-only. */
 int speech_voice(const Speech *s);
 
-/* Bytes of decoded mono PCM held by this clip. */
+/* Bytes of decoded PCM held by this clip (including its legacy mono fold). */
 size_t speech_bytes(const Speech *s);
 
 #endif /* OPENUG2_SPEECH_H */

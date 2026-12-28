@@ -40,17 +40,20 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
     for (int k = 0; k < n; k++) {
         const AiCar *c = cars[k].car;
         if (!cars[k].present || !(dt > 0)) {
-            if (!cars[k].present) { drive[k] = (OpsDrive){0}; audio_opponent_set(k, 0, 0, 0, 1, OPS_CUTOFF_OPEN); }
+            if (!cars[k].present) { drive[k] = (OpsDrive){0}; audio_opponent_pan(k, 0); audio_opponent_set(k, 0, 0, 0, 1, OPS_CUTOFF_OPEN); }
             continue;
         }
         if (local && local->index == k) {
             drive[k] = (OpsDrive){0};
+            audio_opponent_pan(k, 0);
             audio_opponent_set(k, fminf(1, fmaxf(0, local->revs)), local->load, 1, 1, OPS_CUTOFF_OPEN);
             continue;
         }
         float dx = c->pos[0] - cam[0], dy = c->pos[1] - cam[1], camera_m = hypotf(dx, dy);
         float from = mix->from_player ? hypotf(c->pos[0] - player[0], c->pos[1] - player[1]) : camera_m;
         float bearing = atan2f(look[0] * dy - look[1] * dx, look[0] * dx + look[1] * dy);
+        /* View right is cross(forward, world up), so positive cross is left. */
+        audio_opponent_pan(k, g_audio_spatial_enabled ? -bearing : 0);
         /* Poses move in whole ticks, so one frame's change is noisy; retail filters it as well. */
         if (drive[k].started) drive[k].opening += ((camera_m - drive[k].last_m) / dt - drive[k].opening) * (1 - expf(-dt / .15f));
         float revs = cars[k].transmitted ? cars[k].revs : opponent_revs(&drive[k], c, dt);
@@ -80,11 +83,12 @@ static inline void traffic_audio_frame(SDL_AudioDeviceID adev, const char *datar
     trs_assign(voice, fresh, metres, n);
     float level = powf(10, mix->level_db / 20);
     for (int v = 0; v < TRS_VOICES; v++) {
-        if (voice[v] < 0) { audio_traffic_set(v, serial[v], 1, 0, 0); continue; }
+        if (voice[v] < 0) { audio_traffic_pan(v, 0); audio_traffic_set(v, serial[v], 1, 0, 0); continue; }
         const AiCar *c = cars[voice[v]].car;
         float dx = c->pos[0] - cam[0], dy = c->pos[1] - cam[1], camera_m = hypotf(dx, dy);
         float from = mix->from_player ? metres[voice[v]] : camera_m, mps = c->spd * PHYS_TICKRATE;
         float bearing = atan2f(look[0] * dy - look[1] * dx, look[0] * dx + look[1] * dy);
+        audio_traffic_pan(v, g_audio_spatial_enabled ? -bearing : 0);
         if (fresh[v]) { serial[v] = ++engines; opening[v] = 0; }
         else opening[v] += ((camera_m - last_m[v]) / dt - opening[v]) * (1 - expf(-dt / .15f));
         last_m[v] = camera_m;

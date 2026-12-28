@@ -1,7 +1,7 @@
 /* dialog_retail_test.c -- TASK-AL: renders screenshots of the three dialog families with the retail
  * resources through the pause adapter's own bind/draw path, and drives keyboard and touch to the
  * resulting answers. usage:
- *   build/dialog_retail_test DATA_DIR [SHOTS_DIR]
+ *   build/dialog_retail_test DATA_DIR [SHOTS_DIR] [LANGUAGE] [--missing-map]
  * DATA_DIR is required and must be the install root; without it, or when a retail dialog package
  * does not bind, the test FAILS (it never skips). SHOTS_DIR defaults to build/dialog-shots. The
  * families: GenericDialog_ThreeButton (Delete / No / Cancel rows: focus, keyboard, tap results),
@@ -19,6 +19,9 @@
 #include "pause_menu.h"
 #include "pause_menu_layout.h"
 #include "gui_dialog.h"
+#include "career_data.h"
+#include "race.h"
+#include "gui_view.h"
 
 static int g_checks, g_fail;
 #define CHECK(cond, ...) do { g_checks++; if (!(cond)) { g_fail++; \
@@ -54,6 +57,37 @@ static PauseMenu *g_menu;
 static const char *g_shots;
 static int W = 1280, H = 960;
 static SDL_Window *g_win;
+static float g_offer_buttons[2][2][2];
+static char g_offer_language[32];
+static int g_missing_map;
+
+/* Read input targets independently from each authored package, after its enter
+ * script. The message and race sheets have different button rows. */
+static void offer_button_targets(const char *data) {
+    UgAssets assets; char err[256]={0};
+    int ok=ug_assets_open_ingame(&assets,data,NULL,err,sizeof err);
+    CHECK(ok,"offer input-target resources: %s",err);
+    if (!ok) return;
+    snprintf(g_offer_language,sizeof g_offer_language,"%s",assets.language);
+    const char *packages[]={"UI_EngageEventDialog.fng","UI_EngageRaceDialog.fng"};
+    for (int kind=0;kind<2;kind++) {
+        GvScreen screen={0};
+        ok=gv_screen_load(&screen,&assets,packages[kind]);
+        CHECK(ok,"offer input-target package %s",packages[kind]);
+        if (!ok) continue;
+        for (int frame=0;frame<24;frame++) gv_screen_update(&screen,1000.f/60.f);
+        for (int button=0;button<2;button++) {
+            int n=ug_scene_find_name(&screen.scene,button?0x63857de0u:0xd72f002au);
+            CHECK(n>=0,"offer input target %s/%d",packages[kind],button);
+            if (n>=0) {
+                g_offer_buttons[kind][button][0]=(screen.scene.nodes[n].we+UG_SCREEN_W/2)/UG_SCREEN_W;
+                g_offer_buttons[kind][button][1]=(screen.scene.nodes[n].wf+UG_SCREEN_H/2)/UG_SCREEN_H;
+            }
+        }
+        gv_screen_free(&screen);
+    }
+    ug_assets_close(&assets);
+}
 
 /* Advances frames, drawing each, and saves the last one. */
 static void frames(int n, const char *png) {
@@ -189,11 +223,114 @@ static void test_shop_entry(void) {
     answer(GD_RES_FIRST);
 }
 
+static void offer_click(int map, int button, int touch) {
+    float x=g_offer_buttons[map][button][0],y=g_offer_buttons[map][button][1];
+    if (touch) {
+        SDL_Event e; memset(&e,0,sizeof e); e.type=SDL_FINGERDOWN;
+        e.tfinger.x=x; e.tfinger.y=y;
+        pause_menu_event(g_menu,&e,g_win);
+        frames(24, NULL); /* longer than the answer animation */
+        CHECK(pause_menu_is_open(g_menu) && pause_menu_take_confirm(g_menu) == GD_RES_NONE,
+              "holding a finger on the offer must not answer");
+        e.type=SDL_FINGERUP; pause_menu_event(g_menu,&e,g_win);
+    } else click_px((int)(W*x),(int)(H*y));
+}
+
+static void test_race_offer(const char *data) {
+    CareerData *cd=calloc(1,sizeof *cd);
+    CHECK(cd && cd_load(cd,data),"offer career data loads");
+    if (!cd) return;
+    int index=cd_find(cd,cd_hash("STAGE_0_SPRINT_0"));
+    CHECK(index>=0,"reference sprint exists");
+    if (index<0) { free(cd); return; }
+    CdRace race=cd->race[index]; free(cd);
+    CHECK(race.stage==0 && race.heat[0].track==4102 && race.purse==200,"reference event identity");
+    if (g_missing_map) {
+        CHECK(pause_menu_race_offer(g_menu,&race,0),"missing texture opens plain offer");
+        frames(24,"race_offer_missing_texture.png");
+        CHECK(!pause_menu_offer_map_info(g_menu,NULL,NULL,NULL,NULL),"missing texture negative control selects plain");
+        CHECK(pause_menu_dialog_visual_available(g_menu),"missing texture negative control renders");
+        offer_click(0,0,0); answer(GD_RES_FIRST);
+        return;
+    }
+    CHECK(pause_menu_race_offer(g_menu,&race,0),"offer opens");
+    CHECK(pause_menu_dialog_prepare(g_menu),"offer package binds");
+    frames(24,"race_offer.png");
+    int focus=-1, lines=0, scroll=-1;
+    int length=0,texture=0; const char *distance=NULL,*purse=NULL;
+    CHECK(pause_menu_offer_map_info(g_menu,&length,&distance,&purse,&texture),"map offer selected");
+    int comma=!strcmp(g_offer_language,"French") || !strcmp(g_offer_language,"German") ||
+        !strcmp(g_offer_language,"Italian") || !strcmp(g_offer_language,"Spanish") ||
+        !strcmp(g_offer_language,"Dutch") || !strcmp(g_offer_language,"Swedish") || !strcmp(g_offer_language,"Danish");
+    const char *number=comma?"2,635":"2.635";
+    const char *metric_unit=pause_menu_text(g_menu,ug_hash_upper("UI_KILOMETERS_ABBR"),NULL);
+    char metric[128]; snprintf(metric,sizeof metric,"%s %s",number,metric_unit?metric_unit:"");
+    CHECK(length==4216 && distance && !strcmp(distance,metric),"reference distance: %s (%d raw)",distance?distance:"missing",length);
+    CHECK(purse && !strcmp(purse,"200") && texture>0,"reference purse and course texture");
+    CHECK(pause_menu_dialog_visual_available(g_menu),"offer package draws");
+    CHECK(pause_menu_offer_info(g_menu,&focus,&lines,&scroll) && lines>0 && focus==1,"offer body and initial focus");
+    key(SDLK_LEFT);
+    CHECK(pause_menu_offer_info(g_menu,&focus,NULL,NULL) && focus==0,"keyboard changes focus");
+    key(SDLK_RETURN); answer(GD_RES_FIRST);
+    CHECK(pause_menu_race_offer(g_menu,&race,1),"offer reopens");
+    SDL_Event e; memset(&e,0,sizeof e); e.type=SDL_CONTROLLERBUTTONDOWN; e.cbutton.button=SDL_CONTROLLER_BUTTON_DPAD_LEFT;
+    pause_menu_event(g_menu,&e,g_win); e.cbutton.button=SDL_CONTROLLER_BUTTON_A;
+    pause_menu_event(g_menu,&e,g_win); answer(GD_RES_FIRST);
+    CHECK(pause_menu_race_offer(g_menu,&race,2),"offer opens for mouse");
+    frames(24,NULL); offer_click(1,1,0); answer(GD_RES_SECOND);
+    CHECK(pause_menu_race_offer(g_menu,&race,3),"offer opens for touch");
+    frames(24,NULL); offer_click(1,0,1); answer(GD_RES_FIRST);
+    CHECK(pause_menu_race_offer(g_menu,&race,4),"map keyboard decline opens");
+    key(SDLK_ESCAPE); answer(GD_RES_SECOND);
+    CHECK(pause_menu_race_offer(g_menu,&race,5),"map controller decline opens");
+    e.type=SDL_CONTROLLERBUTTONDOWN; e.cbutton.button=SDL_CONTROLLER_BUTTON_B;
+    pause_menu_event(g_menu,&e,g_win); answer(GD_RES_SECOND);
+    CHECK(pause_menu_race_offer(g_menu,&race,6),"map mouse accept opens");
+    frames(24,NULL); offer_click(1,0,0); answer(GD_RES_FIRST);
+    CHECK(pause_menu_race_offer(g_menu,&race,7),"map touch decline opens");
+    frames(24,NULL); offer_click(1,1,1); answer(GD_RES_SECOND);
+
+    /* A course length is independent of laps; the host supplies payout. */
+    race.heat[0].laps+=3;
+    CHECK(pause_menu_race_offer_data(g_menu,&race,0,1,12345),"imperial offer opens");
+    frames(24,"race_offer_miles.png");
+    CHECK(pause_menu_offer_map_info(g_menu,&length,&distance,&purse,NULL),"imperial map selected");
+    const char *unit=pause_menu_text(g_menu,ug_hash_upper("UI_MILES_ABBR"),NULL);
+    char expected[128]; snprintf(expected,sizeof expected,"%s %s",number,unit?unit:"");
+    CHECK(distance && !strcmp(distance,expected),"original imperial suffix behavior: %s",distance?distance:"missing");
+    const char *grouped=!comma?"12,345":!strcmp(g_offer_language,"French")?"12 345":"12.345";
+    CHECK(purse && !strcmp(purse,grouped),"localized host payout override: %s",purse?purse:"missing");
+    key(SDLK_ESCAPE); answer(GD_RES_SECOND);
+
+    /* A stored float multiplier matters at three-decimal rounding boundaries. */
+    race.heat[0].track=4003;
+    CHECK(pause_menu_race_offer(g_menu,&race,0),"rounding-boundary course opens");
+    CHECK(pause_menu_offer_map_info(g_menu,&length,&distance,NULL,NULL),"rounding-boundary map selected");
+    snprintf(metric,sizeof metric,"%s %s",comma?"3,892":"3.892",metric_unit?metric_unit:"");
+    CHECK(length==6228 && distance && !strcmp(distance,metric),"stored multiplier precision: %s",distance?distance:"missing");
+    key(SDLK_ESCAPE); answer(GD_RES_SECOND);
+
+    /* Negative control: missing data must not retain the preceding map. */
+    race.heat[0].track=0;
+    CHECK(pause_menu_race_offer(g_menu,&race,0),"missing course opens plain fallback");
+    frames(24,"race_offer_plain.png");
+    CHECK(!pause_menu_offer_map_info(g_menu,NULL,NULL,NULL,NULL),"negative control has no map");
+    CHECK(pause_menu_dialog_visual_available(g_menu),"plain negative control draws");
+    offer_click(0,1,0); answer(GD_RES_SECOND);
+    race.heat[0].track=UINT16_MAX;
+    CHECK(pause_menu_race_offer(g_menu,&race,0),"unknown course opens plain fallback");
+    CHECK(!pause_menu_offer_map_info(g_menu,NULL,NULL,NULL,NULL),"unknown track has no stale metadata");
+    frames(24,NULL); offer_click(0,0,1); answer(GD_RES_FIRST);
+}
+
 int main(int argc, char **argv) {
     const char *data = argc > 1 && argv[1][0] ? argv[1] : NULL;
     g_shots = argc > 2 && argv[2][0] ? argv[2] : "build/dialog-shots";
     if (!data) { fprintf(stderr, "usage: dialog_retail_test DATA_DIR [SHOTS_DIR] -- the retail data root is required\n"); return 2; }
     mkdir(g_shots, 0777);
+    if (argc>3) ug_assets_set_language(argv[3]);
+    g_missing_map=argc>4 && !strcmp(argv[4],"--missing-map");
+    offer_button_targets(data);
     SDL_Init(SDL_INIT_VIDEO);
     rhi_prepare_window(RHI_BACKEND_DEFAULT);
     SDL_Window *win = SDL_CreateWindow("dialog retail check", 0, 0, W, H, rhi_window_flags(RHI_BACKEND_DEFAULT) | SDL_WINDOW_HIDDEN);
@@ -206,11 +343,14 @@ int main(int argc, char **argv) {
     PauseContext c;
     pe_context_default(&c);
     pause_menu_set_context(g_menu, &c);
-    test_three_button();
-    test_help();
-    test_two_button();
-    test_shop_entry();
-    test_lot_purchase();
+    if (!g_missing_map) {
+        test_three_button();
+        test_help();
+        test_two_button();
+        test_shop_entry();
+        test_lot_purchase();
+    }
+    test_race_offer(data);
     pause_menu_destroy(g_menu);
     rhi_device_destroy();
     SDL_Quit();

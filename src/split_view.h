@@ -10,6 +10,10 @@ extern "C" {
 
 /* Effects updated before drawing consume their tick budget in the first world pass. */
 static inline int sv_effect_ticks(int view, int ticks) { return view ? 0 : ticks; }
+/* Only the first view can emit a fresh burst. Off discards the event. */
+static inline float sv_effect_burst(int view, int particles, float burst) {
+    return !view && particles ? burst : 0;
+}
 /* Effects drawn before aging finish their tick budget after the last view. */
 static inline int sv_effect_age_ticks(int view, int views, int ticks) {
     return views < 2 || view ? ticks : 0;

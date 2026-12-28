@@ -15,9 +15,6 @@
 #include "street_flare_math.h"
 #include "generated_shaders.h"   /* src/shaders/: make-embedded byte arrays */
 #include <stdlib.h>
-#ifndef N2_VULKAN
-#include "rhi_gl_state.h"   /* GL headers: road-reflection readback diagnostic only */
-#endif
 
 /* The world and car pipelines of a shader, for helpers that only get the
  * RProg (pipelines_of, below). */
@@ -488,32 +485,12 @@ static int road_reflection_log_frame(const RoadReflectionTarget *s) {
     static int on=-1; if(on<0){const char *e=getenv("OPENUG2_LOG_ROADREFL");on=e&&*e&&*e!='0';}
     return on && (s->frames<=3 || s->frames%600==0);
 }
-/* Reads the target while its pass is bound (GL only): mean RGBA, optional one-time PNG. */
+/* Reads the target while its pass is bound: mean RGBA, optional one-time PNG. */
 static void road_reflection_readback(RoadReflectionTarget *s) {
     const char *dump=getenv("OPENUG2_DUMP_ROADREFL");
     int want_dump=dump && *dump && !s->dumped;
     s->have_mean=0;
     if(!road_reflection_log_frame(s) && !want_dump)return;
-#ifndef N2_VULKAN
-    enum{W=ROAD_REFLECTION_W,H=ROAD_REFLECTION_H};
-    unsigned char *px=malloc((size_t)W*H*4);if(!px)return;
-    glReadPixels(0,0,W,H,GL_RGBA,GL_UNSIGNED_BYTE,px);
-    double sum[4]={0,0,0,0};
-    for(size_t i=0;i<(size_t)W*H;i++)for(int c=0;c<4;c++)sum[c]+=px[i*4+c];
-    for(int c=0;c<4;c++)s->mean[c]=sum[c]/((double)W*H*255.0);
-    s->have_mean=1;
-    if(want_dump) {
-        unsigned char *rgb=malloc((size_t)W*H*3);
-        if(rgb){
-            for(int y=0;y<H;y++)for(int x=0;x<W;x++)for(int c=0;c<3;c++)   /* GL rows bottom-up */
-                rgb[((size_t)y*W+x)*3+c]=px[((size_t)(H-1-y)*W+x)*4+c];
-            write_png(dump,W,H,rgb);free(rgb);
-            fprintf(stderr,"roadrefl: target written to %s\n",dump);
-        }
-        s->dumped=1;
-    }
-    free(px);
-#else
     enum{W=ROAD_REFLECTION_W,H=ROAD_REFLECTION_H};
     unsigned char *px=malloc((size_t)W*H*4);if(!px)return;
     RhiTexture target=s->color[0];
@@ -533,7 +510,6 @@ static void road_reflection_readback(RoadReflectionTarget *s) {
         s->dumped=1;
     }
     free(px);
-#endif
 }
 void free_road_reflection_target(RoadReflectionTarget *s) {
     if(!s)return;
@@ -2363,6 +2339,7 @@ GpuMesh make_wheel(float R, float halfW) {
     int nv = N*2 + 2, nt = N*4;         /* 2 rings + 2 hub centres; sides + 2 caps */
     N2Mesh m; memset(&m, 0, sizeof m);
     m.nverts = nv; m.verts = (float *)malloc(nv*5*sizeof(float));
+    if (!m.verts) return (GpuMesh){0};
     for (int i = 0; i < N; i++) {
         float a = 2.0f*(float)M_PI*i/N, cx = R*cosf(a), cz = R*sinf(a);
         float u = cosf(a)*0.5f+0.5f, v = sinf(a)*0.5f+0.5f;
@@ -2373,6 +2350,7 @@ GpuMesh make_wheel(float R, float halfW) {
     float *h0=m.verts+c0*5; h0[0]=0;h0[1]= halfW;h0[2]=0;h0[3]=0.5f;h0[4]=0.5f;
     float *h1=m.verts+c1*5; h1[0]=0;h1[1]=-halfW;h1[2]=0;h1[3]=0.5f;h1[4]=0.5f;
     m.idx = (uint16_t *)malloc(nt*3*sizeof(uint16_t)); int k=0;
+    if (!m.idx) { free(m.verts); return (GpuMesh){0}; }
     for (int i = 0; i < N; i++) {
         int j = (i+1)%N;
         m.idx[k++]=i;    m.idx[k++]=j;    m.idx[k++]=N+j;      /* tread quad */
@@ -2382,7 +2360,7 @@ GpuMesh make_wheel(float R, float halfW) {
     }
     m.nidx = k; m.cat = N2_CAR_TIRE;
     N2Scene s; s.meshes = &m; s.count = 1; s.cap = 1;
-    GpuMesh *g = upload_scene(&s); GpuMesh out = *g;
+    GpuMesh *g = upload_scene(&s); GpuMesh out = g ? *g : (GpuMesh){0};
     free(g); free(m.verts); free(m.idx);
     return out;
 }
@@ -2441,17 +2419,20 @@ void render_wheel_mesh(const RProg *r, GpuMesh *mesh, RhiTexture texture, int mo
        Keep its authored RGB (usually black) but make the backing continuous;
        TIRE and RIM retain their authored cutout textures. */
     /* Prelit traffic wheels use a cutout quad for the visible wheel face. */
-    if (mesh->car_material == N2_MAT_INTERIOR && !mesh->cbo.id) cut = 0;
+    int backing=mesh->car_material==N2_MAT_INTERIOR || mesh->car_material==N2_MAT_INTERIOR_NAMED;
+    if (backing && !mesh->cbo.id) cut = 0;
     r->p->uVColor = mesh->cbo.id?2.0f:0.0f;
     rhi_cmd_bind_texture(0,texture);
     r->p->uUseTex = texture.id?1.0f:0.0f;
     r->p->uAlphaTest = cut?1.0f:0.0f;
     r->p->uTextureAlpha = translucent?1.0f:0.0f;
-    r->p->uAlpha = 1.0f;r->p->uDecal = 0.0f;
+    /* Untextured car materials get their gloss from the caller. */
+    if (r->p->uCarModel<.5f || texture.id) r->p->uAlpha = 1.0f;
+    r->p->uDecal = 0.0f;
     uint32_t material=mesh->car_material;
-    if (!texture.id || (material!=N2_MAT_MAGSILVER && material!=N2_MAT_MAGCHROME))
+    if (!texture.id || !n2_car_rim_metal(material))
         r->p->uRimTint = 0.0f;
-    if (material==N2_MAT_RUBBER || material==N2_MAT_INTERIOR || material==N2_MAT_DULLPLASTIC) {
+    if (material==N2_MAT_RUBBER || backing || material==N2_MAT_DULLPLASTIC) {
         r->p->uSpec = 0.0f;r->p->uEnv = 0.0f;
         r->p->uClearcoat = 0.0f;
     }
@@ -2514,12 +2495,14 @@ int render_car_glass_order(const N2Scene *scene,const float mvp[16],int *order) 
 int g_tex_s3tc = 0;
 int   g_tex_aniso_max = 1;
 float g_tex_aniso     = 1.0f;
+static int g_tex_filter = 2;
 
 /* Every texture this renderer owns, so a detail change can re-apply to all of
  * them. Handles are recorded on upload and checked with rhi_texture_is_live
  * before use -- residents and the world cache destroy textures behind our back,
  * and setting a parameter on a deleted name is a GL error, not a no-op. */
-static RhiTexture *g_tex_all; static int g_tex_all_n, g_tex_all_cap;
+typedef struct { RhiTexture tex; int flat; } TrackedTexture;   /* flat = never mip-filtered */
+static TrackedTexture *g_tex_all; static int g_tex_all_n, g_tex_all_cap;
 static void tex_track(RhiTexture id) {
     if (!id.id) return;
     if (g_tex_all_n == g_tex_all_cap) {
@@ -2527,23 +2510,23 @@ static void tex_track(RhiTexture id) {
            expanding the registry, while keeping the live handles in order. */
         int live = 0;
         for (int i = 0; i < g_tex_all_n; i++)
-            if (rhi_texture_is_live(g_tex_all[i])) g_tex_all[live++] = g_tex_all[i];
+            if (rhi_texture_is_live(g_tex_all[i].tex)) g_tex_all[live++] = g_tex_all[i];
         g_tex_all_n = live;
     }
     if (g_tex_all_n == g_tex_all_cap) {
         int cap = g_tex_all_cap ? g_tex_all_cap * 2 : 256;
-        RhiTexture *t = (RhiTexture *)realloc(g_tex_all, (size_t)cap * sizeof *t);
+        TrackedTexture *t = (TrackedTexture *)realloc(g_tex_all, (size_t)cap * sizeof *t);
         if (!t) return;                       /* out of memory: just don't track it */
         g_tex_all = t; g_tex_all_cap = cap;
     }
-    g_tex_all[g_tex_all_n++] = id;
+    g_tex_all[g_tex_all_n++] = (TrackedTexture){id, 0};
 }
 /* Sampler of an uploaded texture: trilinear with the current anisotropy when
  * it has a full mip chain, bilinear on level 0 when it has not. */
 static RhiSampler tex_sampler(int mipped) {
     RhiSamplerDesc d = { RHI_FILTER_LINEAR, RHI_FILTER_LINEAR,
-                         mipped ? RHI_MIP_LINEAR : RHI_MIP_NONE,
-                         RHI_WRAP_REPEAT, RHI_WRAP_REPEAT, mipped ? g_tex_aniso : 1.0f };
+                         mipped && g_tex_filter != 0 ? RHI_MIP_LINEAR : RHI_MIP_NONE,
+                         RHI_WRAP_REPEAT, RHI_WRAP_REPEAT, mipped && g_tex_filter == 2 ? g_tex_aniso : 1.0f };
     return rhi_sampler_create(&d);
 }
 static void tex_change_sampler(RhiTexture tex, const RhiSamplerDesc *d) {
@@ -2557,6 +2540,9 @@ void render_texture_clamp(RhiTexture tex) {
     tex_change_sampler(tex, &d);
 }
 void render_texture_clamp_linear(RhiTexture tex) {
+    /* Menu pictures stay on level 0 whatever the texture filter option says. */
+    for (int i = 0; i < g_tex_all_n; i++)
+        if (g_tex_all[i].tex.id == tex.id) g_tex_all[i].flat = 1;
     const RhiSamplerDesc *cur = rhi_sampler_desc(rhi_texture_sampler(tex));
     if (!cur) return;
     RhiSamplerDesc d = *cur;
@@ -2573,23 +2559,33 @@ void render_texture_clamp_edges(RhiTexture tex) {
     d.wrap_u = d.wrap_v = RHI_WRAP_CLAMP;
     tex_change_sampler(tex, &d);
 }
-void render_texture_detail(float aniso) {
-    if (g_tex_aniso_max <= 1) { g_tex_aniso = 1.0f; return; }
+void render_texture_filter(int filter, float aniso) {
+    if (filter < 0) filter = 0;
+    if (filter > 2) filter = 2;
     if (aniso < 1.0f) aniso = 1.0f;
     if (aniso > (float)g_tex_aniso_max) aniso = (float)g_tex_aniso_max;
-    if (aniso == g_tex_aniso) return;
+    if (filter == g_tex_filter && aniso == g_tex_aniso) return;
+    g_tex_filter = filter;
     g_tex_aniso = aniso;
-    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);   /* sampler changes bind */
+    RhiStateSnapshot saved; rhi_cmd_save_state(&saved);
     int live = 0;
     for (int i = 0; i < g_tex_all_n; i++) {
-        if (!rhi_texture_is_live(g_tex_all[i])) continue;   /* freed since upload */
-        g_tex_all[live++] = g_tex_all[i];
-        RhiSamplerDesc d = *rhi_sampler_desc(rhi_texture_sampler(g_tex_all[i]));
-        d.max_anisotropy = g_tex_aniso;
-        tex_change_sampler(g_tex_all[i], &d);
+        TrackedTexture t = g_tex_all[i];
+        if (!rhi_texture_is_live(t.tex)) continue;
+        g_tex_all[live++] = t;
+        const RhiSamplerDesc *current = rhi_sampler_desc(rhi_texture_sampler(t.tex));
+        if (!current) continue;
+        RhiSamplerDesc d = *current;
+        d.mip_filter = filter && !t.flat ? RHI_MIP_LINEAR : RHI_MIP_NONE;
+        d.max_anisotropy = filter == 2 ? aniso : 1.0f;
+        tex_change_sampler(t.tex, &d);
     }
-    g_tex_all_n = live;                                 /* compact away dead ids */
+    g_tex_all_n = live;
     rhi_cmd_restore_state(&saved);
+}
+
+void render_texture_detail(float aniso) {
+    render_texture_filter(g_tex_filter, aniso);
 }
 
 /* tex_override.c: sampler + tracking for an override it has just uploaded. */

@@ -58,6 +58,8 @@ typedef struct RhiDeviceDesc {
  * SDL_WindowFlags bits to create the window with.
  * RHI_ERR_UNSUPPORTED / 0 if the backend is not compiled in. */
 RhiResult rhi_prepare_window(RhiBackend backend);
+/* Presents synchronised to the display refresh or not, from the next frame on. */
+void      rhi_set_vsync(int on);
 uint32_t  rhi_window_flags(RhiBackend backend);
 
 /* Creates the device for desc->window (GL: the context, made current) and fills
@@ -242,6 +244,8 @@ RhiResult  rhi_texture_upload(RhiTexture tex, int32_t face, int32_t level,
                               const void *data, size_t size);
 /* Fills levels 1.. from level 0 (RGB8/RGBA8 2D textures). */
 RhiResult  rhi_texture_generate_mips(RhiTexture tex);
+/* Cap a 2D texture to an authored last mip level where supported. */
+RhiResult  rhi_texture_set_max_mip_level(RhiTexture tex, int32_t level);
 /* Releases the texture; {0} is ignored. The handle becomes invalid. */
 void       rhi_texture_destroy(RhiTexture tex);
 /* 1 while the handle refers to a texture that has not been destroyed. */
@@ -494,6 +498,12 @@ RhiResult rhi_cmd_copy_main_to_texture(RhiTexture texture, int32_t x, int32_t y,
  * write masks do not apply (they are restored afterwards).
  * Only inside a frame and outside a pass. */
 RhiResult rhi_cmd_clear_main(const float color[4], float depth);
+/* Clear only depth of an active main target, preserving caller state.
+ * GL requires a draw or clear since frame start or selection. Vulkan can open it lazily.
+ * Copies and ordinary offscreen passes preserve this eligibility. */
+RhiResult rhi_cmd_clear_main_depth(float depth);
+/* Set the draw depth range, restored by rhi_cmd_restore_state. */
+RhiResult rhi_cmd_set_depth_range(float near_value, float far_value);
 
 /* Makes the physical drawable's colour, depth and stencil undefined, so a tiled
  * GPU need not load them; every pixel must be drawn afterwards. Binds it and

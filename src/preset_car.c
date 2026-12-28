@@ -219,6 +219,24 @@ static uint32_t slot_hash(const PresetCar *pc, int off) {
     return 0;
 }
 
+void pc_runtime_config(const PresetCar *pc, N2CarConfig *out) {
+    *out = pc->cfg;
+    if (out->body_kit > 0) out->body_kit--;
+    int spoiler = out->spoiler_style;
+    out->spoiler_style = 0;
+    if (spoiler >= 101) out->parts[N2_PART_SPOILER] = 1000 + spoiler - 101;
+    out->widebody = pc->widebody >= 0 ? pc->widebody + 1 : 0;
+    if (out->hood_style >= 101 && !out->parts[N2_PART_HOOD])
+        out->parts[N2_PART_HOOD] = out->hood_style;
+    out->hood_style = 0;
+    int scoop = out->parts[N2_PART_SCOOP];
+    if (scoop >= 101 && scoop <= 200) {
+        const char *roof = slot_name(pc, 104);
+        int variant = strstr(roof, "_DUAL") ? 1 : strstr(roof, "_OFFSET") ? 2 : 0;
+        out->parts[N2_PART_SCOOP] = 5000 + variant * 100 + scoop - 101;
+    }
+}
+
 static void map_look(PresetCar *pc) {
     int kit = num_after(slot_name(pc, 80), "_KIT"), v, c;
     const char *s;

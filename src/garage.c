@@ -145,6 +145,18 @@ int garage_store_put(const uint8_t *bytes,size_t len,const char *car,const Garag
  size_t n=st_container_build(result,total,v.a,v.size_a,b,(uint32_t)(v.size_b+extra));free(b);
  if(n!=total){free(result);return ST_E_IO;}*out=result;*outlen=total;return ST_OK;
 }
+int garage_store_remove(const uint8_t *bytes,size_t len,const char *car,uint8_t **out,size_t *outlen) {
+ if(!gs_car(car)||!bytes||!len||!out||!outlen)return ST_E_ARG;
+ StContainerView v;size_t at;int rc=gs_parse(bytes,len,car,&v,&at);if(rc!=ST_OK)return rc;
+ if(at==SIZE_MAX)return ST_E_NOTFOUND;
+ size_t cut=8+(size_t)gs_rd(v.b+at+4), bsize=(size_t)v.size_b-cut;
+ size_t total=ST_CONTAINER_HEADER+(size_t)v.size_a+bsize;
+ uint8_t *b=malloc(bsize?bsize:1),*result=malloc(total);
+ if(!b||!result){free(b);free(result);return ST_E_NOMEM;}
+ memcpy(b,v.b,at);memcpy(b+at,v.b+at+cut,(size_t)v.size_b-at-cut);
+ size_t n=st_container_build(result,total,v.a,v.size_a,b,(uint32_t)bsize);free(b);
+ if(n!=total){free(result);return ST_E_IO;}*out=result;*outlen=total;return ST_OK;
+}
 #ifndef _WIN32
 static int gs_dir(const char *root,const char *profile,int *out) {
  int r=open(root,O_RDONLY|O_DIRECTORY|O_NOFOLLOW);if(r<0)return errno==ENOENT?ST_E_NOTFOUND:ST_E_IO;
@@ -177,13 +189,13 @@ int garage_load(const char *root,const char *profile,const char *car,GarageConfi
  if(rc==ST_OK)rc=garage_store_get(b,n,car,out);
  free(b);return rc;
 }
-int garage_save(const char *root,const char *profile,const char *car,const GarageConfig *cfg) {
- if(!root||!st_profile_name_valid(profile)||!gs_car(car)||!garage_config_valid(cfg))return ST_E_ARG;
+static int gs_change(const char *root,const char *profile,const char *car,const GarageConfig *cfg) {
+ if(!root||!st_profile_name_valid(profile)||!gs_car(car)||(cfg&&!garage_config_valid(cfg)))return ST_E_ARG;
  int d,dirrc=gs_dir(root,profile,&d);if(dirrc!=ST_OK)return ST_E_IO;
  if(!gs_profile(d,profile)){close(d);return ST_E_IO;}
  uint8_t *old=NULL,*data=NULL;size_t oldn=0,n=0;int rc=gs_read(d,&old,&oldn);
- if(rc==ST_E_NOTFOUND)rc=ST_OK;
- if(rc==ST_OK)rc=garage_store_put(old,oldn,car,cfg,&data,&n);
+ if(rc==ST_E_NOTFOUND&&cfg)rc=ST_OK;
+ if(rc==ST_OK)rc=cfg?garage_store_put(old,oldn,car,cfg,&data,&n):garage_store_remove(old,oldn,car,&data,&n);
  free(old);
  if(rc!=ST_OK){close(d);return rc;}
  char temp[96];int f=-1;
@@ -223,13 +235,13 @@ int garage_load(const char *root,const char *profile,const char *car,GarageConfi
  if(snprintf(path,sizeof path,"%s\\%s",dir,GARAGE_FILE_NAME)>=(int)sizeof path)return ST_E_IO;
  uint8_t *b=NULL;size_t n=0;int rc=gs_win_read(path,&b,&n);if(rc==ST_OK)rc=garage_store_get(b,n,car,out);free(b);return rc;
 }
-int garage_save(const char *root,const char *profile,const char *car,const GarageConfig *cfg) {
- if(!root||!st_profile_name_valid(profile)||!gs_car(car)||!garage_config_valid(cfg))return ST_E_ARG;
+static int gs_change(const char *root,const char *profile,const char *car,const GarageConfig *cfg) {
+ if(!root||!st_profile_name_valid(profile)||!gs_car(car)||(cfg&&!garage_config_valid(cfg)))return ST_E_ARG;
  char dir[1024],path[1100],tmp[1100];if(gs_win_dir(root,profile,dir,sizeof dir)!=ST_OK||snprintf(path,sizeof path,"%s\\%s",dir,GARAGE_FILE_NAME)>=(int)sizeof path)return ST_E_IO;
  char profilepath[1100];if(snprintf(profilepath,sizeof profilepath,"%s\\%s",dir,profile)>=(int)sizeof profilepath)return ST_E_IO;
  uint8_t *profiledata=NULL;size_t profilen=0;int pr=gs_win_read(profilepath,&profiledata,&profilen);free(profiledata);if(pr!=ST_OK)return ST_E_IO;
- uint8_t *old=NULL,*data=NULL;size_t oldn=0,n=0;int rc=gs_win_read(path,&old,&oldn);if(rc==ST_E_NOTFOUND)rc=ST_OK;
- if(rc==ST_OK)rc=garage_store_put(old,oldn,car,cfg,&data,&n);
+ uint8_t *old=NULL,*data=NULL;size_t oldn=0,n=0;int rc=gs_win_read(path,&old,&oldn);if(rc==ST_E_NOTFOUND&&cfg)rc=ST_OK;
+ if(rc==ST_OK)rc=cfg?garage_store_put(old,oldn,car,cfg,&data,&n):garage_store_remove(old,oldn,car,&data,&n);
  free(old);if(rc!=ST_OK)return rc;
  HANDLE h=INVALID_HANDLE_VALUE;for(int i=0;i<128;i++){snprintf(tmp,sizeof tmp,"%s\\.openug2_garage.%lu.%d.tmp",dir,(unsigned long)GetCurrentProcessId(),i);h=CreateFileA(tmp,GENERIC_WRITE,0,NULL,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,NULL);if(h!=INVALID_HANDLE_VALUE||GetLastError()!=ERROR_FILE_EXISTS)break;}
  if(h==INVALID_HANDLE_VALUE){free(data);return ST_E_IO;}
@@ -240,3 +252,9 @@ int garage_save(const char *root,const char *profile,const char *car,const Garag
  return ok?ST_OK:ST_E_IO;
 }
 #endif
+
+int garage_save(const char *root,const char *profile,const char *car,const GarageConfig *cfg) {
+ if(!cfg)return ST_E_ARG;
+ return gs_change(root,profile,car,cfg);
+}
+int garage_remove(const char *root,const char *profile,const char *car) {return gs_change(root,profile,car,NULL);}

@@ -262,6 +262,11 @@ float phys_stage1_chassis_step(float pos[3],float vel[2],float *heading,float *s
     float steer,int handbrake,const PhysSurface *surface,const PhysVehicle *vehicle);
 /* Refresh after world-wall resolution, not car/car impulses. Returns removed
    inward speed in m/s; zero clears last frame's wall contact. */
+/* Optional full-pedal torque delta sampled after manual gearbox update. */
+typedef float (*PhysDragTorqueDelta)(const void *context,float rpm,int gear);
+float phys_drag_step_nos(PhysManual *,const PhysDragConfig *,float pos[3],float vel[2],
+        float *heading,float *speed,float throttle,float steer,int handbrake,int shift_delta,
+        const PhysSurface *,const PhysVehicle *,const PhysRideState *,PhysDragTorqueDelta,const void *);
 float phys_drag_step(PhysManual *,const PhysDragConfig *,float pos[3],float vel[2],
         float *heading,float *speed,float throttle,float steer,int handbrake,int shift_delta,
         const PhysSurface *,const PhysVehicle *,const PhysRideState *);
@@ -307,6 +312,8 @@ typedef struct {
     float pen;            /* separating depth; r-dist unless axis straddles   */
     float span;           /* union vertical span of this mesh's contacting
                              faces: a 0.10 m seam is not a wall              */
+    float incoming_mps, tangent_mps; /* velocity before contact response */
+    int first_prop_hit;   /* prop hook accepted its first knockdown */
 } PhysWallContact;
 
 /* Minimum vertical span, measured. Census over the shipped collision meshes
@@ -391,6 +398,18 @@ int phys_collect_walls(const N2Scene *s, float (*obst)[4], int *src,
  * Returns the collision thud amplitude for the audio (0 = no hit). */
 float phys_car_contacts(float carpos[3], float vel[2], float speed,
                         float heading, const float bb[6], float mass, AiCar *ais, int nai);
+/* A read-only view of a pair before response. Normal points from a to b;
+ * velocities are in m/s and impulse in tonne m/s. Near pairs include the
+ * solver's 0.01 m separation so sliding contact remains observable. */
+typedef struct {
+    float normal[2], closing_mps, tangent_mps, normal_impulse;
+    int overlapping;
+    float point[3], heading_dot, end_dot_a, end_dot_b;
+} PhysCarObservation;
+int phys_car_observe(const AiCar *a, const AiCar *b, PhysCarObservation *out);
+/* Read-only body/mesh contact, including a 2 cm contact observation margin. */
+int phys_body_mesh_observe(const float pos[3],const float vel[2],float heading,
+        const float bb[6],float z0,float z1,const N2Scene *scene,int mesh,PhysWallContact *out);
 int phys_ai_overlap(const AiCar *a, const AiCar *b);
 
 #endif

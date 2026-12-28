@@ -25,7 +25,8 @@ int main(int argc, char **argv)
     SfxGame *g = sfg_create(argv[1], RATE);
     if (!g) { printf("SKIP: no retail banks under %s\n", argv[1]); return 77; }
     unsigned gr = sfg_groups(g);
-    CHECK(gr == (SFG_HAS_IMPACT | SFG_HAS_SKID | SFG_HAS_ROAD | SFG_HAS_SHIFT), "all four groups load (got %u)", gr);
+    unsigned required=SFG_HAS_IMPACT | SFG_HAS_SKID | SFG_HAS_ROAD | SFG_HAS_SHIFT;
+    CHECK((gr & required) == required, "all four base groups load (got %u)", gr);
 
     /* 12 s scripted drive: 0-2 s silence, 2-6 s accelerate (road up, gears 1->4), 6 s crash,
      * 7-9 s slide, 9-10 s slide ends, 10-12 s stop (road down, gear 1). */

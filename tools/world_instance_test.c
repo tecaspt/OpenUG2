@@ -1013,7 +1013,7 @@ static void test_scenery_event_assembly(void) {
             float p[3]={(float)(row*10+1),0.5f,0.5f},v[2]={0,-1};
             int hits=collide_walls(p,v,(const float(*)[4])ob,(const float(*)[2])oz,
                                    nwall,1.0f,0.3f,1.8f,&scene,src,NULL,0);
-            assert(hits==((cases[i].rows>>row)&1u));
+            assert((unsigned)hits==((cases[i].rows>>row)&1u));
             assert(hits ? v[1]==0 : v[1]==-1);
         }
         free_scene(&scene);free_scene(&vista);
@@ -1587,7 +1587,7 @@ static void test_common_key_submesh_resolution(void) {
     assert(mkdir(tracks, 0777) == 0 || errno == EEXIST);
     assert(mkdir(global, 0777) == 0 || errno == EEXIST);
 
-    unsigned char companion[256], stream[4096], common[512], placement[64];
+    unsigned char companion[512], stream[4096], common[512], placement[64];
     long companion_len = make_regions(companion, sizeof companion);
     long stream_len = add_common_material_model(stream, 0, model_key, slot0, slot1);
     make_instance_record(placement, 0, -1.0f, -1.0f, 1.0f, 1.0f);
@@ -1597,6 +1597,30 @@ static void test_common_key_submesh_resolution(void) {
     n2_find_leaves(stream, section + 8, stream_len, 0x34102, types, &ntypes, 1);
     assert(ntypes == 1);
     put_u32(stream + types[0].off + 0x20, model_key);
+    /* Physical material metadata joins this section/row to the model. Both
+       files are already loaded for world assembly; no separate source is
+       needed for the join. */
+    long chunk=companion_len, payload=(chunk+8+15)&~15L;
+    put_u32(companion+chunk,0x34026);put_u32(companion+chunk+4,(unsigned long)(payload+256-chunk-8));
+    put_u32(companion+payload+0x80,123);put_u32(companion+payload+0xdc,456);
+    companion_len=payload+256;chunk=companion_len;
+    put_u32(companion+chunk,0x34107);put_u32(companion+chunk+4,8);
+    put_u16(companion+chunk+8,17);put_u16(companion+chunk+10,0);
+    companion_len=chunk+16;
+    chunk=stream_len;payload=(chunk+8+15)&~15L;
+    assert(payload+16+112<=(long)sizeof stream);
+    put_u32(stream+chunk,0x34027);put_u32(stream+chunk+4,(unsigned long)(payload+16+112-chunk-8));
+    put_u16(stream+payload+12,1);put_u32(stream+payload+16,123);put_u16(stream+payload+20,0);
+    stream_len=payload+16+112;
+    unsigned char companion_before[sizeof companion],stream_before[sizeof stream];
+    memcpy(companion_before,companion,sizeof companion);
+    memcpy(stream_before,stream,sizeof stream);
+    ObjectSoundMap sound={0};uint32_t sound_hash=0;
+    assert(object_sound_parse(companion,companion_len,stream,stream_len,&sound));
+    assert(object_sound_lookup(&sound,17u<<16,&sound_hash) && sound_hash==456);
+    assert(!memcmp(companion,companion_before,sizeof companion));
+    assert(!memcmp(stream,stream_before,sizeof stream));
+    object_sound_free(&sound);
     long common_len = make_common_tpk(common, sizeof common, slot0, slot1);
     assert(write_fixture_file(companion_path, companion, companion_len));
     assert(write_fixture_file(stream_path, stream, stream_len));
@@ -1611,6 +1635,8 @@ static void test_common_key_submesh_resolution(void) {
     assert(scene.meshes[1].mat_exact == 1 && scene.meshes[1].texkey == slot1);
     assert(scene.meshes[0].placement_id &&
            scene.meshes[0].placement_id==scene.meshes[1].placement_id);
+    assert(scene.meshes[0].sound_object && scene.meshes[1].sound_object);
+    assert(scene.meshes[0].sound_material_hash==456 && scene.meshes[1].sound_material_hash==456);
     assert(scene.meshes[0].world_base_model_key==scene.meshes[0].world_model_key &&
            scene.meshes[0].world_base_model_key==scene.meshes[1].world_base_model_key);
     free_scene(&scene); free_scene(&vista);

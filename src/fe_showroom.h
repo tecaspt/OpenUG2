@@ -2,6 +2,7 @@
 #define OPENUG2_FE_SHOWROOM_H
 #include "render.h"
 #include "career_data.h"
+#include "car_aux_paint.h"
 #include <math.h>
 #include "nis_anim.h"
 #include "shop_view.h"
@@ -220,13 +221,18 @@ typedef struct {
     const char *modes;       /* authored draw mode of each car texture (N2_DRAW_*) */
     int floor_reflections;   /* road reflection level 2 and up */
     const char *car_name;
+    int fitted_valid;
+    float wheel_brake;   /* brake origin outward of the wheel centre */
+    float fitted_radius[4], fitted_mount_z[4];
     unsigned moving_panels;
+    float trunk_open; /* sampled trunk animation progress, from zero to one */
     float panel[CAR_PANEL_COUNT][16];
     const N2Scene *decal_scene;
     const unsigned char *neon_car_textures;
     long neon_car_texture_length;
     const CdPaint *part[N2_PART_COUNT];
     const CdPaint *rim, *spinner_paint, *mirror_paint;
+    CarAuxPaint aux;
     RhiTexture spinner_texture;
     int spinner_first, spinner_mode;
     const GpuMesh *decals;

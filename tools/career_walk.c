@@ -341,7 +341,29 @@ static int drive_suv(int suv)
             return 1;
         }
         CrOutcome o;
-        if (suv) cr_lot_buy(&st, &cd, inst, ninst, "ESCALADE", &o);
+        if (suv && pass == 0) {
+            int32_t price = cr_rule_car_price(&cd, "ESCALADE");
+            int64_t purchase_bank = st.bank;
+            int result = cr_lot_buy(&st, &cd, inst, ninst, "ESCALADE", &o);
+            if (result == CR_LOT_E_LOCKED) return 0;
+            if (result == CR_LOT_E_FUNDS) {
+                int guard = 0;
+                CHECK(price > st.bank, "SUV purchase reported insufficient funds despite balance");
+                while (st.bank < price && guard++ < 10000) {
+                    int64_t before = st.bank;
+                    int32_t reward = cr_apply_outrun(&st, &cd, 1);
+                    CHECK(reward > 0 && st.bank == before + reward, "SUV funding outrun did not pay correctly");
+                    if (reward <= 0 || st.bank != before + reward) break;
+                }
+                CHECK(st.bank >= price, "SUV funding did not reach the car price");
+                if (st.bank < price) return 0;
+                purchase_bank = st.bank;
+                result = cr_lot_buy(&st, &cd, inst, ninst, "ESCALADE", &o);
+            }
+            CHECK(result == CR_LOT_OK && cr_owns(&st, "ESCALADE"), "unlocked SUV purchase failed (%d)", result);
+            if (result != CR_LOT_OK) return 0;
+            CHECK(st.bank == purchase_bank - price, "SUV purchase charged an incorrect price");
+        }
     }
     return 0;
 }

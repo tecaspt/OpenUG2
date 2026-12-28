@@ -71,6 +71,8 @@ void sfx_player_destroy(SfxPlayer *p);
 int  sfx_play(SfxPlayer *p, const SfxClip *c, float gain, float pitch, int loop);
 void sfx_set(SfxPlayer *p, int voice, float gain, float pitch);   /* stale handle = no-op */
 void sfx_stop(SfxPlayer *p, int voice);                          /* stale handle = no-op */
+/* Stop all voices started with this clip, including overlapping one-shots. */
+void sfx_stop_clip(SfxPlayer *p, const SfxClip *clip);
 void sfx_stop_all(SfxPlayer *p);
 int  sfx_active(const SfxPlayer *p, int voice);                  /* 1 while playing */
 

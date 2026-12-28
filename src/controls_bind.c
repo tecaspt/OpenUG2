@@ -271,6 +271,11 @@ void cb_pad_defaults(StInputDevice *d, const CbPadInfo *info) {
     }                                                            /* else: separate pedals, none assigned */
 }
 
+void cb_device_defaults(CbPad *pad) {
+    cb_pad_defaults(&pad->dev, &pad->info);
+    pad->mapped_sticks = pad->info.std && !pad->info.wheel && !known_pad(&pad->info);
+}
+
 /* ---- joystick display (6.2) ---------------------------------------------------------------------------- */
 
 static CbCtl control_of(int index) {

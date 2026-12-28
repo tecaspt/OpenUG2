@@ -336,9 +336,8 @@ void fe_sms_sync(FeSms *s, GvScreen *scr) {
             }
         }
         if (g == FES_COUNT) n->text_override = s->caption;
-        /* [inferred] Deleting is not implemented, so its hint is hidden rather than offering an action
-         * that does nothing; the read/select caption stays because Accept does open the message. */
-        if (g == FES_DELETE) n->app_hidden = 1;
+        /* Delete applies only to a visible receipt in the list. */
+        if (g == FES_DELETE) n->app_hidden = showing || !s->n;
         for (int q = 0; q < r.n; q++) {
             int at = first + q;
             if (i == r.subject[q]) {

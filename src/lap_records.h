@@ -1,16 +1,16 @@
 /* lap_records.h -- the player's best per track, for Quick Race's track list.
  *
  * GL-free (tools/lap_records_test.c). OpenUG2's own text file, laps.sav in the profile's folder;
- * the retail save's records are not read. The original keeps one entry per track and direction (0x502a50) and
- * shows the shortest time (0x502aa0), for drifting the highest score (0x502c50). A circuit's time is one lap,
- * any other course's the whole run. "track" lines are the ones upstream's laps.sav has. */
+ * the retail save's records are not read. Keep times and drift scores separate for each direction.
+ * A circuit's time is one lap, any other course's the whole run. See docs/parity/TRACK-RECORDS.md. */
 #ifndef OPENUG2_LAP_RECORDS_H
 #define OPENUG2_LAP_RECORDS_H
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-#define LAP_RECORDS_MAX 320
+#define LAP_BACKWARD 10000
+#define LAP_RECORDS_MAX 512
 #define LAP_RECORDS_MAGIC "openug2-laps 1"
 typedef struct { int id, reverse, score; double best; } LapRecord;   /* best: seconds, or points when score is set */
 typedef struct LapRecords_ { int n; LapRecord r[LAP_RECORDS_MAX]; } LapRecords;
@@ -49,19 +49,5 @@ static inline double lap_timer_step(LapTimer *t, int racing, int crossed, int fi
 
 int lap_records_save(const LapRecords *l, const char *path);   /* lap_records.c; 1 = the new file is in place */
 /* 1 loaded, 0 no file, -1 not this kind of file (leave it alone). */
-static inline int lap_records_load(LapRecords *l, const char *path) {
-    memset(l, 0, sizeof *l);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    char line[128], kind[16]; int id; double s;
-    if (!fgets(line, sizeof line, f) || strncmp(line, LAP_RECORDS_MAGIC, sizeof LAP_RECORDS_MAGIC - 1)) { fclose(f); return -1; }
-    while (fgets(line, sizeof line, f)) {
-        if (sscanf(line, "%15s %d %lf", kind, &id, &s) != 3) continue;
-        int score = !strncmp(kind, "score", 5);
-        if (!score && strncmp(kind, "track", 5)) continue;
-        lap_record_offer(l, id, !strcmp(kind + 5, "-reverse"), score, s);
-    }
-    fclose(f);
-    return 1;
-}
+int lap_records_load(LapRecords *l, const char *path);
 #endif

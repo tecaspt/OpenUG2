@@ -8,6 +8,45 @@ static N2PhysicsAttr motor(void) {
     for(int k=0;k<4;k++)a.gearbox[k]=(N2GearboxAttr){.final_drive=4,.gear_count=5,.forward={3.2f,2.1f,1.5f,1.1f,.85f}};
     return a;
 }
+static float count_torque(const void *context,float rpm,int gear) {
+    int *calls=(int *)context;
+    (void)rpm;(void)gear;
+    ++*calls;
+    return 0;
+}
+/* Fixed wheel speed isolates the adapter's gearbox state from vehicle motion. */
+static void gearbox_tick(PhysManual *manual,const PhysDragConfig *config,
+                         float wheel_speed,int shift,int *calls) {
+    float p[3]={0},v[2]={wheel_speed,0},heading=0,speed=wheel_speed;
+    phys_drag_step_nos(manual,config,p,v,&heading,&speed,1,0,0,shift,
+                       NULL,NULL,NULL,count_torque,calls);
+}
+static void gearbox_regression(void) {
+    N2PhysicsAttr a=motor();
+    a.gearbox[0]=(N2GearboxAttr){.final_drive=4,.gear_count=3,.forward={3,2,1}};
+    PhysDragConfig c={&a,.3f,.0005f,0,0};
+    float speed=6900*6.283185307f*.3f/(PHYS_TICKRATE*60*3*4);
+    PhysManual m={.gear=1,.rpm=7300,.heat=.5f,.shift_point_rpm=6900,.shift_window_rpm=400};
+    int calls=0;
+    gearbox_tick(&m,&c,speed,1,&calls);
+    assert(m.gear==2 && m.shift>0 && calls==0);
+    assert(fabsf(m.shift_sample_rpm-6900)<1 && m.shift_quality==RR_SHIFT_PERFECT);
+    assert(fabsf(m.rpm-4600)<1 && m.heat<.5f);
+    gearbox_tick(&m,&c,speed,1,&calls);
+    assert(m.gear==2 && m.shift>0 && calls==0);
+    for(int k=0;k<20;k++)gearbox_tick(&m,&c,speed,0,&calls);
+    assert(m.gear==2 && m.shift==0 && calls>0);
+
+    m=(PhysManual){.gear=3};calls=0;
+    gearbox_tick(&m,&c,speed,1,&calls);
+    assert(m.gear==3 && m.shift==0 && calls==1);
+    m=(PhysManual){.gear=2};calls=0;
+    gearbox_tick(&m,&c,speed,-1,&calls);
+    assert(m.gear==1 && m.shift>0 && calls==0 && fabsf(m.rpm-6900)<1);
+    m=(PhysManual){.gear=1,.failed=1};calls=0;
+    gearbox_tick(&m,&c,speed,1,&calls);
+    assert(m.gear==1 && m.failed && calls==0);
+}
 static float pull(const PhysDragConfig *config,int modern) {
     float p[3]={0},v[2]={0},h=0,speed=0;PhysManual manual={.gear=1};
     PhysVehicle profile=phys_vehicle_from_source(config->source,0,0,1.4f,2.5f,1.5f,.2f);
@@ -24,6 +63,7 @@ static float pull(const PhysDragConfig *config,int modern) {
     return PHYS_KMH(speed);
 }
 int main(void) {
+    gearbox_regression();
     N2PhysicsAttr a=motor();PhysDragConfig c={&a,.3f,.0005f,0,0};assert(phys_drag_config_valid(&c));
     float before=pull(&c,0),after=pull(&c,1);
     fprintf(stderr,"synthetic speed legacy=%.3f dimensional=%.3f km/h\n",before,after);

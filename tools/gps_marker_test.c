@@ -19,6 +19,31 @@ static void xform(const float m[16], const float p[3], float o[3]) {
     for (int r = 0; r < 3; r++) o[r] = m[r] * p[0] + m[4 + r] * p[1] + m[8 + r] * p[2] + m[12 + r];
 }
 
+static void mip_checks(void) {
+    /* Five DXT1 blocks: four red base blocks followed by one blue mip. */
+    unsigned char raw[40]={0};
+    for(int i=0;i<4;i++){raw[i*8]=0;raw[i*8+1]=0xf8;}
+    raw[32]=0x1f;
+    GpsMarkerMips m={0};
+    CHECK(gps_marker_mips_decode(raw,sizeof raw,8,8,1,&m),"valid authored chain");
+    CHECK(m.authored_levels==2 && m.levels==4,"authored levels and complete pyramid");
+    if(m.levels==4) {
+        CHECK(m.rgba[0][0]==255 && m.rgba[0][2]==0 && m.rgba[0][3]==255,"base red");
+        CHECK(m.rgba[1][0]==0 && m.rgba[1][2]==255 && m.rgba[1][3]==255,"authored blue mip retained");
+        CHECK(m.rgba[2][2]==255 && m.rgba[3][2]==255,"tail generated from authored mip");
+    }
+    gps_marker_mips_free(&m);
+    CHECK(!gps_marker_mips_decode(raw,sizeof raw-1,8,8,1,&m),"reject truncated level");
+    CHECK(!gps_marker_mips_decode(raw,sizeof raw,7,8,1,&m),"reject NPOT chain");
+    CHECK(!gps_marker_mips_decode(raw,sizeof raw,8,8,2,&m),"reject unknown compression");
+    unsigned char dxt3[16]={0};
+    memset(dxt3,0x88,8);dxt3[8]=0;dxt3[9]=0xf8;
+    CHECK(gps_marker_mips_decode(dxt3,sizeof dxt3,4,4,3,&m),"decode DXT3");
+    if(m.levels)CHECK(m.rgba[0][0]==255 && m.rgba[0][3]==136 && m.rgba[2][3]==136,
+                      "DXT3 colour and alpha survive tail");
+    gps_marker_mips_free(&m);
+}
+
 static void configuration_checks(void) {
     GpsMarkerPose p={6,2.5f,0,1};
     CHECK(gps_marker_parse("30,12,-55,2",&p),"valid pose");
@@ -144,18 +169,38 @@ static void pose_checks(void) {
 int main(void) {
     configuration_checks();
     pose_checks();
+    mip_checks();
     const char *root = getenv("OPENUG2_DATA");
     if (!root || !*root) {
         printf("SKIP solid check: OPENUG2_DATA unset\n");
         return fails ? 1 : 77;
     }
     GpsMarkerGeom g;
-    int tris = gps_marker_geom_load(root, &g, NULL, NULL);
+    unsigned char *bundle=NULL;long bundle_len=0;
+    int tris = gps_marker_geom_load(root, &g, &bundle, &bundle_len);
     printf("%s: %d ranges, %d triangles, texkey %08x\n", GPS_MARKER_SOLID, g.scene.count, tris, g.texkey);
     printf("bbox (%.3f %.3f %.3f) .. (%.3f %.3f %.3f)\n", g.bb_min[0], g.bb_min[1], g.bb_min[2],
            g.bb_max[0], g.bb_max[1], g.bb_max[2]);
     CHECK(tris > 0, "no %s triangles", GPS_MARKER_SOLID);
     if (tris > 0) {
+        N2Tpk tpk=n2_tpk_open(bundle,bundle_len);
+        for(int i=0;i<2;i++) {
+            GpsMarkerMips m={0};N2Tex base={0};
+            uint32_t key=g.scene.meshes[i].texkey;
+            CHECK(gps_marker_mips_from_tpk(bundle,bundle_len,tpk,key,&m),"authored mip texture %08x",key);
+            CHECK(n2_tpk_decode(bundle,bundle_len,tpk,key,&base),"base texture %08x",key);
+            if(m.levels && base.rgb) {
+                CHECK((m.w==128 && m.h==256 && m.authored_levels==5) ||
+                      (m.w==64 && m.h==64 && m.authored_levels==4),"recorded authored level count");
+                int same=1;
+                for(int p=0;p<m.w*m.h;p++)
+                    if(memcmp(m.rgba[0]+p*4,base.rgb+p*3,3) ||
+                       m.rgba[0][p*4+3]!=(base.alpha?base.alpha[p]:255)) {same=0;break;}
+                CHECK(same,"base level equals independent TPK decode");
+            }
+            free(base.rgb);free(base.alpha);free(base.dxt);gps_marker_mips_free(&m);
+        }
+        free(tpk.blk);
         CHECK(gps_marker_core_range(&g)>=0,"core/rim material identity unavailable");
         CHECK(g.scene.count==2 && g.scene.meshes[0].texkey && g.scene.meshes[1].texkey &&
               g.scene.meshes[0].texkey!=g.scene.meshes[1].texkey,"core atlas and rim band resolve distinct authored slots");
@@ -195,6 +240,7 @@ int main(void) {
         CHECK(wneg < wpos, "-Z end is not the tip");
     }
     gps_marker_geom_free(&g);
+    free(bundle);
     printf("%d checks, %d failures\n",checks,fails);
     printf("%s\n", fails ? "gps_marker_test: FAIL" : "gps_marker_test: PASS");
     return fails ? 1 : 0;

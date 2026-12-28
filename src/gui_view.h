@@ -50,7 +50,8 @@ enum {
     GV_NAV_SCREEN_IN = 6,  /* a screen finished its enter animation */
     GV_NAV_SCREEN_OUT = 7, /* a screen started exiting */
     GV_NAV_DIALOG_OPEN = 8,
-    GV_NAV_DIALOG_CLOSE = 9
+    GV_NAV_DIALOG_CLOSE = 9,
+    GV_NAV_UP = 10, GV_NAV_DOWN = 11, GV_NAV_LEFT = 12, GV_NAV_RIGHT = 13
 };
 /* Installs the sink (NULL detaches). Called from the game thread only; the sink must be
  * non-blocking (sfx_fe_event is). */
@@ -117,12 +118,16 @@ void gv_helpbar(GvScreen *s, const char *left, const char *mid, const char *uppe
 /* Retail's per-screen help bar. `mask` is the screen's word in the exe's screen table (0x7f8638 region);
  * `shown` selects the button bits the host implements (the others keep their slot, undrawn). */
 enum { GV_BAR_QUIT = 0x1, GV_BAR_CONTINUE = 0x4, GV_BAR_PART = 0x8, GV_BAR_PACKAGE = 0x40, GV_BAR_READ = 0x100,
-       GV_BAR_BACK = 0x400, GV_BAR_RESET_KEYS = 0x800, GV_BAR_NO_PANEL = 0x18000 };
+       GV_BAR_BACK = 0x400, GV_BAR_RESET_KEYS = 0x800, GV_BAR_DELETE = 0x2000, GV_BAR_NO_PANEL = 0x18000,
+       GV_BAR_ACTIVATE_GPS = 0x10000000, GV_BAR_DEACTIVATE_GPS = 0x20000000 };
 void gv_helpbar_mask(GvScreen *s, const UgAssets *a, unsigned mask, unsigned shown, const char *name, const char *cash);
 /* The pills gv_helpbar_mask drew, after gv_screen_update: button bit and centre (centre-origin 640x480). */
 /* Lights the pill under the pointer (centre-origin 640x480); call after gv_helpbar_mask. */
 void gv_helpbar_hover(GvScreen *s, float x, float y);
 int gv_helpbar_pills(const GvScreen *s, unsigned mask, unsigned shown, unsigned bit[6], float x[6], float y[6]);
+/* Hits an image's evaluated quad in centred 640x480 coordinates, using the same transform and size
+ * as drawing. Hidden, transparent, missing-art and degenerate nodes cannot be hit. */
+int gv_image_hit(const GvScreen *s, int node, float x, float y);
 
 /* Application text / visibility for every object named `name_hash` (a shared name may repeat). The
  * scene keeps the text pointer: it must outlive the screen. Returns the number of objects written. */
@@ -145,6 +150,7 @@ typedef struct GvCarousel {
     int seen_cur;                  /* task AQ: entry the last emitted MOVE landed on; -1 none */
     unsigned seen_move;
     int bound;
+    unsigned enter_applied;      /* slots whose steady alpha was written after entry */
 } GvCarousel;
 
 /* Binds the carousel objects by name. The OPTION_MASTER centre is the anchor cached when the screen
@@ -232,7 +238,7 @@ typedef struct GvControls {
     int rail, tab, arrow1, arrow2;
     float tx, ty, th, dx[2], dw;             /* anchors as top-left + size (3.8) */
     int hl_row, hl_col;                      /* highlighted cell, -1 none */
-    int nav_hl_row, nav_hl_col;              /* task AQ: cell at the last emitted MOVE; -1 = none observed */
+    int nav_hl_row, nav_hl_col;              /* task AQ: cell last observed; -2 = none observed */
     int hl_title;                            /* the selector title runs Highlight */
     int tab_row;                             /* row the scroll tab follows */
     unsigned seen_build, seen_blink, seen_scroll, seen_capture;

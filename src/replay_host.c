@@ -11,7 +11,15 @@
 struct ReplayHost {
     const char *root;
     Replay rec;
+    ReplayCameraData cameras;
+    ReplayDirector director;
+    ReplayCameraVisible camera_visible;
+    void *camera_user;
+    int camera_ready, camera_default;
+    double camera_input;
     ReplayFrame frame;
+    unsigned char display_present[REPLAY_MAX_CARS-2];
+    unsigned display_count; int display_valid;
     size_t effect_next, effect_end;
     int event, tick, lap, laps, open, ready, jumped, last_input;
     float side;                 /* handedness of the recorded body axes */
@@ -22,11 +30,12 @@ struct ReplayHost {
 
 ReplayHost *rh_create(const char *root) {
     ReplayHost *h = calloc(1, sizeof *h);
-    if (h) { h->root = root; h->event = -1; }
+    if (h) { h->root = root; h->event = -1; h->camera_default = 3; replay_camera_load(&h->cameras, root); replay_director_reset(&h->director, 0); }
     return h;
 }
 void rh_destroy(ReplayHost *h) {
     if (!h) return;
+    replay_camera_free(&h->cameras);
     replay_free(&h->rec); replay_screen_close(&h->screen);
     if (h->ready) { if (h->gl) ug_gl_destroy(h->gl); ug_assets_close(&h->assets); ug_cv_free(&h->canvas); }
     free(h);
@@ -115,6 +124,7 @@ void rh_record(ReplayHost *h, int event, int tick, int lap, const ReplayPose *p,
 int rh_available(const ReplayHost *h) { return h && replay_count(&h->rec) >= 2; }
 int rh_is_open(const ReplayHost *h) { return h && h->open; }
 int rh_playing(const ReplayHost *h) { return rh_is_open(h) && h->rec.playing; }
+int rh_slow(const ReplayHost *h) { return rh_playing(h) && h->rec.slow; }
 
 int rh_open(ReplayHost *h, int laps, int from_start) {
     double from, to;
@@ -135,11 +145,12 @@ int rh_open(ReplayHost *h, int laps, int from_start) {
     h->laps = laps; h->clock = (PhysClock){0}; h->action = RS_NONE; h->open = h->jumped = 1;
     printf("replay: opened, %.2f s recorded, %zu ticks, %u cars, %zu bytes\n", to - from, replay_count(&h->rec), h->rec.cars, replay_bytes(&h->rec));
     replay_play(&h->rec, 1);
+    h->camera_ready = 0;
     return 1;
 }
 void rh_close(ReplayHost *h) {
     if (!h || !h->open) return;
-    replay_play(&h->rec, 0); replay_screen_close(&h->screen); h->open = 0; printf("replay: closed\n");
+    replay_play(&h->rec, 0); replay_screen_close(&h->screen); h->open = 0; h->display_valid=0; printf("replay: closed\n");
 }
 static void act(ReplayHost *h, ReplayAction a) {
     switch (a) {
@@ -198,24 +209,68 @@ int rh_update(ReplayHost *h, double seconds, int *jumped) {
     size_t before; double from = 0, to = 0, marks[REPLAY_SCREEN_MARKERS]; int was;
     *jumped = 0;
     if (!rh_is_open(h)) return 0;
+    h->display_valid=0;
     *jumped = h->jumped; h->jumped = 0;
     before = h->rec.cursor; was = h->rec.playing;
+    if (was) h->camera_input += fmax(0, seconds);
+    else h->camera_input = 0;
     if (h->rec.playing) replay_advance(&h->rec, (unsigned)phys_clock_steps(&h->clock, seconds));
     else h->clock = (PhysClock){0};
     if (was && !h->rec.playing) { h->clock.remainder = 0; replay_screen_reveal(&h->screen); }   /* the end pauses and shows the controls */
     replay_range(&h->rec, &from, &to); replay_sample(&h->rec, 0, &h->frame);
     {   /* no more marks than the timeline has: thin them out, keeping their order */
-        size_t total = replay_markers(&h->rec, NULL, 0), n = 0; double *all = total ? malloc(total * sizeof *all) : NULL;
-        if (all) {
-            size_t step = (total + REPLAY_SCREEN_MARKERS - 1) / REPLAY_SCREEN_MARKERS; replay_markers(&h->rec, all, total);
-            for (size_t i = 0; i < total && n < REPLAY_SCREEN_MARKERS; i += step) marks[n++] = all[i];
-            free(all);
-        }
+        size_t n = replay_timeline(&h->rec, marks, REPLAY_SCREEN_MARKERS);
         replay_screen_slow(&h->screen, h->rec.slow && h->rec.playing);
         replay_screen_sync(&h->screen, h->rec.playing, h->frame.race_state, (unsigned)h->laps, from, to, h->frame.time, marks, n, (float)(seconds * 1000));
     }
+    if (!h->camera_ready || *jumped) {
+        int selector = h->camera_ready ? h->director.selector : 0;
+        int manual_return = h->camera_ready && h->director.manual_return && !selector;
+        int previous_option = h->director.option;
+        replay_director_reset(&h->director, h->frame.time);
+        h->director.selector = selector;
+        h->director.option = h->camera_default;
+        if (selector) h->director.option = selector - 1;
+        if (manual_return) {
+            h->director.option = previous_option;
+            h->director.manual_return = 1;
+        }
+        h->camera_ready = 1; h->camera_input = 0;
+        replay_director_tick(&h->director, &h->cameras, &h->frame, 0, 0, h->camera_visible, h->camera_user);
+    } else if (h->rec.cursor > before) {
+        ReplayFrame tick;
+        float heading = 0;
+        if (replay_tick(&h->rec, before, &tick)) heading = tick.cars[1].heading;
+        size_t steps = h->rec.cursor - before;
+        for (size_t i = before + 1; i <= h->rec.cursor; i++) {
+            replay_tick(&h->rec, i, &tick);
+            float delta = tick.cars[1].heading - heading;
+            delta = atan2f(sinf(delta), cosf(delta)); heading = tick.cars[1].heading;
+            replay_director_tick(&h->director, &h->cameras, &tick, delta * TICKS,
+                                 h->camera_input / steps, h->camera_visible, h->camera_user);
+        }
+        h->camera_input = 0;
+    } else if (h->director.manual_return && !h->director.selector) {
+        /* Auto must choose a shot or driver view even when replay is paused. */
+        replay_director_tick(&h->director, &h->cameras, &h->frame, 0, 0,
+                             h->camera_visible, h->camera_user);
+    }
     h->effect_next = before; h->effect_end = h->rec.cursor;
     return (int)(h->rec.cursor - before);
+}
+void rh_camera_visibility(ReplayHost *h, ReplayCameraVisible visible, void *user) {
+    if (h) { h->camera_visible = visible; h->camera_user = user; }
+}
+void rh_camera_begin(ReplayHost *h, int option) { if (h) { h->camera_default = option>=0 && option<5 ? option : 3; h->camera_ready = 0; } }
+void rh_camera_cycle(ReplayHost *h) { if (rh_is_open(h)) replay_director_cycle(&h->director); }
+int rh_camera_option(const ReplayHost *h) { return h ? h->director.option : 3; }
+int rh_camera_pose(ReplayHost *h, NisFlyoverPose *pose, int *cut) {
+    if (!rh_is_open(h)) return 0;
+    replay_sample(&h->rec, rh_alpha(h), &h->frame);
+    int authored = replay_director_pose(&h->director, &h->cameras, &h->frame, pose);
+    if (cut) *cut = h->director.cut;
+    h->director.cut = 0;
+    return authored;
 }
 int rh_effect_tick(ReplayHost *h, size_t offset, ReplayFrame *frame) {
     if (!rh_is_open(h) || offset >= h->effect_end - h->effect_next) return 0;
@@ -223,7 +278,17 @@ int rh_effect_tick(ReplayHost *h, size_t offset, ReplayFrame *frame) {
 }
 float rh_alpha(const ReplayHost *h) { return replay_fraction(&h->rec, (float)(h->clock.remainder * TICKS)); }
 int rh_pose(ReplayHost *h, int ahead, ReplayPose *p) {
-    if (!rh_is_open(h) || !replay_sample(&h->rec, ahead ? 1 : rh_alpha(h), &h->frame)) return 0;
+    if (!rh_is_open(h)) return 0;
+    if (!replay_sample(&h->rec, ahead ? 1 : rh_alpha(h), &h->frame)) {
+        if(!ahead)h->display_valid=0;
+        return 0;
+    }
+    if(!ahead) {
+        unsigned cars=h->rec.cars<REPLAY_MAX_CARS?h->rec.cars:REPLAY_MAX_CARS;
+        h->display_count=cars>2?cars-2:0;
+        for(unsigned k=0;k<h->display_count;k++)h->display_present[k]=!!(h->frame.cars[k+2].flags&REPLAY_PRESENT);
+        h->display_valid=1;
+    }
     const ReplayCar *r = h->frame.cars; float a[2] = { r[1].pos[0], r[1].pos[1] };
     if (p->body) to_body(&r[0], h->side, p->body);
     to_car(&r[1], p->player);
@@ -237,6 +302,10 @@ int rh_pose(ReplayHost *h, int ahead, ReplayPose *p) {
         if (vx * vx + vy * vy < 9 && vx * vx + vy * vy > 0) { p->player->vel[0] = vx; p->player->vel[1] = vy; }
     }
     return 1;
+}
+int rh_present(const ReplayHost *h,int slot,int live_present) {
+    if(!rh_is_open(h) || !h->display_valid || slot<0 || (unsigned)slot>=h->display_count)return !!live_present;
+    return h->display_present[slot];
 }
 void rh_draw(ReplayHost *h, int w, int hgt) {
     const UgFace *old = ug_text_face(); const UgSkin *skin = ug_kit_skin(); UgSkin saved;

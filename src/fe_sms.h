@@ -79,7 +79,7 @@ struct UgAssets;
 int fe_sms_bind(FeSms *s, struct GvScreen *scr, const struct UgAssets *a);
 /* Writes the mailbox into the scene: the header (SMS_HEADER over the list, SMS_MESSAGE_HEADER over an
  * opened message), the unread count, the ten authored subject rows with their unread envelopes, and
- * the hint bar. Hides what is not implemented (the delete hint, read rows' envelopes). */
+ * the hint bar. Hides the delete hint for an empty list and the envelopes of read rows. */
 void fe_sms_sync(FeSms *s, struct GvScreen *scr);
 
 #ifdef __cplusplus

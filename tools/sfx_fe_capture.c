@@ -23,12 +23,14 @@
 #define open_bank sfg_open_bank
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
+#include "audio_capture_mono.h"
 #undef open_bank
 #define open_bank sfxfe_open_bank
 #include "../src/sfx_fe.c"
 #undef open_bank
 
 static const struct { const char *name; int ev; } k_events[] = {
+    { "up", SFX_FE_UP }, { "down", SFX_FE_DOWN }, { "left", SFX_FE_LEFT }, { "right", SFX_FE_RIGHT },
     { "move", SFX_FE_MOVE }, { "scroll", SFX_FE_SCROLL }, { "accept", SFX_FE_ACCEPT },
     { "back", SFX_FE_BACK }, { "error", SFX_FE_ERROR }, { "tab", SFX_FE_TAB },
     { "screen_in", SFX_FE_SCREEN_IN }, { "screen_out", SFX_FE_SCREEN_OUT },

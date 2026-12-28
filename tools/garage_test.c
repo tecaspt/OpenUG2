@@ -27,6 +27,17 @@ static void test_store(void) {
  StContainerView v;assert(st_container_parse(patched,pn,&v)==ST_OK);assert(v.size_a==11&&!memcmp(v.a,ax,11));
  assert(!memcmp(v.b,bx,11));assert(v.b[13]==0x7a&&v.b[11+8+10]==0x41&&v.b[11+8+92+10]==0x42&&!memcmp(v.b+139,bx+139,6));
  assert(garage_store_get(patched,pn,"CAR_A",&out)==ST_OK&&out.car.body_kit==5&&!strcmp(out.rim_brand,"X"));
+ uint8_t *removed=NULL;size_t rn=0;
+ assert(garage_store_remove(original,z,"CAR_A",&removed,&rn)==ST_OK);
+ StContainerView rv;assert(st_container_parse(removed,rn,&rv)==ST_OK);
+ assert(rv.size_a==sizeof ax && !memcmp(rv.a,ax,sizeof ax));
+ assert(rv.size_b==11 && !memcmp(rv.b,bx,11));
+ assert(garage_store_get(removed,rn,"CAR_A",&out)==ST_E_NOTFOUND);
+ free(removed);
+ assert(garage_store_remove(two,m,"CAR_A",&removed,&rn)==ST_OK);
+ assert(garage_store_get(removed,rn,"CAR_A",&out)==ST_E_NOTFOUND);
+ assert(garage_store_get(removed,rn,"CAR_B",&out)==ST_OK&&out.car.parts[1]==22);free(removed);
+
  uint8_t bad[512];memcpy(bad,original,z);bad[z-1]^=1;uint8_t *sentinel=(uint8_t *)one;size_t sentinel_n=123;
  assert(garage_store_put(bad,z,"CAR_A",&a,&sentinel,&sentinel_n)==ST_E_CORRUPT&&sentinel==one&&sentinel_n==123);
  assert(garage_store_get(original,z-1,"CAR_A",&out)!=ST_OK);
@@ -50,6 +61,10 @@ static void test_store(void) {
  snprintf(linkpath,sizeof linkpath,"%s/PROFILE",dir);FILE *profilefile=fopen(linkpath,"wb");assert(profilefile&&!fclose(profilefile));
  assert(garage_save(root,"PROFILE","CAR_A",&a)==ST_OK);
  assert(garage_save(root,"PROFILE","CAR_B",&b)==ST_OK);assert(garage_load(root,"PROFILE","CAR_A",&out)==ST_OK&&out.car.body_kit==5);
+ assert(garage_remove(root,"PROFILE","CAR_A")==ST_OK);
+ assert(garage_load(root,"PROFILE","CAR_A",&out)==ST_E_NOTFOUND);
+ assert(garage_load(root,"PROFILE","CAR_B",&out)==ST_OK&&out.car.parts[1]==22);
+ assert(garage_remove(root,"PROFILE","CAR_A")==ST_E_NOTFOUND);
  snprintf(linkpath,sizeof linkpath,"%s/hard",dir);assert(!link(path,linkpath));assert(garage_save(root,"PROFILE","CAR_A",&a)==ST_E_IO);assert(!unlink(linkpath));
  FILE *f=fopen(path,"wb");assert(f);wr(ax+4,2);badn=st_container_build(bad,sizeof bad,ax,sizeof ax,bx,sizeof bx);
  assert(fwrite(bad,1,badn,f)==badn&&!fclose(f));assert(garage_save(root,"PROFILE","CAR_A",&a)==ST_E_INCOMPATIBLE);

@@ -28,7 +28,8 @@ static int in_race_course(World *w, const char *troot, int ev, N2Path *course, f
     if (!race->active || race->ngrid <= 0 || race->ngate <= 0) return 0;
     char region[64]; snprintf(region, sizeof region, "STREAM%s", e->reg);
     WorldNeighborhood nb = {0};
-    WLoadOptions opt = {1, race->grid[0][0], race->grid[0][1], 6000, e->id, WG_MARKERS_NONE};
+    WLoadOptions opt = {.enabled=1, .focus_x=race->grid[0][0], .focus_y=race->grid[0][1],
+                        .view_radius=6000, .scenery_event=e->id, .scenery_markers=WG_MARKERS_NONE};
     int loaded = world_neighborhood_load(&nb, troot, region, &opt), spawned = 0, grid = -1;
     AiCar player = {.half_length = 2, .half_width = .85f, .height = 1.5f};
     float (*walls)[4] = NULL, (*heights)[2] = NULL; int *sources = NULL;

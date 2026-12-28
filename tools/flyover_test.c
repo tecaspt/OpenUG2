@@ -16,6 +16,7 @@ int main(void) {
     for(int i=0;i<2;i++) {
         unsigned char *k=h+32+i*136; k[4]=k[5]=1;
         f32(k+12,(float)i*0.5f); f32(k+16,1); f32(k+20,1);
+        f32(k+80,1.0f+2*i); f32(k+84,2.0f+2*i);
         for(int a=0;a<2;a++) {f32(k+24+a*12,(float)(30*i+10*a));f32(k+48+a*12,(float)(30*i+10*a));f32(k+52+a*12,1); f32(k+72+a*4,50);}
     }
     u32(scene,0x80037020);u32(scene+4,sizeof scene-8);
@@ -29,6 +30,23 @@ int main(void) {
     nis_flyover_sample_track(&track,299,&end,&pose); assert(pose.eye[0]>9 && pose.eye[0]<11);
     nis_flyover_sample_track(&track,300,&end,&pose); assert(fabsf(pose.eye[0]-30)<0.001f);
     nis_flyover_sample_track(&track,999,&end,&pose); assert(fabsf(pose.eye[0]-40)<0.001f);
+    assert(fabsf(nis_flyover_sample_near(&track,75)-1.15625f)<0.0001f);
+    assert(fabsf(nis_flyover_sample_near(&track,300)-3.0f)<0.0001f);
+    assert(fabsf(nis_flyover_sample_near(&track,999)-4.0f)<0.0001f);
+    track.keys[1].near_clip[1]=1e-8f;
+    assert(nis_flyover_sample_near(&track,600)==1e-8f);
+    track.keys[1].near_clip[1]=2.0f;
+    assert(nis_flyover_sample_near(&track,NAN)==0.1f);
+    track.keys[0].near_clip[0]=NAN;
+    assert(nis_flyover_sample_near(&track,0)==0.1f);
+    track.keys[0].near_clip[0]=0;
+    assert(nis_flyover_sample_near(&track,0)==0.1f);
+    track.keys[0].near_clip[0]=500;
+    assert(nis_flyover_sample_near(&track,0)==0.1f);
+    assert(fabsf(nis_flyover_sample_near(&track,300)-3.0f)<0.0001f);
+    assert(nis_flyover_sample_near(NULL,0)==0.1f);
+    nis_flyover_sample_track(&track,150,&end,&pose);
+    assert(fabsf(pose.eye[0]-5)<0.001f);
     h[16]=127; assert(!nis_flyover_load(&track,camera,sizeof camera,scene,sizeof scene));
     h[16]=2;h[32+4]=3;assert(!nis_flyover_load(&track,camera,sizeof camera,scene,sizeof scene));
     assert(!nis_flyover_load(&track,camera,sizeof camera-1,scene,sizeof scene));

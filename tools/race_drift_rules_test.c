@@ -4,6 +4,20 @@
 #include <stdio.h>
 static int near(float a,float b){return fabsf(a-b)<.0002f;}
 int main(void) {
+    /* A missing collision index and no traffic supply neutral inputs. Compare
+       the actual scoring update with the legacy path over repeated ticks. */
+    RrDrift legacy_neutral={0},supplied_neutral={0};
+    for(int tick=0;tick<300;tick++) {
+        float velocity[2]={tick<180?.4f:-.4f,.16f};
+        RrDriftInputs neutral=rr_drift_inputs_default();
+        race_drift_step_class(&legacy_neutral,velocity,0,0,0,0,1.0f/60,0);
+        race_drift_step_supplied(&supplied_neutral,velocity,0,1.0f/60,&neutral);
+        assert(legacy_neutral.bank==supplied_neutral.bank &&
+               legacy_neutral.chain==supplied_neutral.chain &&
+               legacy_neutral.raw_chain==supplied_neutral.raw_chain &&
+               legacy_neutral.state==supplied_neutral.state &&
+               legacy_neutral.directional_active==supplied_neutral.directional_active);
+    }
     const uint16_t events[]={4001,4003,4104,4083};
     assert(rr_drift_route_segment_allowed(NULL,0,0,4001));
     assert(rr_drift_route_segment_allowed(events,4,0,4083));
@@ -515,7 +529,13 @@ int main(void) {
     assert(rr_drift_proximity_factor(&i,0)==1);
     d=(RrDrift){0};i=rr_drift_inputs_default();i.angle=.5f;i.speed=20;
     rr_drift_step_inputs(&d,&i,.1f);
-    assert(d.state==RR_DRIFT_STARTING && near(d.chain,34.56f) && near(d.raw_chain,34.56f));
+    assert(d.state==RR_DRIFT_STARTING && near(d.chain,34.56f) && near(d.raw_chain,34.56f) && !d.bonus_active);
+    RrDrift bonus={0};RrDriftInputs bonus_input=i;
+    bonus_input.wheel_nonunit_count=3;bonus_input.wheel_reference_speed=80;
+    rr_drift_step_inputs(&bonus,&bonus_input,.1f);
+    assert(bonus.bonus_active && near(bonus.chain,3*d.chain));
+    bonus_input.wheel_nonunit_count=0;rr_drift_step_inputs(&bonus,&bonus_input,.1f);
+    assert(!bonus.bonus_active);
     RrDrift scaled={0}; RrDriftInputs scaled_input=i;
     scaled_input.object_factor=rr_drift_object_factor(2,1);
     rr_drift_step_inputs(&scaled,&scaled_input,.1f);
@@ -527,7 +547,11 @@ int main(void) {
     rr_drift_step_inputs(&d,&i,.1f);assert(near(d.chain,103.68f));
     rr_drift_step_inputs(&d,&i,.1001f);
     assert(d.state==RR_DRIFT_BANKED && d.bank==103 && d.banked_chains==1);
+    assert(near(d.best_score,103.68f) && near(d.longest_seconds,.5001f));
     rr_drift_bank(&d);assert(d.bank==103);
+    d.state=RR_DRIFT_ACTIVE;d.chain=999;d.duration=10;
+    rr_drift_cancel(&d);
+    assert(near(d.best_score,103.68f) && near(d.longest_seconds,.5001f) && d.bank==103);
     d=(RrDrift){0};i=rr_drift_inputs_default();i.angle=.5f;i.speed=20;
     i.scoring_multiplier=2;rr_drift_step_inputs(&d,&i,.1f);
     assert(near(d.chain,69.12f) && near(d.raw_chain,34.56f)); /* 0x56c7a7 cap */
@@ -540,7 +564,7 @@ int main(void) {
     direction_input.angle=.5f;direction_input.speed=20;direction_input.directional_trigger=1;
     rr_drift_step_inputs(&directional,&direction_input,.1f);
     assert(directional.directional_active && directional.chain==0);
-    rr_drift_step_inputs(&directional,&direction_input,4.01f);
+    rr_drift_step_inputs(&directional,&direction_input,3.01f);
     assert(directional.directional_active && directional.chain==0);
     rr_drift_step_inputs(&directional,&direction_input,1.0f);
     assert(!directional.directional_active && directional.chain>0);
@@ -553,15 +577,15 @@ int main(void) {
     rr_drift_directional_tick(&stamp,&remaining,100,1);
     assert(stamp==100 && remaining==-1);
     rr_drift_directional_tick(&stamp,&remaining,4100,1);
-    assert(stamp==100 && near(remaining,4));
-    rr_drift_directional_tick(&stamp,&remaining,20099,1);
+    assert(stamp==100 && near(remaining,3));
+    rr_drift_directional_tick(&stamp,&remaining,16099,1);
     assert(stamp==100 && remaining>0);
-    rr_drift_directional_tick(&stamp,&remaining,20100,1);
+    rr_drift_directional_tick(&stamp,&remaining,16101,1);
     assert(stamp==0 && remaining<0);
     stamp=INT32_MAX;rr_drift_directional_tick(&stamp,&remaining,50,1);
     assert(stamp==50 && remaining==-1);
     stamp=UINT32_MAX-100;rr_drift_directional_tick(&stamp,&remaining,3899,1);
-    assert(stamp==UINT32_MAX-100 && near(remaining,4));
+    assert(stamp==UINT32_MAX-100 && near(remaining,3));
     rr_drift_directional_tick(&stamp,&remaining,51,0);
     assert(stamp==0 && remaining==-1);
     /* A support mask is not the retail wheel surface query. */

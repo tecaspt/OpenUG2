@@ -46,4 +46,6 @@ int pc_load(const char *dataroot, const char *preset_name, PresetCar *out);
 int pc_parse(const uint8_t *buf, size_t len, const char *preset_name, PresetCar *out);
 /* Resolves slot names against the data files of dataroot and fills the mapping fields. */
 void pc_resolve(const char *dataroot, PresetCar *pc);
+/* Translate decoded part selectors to local geometry and shared-library encodings. */
+void pc_runtime_config(const PresetCar *pc, N2CarConfig *out);
 #endif

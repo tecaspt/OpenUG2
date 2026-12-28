@@ -13,13 +13,10 @@
  *    not uploaded as Y/U/V textures; RGB also keeps the desktop and the GLES/iOS builds on
  *    exactly one code path (GLES2 cannot sample LUMINANCE, and 512x512 is power-of-two
  *    anyway, so no texture-filtering or NPOT questions arise).
- *  - Audio: the game opens one mono 44.1 kHz SDL device (src/audio.c), so a second device is
- *    out of the question.  The movie's 32 kHz stereo stream is down-mixed to mono and
- *    resampled by linear interpolation inside the game's existing audio callback, which the
- *    movie owns through audio_attach_sink() until ms_close()/ms_skip() hand it back.  The
- *    picture is paced by the wall clock, as tools/movie_play.c paces it: the player's audio
- *    queue is what ties picture and sound together, not the device's position (a mono 44.1 kHz
- *    device drains a stereo 32 kHz reel at 0.73x, so pacing off it would crawl the picture).
+ *  - Audio: the movie's 32 kHz stereo stream is resampled to the game's 44.1 kHz
+ *    device, preserving both channels. A mono fallback averages them. The movie owns
+ *    the callback through audio_attach_sink() until ms_close()/ms_skip() hand it back.
+ *    The wall clock paces pictures; the decoded queue ties picture and sound together.
  *  - Everything except the audio callback runs on the main thread between rhi_frame_begin()
  *    and rhi_frame_end().
  *
@@ -57,7 +54,7 @@ void ms_close(MovieScreen *ms);
 const char *ms_name(const MovieScreen *ms);   /* the stem ms_open() was asked for */
 
 /* Route the movie's soundtrack through the game's audio device `adev` (the one src/audio.c
- * opened, mono 44100 Hz S16).  Returns 1 on success, 0 when there is no running device or the
+ * opened, 44100 Hz S16 with audio_output_channels() channels).  Returns 1 on success, 0 when there is no running device or the
  * movie has no audio; either way the video keeps playing, silently.  While attached, the
  * game's own synthesis is replaced by the movie's sound; ms_close()/ms_skip() hand the device
  * back.  Call after ms_open() and before the first ms_step(). */

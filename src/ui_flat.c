@@ -27,7 +27,7 @@ static const RhiParamLayout uf_param_layout = {
 struct UiFlat {
     RhiShader shader;
     UfParams *params;
-    RhiPipeline pipeline;
+    RhiPipeline pipeline, gain;
     RhiBuffer quad;      /* unit square (0,0)-(1,1), 6 vertices */
     RhiBuffer tri;       /* (0,0) (1,0) (0,1) */
     RhiBuffer disc;      /* unit disc at the origin, UF_SEGS triangles */
@@ -68,6 +68,9 @@ UiFlat *uf_create(void) {
     pd.src_rgb = pd.src_alpha = RHI_BLEND_SRC_ALPHA;
     pd.dst_rgb = pd.dst_alpha = RHI_BLEND_ONE_MINUS_SRC_ALPHA;
     u->pipeline = rhi_pipeline_create(&pd);
+    pd.src_rgb = pd.src_alpha = RHI_BLEND_DST_COLOR;
+    pd.dst_rgb = pd.dst_alpha = RHI_BLEND_ONE;
+    u->gain = rhi_pipeline_create(&pd);
 
     const float quad[] = { 0,0, 1,0, 1,1, 0,0, 1,1, 0,1 };
     const float tri[] = { 0,0, 1,0, 0,1 };
@@ -82,7 +85,7 @@ UiFlat *uf_create(void) {
     u->quad = uf_vbo(quad, sizeof quad);
     u->tri = uf_vbo(tri, sizeof tri);
     u->disc = uf_vbo(disc, sizeof disc);
-    if (!u->params || !u->pipeline.id || !u->quad.id || !u->tri.id || !u->disc.id) {
+    if (!u->params || !u->pipeline.id || !u->gain.id || !u->quad.id || !u->tri.id || !u->disc.id) {
         uf_destroy(u);
         return 0;
     }
@@ -131,6 +134,15 @@ static void uf_draw(UiFlat *u, RhiBuffer vb, unsigned count,
 void uf_rect(UiFlat *u, float x, float y, float w, float h) {
     if (!u || !u->in_frame) return;
     uf_draw(u, u->quad, 6, w, 0, 0, h, x, y);
+}
+
+void uf_brighten(UiFlat *u, int w, int h, float add) {
+    if (!u || w <= 0 || h <= 0 || !(add > 0)) return;
+    uf_begin(u, w, h);
+    rhi_cmd_bind_pipeline(u->gain);
+    uf_color(u, add, add, add, 0);
+    uf_rect(u, 0, 0, (float)w, (float)h);
+    uf_end(u);
 }
 
 void uf_circle(UiFlat *u, float cx, float cy, float r) {

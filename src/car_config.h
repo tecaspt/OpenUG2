@@ -20,6 +20,7 @@ typedef struct {
     int body_kit, hood_style, spoiler_style, wheel_style_id;
     int parts[N2_PART_COUNT];
     int widebody;   /* KITWnn widebody body/doors/panels/sills as 1+nn, 0 = the KIT00 ones (not stored in saves) */
+    int min_lod; /* transient minimum geometry tier; never stored */
     unsigned showroom_carbon; /* transient material/model overrides */
 } N2CarConfig;
 

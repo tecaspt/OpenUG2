@@ -9,6 +9,17 @@ int main(int argc,char **argv){
  if(!gcat_build(cat,root))return 1;
  GarageRims *rims=calloc(1,sizeof *rims);assert(rims);
  if(!n2_mod_rim_catalog(root,rims)){fprintf(stderr,"FAIL rim catalogue\n");return 1;}
+ /* every style is offered to the cars it is made for, and none is lost */
+ GarageRims *kind[2];
+ for(int k=0;k<2;k++) {
+  kind[k]=malloc(sizeof **kind);if(!kind[k])return 1;
+  *kind[k]=*rims;n2_mod_rims_for(kind[k],k);
+  for(int i=0;i<kind[k]->count;i++)if(!(kind[k]->options[i].fits&(k?GARAGE_RIM_SUV:GARAGE_RIM_CAR)))return 1;
+ }
+ int unknown=0;for(int i=0;i<rims->count;i++)unknown+=!rims->options[i].fits;
+ printf("rims: %d styles, %d for cars, %d for SUVs, %d without a size\n",rims->count,kind[0]->count,kind[1]->count,unknown);
+ if(unknown || kind[0]->count<1 || kind[1]->count<1 || kind[0]->count+kind[1]->count<rims->count)return 1;
+ free(kind[0]);free(kind[1]);
  char wheelpath[1100];snprintf(wheelpath,sizeof wheelpath,"%s/CARS/WHEELS/TEXTURES.BIN",root);
  long tlen=0;unsigned char *textures=n2_read_file(wheelpath,&tlen);if(!textures){fprintf(stderr,"FAIL wheel textures\n");return 1;}
  uint32_t keys[512];int nkeys=n2_car_tex_keys(textures,tlen,keys,512);

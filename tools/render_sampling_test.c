@@ -27,5 +27,6 @@ int main(void){J*root=jload("render-sampling.json"),*vs=jget(root,"vectors");ass
  else if(!strcmp(id,"tilted-and-half-turn-bases")){J*pairs=jget(v,"basis_pairs");for(int i=0;i<pairs->n;i++){basis(pairs->kid[i]->kid[0],&a.axes);basis(pairs->kid[i]->kid[1],&b.axes);for(int scale=64;scale<=512;scale*=2){DrivePresentation old=a;for(int k=0;k<=scale;k++){p=drive_presentation_mix(&a,&b,(float)k/scale);proper(&p.axes);DrivePresentation repeat=drive_presentation_mix(&a,&b,(float)k/scale);same(&repeat,&p);const float*x=(const float*)&p.axes,*y=(const float*)&old.axes;for(int j=0;j<9;j++)assert(fabs(x[j]-y[j])<7./scale);old=p;}}}}
  else if(!strcmp(id,"pause-snap-current")){DrivePresentationHistory h={a,b};J*events=jget(v,"events");for(int k=0;k<events->n;k++){p=drive_presentation_sample(&h,jnum(v,"input_alpha",0),1);same(&p,&b);}}
  else if(!strcmp(id,"read-only-cadence"))cadence();
- else assert(!"unhandled approved vector");printf("RS vector %s passed\n",id);
+ else { assert(!"unhandled approved vector"); }
+ printf("RS vector %s passed\n",id);
  }jfree(root);puts("All 15 approved render-sampling vectors passed");return 0;}

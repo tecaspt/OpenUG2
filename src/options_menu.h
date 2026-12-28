@@ -72,7 +72,8 @@ typedef enum {                   /* how the value text is produced (SPEC_GUI 3.1
     OM_VT_NONE = 0, OM_VT_RESOLUTION, OM_VT_ONOFF, OM_VT_LOWHIGH, OM_VT_VSYNC
 } OmValueText;
 
-/* A choice the host lends: `value` counts 0..ntext-1 through `text`, stepping past an end comes round. */
+/* A choice the host lends: `value` counts 0..ntext-1 through `text`, stepping past an end comes round. Without
+ * texts it is a slider of ntext positions. */
 typedef struct OmText { uint32_t key; const char *text; } OmText;   /* key 0: the literal text */
 typedef struct OmHostRow { uint32_t label_key; const char *label; const OmText *text; int ntext; int *value; } OmHostRow;
 
@@ -132,6 +133,7 @@ typedef struct OmConfig {
     int row1_label_has_caret;    /* localized "Car Reflection Update Rate" contains '^' (4.1) */
     int cpu_mhz;                 /* inputs of the performance level (SPEC 4.5) */
     double gpu_score;
+    const OmHostRow *resolution; /* optional host window sizes */
     int unset_level;             /* port: level whose look a store without a chosen level gets; 0 = the original's rule (0 shows as 1) */
     int *mouse_look;             /* optional OpenUG2 setting; host owns persistence */
     int free_roam;               /* in-game pages leave out the race rows */

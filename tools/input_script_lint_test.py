@@ -63,12 +63,20 @@ class TestEventKinds(unittest.TestCase):
     """Every command the parser supports parses, with the frame and value it should keep."""
 
     def test_every_kind(self):
-        text = ("10:key=Return 11:pad=a 12:click=0.5:0.25 13:fdown=2:0.1:0.9 14:fup=2 "
-                "15:tdown=gas 16:tup=shift_up 17:shot=/tmp/a.png 18:quit")
+        text = ("10:key=Return 11:text=Driver 12:pad=a 13:click=0.5:0.25 14:fdown=2:0.1:0.9 15:fup=2 "
+                "16:tdown=gas 17:tup=shift_up 18:shot=/tmp/a.png 19:quit")
         self.assertEqual(kinds(text), [
-            (10, "key", "Return"), (11, "pad", "a"), (12, "click", "0.5:0.25"),
-            (13, "fdown", "2:0.1:0.9"), (14, "fup", "2"), (15, "tdown", "gas"),
-            (16, "tup", "shift_up"), (17, "shot", "/tmp/a.png"), (18, "quit", "")])
+            (10, "key", "Return"), (11, "text", "Driver"), (12, "pad", "a"), (13, "click", "0.5:0.25"),
+            (14, "fdown", "2:0.1:0.9"), (15, "fup", "2"), (16, "tdown", "gas"),
+            (17, "tup", "shift_up"), (18, "shot", "/tmp/a.png"), (19, "quit", "")])
+
+    def test_text_command_uses_sdl_textinput_limit_in_utf8_bytes(self):
+        self.assertEqual(kinds("1:text=Driver 2:text=José"),
+                         [(1, "text", "Driver"), (2, "text", "José")])
+        self.assertEqual(kinds("1:text=" + "x" * 31), [(1, "text", "x" * 31)])
+        with self.assertRaises(L.ParseError) as caught:
+            L.parse_script("1:text=" + "x" * 32)
+        self.assertEqual(str(caught.exception), "text too long: '%s'" % ("x" * 32))
 
     def test_separators_are_interchangeable(self):
         self.assertEqual(kinds("1:key=A,2:key=B 3:key=C\t4:key=D\n5:key=E"),
@@ -617,6 +625,9 @@ class TestAgainstCHarness(unittest.TestCase):
     COUNTS = {
         "10:key=Return,12:pad=a,20:click=0.5:0.25,30:fdown=2:0.1:0.9,31:fup=2,"
         "40:tdown=gas,41:tup=2,50:shot=/tmp/a.png,60:quit": 9,
+        "8:fup=2 1:fdown=1:0.5:0.6 2:fdown=2:0.2:0.3 3:fup=1 4:fdown=1:0.8:0.9 5:fup=1 6:fup=1": 7,
+        "1:fdown=7:0.5:0.6 2:fup=7": 2,
+        "3:text=Driver 5:text=1234567890123456789012345678901": 2,
         "5:key=A 5:key=B\n5:pad=start": 3,
         "5:hold=pad1:throttle,9:rel=pad1:throttle,10:tap=kb:start,12:hold=pad4:nos,13:tap=pad0:accept": 5,
         "3:key=Left_Shift": 1,
@@ -653,7 +664,7 @@ class TestAgainstCHarness(unittest.TestCase):
     def test_the_harness_cases_are_still_here_to_read(self):
         # A silent regex miss would leave the two tests below looping over nothing and reporting
         # success, so the counts the harness source holds today are pinned here.
-        self.assertEqual(len(self.literals(self.REJECTS)), 29, "expected 29 rejection cases")
+        self.assertEqual(len(self.literals(self.REJECTS)), 31, "expected 31 rejection cases")
         self.assertEqual(len(self.literals(self.ACCEPTS)), len(self.COUNTS))
 
     def test_every_spec_the_harness_rejects_is_a_parse_error_here(self):

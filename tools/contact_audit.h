@@ -82,7 +82,7 @@ static void ca_begin(const char *region,int event,int freeroam,const N2Scene *sc
     free(g_ca.poly);free(g_ca.src);free(g_ca.companion);
     FILE *log=g_ca.log;memset(&g_ca,0,sizeof g_ca);g_ca.log=log;
     g_ca.event=event;g_ca.freeroam=freeroam;
-    snprintf(g_ca.region,sizeof g_ca.region,"%s",!strncmp(region,"STREAM",6)?region+6:region);g_ca.scene=scene;g_ca.tc=tc;g_ca.cars=cars;
+    snprintf(g_ca.region,sizeof g_ca.region,"%.15s",!strncmp(region,"STREAM",6)?region+6:region);g_ca.scene=scene;g_ca.tc=tc;g_ca.cars=cars;
     g_ca.stream=stream;g_ca.stream_len=stream_len;
     if(tc && tc->count) {
         uint32_t bundle=wce_bundle_hash(region);

@@ -70,7 +70,8 @@ region with `--track`. For a closed-loop path directly, use
 ## More controls
 
 The [README](../README.md#controls) lists the driving basics. In drag races,
-`E` shifts up and `Q` shifts down. Hold the right mouse button to look around.
+Left Shift (or `;`) shifts up and Left Ctrl (or `.`) shifts down. Left and Right change lanes.
+Hold the right mouse button to look around.
 `L` toggles high beam and `J` flashes the headlights.
 
 In the pause menu, use the arrow keys and Enter. On a controller, Start
@@ -136,3 +137,14 @@ See the [map editor guide](../tools/MAP_EDITOR.md) for the separate map editing
 tool and [texture overrides](TEXTURE_OVERRIDES.md) for loading your own DDS
 replacements. For implementation and diagnostics, use the
 [developer guide](DEVELOPER_GUIDE.md).
+
+The main menu and pause menu share the Audio, Gameplay, Player, Display,
+EA Trax, Credits and Controls pages. Desktop Resolution changes resize the
+window immediately and are saved; an explicit `--resolution` overrides the
+saved size for that run. Vsync is independent of the detail preset.
+
+Car selection in Quick Race offers Stock Cars, My Cars (saved Customize setups),
+and Career Cars from the selected profile. Up/Down changes the filter and skips
+empty groups. Customize offers Stock Cars that have no saved setup and My Cars.
+On My Cars in Customize, Delete asks for confirmation before removing that car's
+saved customization; the career car and its career parts are kept.

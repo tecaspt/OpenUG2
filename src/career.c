@@ -10,7 +10,7 @@
 
 #define CR_BUF_MAX 16384u
 /* Maximum known TLV payloads plus the unknown-TLV buffer. */
-#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 4096u)
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 8u + 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * CR_MAX_OWNED + 4096u)
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -74,8 +74,22 @@ uint32_t cr_race_purse(const CareerState *s, const CareerData *cd, const CdRace 
     return race->purse;
 }
 
+int cr_outrun_result_seen(const CareerState *s, const CareerData *cd)
+{
+    if (!s) return 0;
+    if (s->outrun_result_seen || race_done(s, name_hash("DDAY_EVENT_A"))) return 1;
+    for (int i = 0; i < CD_MAX_STAGES; ++i) if (s->outrun_wins[i]) return 1;
+    if (cd) for (int i = 0; i < cd->nsms; ++i) {
+        if (cd->sms[i].trigger != 5 && cd->sms[i].trigger != 6) continue;
+        for (int j = 0; j < s->nsms; ++j)
+            if (s->sms[j].hash == cd->sms[i].name_hash) return 1;
+    }
+    return 0;
+}
+
 int32_t cr_apply_outrun(CareerState *s, const CareerData *cd, int won)
 {
+    s->outrun_result_seen = 1;
     /* Messages 5 and 6 answer the first outrun won and lost (0x529bd0). */
     for (int i = 0; i < cd->nsms; i++)
         if (cd->sms[i].trigger == (won ? 5 : 6)) cr_sms_receive(s, cd->sms[i].name_hash, 0);
@@ -1135,6 +1149,8 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
     memset(s->paint[new_slot], 0, sizeof s->paint[new_slot]);
     memset(s->vinyl[new_slot], 0, sizeof s->vinyl[new_slot]);
     memset(s->extra_visual[new_slot], 0, sizeof s->extra_visual[new_slot]);
+    memset(s->decal_layout[new_slot], 0, sizeof s->decal_layout[new_slot]);
+    memset(s->decal_colour[new_slot], 0, sizeof s->decal_colour[new_slot]);
     s->unique_perf[new_slot] = 0;
     memset(s->tuning[new_slot], 100, sizeof s->tuning[new_slot]);
     set_name(s->car, car);
@@ -1591,9 +1607,22 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
     size_t carlen, n;
     int i;
     if (s->nrec < 0 || s->nrec > CD_MAX_RACES || s->nextra > sizeof s->extra || s->nowned > CR_MAX_OWNED) return 0;
-    p32(a, CR_MAGIC); p32(a + 4, CR_SCHEMA);
+    int have_decals = 0, old_tag19 = 0;
+    for (i = 0; i < s->nowned; i++) {
+        for (int j = 0; j < CR_DECAL_ZONES; j++) have_decals |= s->decal_layout[i][j] != 0;
+        for (int j = 0; j < CR_DECAL_SLOTS; j++) have_decals |= s->decal_colour[i][j] != 0;
+    }
+    for (size_t pos = 0; pos < s->nextra;) {
+        if (s->nextra - pos < 8) return 0;
+        uint32_t len = g32(s->extra + pos + 4);
+        if (len > s->nextra - pos - 8) return 0;
+        if (g16(s->extra + pos) == 19) old_tag19 = 1;
+        pos += 8u + len;
+    }
+    if (old_tag19 && have_decals) return 0;
+    p32(a, CR_MAGIC); p32(a + 4, old_tag19 ? 12 : CR_SCHEMA);
     p = tlv(p, 1, 24);
-    p[0] = s->started; p[1] = s->stage; p[2] = s->intro_done; p[3] = 0;
+    p[0] = s->started; p[1] = s->stage; p[2] = s->intro_done; p[3] = s->outrun_result_seen;
     p64(p + 4, (uint64_t)s->bank); p32(p + 12, s->rep); p32(p + 16, s->entered); p32(p + 20, s->won);
     p += 24;
     p = tlv(p, 2, 8u * (uint32_t)s->nrec);
@@ -1633,9 +1662,10 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
     p = tlv(p, 8, 4u + 8u * s->nsms);
     p16(p, s->nsms); p[2] = s->sms_ready; p[3] = 0; p += 4;
     for (i = 0; i < s->nsms; i++, p += 8) {
-        if (!s->sms[i].hash || s->sms[i].read > 1) return 0;
+        if (!s->sms[i].hash || s->sms[i].read > 1 || s->sms[i].deleted > 1 ||
+            (s->sms[i].deleted && !s->sms[i].read)) return 0;
         for (int j = 0; j < i; j++) if (s->sms[j].hash == s->sms[i].hash) return 0;
-        p32(p, s->sms[i].hash); p[4] = s->sms[i].read; memset(p + 5, 0, 3);
+        p32(p, s->sms[i].hash); p[4] = s->sms[i].read; p[5] = s->sms[i].deleted; p[6] = p[7] = 0;
     }
     p = tlv(p, 9, 4u * CD_MAX_STAGES);
     for (i = 0; i < CD_MAX_STAGES; i++) { p32(p, s->sponsor[i]); p += 4; }
@@ -1718,6 +1748,14 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
         p = tlv(p, 18, 4u * s->nshop_seen);
         for (i = 0; i < s->nshop_seen; i++, p += 4) p32(p, s->shop_seen[i]);
     }
+    if (have_decals) {
+        p = tlv(p, 19, 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * s->nowned);
+        for (i = 0; i < s->nowned; i++) {
+            for (int j = 0; j < CR_DECAL_ZONES; j++, p += 4) p32(p, s->decal_layout[i][j]);
+            for (int j = 0; j < CR_DECAL_SLOTS; j++, p += 4) p32(p, s->decal_colour[i][j]);
+        }
+    }
+    if (s->outrun_result_seen > 1) return 0;
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
      * that was cr_parse()d from a file a newer writer produced, but the bound is still checked
@@ -1738,7 +1776,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     uint32_t schema;
     size_t pos = 0;
     int have_sponsor = 0, have_sms = 0, have_owned = 0, config_count = -1, perf_count = -1, vinyl_count = -1;
-    int visual_count = -1, have_outrun = 0, tuning_count = -1;
+    int visual_count = -1, have_outrun = 0, tuning_count = -1, decal_count = -1;
     int rc = st_container_parse(buf, len, &v);
     if (rc != ST_OK) return ST_E_CORRUPT;
     if (v.size_a < 8 || g32(v.a) != CR_MAGIC) return ST_E_CORRUPT;
@@ -1755,7 +1793,8 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
         d = v.b + pos + 8;
         switch (tag) {
         case 1:
-            if (l < 24) return ST_E_CORRUPT;
+            if (l < 24 || (schema >= 12 && d[3] > 1)) return ST_E_CORRUPT;
+            t.outrun_result_seen = schema >= 12 ? d[3] : 0;
             t.started = d[0]; t.stage = d[1]; t.intro_done = d[2];
             t.bank = (int64_t)g64(d + 4); t.rep = g32(d + 12); t.entered = g32(d + 16); t.won = g32(d + 20);
             break;
@@ -1824,7 +1863,9 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
             t.sms_ready = d[2];
             for (unsigned i = 0; i < g16(d); i++) {
                 const uint8_t *q = d + 4 + 8*i;
-                if (q[4] > 1 || q[5] || q[6] || q[7] || !cr_sms_receive(&t, g32(q), q[4])) return ST_E_CORRUPT;
+                if (q[4] > 1 || q[5] > (schema >= 12 ? 1 : 0) || (q[5] && !q[4]) || q[6] || q[7] ||
+                    !cr_sms_receive(&t, g32(q), q[4])) return ST_E_CORRUPT;
+                t.sms[t.nsms - 1].deleted = q[5];
             }
             break;
         case 9:
@@ -1904,6 +1945,22 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                 for (int j = 0; j < i; j++) if (t.active_race[i] == t.active_race[j]) return ST_E_CORRUPT;
             }
             break;
+        case 19:
+            if (schema < 13) {
+                if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
+                memcpy(t.extra + t.nextra, v.b + pos, 8u + l);
+                t.nextra += 8u + l;
+                break;
+            }
+            if (decal_count >= 0 || !l ||
+                l % (4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS)) ||
+                l / (4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS)) > CR_MAX_OWNED) return ST_E_CORRUPT;
+            decal_count = (int)(l / (4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS)));
+            for (int i = 0; i < decal_count; i++) {
+                for (int j = 0; j < CR_DECAL_ZONES; j++, d += 4) t.decal_layout[i][j] = g32(d);
+                for (int j = 0; j < CR_DECAL_SLOTS; j++, d += 4) t.decal_colour[i][j] = g32(d);
+            }
+            break;
         default:
             if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
             memcpy(t.extra + t.nextra, v.b + pos, 8u + l);
@@ -1922,6 +1979,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     if (vinyl_count >= 0 && vinyl_count != t.nowned) return ST_E_CORRUPT;
     if (tuning_count >= 0 && tuning_count != t.nowned) return ST_E_CORRUPT;
     if (visual_count >= 0 && visual_count != t.nowned) return ST_E_CORRUPT;
+    if (decal_count >= 0 && decal_count != t.nowned) return ST_E_CORRUPT;
     *dst = t;
     return ST_OK;
 }
@@ -1945,6 +2003,76 @@ static int read_file(const char *path, uint8_t *buf, size_t cap, size_t *n)
     return ST_OK;
 }
 
+/* Copy an incompatible or damaged career to an unused .kept1 through .kept9.
+ * Leave the primary in place until the complete new save can replace it. */
+static int keep_unreadable(const char *root, const char *profile, const char *path)
+{
+    char kept[1024], suffix[] = ".kept1";
+    uint8_t bytes[CR_BUF_MAX];
+    int fd, rc;
+    FILE *f;
+#ifdef _WIN32
+    DWORD attrs = GetFileAttributesA(path);
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? ST_OK : ST_E_IO;
+    }
+    if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) return ST_E_IO;
+    fd = _open(path, _O_RDONLY | _O_BINARY);
+    if (fd < 0) return ST_E_IO;
+    struct _stat st;
+    if (_fstat(fd, &st) || (st.st_mode & _S_IFMT) != _S_IFREG) { _close(fd); return ST_E_IO; }
+    f = _fdopen(fd, "rb");
+    if (!f) { _close(fd); return ST_E_IO; }
+#else
+    fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return errno == ENOENT ? ST_OK : ST_E_IO;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode)) { close(fd); return ST_E_IO; }
+    f = fdopen(fd, "rb");
+    if (!f) { close(fd); return ST_E_IO; }
+#endif
+    size_t n = fread(bytes, 1, sizeof bytes, f);
+    int extra = fgetc(f), failed = ferror(f);
+    if (fclose(f) != 0 || failed || extra != EOF || st.st_size < 0 || (uint64_t)st.st_size != n) return ST_E_IO;
+    CareerState *old = malloc(sizeof *old);
+    if (!old) return ST_E_IO;
+    rc = cr_parse(old, bytes, n);
+    free(old);
+    if (rc == ST_OK) return ST_OK;
+    if (rc != ST_E_CORRUPT && rc != ST_E_INCOMPATIBLE) return ST_E_IO;
+    for (char digit = '1'; digit <= '9'; digit++) {
+        suffix[sizeof suffix - 2] = digit;
+        rc = cr_path(root, profile, suffix, kept, sizeof kept);
+        if (rc != ST_OK) return rc;
+#ifdef _WIN32
+        fd = _open(kept, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+#else
+        fd = open(kept, O_WRONLY | O_CREAT | O_EXCL, 0600);
+#endif
+        if (fd < 0) { if (errno == EEXIST) continue; return ST_E_IO; }
+#ifdef _WIN32
+        f = _fdopen(fd, "wb");
+        if (!f) _close(fd);
+#else
+        f = fdopen(fd, "wb");
+        if (!f) close(fd);
+#endif
+        if (!f) { remove(kept); return ST_E_IO; }
+        int ok = fwrite(bytes, 1, n, f) == n && fflush(f) == 0;
+#ifdef _WIN32
+        if (ok && _commit(_fileno(f))) ok = 0;
+#else
+        if (ok && fsync(fileno(f))) ok = 0;
+#endif
+        if (fclose(f)) ok = 0;
+        if (!ok) { remove(kept); return ST_E_IO; }
+        fprintf(stderr, "career: unreadable save preserved as %s%s\n", CR_FILE_NAME, suffix);
+        return ST_OK;
+    }
+    return ST_E_IO;
+}
+
 int cr_save_file(const char *root, const char *profile, const CareerState *s)
 {
     char path[1024];
@@ -1954,6 +2082,8 @@ int cr_save_file(const char *root, const char *profile, const CareerState *s)
     if (rc != ST_OK) return rc;
     n = cr_serialize(s, buf, sizeof buf);
     if (n == 0) return ST_E_ARG;
+    rc = keep_unreadable(root, profile, path);
+    if (rc != ST_OK) return rc;
     SaveAtomic save;
     if (!save_atomic_begin(&save, path)) return errno == ENOENT ? ST_E_NOTFOUND : ST_E_IO;
     return save_atomic_end(&save, path, fwrite(buf, 1, n, save.file) == n) ? ST_OK : ST_E_IO;
@@ -2083,6 +2213,22 @@ uint32_t cr_visual_decal_texture(const CdVisualPart *part, unsigned slot)
     /* 0x620436–0x62046b continues the NAME hash with the layout's shape. */
     const char *suffix = zone == 1 || zone == 2 ? "_WIDE" : "_RECT";
     return cd_hash_continue(part->texture,suffix);
+}
+
+int cr_decal_layout_set(CareerState *s, unsigned zone, uint32_t key)
+{
+    if (!s || s->active >= s->nowned || s->active >= CR_MAX_OWNED || zone >= CR_DECAL_ZONES)
+        return ST_E_ARG;
+    s->decal_layout[s->active][zone] = key;
+    return ST_OK;
+}
+
+int cr_decal_colour_set(CareerState *s, unsigned placement, uint32_t key)
+{
+    if (!s || s->active >= s->nowned || s->active >= CR_MAX_OWNED || placement >= CR_DECAL_SLOTS)
+        return ST_E_ARG;
+    s->decal_colour[s->active][placement] = key;
+    return ST_OK;
 }
 
 uint32_t cr_visual_decal_model(const char *car, unsigned zone, int widebody)
@@ -3047,13 +3193,22 @@ int cr_sms_receive(CareerState *s, uint32_t hash, int read)
 {
     if (!s || !hash || s->nsms >= CD_MAX_SMS) return 0;
     for (int i = 0; i < s->nsms; i++) if (s->sms[i].hash == hash) return 0;
-    s->sms[s->nsms].hash = hash; s->sms[s->nsms++].read = read != 0;
+    s->sms[s->nsms].hash = hash; s->sms[s->nsms].read = read != 0;
+    s->sms[s->nsms++].deleted = 0;
     return 1;
 }
 int cr_sms_read(CareerState *s, uint32_t hash)
 {
     if (!s) return 0;
-    for (int i = 0; i < s->nsms; i++) if (s->sms[i].hash == hash) { s->sms[i].read = 1; return 1; }
+    for (int i = 0; i < s->nsms; i++) if (s->sms[i].hash == hash && !s->sms[i].deleted) { s->sms[i].read = 1; return 1; }
+    return 0;
+}
+int cr_sms_delete(CareerState *s, uint32_t hash)
+{
+    if (!s) return 0;
+    for (int i = 0; i < s->nsms; i++) if (s->sms[i].hash == hash && !s->sms[i].deleted) {
+        s->sms[i].read = 1; s->sms[i].deleted = 1; return 1;
+    }
     return 0;
 }
 int cr_sms_unread(const CareerState *s)
@@ -3067,14 +3222,10 @@ int cr_sms_unread(const CareerState *s)
 static int sms_condition(const CareerState *s, const CareerData *cd, int i, int shop, double elapsed, int migrate)
 {
     const CdSms *m = &cd->sms[i];
+    if (m->kind == CD_SMS_TIP) return 0; /* collected at its world locator */
     if ((m->trigger == 12 || m->trigger == 10 || m->trigger == 9) && CD_SMS_ARG_HI(m->arg) > 0) {
         int cat = m->trigger == 12 ? CD_CAT_WORLD : m->trigger == 10 ? CD_CAT_URL : CD_CAT_SPONSOR;
         return count_wins(s, cd, CD_SMS_ARG_HI(m->arg), cat) >= CD_SMS_ARG_LO(m->arg);
-    }
-    if (m->kind == CD_SMS_TIP) {
-        int ordinal = 0;
-        for (int k = 0; k < i; k++) if (cd->sms[k].kind == CD_SMS_TIP) ordinal++;
-        return s->stage >= 1 && s->won >= (unsigned)ordinal;
     }
     if (m->trigger == 3 && m->kind == CD_SMS_MSG) return migrate || elapsed >= m->arg;
     if (!strcmp(m->name, "SMS_OUTRUN_INTRO")) return s->stage >= 1;

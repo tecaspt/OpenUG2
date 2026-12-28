@@ -23,6 +23,7 @@ typedef struct {
     uint32_t key;
     uint16_t track[4];
     int count;
+    int absent; /* Named rivals in solo events, excluded from the grid. */
     RaceAiSourceDriver driver[RACE_AI_SOURCE_DRIVERS];
 } RaceAiSourceEvent;
 typedef struct {
@@ -30,6 +31,13 @@ typedef struct {
     RaceAiSourceEvent event[RACE_AI_SOURCE_EVENTS];
     int count;
 } RaceAiSource;
+/* Names belong to a selected event and are available only for its authored drivers. */
+static inline const char *race_ai_source_driver_name(const RaceAiSource *source,int event,int driver) {
+    if(!source || event<0 || event>=source->count || event>=RACE_AI_SOURCE_EVENTS ||
+       driver<0 || driver>=RACE_AI_SOURCE_DRIVERS || driver>=source->event[event].count)return NULL;
+    const char *name=source->event[event].driver[driver].name;
+    return name[0]?name:NULL;
+}
 
 static uint32_t race_ai_source_hash(const char *s){
     uint32_t h=0xffffffffu;for(;*s;s++)h=33*h+(unsigned char)*s;return h;
@@ -94,6 +102,13 @@ static int race_ai_source_visit(const unsigned char *d,uint32_t tag,long beg,lon
                 for(int k=0;k<3;k++){v->skill[k]=b[8+k];if(v->skill[k]>=RACE_AI_SOURCE_SKILLS)r->ok=0;}
                 v->catch_up=b[11];if(v->catch_up>1)r->ok=0;
             }
+            for(int j=0;!e->count && j<RACE_AI_SOURCE_DRIVERS;j++){
+                const unsigned char *b=d+at+64+12*j;RaceAiSourceDriver v={0};
+                unsigned name=race_ai_source_u16(b);
+                if(!name || !race_ai_source_string(d,p.pool,p.end,name,v.name,sizeof v.name) ||
+                   b[8]>=RACE_AI_SOURCE_SKILLS || b[9]>=RACE_AI_SOURCE_SKILLS || b[10]>=RACE_AI_SOURCE_SKILLS)break;
+                memcpy(v.skill,b+8,sizeof v.skill);e->driver[e->absent++]=v;
+            }
             if(!r->ok)break;
             out->count++;
         }
@@ -133,6 +148,13 @@ static int race_ai_source_select_event(const RaceAiSource *s,int track,int drive
 }
 static int race_ai_source_difficulty(int fallback,int career,uint32_t profile_difficulty){
     return career && profile_difficulty<=2 ? (int)profile_difficulty : fallback;
+}
+/* The first event on a course that names rivals who are not on the road. */
+static inline const RaceAiSourceEvent *race_ai_source_absent(const RaceAiSource *s,int track){
+    if(!s || track<=0 || s->count<1 || s->count>RACE_AI_SOURCE_EVENTS)return NULL;
+    for(int j=0;j<s->count;j++)if(!s->event[j].count && s->event[j].absent)
+        for(int k=0;k<4;k++)if(s->event[j].track[k]==track)return s->event+j;
+    return NULL;
 }
 static float race_ai_source_curve(const RaceAiSource *s,float gap){
     if(!s || !isfinite(gap))return 0;

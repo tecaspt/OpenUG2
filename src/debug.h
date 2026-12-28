@@ -58,6 +58,7 @@ typedef struct {
     float dx, dy;      /* unit direction of travel through the gate */
     float half;        /* half-width, metres (the gate spans +-half across dx,dy) */
     int   node;        /* the racing-line node it was snapped to */
+    int   course_segment; /* bound course segment + 1; zero when unbound */
 } WGate;
 
 /* Live race progression for the active event. */
@@ -77,6 +78,8 @@ typedef struct {
                                                  XY at +16/+20, the slot's own Z
                                                  at +24 (M118) */
     int grid_named;                 /* numbered ForwardStartingPosition records */
+    float start_line[2], finish_line[2];   /* the authored lines of this direction (0x34146 Start/FinishLine) */
+    unsigned char has_start_line, has_finish_line;
     float grid_heading;             /* source +32 u16 turn angle, radians */
     float line[2][3];int has_lines; /* start and finish line markers of a point-to-point event (0x34146) */
     float px, py; int havep;         /* previous car XY: gates are crossed, not touched */
@@ -95,7 +98,13 @@ typedef struct {
     float rear_track;    /* full rear track width */
     float ride_y;        /* hub-centre height (measured from the car's tyre mesh) */
     float hub_body_z;    /* source hub height above the body origin; ride_y without source */
-    float visual_radius_scale[4], visual_width_scale[4]; /* geometry only; source size / mesh size */
+    float visual_radius_scale[4], visual_width_scale[4]; /* stock authored mesh scales */
+    float fitted_radius[4], fitted_mount_z[4];
+    int fitted_valid;
+    /* Outer wheel face beyond half the track, per axle: stock body, wide body kit. */
+    float outer_shift[2], outer_shift_wide[2];
+    float wheel_face, wheel_brake; /* of the fitted wheel model (N2Mesh) */
+    int wide, outer_valid;
 } VehicleWheelConfig;
 
 typedef struct {

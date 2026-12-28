@@ -31,6 +31,30 @@ int main(void) {
     hud_neighbourhood_sample(&s,&cd,16,50,50); assert(s.key==city && !s.zone);
     hud_neighbourhood_sample(&s,&cd,17,5,5); assert(s.key==city);
     hud_neighbourhood_sample(&s,&cd,24,5,5); assert(s.key==airport);
+    /* A frame in the same drive, including a pause, keeps the sample. */
+    assert(!hud_neighbourhood_departed(&s,1) && s.key==airport);
+    for (int pending=0;pending<2;pending++) {
+        hud_neighbourhood_sample(&s,&cd,32,5,5);
+        assert(s.key==airport);
+        shown=0; visible=0;
+        if (!pending) assert(hud_neighbourhood_changed(&shown,&visible,s.key,1));
+        /* Dropping the widget alone would replay A, even at an unknown pose. */
+        HudNeighbourhood retained=s;
+        shown=0; visible=0;
+        hud_neighbourhood_sample(&retained,&cd,35,50,50);
+        assert(hud_neighbourhood_changed(&shown,&visible,retained.key,1));
+        assert(hud_neighbourhood_departed(&s,0));
+        assert(!s.key && !s.sampled && !s.zone && !hud_neighbourhood_departed(&s,0));
+        shown=0; visible=0;
+        hud_neighbourhood_sample(&s,&cd,35,50,50);
+        assert(s.sampled && !s.key && !hud_neighbourhood_changed(&shown,&visible,s.key,1));
+        hud_neighbourhood_sample(&s,&cd,40,25,5);
+        assert(s.key==city && hud_neighbourhood_changed(&shown,&visible,s.key,1));
+        assert(!hud_neighbourhood_changed(&shown,&visible,s.key,1));
+        assert(hud_neighbourhood_departed(&s,0));
+        hud_neighbourhood_sample(&s,&cd,41,5,5);
+        assert(s.key==airport);
+    }
     puts("hud_neighbourhood_test: passed");
     return 0;
 }

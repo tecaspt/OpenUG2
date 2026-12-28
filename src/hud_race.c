@@ -152,8 +152,27 @@ int hud_race_gap_format(double seconds,char out[64]) {
     else snprintf(out,64,"%c%u:%02u:%02u.%02u",sign,cs/360000,cs/6000%60,cs/100%60,cs%100);
     return 1;
 }
+/* Terminal places and disqualifications sort independently of route-gap samples. */
+void hud_race_leaderboard_order(const HudState *s,int order[6]) {
+    int count=s->leaderboard_count<0?0:s->leaderboard_count>6?6:s->leaderboard_count;
+    for(int i=0;i<count;i++) {
+        int j=i; order[i]=i;
+        while(j>0) {
+            int a=order[j-1],b=order[j];
+            float av=s->network_outrun?s->leaderboard_progress[a]:s->leaderboard_sort_value[a];
+            float bv=s->network_outrun?s->leaderboard_progress[b]:s->leaderboard_sort_value[b];
+            int ap=s->network_outrun?0:s->leaderboard_place[a],bp=s->network_outrun?0:s->leaderboard_place[b];
+            int aout=s->network_outrun?0:s->leaderboard_out[a],bout=s->network_outrun?0:s->leaderboard_out[b];
+            int after=aout!=bout?aout>bout:
+                ap && bp && ap!=bp?ap>bp:ap!=bp?bp>0:
+                (isfinite(bv)?bv:-INFINITY)>(isfinite(av)?av:-INFINITY);
+            if(!after)break;
+            order[j-1]=b;order[j]=a;j--;
+        }
+    }
+}
 void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,char out[64]) {
-    if(!car||hud_race_leaderboard_names(s->elapsed_seconds)) {
+    if(!car||(!s->network_outrun&&s->leaderboard_drift)||hud_race_leaderboard_names(s->elapsed_seconds)) {
         const char *name=s->leaderboard_name[car];
         snprintf(out,64,"%s",name&&name[0]?name:"--");
     } else if(s->network_outrun) {
@@ -190,6 +209,9 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         }
     }
     int position=s->position>0&&s->cars>=s->position;
+    if(s->hide_position && (field==HR_POSITION || field==HR_ORDINAL || field==HR_CARS))return 0;
+    if(s->hide_laps && (field==HR_LAP_LABEL || field==HR_LAP || field==HR_LAPS))return 0;
+    if(s->hide_score && (field==HR_DRIFT_CHAIN || field==HR_DRIFT_TOTAL || field==HR_DRIFT_TOTAL_LABEL))return 0;
     switch(field) {
     case HR_POSITION:if(position)snprintf(out,64,"%d",s->position);break;
     case HR_ORDINAL:if(position){int x=s->position%100;snprintf(out,64,"%s",x>=11&&x<=13?"th":x%10==1?"st":x%10==2?"nd":x%10==3?"rd":"th");}break;
@@ -340,7 +362,7 @@ float hud_race_drag_angle(double rpm,double maximum) {
 }
 
 int hud_race_box_laps(const HudState *s) {
-    return s&&s->racing&&s->circuit&&s->laps>0&&s->race_kind!=N2_RACE_DRAG;
+    return s&&s->racing&&!s->hide_laps&&s->circuit&&s->laps>0&&s->race_kind!=N2_RACE_DRAG;
 }
 int hud_race_outrun(const HudState *s,double *fraction,char text[64]) {
     if(text)text[0]=0;

@@ -5,17 +5,25 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+static int fixture_channels = 1;
 struct MusicStream { int song, position; };
 int music_open(MusicFile *m, const char *root) { (void)root; m->nsongs = ST_TRAX_COUNT; return 1; }
 void music_close(MusicFile *m) { (void)m; }
 int music_song_stream(const MusicFile *m, int song) { (void)m; return song; }
 MusicStream *music_stream_open(MusicFile *m, int index, int *rate, int *channels)
 {
-    (void)m; *rate = 44100; *channels = 1;
+    (void)m; *rate = 44100; *channels = fixture_channels;
     MusicStream *s = malloc(sizeof *s); assert(s); s->song = index; s->position = 0; return s;
 }
 int music_stream_read(MusicStream *s, int16_t *out, int frames)
-{ for (int i = 0; i < frames; i++) out[i] = (int16_t)(++s->position); return frames; }
+{
+    for (int i = 0; i < frames; i++) {
+        int v = ++s->position;
+        if (fixture_channels == 2) { out[2*i] = (int16_t)v; out[2*i+1] = (int16_t)-v; }
+        else out[i] = (int16_t)v;
+    }
+    return frames;
+}
 void music_stream_close(MusicStream *s) { free(s); }
 
 static void expect(MusicPlayer *p, int song, unsigned serial)
@@ -56,21 +64,62 @@ static void career_chain(const StProfile *profile)
         if (t->movie) music_player_mode(p, MUSIC_SILENT);
         if (t->race) music_player_race_start(p);
         else if (!t->movie) {
-            mode = music_mode_for(mode, 1, t->state, t->returning, t->loading);
+            mode = music_mode_for(mode, 1, t->state, t->returning, t->loading, 0);
             music_player_mode(p, mode);
         }
-        if (t->race) { mode = music_mode_for(mode, 1, t->state, t->returning, t->loading); music_player_mode(p, mode); }
+        if (t->race) { mode = music_mode_for(mode, 1, t->state, t->returning, t->loading, 0); music_player_mode(p, mode); }
         unsigned serial = 0;
         int song = music_player_song(p, &serial);
         printf("  %-24s starts=%u song=%d\n", t->what, serial, song);
         assert(serial == t->starts && (song < 0) == t->silent);
     }
-    assert(music_mode_for(MUSIC_FRONT, 0, GF_IDLE, 0, 0) == MUSIC_WORLD);   /* no menu: free roam */
+    assert(music_mode_for(MUSIC_FRONT, 0, GF_IDLE, 0, 0, 0) == MUSIC_WORLD);   /* no menu: free roam */
+    music_player_destroy(p);
+}
+
+/* A visit changes context even while the world flow remains running. The
+ * sequential lists keep independent cursors, as before the mode-only rule. */
+static void shop_chain(void)
+{
+    StProfile profile = {0};
+    profile.trax[0] = (StTraxEntry){5, 1};
+    profile.trax[1] = (StTraxEntry){6, 1};
+    profile.trax[2] = (StTraxEntry){3, 2};
+    profile.trax[3] = (StTraxEntry){4, 2};
+    profile.audio.trax_order = 0;
+    MusicPlayer *p = music_player_create("", 44100); assert(p);
+    music_player_configure(p, &profile); expect(p, 5, 1);
+    MusicMode mode = MUSIC_FRONT;
+    mode = music_mode_for(mode, 1, GF_RUNNING, 0, 0, 0);
+    music_player_mode(p, mode); expect(p, 3, 2);
+    for (int visit = 0; visit < 3; visit++) {
+        mode = music_mode_for(mode, 1, GF_RUNNING, 0, 0, 1);
+        assert(mode == MUSIC_FRONT);
+        music_player_mode(p, mode); expect(p, visit % 2 ? 5 : 6, 3 + 2 * visit);
+        /* Shop pages and car reloads do not restart the shop song. */
+        mode = music_mode_for(mode, 1, GF_CAR, 0, 1, 1);
+        music_player_mode(p, mode); expect(p, visit % 2 ? 5 : 6, 3 + 2 * visit);
+        mode = music_mode_for(mode, 1, GF_RUNNING, 0, 0, 0);
+        music_player_mode(p, mode); expect(p, visit % 2 ? 3 : 4, 4 + 2 * visit);
+    }
+    assert(music_mode_for(mode, 1, GF_QUIT_MAIN, 0, 0, 1) == MUSIC_SILENT);
+    assert(music_mode_for(mode, 1, GF_RUNNING, 1, 0, 1) == MUSIC_SILENT);
     music_player_destroy(p);
 }
 
 int main(void)
 {
+    fixture_channels = 2;
+    MusicPlayer *stereo = music_player_create("", 44100); assert(stereo);
+    music_player_play(stereo, 0);
+    int16_t pair[32] = {0};
+    music_player_render_stereo(stereo, pair, 1, 1);
+    music_player_pump(stereo);
+    music_player_render_stereo(stereo, pair, 16, 1);
+    for (int i = 1; i < 16; i++) { assert(pair[2*i] > 0); assert(pair[2*i] == -pair[2*i+1]); }
+    music_player_destroy(stereo);
+    fixture_channels = 1;
+    shop_chain();
     StProfile boot = {0};
     for (int i = 0; i < ST_TRAX_COUNT; i++) boot.trax[i] = (StTraxEntry){(unsigned)i, 3};
     boot.audio.trax_order = 1;

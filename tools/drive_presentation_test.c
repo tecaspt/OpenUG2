@@ -13,7 +13,7 @@ int main(void) {
  for(int i=0;i<4;i++){b.hub[i][2]+=.2f;b.phase[i]+=i;}
  Stage1Drive unchanged=s;DrivePresentation r=drive_presentation_mix(&a,&b,.25f);
  assert(fabsf(r.origin[0]-9.5f)<1e-6f);
- for(int i=0;i<4;i++){assert(fabsf(r.hub[i][2]-(.1f*i+.05f))<1e-6f);assert(fabsf(r.phase[i]-1.25f*i)<1e-6f);}
+ for(int i=0;i<4;i++){assert(fabsf(r.hub[i][2]-(.1f*i+.05f))<1e-6f);assert(fabs(r.phase[i]-1.25*i)<1e-6);}
  assert(fabs(res_dot(r.axes.forward,r.axes.lateral))<1e-6);
  assert(fabs(res_dot(r.axes.forward,r.axes.forward)-1)<1e-6);
  DrivePresentation exact=drive_presentation_mix(&a,&b,1);assert(!memcmp(&exact,&b,sizeof b));

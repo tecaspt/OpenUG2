@@ -2,8 +2,8 @@
  * tools/movie_play.c: convert with the BT.601 full-range matrix while flipping the
  * container's bottom-up rows, and never decode inside the audio callback - mp_step() holds
  * the player lock through one frame decode, which would be an audible hitch.  What differs:
- * this host reuses the game's single audio device (mono 44100 Hz, so the 32 kHz stereo
- * soundtrack is down-mixed and resampled), and the picture travels as one RGBA8 texture
+ * this host reuses the game's single audio device (44100 Hz, with stereo preserved
+ * through resampling), and the picture travels as one RGBA8 texture
  * drawn through rhi.h, so no GL header is needed here at all. */
 #include "movie_screen.h"
 #include "audio.h"
@@ -326,7 +326,7 @@ void ms_draw(MovieScreen *ms) {
  * never decodes: it only reads the ring the main thread keeps MPCM_LEAD ahead (movie_pcm.h). */
 static void ms_audio_fill(void *user, int16_t *out, int frames) {
     MovieScreen *ms = (MovieScreen *)user;
-    mpcm_fill(ms->pcm, out, frames, MP_SAMPLE_RATE, 44100);
+    mpcm_fill_channels(ms->pcm, out, frames, MP_SAMPLE_RATE, 44100, audio_output_channels());
 }
 
 /* Top the host ring up from the player's queue; what does not fit stays queued there. */
@@ -402,15 +402,10 @@ MovieScreen *ms_open(const char *dataroot, const char *name) {
 /* Attach the reel's soundtrack to the device, or retry an attach that failed earlier (called
  * again from ms_step while the reel is still running).
  *
- * The format is not the question and was never the question. The game opens its one device with
- * allowed_changes = 0 (src/audio.c), which in SDL2 means SDL keeps the *wanted* spec as the
- * callback spec and converts to whatever the hardware took inside SDL_RunAudio, after the
- * callback has filled the buffer (SDL_audio.c: device->callbackspec = *obtained, then
- * callback(..., device->callbackspec.size) and only then device->stream). So this fill() really
- * does get 44100 Hz mono S16 on the iPad too, where the hardware itself runs at 48 kHz stereo
- * float (SDL_coreaudio.m setPreferredSampleRate: / session.sampleRate). Following the obtained
- * spec down here would be wrong: it describes the buffer SDL hands the hardware, not ours.
- * src/audio.c logs both specs once, at the open, for the device log.
+ * The game fixes callback rate/sample format at 44100 Hz S16 and negotiates one or
+ * two channels. audio_output_channels() publishes that layout before the device
+ * starts. The sink uses it rather than guessing from the hardware route; SDL may
+ * still convert the callback data to a different hardware rate or sample format.
  *
  * What can leave a reel silent is the attach window. SDL's status call reports only this process's
  * own pause flag (SDL_audio.c SDL_GetAudioDeviceStatus reads device->paused), so "playing" here
@@ -525,15 +520,8 @@ int ms_step(MovieScreen *ms) {
      * one cheap re-check per frame until it lands; see ms_audio_try(). */
     if (ms->silent && ms->adev_want) ms_audio_try(ms);
     wall = (double)(SDL_GetPerformanceCounter() - ms->t0) / (double)ms->freq;
-    /* The wall clock paces the picture, exactly as tools/movie_play.c does.  Pacing it off the
-     * sound instead - which is what I tried first, on the theory that a picture must never
-     * outrun its soundtrack - cannot work against this device: the game mixes mono at 44.1 kHz
-     * while the reel is stereo at 32 kHz, so the sink consumes 0.73 movie frames per device
-     * frame; the audio clock therefore reached only ~18 fps and the picture crawled at a third
-     * of speed while the soundtrack played at full pitch and finished first.  The player's own
-     * queue is what keeps picture and sound honest: mp_step() decodes audio along with the
-     * video and will not run past the ring, so a host that drains it as here cannot get ahead of
-     * its own soundtrack by more than the queue's lead. */
+    /* The wall clock paces pictures. The decoded queue limits how far picture and
+     * sound can diverge; device and movie frame counters have different sample rates. */
     ms->clock = wall;
 
     if (mp_step(ms->mp, ms->clock) < 0) {

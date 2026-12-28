@@ -68,7 +68,7 @@ typedef struct WCameraIndex WCameraIndex;
 /* Owned uniform-grid acceleration data for ROAD/TERRAIN queries. Building a
  * second grid does not affect the active world; activation is explicit so a
  * replacement neighborhood can be validated before any gameplay query sees
- * it. */
+ * it. Rebuild before reuse after any in-place geometry change. */
 typedef struct {
     const N2Mesh *meshes;
     int mesh_count;
@@ -77,6 +77,7 @@ typedef struct {
     int *start;
     int *list;
     float (*bounds)[4]; /* per mesh: XY bounds of its indexed triangles */
+    int *support_start, *support_list; /* padded point-query membership */
     WTriIndex *tri;     /* per mesh; NULL list = scan every triangle */
     WCameraIndex *camera;
 
@@ -118,6 +119,10 @@ typedef struct {
     WRace race;
 } WorldCity;
 
+static inline const char *world_event_caption(const WorldCity *city, int index, const char *fallback) {
+    return index >= 0 && index < city->nev ? city->ev[index].info.name : fallback;
+}
+
 typedef struct {
     WorldNeighborhood neighborhood;
     WorldCity city;
@@ -127,7 +132,7 @@ typedef struct {
     int enabled;
     float focus_x, focus_y;
     float view_radius;
-    int scenery_event; /* 0 unchanged, -1 free, -2..-6 career stage 0-4, positive event */
+    int scenery_event; /* 0 unchanged, -1 free, -2..-6 career stage, positive event | WG_RUN_BACKWARD */
     int scenery_markers; /* active shop marker group, WG_MARKERS_* (0 none) */
     int second;
     float secondary[2];
@@ -218,9 +223,17 @@ int world_race_start_direction(World *,const char *,int,int,int,char *,size_t);
  * so corner-cutting and standing on a gate both fail to score. Returns 1 on the
  * frame a gate is cleared. */
 int world_race_update(World *w, float x, float y);
+/* Exclude a relocation from the next gate-crossing segment. */
+static inline void world_race_rebase(WRace *race,float x,float y) {
+    if(!race->active || race->finished)return;
+    race->px=x;race->py=y;
+}
+/* A successful bind records each gate's projected course segment as index+1.
+   Zero means unbound. The index refers to this exact course's travel order;
+   failed binds retain the previous gates. */
+int world_race_bind_course(WRace *race,const N2Path *course,float half_width);
 /* The starting gun begins lap one; initial grid placement need not recross
    gate zero. Player and opponents subsequently use the same ordered gates. */
-int world_race_bind_course(WRace *race,const N2Path *course,float half_width);
 void world_race_begin(WRace *race,float x,float y);
 int world_race_progress_update(WRace *race,int circuit,float x,float y);
 float world_race_progress_value(const WRace *race,float x,float y);
@@ -262,6 +275,8 @@ int world_prop_sparks(WorldPropSpark *out,int capacity);
 int  world_ground_grid_build(WGroundGrid *grid, const N2Scene *scene,
                              const float (*mbb)[4]);
 void world_ground_grid_activate(const WGroundGrid *grid);
+/* True only when the active wall/ground index belongs to this scene. */
+int world_ground_grid_matches(const N2Scene *scene);
 void world_ground_grid_free(WGroundGrid *grid);
 
 /* Decode + upload every distinct mesh texture (own TPK -> LOC4 -> master).
@@ -413,7 +428,7 @@ void world_ground_selftest(void);
 /* Report-only record of the first triangle that satisfied the push test, filled
  * during the SAME pass before the shove (NULL to ignore). Purely diagnostic:
  * the push itself is unchanged. */
-typedef struct { int mesh, tri; float nz, zlo, zhi, edged; } WRailHit;
+typedef struct { int mesh, tri; float nz, zlo, zhi, edged; PhysWallContact contact; } WRailHit;
 int world_wall_push(const N2Scene *s, float *pos, float r, WRailHit *hit);
 /* Gameplay road/terrain wall response using the car's oriented body footprint.
  * Unlike the legacy circle helper above, this preserves velocity along the
@@ -427,6 +442,12 @@ int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
         float vel[2],float heading,const float bb[6],float z0,float z1,float dz,
         const float obst[][4],const float obz[][2],int nobst,const int *src,
         PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count);
+/* Sound observations for physical objects and continuing wall slides. This
+   never moves a body or knocks down scenery. Includes thin linked objects
+   intentionally excluded from the port's solid-wall response. */
+int world_sound_contacts(const N2Scene *scene,const float old[3],const float pos[3],
+        const float velocity[2],float heading,const float bb[6],float z0,float z1,
+        PhysWallContact *out,int capacity);
 /* Non-mutating circle probe for spawn validation, using the same height-clipped
    road/terrain faces as gameplay, including tall retaining walls. */
 int world_wall_clear_at(const N2Scene *s, float x, float y, float z, float r);

@@ -75,11 +75,15 @@ static void touch_back_checks(void) {
     }
     pause_key(p, PMK_BACK); settle_ms(p, 350); assert(!p->open);
     assert(pause_menu_confirm(p, GD_ENGAGE_RACE));
+    settle_ms(p, 350); /* allow the dialog to bind before touching its buttons */
+    assert(pause_menu_dialog_visual_available(p));
     float bounds[4]; gd_button_extent(GD_ENGAGE_RACE, 0, bounds);
     SDL_Event tap = {0}; tap.type = SDL_FINGERDOWN;
     tap.tfinger.x = (320 + (bounds[0] + bounds[2]) / 2) / 640;
     tap.tfinger.y = (240 + (bounds[1] + bounds[3]) / 2) / 480;
-    pause_menu_event(p, &tap, win); tap.type = SDL_FINGERUP; pause_menu_event(p, &tap, win);
+    pause_menu_event(p, &tap, win); settle_ms(p, 350);
+    assert(pause_menu_take_confirm(p) == GD_RES_NONE && pause_menu_is_open(p));
+    tap.type = SDL_FINGERUP; pause_menu_event(p, &tap, win);
     settle_ms(p, 350); assert(pause_menu_take_confirm(p) == GD_RES_FIRST);
     SDL_DestroyWindow(win); SDL_QuitSubSystem(SDL_INIT_VIDEO);
     fx_remove(p); free(p);

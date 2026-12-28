@@ -45,7 +45,7 @@ static int lan_car_rim(const char *root,const GarageRimOption *rim,CarSwitchCand
     snprintf(path,sizeof path,"%s/CARS/WHEELS/TEXTURES.BIN",root);
     unsigned char *textures=n2_read_file(path,&tlen);
     uint32_t keys[512];int nk=textures?n2_car_tex_keys(textures,tlen,keys,512):0;
-    N2Scene scene={0};int ok=data && textures && n2_mod_rim_scene(data,len,textures,tlen,keys,nk,rim->style,&scene);
+    N2Scene scene={0};int ok=data && textures && n2_mod_rim_scene_sized(data,len,textures,tlen,keys,nk,rim->style,v->profile.wheel_r,&scene);
     if(ok) {
         float bb[6];n2_mesh_bbox(&scene.meshes[0],bb);
         float radius=.25f*((bb[1]-bb[0])+(bb[5]-bb[4]));
@@ -54,6 +54,7 @@ static int lan_car_rim(const char *root,const GarageRimOption *rim,CarSwitchCand
             for(int i=0;i<scene.count;i++) {
                 N2Mesh *m=&scene.meshes[i];n2_prepare_wheel_mesh(m);
                 for(int j=0;j<m->nverts;j++)for(int a=0;a<3;a++)m->verts[j*5+a]*=v->profile.wheel_r/radius;
+                m->wheel_face*=v->profile.wheel_r/radius;m->wheel_brake*=v->profile.wheel_r/radius;
             }
             for(int i=0;i<scene.count;i++)n2_open_wheel_backing(&scene,i);
             for(int i=0;i<scene.count;i++) {
@@ -80,6 +81,7 @@ static int lan_car_rim(const char *root,const GarageRimOption *rim,CarSwitchCand
                     free(scene.meshes);scene=(N2Scene){0};
                     free_scene_gpu(v->gpu,v->nmesh);v->nmesh=v->scene.count=v->scene.cap=n;
                     v->gpu=upload_scene(&v->scene);v->stock_wheel=old;ok=v->gpu!=NULL;
+                    wheel_config_mount(&v->wheel,&v->scene,old,v->config.widebody);
                 }
             }
         }
@@ -95,6 +97,34 @@ static int load_lan_visual(const char *root,const char *name,const LanVisual *lo
         asset_chunks_walk(v->data,0,v->len,lan_car_widebody,&wide);
         if(!wide.found)goto failed;
     }
+    DecalCatalog decal_catalog;
+    if(!decal_catalog_parse(&g_career.cd,v->data,v->len,&decal_catalog))goto failed;
+    DecalSelection decals={0};
+    for(unsigned zone=0;zone<CR_DECAL_ZONES;zone++) {
+        const DecalLayout *layout=NULL;
+        for(int i=0;i<decal_catalog.count;i++) {
+            const DecalLayout *entry=&decal_catalog.entries[i];
+            unsigned kit=zone<3?0:cfg.widebody>1?(unsigned)cfg.widebody:0;
+            if(entry->model==look->decal_model[zone] && entry->zone==zone && entry->widebody==kit)
+                layout=entry;
+        }
+        if(look->decal_model[zone] && !layout)goto failed;
+        decals.model[zone]=look->decal_model[zone];
+        for(unsigned j=0;j<8;j++) {
+            unsigned at=zone*8+j;uint32_t key=look->decal_texture[at];
+            if(!key)continue;
+            if(!layout || !(layout->slot_mask&(1u<<j)))goto failed;
+            int valid=0;
+            for(int i=0;i<g_career.cd.nvisual_part;i++) {
+                const CdVisualPart *part=&g_career.cd.visual_part[i];
+                if(cd_extra_visual_category(CR_DECAL_FIRST+at,part) &&
+                   cr_visual_decal_texture(part,CR_DECAL_FIRST+at)==key){valid=1;break;}
+            }
+            if(!valid)goto failed;
+            decals.texture[at]=key;decals.colour[at]=look->decal_colour[at];
+        }
+    }
+    if(!candidate_decals(v,root,name,&decals))goto failed;
     if(!lan_car_rim(root,&rim,v))goto failed;
     for(int k=0;k<4;k++)v->net_paint[k]=look->paint[k]?lan_car_paint(look->paint[k],k):NULL;
     const CdPaint *body=v->net_paint[0]?v->net_paint[0]:v->paint.part;
@@ -164,6 +194,12 @@ static void lan_car_send(Lan *l,const char *name,const N2CarConfig *cfg,const ch
         const CrVinyl *layer=loan?&loan->vinyl[k]:g_career.active?cr_vinyl_layer(&g_career.st,k):NULL;
         if(layer)for(int c=0;c<3;c++)v.vinyl[k][c+1]=layer->colour[c];
     }
+    DecalSelection decals={0};
+    career_decal_selection(selected_car_career(name),&g_career.cd,g_career.dataroot,name,
+        NULL,0,cfg->widebody,CD_VISUAL_SLOTS,0,&decals);
+    memcpy(v.decal_model,decals.model,sizeof v.decal_model);
+    memcpy(v.decal_texture,decals.texture,sizeof v.decal_texture);
+    memcpy(v.decal_colour,decals.colour,sizeof v.decal_colour);
     lan_set_car(l,name);lan_set_visual(l,&v);
 }
 #endif

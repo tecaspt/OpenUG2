@@ -7,10 +7,16 @@
 #include "nfsu2.h"
 #include "career.h"
 #include "nis_anim.h"
+#include "fe_showroom_stance.h"
 #include <math.h>
 #include <string.h>
 
-/* Body origin above the tyre contact plane with no suspension drop, as the world car
+/* A selected career car uses its saved appearance in Quick Race as well. */
+static int fe_showroom_career_look(int car_select,int career_setup,int matched) {
+    return !car_select || (career_setup && matched);
+}
+
+/* Geometry fallback only. Body origin above the tyre contact plane with no suspension drop, as the world car
  * pass computes it for a parked car (src/main.c body_ride_height with drop 0): the
  * hub height the tyre radius sets, plus how far the body shell reaches below the
  * origin, clamped so the shell stays `clearance` above the contact plane. `body_bottom`
@@ -59,6 +65,13 @@ static float fe_showroom_tyre_lowest(const N2Scene *scene, int tier,
     }
     if (!measured || lowest > 1e29f) return 1e30f;
     return lowest;
+}
+
+/* Rest height includes the shared draw lift. The corner height stays at .15. */
+static float fe_showroom_fitted_body_z(const float radius[4], const float mount_z[4]) {
+    float z=.15f+N2_CAR_RENDER_Z_LIFT;
+    for(int k=0;k<4;k++)z+=.25f*(radius[k]-mount_z[k]);
+    return z;
 }
 
 typedef struct FeShowroomStance {
@@ -432,6 +445,7 @@ static void showroom_attach_audio(const char *root,const unsigned char *data,lon
             n2_car_transform(mesh,frame,0);
             mesh->car_source=0;
             mesh->car_part=N2_PART_AUDIO+1;
+            mesh->car_audio_lit=1;
         }
     }
     free(geometry);

@@ -183,6 +183,8 @@ int stage1_drive_reconfigure(Stage1Drive *state,const DrvCar *car,const ResCar *
 /* Supply the legacy drag adapter with the composed driving parameters. The
  * returned configuration borrows `source`, which the caller must retain. */
 int stage1_drag_config(const Stage1Drive *state,N2PhysicsAttr *source,PhysDragConfig *config);
+/* Callback context is the live Stage1Drive and must outlive the physics call. */
+float stage1_drag_nos_torque(const void *state,float rpm,int gear);
 /* Pedals of a car held on the start line; see Stage1Drive.start_hold. The service brake alone holds it. */
 static inline DrvInput stage1_start_hold_input(Drivetrain *d,float pedal) {
     /* A gear still pending from before the hold would go in on the first throttle: the direct command
@@ -211,6 +213,11 @@ void stage1_nos_fill(Stage1Drive *state);
 /* Advance by dt seconds with the button state; returns the burn level 0..3 (0 = off) and publishes it to the
  * drivetrain. Starts only from shut with fuel left, burns 1 s/s while held, stops on release or empty. */
 int stage1_nos_update(Stage1Drive *state,int pressed,float dt);
+/* Both players burn fuel inside the fixed-step loop. A display frame can
+ * contain several ticks, each of which accounts for only its own time. */
+static inline int stage1_nos_tick(Stage1Drive *state,int pressed){
+    return stage1_nos_update(state,pressed,1.0f/PHYS_TICKRATE);
+}
 /* Remaining fraction of the bottle 0..1 (0 without a kit). */
 float stage1_nos_fraction(const Stage1Drive *state);
 #endif

@@ -37,6 +37,17 @@ static long run(int loop_ms, int hitch_ms, int demux_ahead)
 
 int main(void)
 {
+    MoviePcm stereo = {0}, mono = {0};
+    int16_t input[128], pairs[128], folded[64];
+    for (int i = 0; i < 64; i++) { input[2*i] = (int16_t)(1000+i*10); input[2*i+1] = (int16_t)(-500-i*2); }
+    mpcm_push(&stereo, input, 64); mpcm_push(&mono, input, 64);
+    mpcm_fill_channels(&stereo, pairs, 64, 32000, 44100, 2);
+    mpcm_fill(&mono, folded, 64, 32000, 44100);
+    for (int i = 0; i < 64; i++) {
+        assert(pairs[2*i] > 0 && pairs[2*i+1] < 0);
+        assert((pairs[2*i] + pairs[2*i+1]) / 2 == folded[i]);
+    }
+    assert(stereo.tail == mono.tail && stereo.underruns == mono.underruns);
     static const int cases[][2] = { {16, 0}, {40, 200}, {100, 0}, {200, 400} };
     for (unsigned i = 0; i < sizeof cases / sizeof *cases; i++) {
         long before = run(cases[i][0], cases[i][1], 0), after = run(cases[i][0], cases[i][1], 1);

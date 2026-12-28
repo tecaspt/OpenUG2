@@ -83,7 +83,10 @@ int main(int argc, char **argv) {
                     if (len >= sizeof line) len = sizeof line - 1;
                     memcpy(line, b + j, len); line[len] = 0;
                     if (strstr(line, "CAR_AUDIO_PATTERN") || strstr(line, "CAR_TRIGGER_EFFECT") ||
-                        strstr(line, "SEQ_CAR_NITRO") || strstr(line, "SEQ_CAR_BURNOUT")) expected++;
+                        strstr(line, "SEQ_CAR_NITRO") || strstr(line, "SEQ_CAR_BURNOUT") ||
+                        strstr(line, "CAR_HYDRAULIC_BOUNCE") || strstr(line, "CAR_HYDRAULIC_EXTEND") ||
+                        strstr(line, "SCREEN_FLASH") || strstr(line, "CAR_BURNOUT_ADDITIVE") ||
+                        strstr(line, "CAR_BRAKE_LOCK")) expected++;
                 }
             CHECK(nis_events_parse(&t, (const char *)b, n) == expected);
             if (scene == 8) CHECK(t.ev[t.n - 1].frame == 210 && t.ev[t.n - 1].pattern == 5);

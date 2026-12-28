@@ -27,14 +27,30 @@ static void test_free_run(void) {
     gf_start(&g, &l);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SHOW_LOADING);
     c = gf_step(&g, &h, 0.016f);
-    CHECK(c.kind == GF_CMD_CLOSE_MENU);
+    CHECK(c.kind == GF_CMD_CLOSE_MENU && !c.drive_ready);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_NONE);
     /* with a race active, it is stopped first */
     h.race_active = 1;
     gf_start(&g, &l);
     gf_step(&g, &h, 0.016f);
+    g.drive_ready = 1;
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_STOP_RACE);
-    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_CLOSE_MENU);
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_CLOSE_MENU && c.drive_ready && !g.drive_ready);
+    /* A second launch cannot reuse a previous purchase's drive. */
+    g.drive_ready = 1;
+    gf_start(&g, &l);
+    CHECK(!g.drive_ready);
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SHOW_LOADING);
+    g.drive_ready = 1;
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_STOP_RACE);
+    h.car = "OTHER";
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_CLOSE_MENU && !c.drive_ready && !g.drive_ready);
+    gf_start(&g, &l);
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SHOW_LOADING);
+    g.drive_ready = 1;
+    CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SWITCH_CAR && !g.drive_ready);
 }
 
 static void test_event_switch(void) {
@@ -173,6 +189,20 @@ static void test_pause(void) {
         if (pe[i].id == PE_RESTART) has_restart = 1;
     }
     CHECK(n > 0 && has_resume && has_restart);
+    pc.mode = PE_MODE_CAREER;
+    pc.substate4 = 1;
+    n = pe_build(&pc, pe);
+    const PeId expected[] = {PE_RESUME_RACE, PE_RESTART, PE_EXPLORE_RACE, PE_OPTIONS, PE_QUIT_MAIN};
+    int matched = 0;
+    for (i = 0; i < n; i++) {
+        if (pe[i].id == PE_REPLAY) continue; /* retain the existing replay feature */
+        CHECK(matched < 5 && pe[i].id == expected[matched]);
+        matched++;
+    }
+    CHECK(matched == 5);
+    pc.race = PE_RACE_SPECIAL;
+    n = pe_build(&pc, pe);
+    for (i = 0; i < n; i++) CHECK(pe[i].id != PE_RESTART && pe[i].id != PE_EXPLORE_RACE);
     gf_pause_context(&g, 0, &pc);
     CHECK(pc.mode == 0 && pc.race == 0);
     n = pe_build(&pc, pe);

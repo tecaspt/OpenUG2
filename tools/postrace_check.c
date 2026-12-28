@@ -10,6 +10,13 @@
 static void save(const char *path, int w, int h) {
     unsigned char *px = malloc((size_t)w * h * 3);
     if (rhi_read_pixels(0, 0, w, h, RHI_READ_RGB8, px, 0) != RHI_OK) { printf("read failed\n"); free(px); return; }
+    if(strstr(path,"stats-lap.png") && w==960 && h==720) {
+        /* Lap numbers stay inside the panel, clear of its green border. */
+        for(int y=225;y<345;y++)for(int x=0;x<48;x++) {
+            const unsigned char *p=px+((size_t)y*w+x)*3;
+            assert(!(p[0]>230 && p[1]>230 && p[2]>230));
+        }
+    }
     FILE *f = fopen(path, "wb");
     png_structp p = png_create_write_struct(PNG_LIBPNG_VER_STRING, 0, 0, 0);
     png_infop i = png_create_info_struct(p);
@@ -46,6 +53,7 @@ int main(int argc,char **argv) {
             .have_drift_chains=1,.drift_banked=12,.drift_cancelled=2,.reward={.available=1,.cash=1000,.reputation=100},
             .have_url_standings=url,.have_round_standings=url,.standing_count=2,.url_round=1,.url_rounds=3};
         PrRaceStats measured={0};pr_stats_start(&measured,url);
+        info.imperial_units=scenario==0 || scenario==2;
         for(int tick=0;tick<62;tick++)assert(pr_stats_step(&measured,tick<60?72:108,1,tick==9 || tick==20));
         assert(pr_stats_step(&measured,108,.34,0));pr_info_stats(&info,&measured);
         strcpy(info.car,"MIATA");
@@ -66,12 +74,6 @@ int main(int argc,char **argv) {
             if(screens[at]==PR_SCREEN_REWARD) {
                 assert(!strcmp(pr_bound_text(p,0x18d97a23u),"100"));
                 assert(!strcmp(pr_bound_text(p,0x18d97a24u),"1000"));checks+=2;
-            }
-            if(screens[at]==PR_SCREEN_STATS) {
-                assert(!strcmp(pr_bound_text(p,0x9b483b01u),"1:02.34"));
-                assert(!strcmp(pr_bound_text(p,0x9b483b02u),"108.0"));
-                assert(!strcmp(pr_bound_text(p,0x9b483b03u),"73.4"));
-                assert(!strcmp(pr_bound_text(p,0x9b483b04u),url?"0:10.00":""));checks+=4;
             }
             if(screens[at]==PR_SCREEN_TOURN_RESULTS) {
                 assert(!strcmp(pr_bound_text(p,0xa5cc56b5u),"Player"));
@@ -100,7 +102,9 @@ int main(int argc,char **argv) {
                 assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;
                 key(p,SDLK_LEFT);assert(!strcmp(menu_caption(p),"Race Stats"));checks++;
                 key(p,SDLK_RETURN);assert(pr_is_open(p) && pr_screen(p)==PR_SCREEN_STATS);checks++;
-                key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_MENU);checks++;
+                assert(!strcmp(pr_bound_text(p,(url?0x9b483b03u:0x9b483b04u)),info.imperial_units?"67.1 mph":"108.0 km/h"));
+                assert(!strcmp(pr_bound_text(p,(url?0x9b483b04u:0x9b483b05u)),info.imperial_units?"45.6 mph":"73.4 km/h"));checks+=2;
+                key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_STATS);key(p,SDLK_ESCAPE);assert(pr_screen(p)==PR_SCREEN_MENU);checks++;
                 for(int i=0;i<n;i++)key(p,SDLK_RIGHT);
                 assert(!strcmp(menu_caption(p),"Quit to Main Menu"));checks++;
                 key(p,SDLK_RETURN);   /* key() drains the action: the last entry quits to Main */
@@ -113,12 +117,124 @@ int main(int argc,char **argv) {
             key(p,SDLK_RIGHT);key(p,SDLK_RETURN);assert(!pr_is_open(p));checks++;
         }
     }
+    for(int imperial=0;imperial<2;imperial++) {
+        PostRaceInfo missing={.kind=N2_RACE_SPRINT,.imperial_units=imperial};
+        pr_open(p,&missing);key(p,SDLK_r);
+        assert(pr_screen(p)==PR_SCREEN_STATS);
+        assert(!strcmp(pr_bound_text(p,0x9b483b04u),""));
+        assert(!strcmp(pr_bound_text(p,0x9b483b03u),""));checks+=3;
+    }
+    {
+        PostRaceInfo known={.kind=N2_RACE_SPRINT,.have_course_type=1,.point_to_point=0,.laps_total=2};
+        pr_open(p,&known);key(p,SDLK_r);assert(pr_screen(p)==PR_SCREEN_STATS);
+        assert(!strcmp(pr_bound_text(p,0xb2980bacu),"BEST LAP TIME:"));
+        assert(!strcmp(pr_bound_text(p,0x9b483b05u),"0.00"));
+        assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"1   0.00"));
+        assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"2   0.00"));
+        key(p,SDLK_ESCAPE);
+        known.laps_total=known.lap_count=10;known.lap_seconds[9]=62.34;known.lap_place[9]=2;
+        pr_open(p,&known);key(p,SDLK_r);
+        assert(!strcmp(pr_bound_text(p,ug_hash_upper("TIME_DATA_10")),"10   1:02.34"));
+        assert(!strcmp(pr_bound_text(p,ug_hash_upper("POSITION_DATA_10")),"2"));
+        assert(!pr_node_hidden(p,ug_hash_upper("TIME_DATA_10")));checks+=3;
+        key(p,SDLK_ESCAPE);
+        known.kind=N2_RACE_CIRCUIT;known.point_to_point=1;
+        pr_open(p,&known);key(p,SDLK_r);
+        assert(pr_node_hidden(p,0xb2980bacu) && pr_node_hidden(p,0x16ee2626u));
+        checks+=6;
+    }
+    static const char *row_labels[6][6]={
+        {"FINISH TIME:","TIME BEHIND:","TOP SPEED:","AVERAGE SPEED:","BEST LAP TIME:","LAPS LED:"},
+        {"FINISH TIME:","TIME BEHIND:","TOP SPEED:","AVERAGE SPEED:"},
+        {"FINISH TIME:","TIME BEHIND:","TOP SPEED:","AVERAGE SPEED:","PERFECT SHIFTS:"},
+        {"SCORE:","BEST DRIFT SCORE:","LONGEST DRIFT:","TOP SPEED:","AVERAGE SPEED:"},
+        {"FINISH TIME:","TIME BEHIND:","TOP SPEED:","AVERAGE SPEED:","BEST LAP TIME:","LAPS LED:"},
+        {"FINISH TIME:","TIME BEHIND:","TOP SPEED:","AVERAGE SPEED:","BEST LAP TIME:","LAPS LED:"}
+    };
+    static const int rows[]={6,4,5,5,6,6};
+    for(int kind=N2_RACE_CIRCUIT;kind<=N2_RACE_URL;kind++)for(int imperial=0;imperial<2;imperial++) {
+        PostRaceInfo stats={.kind=kind,.finish_place=kind==N2_RACE_DRAG?4:2,.seconds=27.35,
+            .imperial_units=imperial,.have_top_speed=1,.have_average_speed=1,.top_speed_kmh=108,.average_speed_kmh=72,
+            .have_time_behind=1,.time_behind=3.25,.have_best_lap=1,.best_lap=30.25,
+            .have_shift_counts=1,.perfect_shifts=2,.shifts=4,.have_laps_led=1,.laps_led=1,.laps_total=3,
+            .have_drift_points=1,.drift_points=12345,.have_drift_details=1,.best_drift_points=4321,.longest_drift=4.5,
+            .lap_count=2,.lap_seconds={30.25,32},.lap_place={1,2}};
+        strcpy(stats.profile,"Driver");strcpy(stats.car,"RX8");
+        if(kind==N2_RACE_DRAG)stats.failed=RR_FAIL_CRASH;
+        pr_open(p,&stats);key(p,SDLK_r);assert(pr_screen(p)==PR_SCREEN_STATS && !pr_status(p)[0]);
+        for(int i=0;i<rows[kind-1];i++)assert(!strcmp(pr_bound_text(p,0xb2980ba8u+(unsigned)i),row_labels[kind-1][i]));
+        assert(pr_node_hidden(p,0xb2980ba8u+(unsigned)rows[kind-1]));
+        int speed=kind==N2_RACE_DRIFT?3:2;
+        assert(!strcmp(pr_bound_text(p,0x9b483b01u+(unsigned)speed),imperial?"67.1 mph":"108.0 km/h"));
+        assert(!strcmp(pr_bound_text(p,0x9b483b02u+(unsigned)speed),imperial?"44.7 mph":"72.0 km/h"));
+        int laps=kind==N2_RACE_CIRCUIT || kind==N2_RACE_STREETX || kind==N2_RACE_URL;
+        assert(pr_node_hidden(p,0x16ee2626u)==!laps && pr_node_hidden(p,0x16ee2627u)==!laps);
+        if(laps) {
+            assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"1   30.25"));
+            assert(!strcmp(pr_bound_text(p,0x004bfc1du),"1"));
+            assert(!strcmp(pr_bound_text(p,0xa3ea9c39u),"3   0.00"));
+            assert(!strcmp(pr_bound_text(p,0x004bfc1fu),"0"));
+            assert(!strcmp(pr_bound_text(p,0x9b483b06u),"1/3"));
+        } else assert(pr_node_hidden(p,0xa3ea9c37u));
+        if(kind==N2_RACE_DRAG) {
+            assert(!strcmp(pr_bound_text(p,0x9b483b01u),"27.35"));
+            assert(!strcmp(pr_bound_text(p,0x9b483b02u),"Totaled"));
+            assert(!strcmp(pr_bound_text(p,0x9b483b05u),"2/4"));
+        }
+        if(kind==N2_RACE_DRIFT) {
+            assert(!strcmp(pr_bound_text(p,0x9b483b01u),"12345"));
+            assert(!strcmp(pr_bound_text(p,0x9b483b02u),"4321"));
+            assert(!strcmp(pr_bound_text(p,0x9b483b03u),"4.50"));
+        }
+        assert(strstr(pr_bound_text(p,0xb4701445u),"Driver - RX8"));
+        key(p,SDLK_RETURN);assert(pr_screen(p)==PR_SCREEN_STATS);
+        if(!imperial && (kind==N2_RACE_DRAG || kind==N2_RACE_CIRCUIT))for(int f=0;f<60;f++) {
+            assert(pr_update(p,1.0f/30)==0);rhi_frame_begin(NULL);
+            static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);pr_draw(p,960,720);
+            if(f==59){char out[768];snprintf(out,sizeof out,"%s/stats-%s.png",argv[2],kind==N2_RACE_DRAG?"drag":"lap");save(out,960,720);}
+            rhi_frame_end();assert(!pr_status(p)[0]);
+        }
+        key(p,SDLK_ESCAPE);assert(pr_screen(p)==PR_SCREEN_RESULTS);checks+=rows[kind-1]+9;
+    }
     PostRaceInfo field={.kind=N2_RACE_SPRINT,.career=1,.have_standings=1,.standing_count=4,
                         .finish_place=1,.seconds=65.72};
     strcpy(field.profile,"Driver 1");
     for(int i=0;i<4;i++) {
         snprintf(field.standing[i].name,32,"Driver %d",i+1);
         snprintf(field.standing[i].car,32,"Car %d",i+1);
+        field.standing[i].place=i+1;field.standing[i].seconds=65.72+i;
+    }
+    field.kind=N2_RACE_DRAG;field.failed=RR_FAIL_ENGINE;
+    field.standing[0].status=PR_STAND_OUT;field.standing[0].failure=RR_FAIL_ENGINE;
+    field.standing[1].status=PR_STAND_OUT;field.standing[1].failure=RR_FAIL_CRASH;
+    field.standing[2].status=PR_STAND_OUT;field.standing[2].failure=PR_FAIL_DISCONNECTED;
+    pr_open(p,&field);
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"Blown Engine"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"Totaled"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c39u),"Disconnected"));checks+=3;
+    RrRound projected={.count=4,.seconds=60,.done={1,1,0,0},.failed={1,0,0,0},
+                       .finish_time={60,58,0,0},.progress={.5f,1,.75f,.5f}};
+    assert(rr_round_project(&projected,1));
+    field.standing[0].place=4;field.standing[0].seconds=projected.finish_time[0];
+    for(int i=1;i<4;i++) {
+        field.standing[i].place=i;field.standing[i].seconds=projected.finish_time[i];
+        field.standing[i].status=PR_STAND_FINISHED;
+    }
+    pr_open(p,&field);
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"0:58.00"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"1:20.00"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c39u),"2:00.00"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c3au),"Blown Engine"));checks+=4;
+    for(int f=0;f<60;f++) {
+        assert(pr_update(p,1.0f/30)==0);
+        rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);
+        pr_draw(p,960,720);
+        if(f==59){char out[768];snprintf(out,sizeof out,"%s/drag-player-dnf.png",argv[2]);save(out,960,720);}
+        rhi_frame_end();assert(!pr_status(p)[0]);
+    }
+    field.kind=N2_RACE_SPRINT;field.failed=0;
+    for(int i=0;i<4;i++) {
+        field.standing[i].status=PR_STAND_FINISHED;
         field.standing[i].place=i+1;field.standing[i].seconds=65.72+i;
     }
     pr_open(p,&field);assert(!pr_status(p)[0]);

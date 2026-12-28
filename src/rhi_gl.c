@@ -112,6 +112,7 @@ RhiResult rhi_prepare_window(RhiBackend backend) {
 #ifdef N2_GLES
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
 #ifdef N2_IOS
     SDL_GL_SetAttribute(SDL_GL_RED_SIZE, 8);
     SDL_GL_SetAttribute(SDL_GL_GREEN_SIZE, 8);
@@ -320,6 +321,8 @@ RhiResult rhi_device_create(const RhiDeviceDesc *desc) {
     SDL_GL_SetSwapInterval((desc->flags & RHI_DEVICE_VSYNC) ? 1 : 0);
     return RHI_OK;
 }
+
+void rhi_set_vsync(int on) { if (g_rhi.context) SDL_GL_SetSwapInterval(on ? 1 : 0); }
 
 void rhi_device_destroy(void) {
     if (!g_rhi.context) return;
@@ -844,6 +847,25 @@ RhiResult rhi_texture_upload(RhiTexture tex, int32_t face, int32_t level,
     return stale ? RHI_ERR_UNSUPPORTED : result;
 }
 
+RhiResult rhi_texture_set_max_mip_level(RhiTexture tex, int32_t level) {
+    RhiGlTexture *t = texture_lookup(tex, "texture_set_max_mip_level");
+    if (!t || t->target != GL_TEXTURE_2D || level < 0) return RHI_ERR_INVALID;
+#ifdef N2_GLES
+    const char *version = (const char *)glGetString(GL_VERSION);
+    if (!(version && strncmp(version, "OpenGL ES 3", 11) == 0) &&
+        !SDL_GL_ExtensionSupported("GL_APPLE_texture_max_level")) return RHI_ERR_UNSUPPORTED;
+#endif
+    GLint active, bound;
+    gls_get_integerv(GL_ACTIVE_TEXTURE, &active);
+    if (active != (GLint)RHI_GL_WORK_UNIT) glActiveTexture(RHI_GL_WORK_UNIT);
+    gls_get_integerv(GL_TEXTURE_BINDING_2D, &bound);
+    glBindTexture(GL_TEXTURE_2D, t->name);
+    glTexParameteri(GL_TEXTURE_2D, 0x813D, level);
+    glBindTexture(GL_TEXTURE_2D, (GLuint)bound);
+    if (active != (GLint)RHI_GL_WORK_UNIT) glActiveTexture((GLenum)active);
+    return RHI_OK;
+}
+
 RhiResult rhi_texture_generate_mips(RhiTexture tex) {
     RhiGlTexture *t = texture_lookup(tex, "texture_generate_mips");
     if (!t || t->target != GL_TEXTURE_2D ||
@@ -1176,10 +1198,11 @@ void rhi_gl_flush_params(void) {
         for (uint32_t i = 0; i < l->field_count; i++) {
             const RhiParamField *f = &l->fields[i];
             size_t off = f->offset, n = (size_t)param_size(f->type) * f->count;
-            if (!memcmp(pb->data + off, pb->uploaded + off, n)) continue;
-            if (pb->location[i] >= 0) param_upload(f, pb->location[i], pb->data + off);
-            memcpy(pb->uploaded + off, pb->data + off, n);
+            if (pb->location[i] < 0 || !memcmp(pb->data + off, pb->uploaded + off, n)) continue;
+            param_upload(f, pb->location[i], pb->data + off);
         }
+        /* Remember unused fields and padding too; neither needs a GL write. */
+        memcpy(pb->uploaded, pb->data, l->size);
     }
 }
 
@@ -1965,7 +1988,7 @@ typedef struct {
     int32_t   pipeline;
     GLint     blend[4], blend_eq[2], array_buffer, depth_func, viewport[4], program, framebuffer, renderbuffer, active;
     GLint     texture[RHI_STATE_TEXTURE_SLOTS];
-    GLfloat   clear_color[4], clear_depth, line_width;
+    GLfloat   clear_color[4], clear_depth, line_width, depth_range[2];
     uint32_t  attrib_mask;   /* bit i: vertex attribute array i enabled */
     GLint     element_buffer;
     GlsAttribPointer attrib[RHI_MAX_VERTEX_ATTRIBS];   /* glVertexAttribPointer state of attributes 0.. */
@@ -1996,6 +2019,7 @@ void rhi_cmd_save_state(RhiStateSnapshot *out) {
     for (int i = 0; i < RHI_STATE_TEXTURE_SLOTS; i++) g.texture[i] = gls_texture_2d(i);
     gls_get_floatv(GL_COLOR_CLEAR_VALUE, g.clear_color);
     gls_get_floatv(GL_DEPTH_CLEAR_VALUE, &g.clear_depth);
+    gls_get_floatv(GL_DEPTH_RANGE, g.depth_range);
     gls_get_floatv(GL_LINE_WIDTH, &g.line_width);
     for (size_t i = 0; i < RHI_GL_SNAPSHOT_CAPS; i++) g.caps[i] = gls_is_enabled(k_snapshot_caps[i]);
     gls_get_booleanv(GL_DEPTH_WRITEMASK, &g.depth_mask);
@@ -2020,6 +2044,7 @@ void rhi_cmd_restore_state(const RhiStateSnapshot *state) {
     RhiStateSnapshot current;
     rhi_cmd_save_state(&current);
     memcpy(&now, &current, sizeof now);
+    if (g.program && !glIsProgram((GLuint)g.program)) g.program = 0;   /* destroyed since it was saved */
     g_cmd.pipeline = g.pipeline;
     if (now.framebuffer != g.framebuffer) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)g.framebuffer);
     if (now.renderbuffer != g.renderbuffer) glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)g.renderbuffer);
@@ -2038,6 +2063,13 @@ void rhi_cmd_restore_state(const RhiStateSnapshot *state) {
     if (memcmp(now.color_mask, g.color_mask, sizeof g.color_mask))
         glColorMask(g.color_mask[0], g.color_mask[1], g.color_mask[2], g.color_mask[3]);
     if (now.depth_func != g.depth_func) glDepthFunc((GLenum)g.depth_func);
+    if (memcmp(now.depth_range, g.depth_range, sizeof g.depth_range)) {
+#ifdef N2_GLES
+        glDepthRangef(g.depth_range[0], g.depth_range[1]);
+#else
+        glDepthRange(g.depth_range[0], g.depth_range[1]);
+#endif
+    }
     if (now.line_width != g.line_width) glLineWidth(g.line_width);
     if (!now.depth_mask != !g.depth_mask) glDepthMask(g.depth_mask);
     if (memcmp(now.blend, g.blend, sizeof g.blend))
@@ -2076,6 +2108,37 @@ void rhi_viewport(int32_t viewport[4]) {
     for (int i = 0; i < 4; i++) viewport[i] = v[i];
 }
 
+RhiResult rhi_cmd_set_depth_range(float near_value, float far_value) {
+    if (!g_rhi.in_frame || g_in_pass) return RHI_ERR_INVALID;
+#ifdef N2_GLES
+    glDepthRangef(near_value, far_value);
+#else
+    glDepthRange(near_value, far_value);
+#endif
+    return RHI_OK;
+}
+
+RhiResult rhi_cmd_clear_main_depth(float depth) {
+    if (!g_rhi.in_frame || g_in_pass || !g_main_used) return RHI_ERR_INVALID;
+    GlScene *scene = scene_find(g_scene_selected);
+    GLint fbo; GLfloat previous;
+    GLboolean scissor = gls_is_enabled(GL_SCISSOR_TEST);
+    gls_get_integerv(GL_FRAMEBUFFER_BINDING, &fbo);
+    gls_get_floatv(GL_DEPTH_CLEAR_VALUE, &previous);
+    GLuint target = scene ? scene_draw_fbo(scene) : main_fbo();
+    if ((GLuint)fbo != target) glBindFramebuffer(GL_FRAMEBUFFER, target);
+    if (scissor) glDisable(GL_SCISSOR_TEST);
+    clear_target(GL_DEPTH_BUFFER_BIT, NULL, depth);
+#ifdef N2_GLES
+    glClearDepthf(previous);
+#else
+    glClearDepth(previous);
+#endif
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+    if ((GLuint)fbo != target) glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)fbo);
+    return RHI_OK;
+}
+
 RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     if (!color || !g_rhi.in_frame || g_in_pass) return RHI_ERR_INVALID;
     GlScene *scene = scene_find(g_scene_selected);
@@ -2084,7 +2147,7 @@ RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     glViewport(0, 0, scene ? scene->w : g_rhi.frame_w, scene ? scene->h : g_rhi.frame_h);
     set_cap(GL_SCISSOR_TEST, 0);
     clear_target(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT, color, depth);
-    g_main_used = 0;   /* nothing is read back */
+    if (!g_main_open) g_main_used = 0;   /* opening with a clear needs no reload */
     main_pass_open();
     return RHI_OK;
 }

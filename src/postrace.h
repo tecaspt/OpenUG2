@@ -7,7 +7,7 @@
 typedef struct PostRace PostRace;
 typedef struct PostRaceStanding {
     char name[32],car[32];uint32_t points;int place;
-    double seconds;int status; /* field results: status PR_STAND_FINISHED / _RUNNING / _OUT */
+    double seconds;int status, failure; /* failure is RR_FAIL_* or PR_FAIL_DISCONNECTED */
 } PostRaceStanding;
 typedef struct PostRaceInfo {
     int event_id, kind, finish_place, failed;
@@ -24,13 +24,22 @@ typedef struct PostRaceInfo {
     int career, stage_before, stage_after, save_prompt;
     float player_x,player_y,heading;
     double top_speed_kmh,average_speed_kmh,best_lap;
+    int imperial_units; /* display speeds in MPH; stored samples remain km/h */
     int have_top_speed,have_average_speed,have_best_lap;
     unsigned drift_banked,drift_cancelled;int have_drift_chains;
+    double time_behind,longest_drift;
+    uint32_t best_drift_points;
+    unsigned perfect_shifts,shifts,laps_led,laps_total,lap_count;
+    int have_course_type,point_to_point;
+    int have_time_behind,have_shift_counts,have_laps_led,have_drift_details;
+    double lap_seconds[PR_STATS_LAPS];
+    int lap_place[PR_STATS_LAPS];
     PostRaceStanding round_standing[RR_MAX_CARS];
     int have_round_standings;
     RrReward reward; /* optional supplied award; available=0 leaves existing title */
 } PostRaceInfo;
 enum { PR_STAND_FINISHED=0, PR_STAND_RUNNING, PR_STAND_OUT };
+enum { PR_FAIL_DISCONNECTED=100 };
 enum { PR_ACT_NONE=0, PR_ACT_RESTART, PR_ACT_CONTINUE, PR_ACT_QUIT_MAIN, PR_ACT_STATS, PR_ACT_SAVE,
        PR_ACT_NEXT /* the next heat of a career event */,
        PR_ACT_REPLAY /* leaves the menu open underneath */ };
@@ -45,6 +54,7 @@ int pr_screen(const PostRace *);
 int pr_menu_entries(const PostRace *);
 const PostRaceInfo *pr_info(const PostRace *);
 const char *pr_bound_text(const PostRace *,uint32_t name_hash);
+int pr_node_hidden(const PostRace *,uint32_t name_hash);
 PostRace *pr_create(const char *dataroot);
 void pr_open(PostRace *,const PostRaceInfo *);
 void pr_event(PostRace *,const SDL_Event *,SDL_Window *);

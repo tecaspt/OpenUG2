@@ -10,8 +10,11 @@ typedef struct {
     uint16_t section, row, flags;
     unsigned char membership, checked;
 } WGSelected;
-typedef struct { WGSelected *items; size_t count; } WGSelection;
+typedef struct { WGSelected *items; size_t count; int hidden; } WGSelection;
 enum { WG_EVENT=1, WG_OTHER=2, WG_ACTIVE=4, WG_KNOCKDOWN=8, WG_MARKER=16 };
+enum { WG_FLAG_FORWARD=0x04, WG_FLAG_BACKWARD=0x08 };
+#define WG_RUN_BACKWARD 0x10000
+static int wg_scenery_event(int event) { return event>0?event&0xffff:event; }
 /* Free-roam shop marker group (0x578200-0x57823a): retail activates at most one of the three. */
 enum { WG_MARKERS_NONE, WG_MARKERS_FREE_ROAM, WG_MARKERS_STAGE0, WG_MARKERS_STAGE0A, WG_MARKERS_COUNT };
 
@@ -100,7 +103,9 @@ static int wg_selected_cmp(const void *aa,const void *bb) {
 }
 static int wg_selection_open(const WGTable *table,int event,int markers,WGSelection *out) {
     memset(out,0,sizeof *out);
-    if(event < -6 || event > 65535 || markers<0 || markers>=WG_MARKERS_COUNT)return 0;
+    if(event < -6 || event > 0x1ffff || (event>0 && !wg_scenery_event(event)) || markers<0 || markers>=WG_MARKERS_COUNT)return 0;
+    if(event>0)out->hidden=event&WG_RUN_BACKWARD?WG_FLAG_FORWARD:WG_FLAG_BACKWARD;
+    event=wg_scenery_event(event);
     size_t n=table->override_count;
     WGSelected *items=n?calloc(n,sizeof *items):NULL;
     if(n&&!items)return 0;
@@ -132,6 +137,7 @@ static const WGSelected *wg_selection_find(const WGSelection *s,unsigned section
 }
 static int wg_selection_visible(const WGSelection *s,unsigned section,unsigned row) {
     const WGSelected *i=wg_selection_find(s,section,row);
+    if(i && s->hidden && (i->flags&(WG_FLAG_FORWARD|WG_FLAG_BACKWARD))==s->hidden)return 0;
     return !i || !(i->membership&(WG_EVENT|WG_MARKER)) || (i->membership&(WG_OTHER|WG_ACTIVE));
 }
 #endif

@@ -340,10 +340,11 @@ static int n2_mod_garage_catalog(const char *root,const char *name,GarageCatalog
 }
 
 /* [data] Enumerate installed wheel archives and their STYLE variants; no numeric guesses. */
-static int n2_mod_rim_scene(const unsigned char *data,long len,const unsigned char *textures,long tlen,
-                            const uint32_t *keys,int nkeys,int style,N2Scene *scene) {
+static int n2_mod_rim_scene_sized(const unsigned char *data,long len,const unsigned char *textures,long tlen,
+                            const uint32_t *keys,int nkeys,int style,float tyre,N2Scene *scene) {
     N2CarConfig cfg={.hood_style=style,.wheel_style_id=style};
-    if(n2_load_car(data,len,scene,keys,nkeys,&cfg)<=0 || n2_rim_select_tier(scene)<=0 ||
+    if(n2_load_car(data,len,scene,keys,nkeys,&cfg)<=0 ||
+       (tyre>0?n2_rim_select_size(data,scene,tyre):n2_rim_select_tier(scene))<=0 ||
        scene->meshes[0].vkind!=2 || scene->meshes[0].vnum!=style)return 0;
     int triangles=0;
     for(int i=0;i<scene->count;i++) {
@@ -355,6 +356,30 @@ static int n2_mod_rim_scene(const unsigned char *data,long len,const unsigned ch
     }
     N2Tex tex={0};int ok=triangles>0 && scene->meshes[0].texkey && n2_load_car_tex_by_key(textures,tlen,scene->meshes[0].texkey,&tex) && tex.rgb && tex.w>0 && tex.h>0;
     free(tex.rgb);free(tex.alpha);free(tex.dxt);return ok;
+}
+/* Any size of the style: is it there and complete? */
+static int n2_mod_rim_scene(const unsigned char *data,long len,const unsigned char *textures,long tlen,
+                            const uint32_t *keys,int nkeys,int style,N2Scene *scene) {
+    return n2_mod_rim_scene_sized(data,len,textures,tlen,keys,nkeys,style,0,scene);
+}
+/* [data] <brand>_STYLEnn_<rim inches>_<tyre inches>: cars wear tyres of 23 to 26 inches, the SUVs' start at 28. */
+static int n2_mod_rim_fits(const unsigned char *d,long len,int style) {
+    int fits=0;
+    for(long i=0;i+13<=len;i++) {
+        const unsigned char *p=d+i;
+        if(memcmp(p,"STYLE",5) || p[7]!='_' || p[10]!='_')continue;
+        int ok=1;for(int k=5;k<13;k++)if(k!=7 && k!=10 && (p[k]<'0' || p[k]>'9'))ok=0;
+        if(!ok || (p[5]-'0')*10+p[6]-'0'!=style)continue;
+        fits|=(p[11]-'0')*10+p[12]-'0'>=28?GARAGE_RIM_SUV:GARAGE_RIM_CAR;
+    }
+    return fits;
+}
+/* Keeps the rims made for this kind of car. */
+static void n2_mod_rims_for(GarageRims *rims,int suv) {
+    int kept=0,want=suv?GARAGE_RIM_SUV:GARAGE_RIM_CAR;
+    for(int i=0;i<rims->count;i++)
+        if(!rims->options[i].fits || (rims->options[i].fits&want))rims->options[kept++]=rims->options[i];
+    rims->count=kept;
 }
 static int n2_mod_rim_catalog(const char *root,GarageRims *out) {
     if(!root||!out)return 0;
@@ -378,7 +403,7 @@ static int n2_mod_rim_catalog(const char *root,GarageRims *out) {
             if(!ok)continue;
             if(out->count>=GARAGE_MAX_RIMS){overflow=1;break;}
             GarageRimOption *option=out->options+out->count++;
-            snprintf(option->brand,sizeof option->brand,"%s",brand);option->style=ids[k];
+            snprintf(option->brand,sizeof option->brand,"%s",brand);option->style=ids[k];option->fits=n2_mod_rim_fits(data,len,ids[k]);
         }
         free(data);if(overflow)break;
     }

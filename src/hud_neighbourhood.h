@@ -7,6 +7,13 @@
 
 typedef struct { int zone, sampled; uint32_t key; } HudNeighbourhood;
 
+/* Keep gaps within one drive, but never carry a label into a new one. */
+static inline int hud_neighbourhood_departed(HudNeighbourhood *s, int driving) {
+    if (driving || !s->sampled) return 0;
+    *s = (HudNeighbourhood){0};
+    return 1;
+}
+
 /* A null zone retains the previous label (0x5eb0a9-0x5eb0dd). */
 static inline void hud_neighbourhood_sample(HudNeighbourhood *s, const CareerData *cd,
                                              unsigned frame, float x, float y) {

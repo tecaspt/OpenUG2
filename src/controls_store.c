@@ -8,6 +8,9 @@
 #include <SDL_scancode.h>
 
 #define KB_VERSION "1:"
+/* Project controller records used raw axes before mapped sticks were
+ * introduced. Keep that choice per device in the existing mode byte. */
+#define CS_MAPPED_STICKS 128u
 
 int cs_kb_save(StRegStore *s, const CbKeyTable *t) {
     char buf[CB_KB_ENTRIES * 5 + 8], *w = buf;
@@ -62,6 +65,7 @@ void cs_pads_store(StProfile *p, const CbBindings *b) {
         for (int k = 1; slot < 0 && k < ST_INPUT_SLOTS; k++) if (guid_zero(p->input[k].guid)) slot = k;
         if (slot < 0) continue;                                    /* no free record: not persisted */
         p->input[slot] = pad->dev;
+        if (pad->mapped_sticks) p->input[slot].combined_mode |= CS_MAPPED_STICKS;
         memcpy(p->input[slot].guid, pad->guid, 16);
     }
 }
@@ -72,7 +76,7 @@ static int record_valid(const StInputDevice *d) {
         if (d->dir[r] != 1 && d->dir[r] != -1) return 0;
         if (d->assigned[r] > 1) return 0;
     }
-    if (d->combined_mode > 1) return 0;
+    if (d->combined_mode & ~(CS_MAPPED_STICKS | 1u)) return 0;
     for (int j = 0; j < 32; j++) if (d->binding[j] < 0 || d->binding[j] > 62) return 0;
     return 1;
 }
@@ -85,6 +89,8 @@ int cs_pads_load(const StProfile *p, CbBindings *b) {
         int slot = nth_record(p, pad->guid, dup_index(b, i));
         if (slot < 0 || !record_valid(&p->input[slot])) continue;
         pad->dev = p->input[slot];
+        pad->mapped_sticks = !!(pad->dev.combined_mode & CS_MAPPED_STICKS);
+        pad->dev.combined_mode &= 1u;
         memcpy(pad->dev.guid, pad->guid, 16);
         taken++;
     }

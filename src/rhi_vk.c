@@ -886,6 +886,8 @@ void rhi_vk_test_force_stream_arena(size_t bytes) {
 /* -------------------------------------------------------------------------- */
 /* Window setup                                                               */
 /* -------------------------------------------------------------------------- */
+void rhi_set_vsync(int on) { g_vk.vsync = on != 0; g_vk.sc_dirty = 1; }   /* the present mode belongs to the swapchain */
+
 RhiResult rhi_prepare_window(RhiBackend backend) {
     if (backend != RHI_BACKEND_DEFAULT && backend != RHI_BACKEND_VULKAN) return RHI_ERR_UNSUPPORTED;
     return RHI_OK;   /* Vulkan needs no SDL_GL_* context attributes */
@@ -1868,8 +1870,13 @@ RhiResult rhi_cmd_clear_main(const float color[4], float depth) {
     return RHI_OK;
 }
 
+RhiResult rhi_cmd_set_depth_range(float near_value, float far_value) {
+    (void)near_value; (void)far_value;
+    return RHI_ERR_UNSUPPORTED;
+}
+
 /* Clear only depth on the current main target, preserving colour and stencil. */
-RhiResult rhi_vk_clear_main_depth(float depth) {
+RhiResult rhi_cmd_clear_main_depth(float depth) {
     if (!g_vk.in_frame || g_vk.pass.active) return RHI_ERR_INVALID;
     if (!ensure_rendering()) return RHI_ERR_DEVICE_LOST;
     VkClearAttachment attachment = {0};
@@ -2514,6 +2521,12 @@ RhiResult rhi_texture_upload(RhiTexture tex, int32_t face, int32_t level, const 
     vkDestroyBuffer(g_vk.device, staging, NULL);
     vkFreeMemory(g_vk.device, smem, NULL);
     return ok ? RHI_OK : RHI_ERR_DEVICE_LOST;
+}
+
+RhiResult rhi_texture_set_max_mip_level(RhiTexture tex, int32_t level) {
+    RhiVkTexture *t = texture_lookup(tex, "texture_set_max_mip_level");
+    if (!t || t->layers != 1 || level < 0) return RHI_ERR_INVALID;
+    return RHI_ERR_UNSUPPORTED;
 }
 
 RhiResult rhi_texture_generate_mips(RhiTexture tex) {

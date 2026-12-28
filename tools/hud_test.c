@@ -187,6 +187,62 @@ static void test_retail_shift_scripts(void) {
     puts("  retail shift windows, Drag pulse and over-rev          PASS");
 }
 
+static void test_drag_caption_lifecycle(void) {
+    UgKey keys[]={{.t=0,.v={0,0,0}},{.t=500,.v={10,20,0}}};
+    UgTrack track={.type=UG_VT_VEC3,.prop=UG_P_POS,.interp=UG_INTERP_LINEAR,
+                   .has_base=1,.base={.v={100,200,0}},.keys=keys,.nkeys=2};
+    UgScript script={.id=ug_hash_upper("ZoomIn"),.length=500,.tracks=&track,.ntracks=1};
+    UgPlayer player; UgProps props={0};
+    ug_player_init(&player,&script,1,NULL,NULL);
+    props.w[UG_P_POS]=100;props.w[UG_P_POS+1]=200;
+    props.w[UG_P_SIZE]=props.w[UG_P_SIZE+1]=1;
+    HudState state={.drag_shift_serial=1,.shift_quality_seconds=1,
+                    .shift_quality_text="Good",.drag_late_shift=1};
+    unsigned seen=0;int late=0;const char *text=NULL;
+    hud_host_drag_caption(&player,&props,&state,1,&seen,&late,&text);
+    assert(seen==1&&!player.running&&!text&&!late);
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(!player.running); /* countdown's serial cannot restart after GO */
+    state.drag_shift_serial=2;
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(player.running&&seen==2&&late&&text==state.shift_quality_text);
+    ug_player_update(&player,250,&props);
+    float elapsed=player.t;
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(player.t==elapsed); /* a repeated serial does not restart */
+    HaNode node={.parent=-1,.position={100,200,0},.size={1,1,1}},original=node;
+    HaPackage package={.nodes=&node,.count=1};
+    float origin[3]={0},position[3];
+    hud_host_caption_pose(&node,&props);
+    ha_point(&package,0,origin,position,0);
+    assert(position[0]>100&&position[1]>200);
+    node=original; /* the draw site restores the complete node */
+    ha_point(&package,0,origin,position,0);
+    assert(position[0]==100&&position[1]==200);
+    hud_host_caption_pose(&node,&props);
+    ha_point(&package,0,origin,position,0);
+    assert(position[0]==props.w[UG_P_POS]&&position[1]==props.w[UG_P_POS+1]);
+    node=original;
+    assert(node.position[0]==100&&node.position[1]==200&&node.size[0]==1&&node.size[1]==1);
+    hud_host_drag_caption(&player,&props,&state,1,&seen,&late,&text);
+    assert(!player.running&&!text&&!late);
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(!player.running&&!text&&seen==2); /* same serial after restart */
+    state.drag_shift_serial=3;
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(player.running&&text);
+    state.drag_shift_serial=0; /* a fresh host has no accepted shift yet */
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(!player.running&&!text);
+    hud_host_drag_caption(&player,&props,&state,1,&seen,&late,&text);
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(!player.running);
+    state.drag_shift_serial=1;state.drag_late_shift=0;
+    hud_host_drag_caption(&player,&props,&state,0,&seen,&late,&text);
+    assert(player.running&&!late&&text==state.shift_quality_text);
+    puts("  Drag caption countdown, serial and sampled position  PASS");
+}
+
 static void test_retail_style_nos(void) {
     int dirty=0;
     assert(hud_host_clean_lap(&dirty,0,1)==500);
@@ -673,6 +729,7 @@ static void test_shift_icon_defaults_and_host_inputs(void) {
     assert(d.inferred_redline == 0 && d.inferred_nos_level == 0);
     HudState s; memset(&s, 0, sizeof s);
     s.gear = 3; s.rpm = 6800; s.rpm_maximum = 8000;
+    s.transmission = HA_TRANSMISSION_AUTOMATIC;
     hud_host_tuned_shift(&s, 6500, 6, 0, 1, 0);
     assert(s.have_shift_rpm && s.transmission == HA_TRANSMISSION_AUTOMATIC);
     assert(ha_shift_mode(d.shift_indicator, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm,
@@ -681,6 +738,14 @@ static void test_shift_icon_defaults_and_host_inputs(void) {
     assert(ha_shift_mode(1, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum, s.transmission, 1) == 1);
     assert(ha_shift_mode(1, s.have_shift_rpm, s.shift_rpm, s.gear, s.rpm, s.rpm_maximum, s.transmission, 0) == 0);
     s.gear=3;
+    s.transmission=HA_TRANSMISSION_MANUAL;
+    hud_host_tuned_shift(&s,6500,6,0,1,0);
+    assert(s.transmission==HA_TRANSMISSION_MANUAL);
+    assert(ha_shift_mode(1,s.have_shift_rpm,s.shift_rpm,s.gear,s.rpm,s.rpm_maximum,s.transmission,0));
+    s.transmission=HA_TRANSMISSION_AUTOMATIC;
+    hud_host_tuned_shift(&s,6500,6,0,1,0);
+    assert(s.transmission==HA_TRANSMISSION_AUTOMATIC);
+    assert(!ha_shift_mode(1,s.have_shift_rpm,s.shift_rpm,s.gear,s.rpm,s.rpm_maximum,s.transmission,0));
     hud_host_tuned_shift(&s, ENG_UPSHIFT_RPM_FOR_TEST, 6, 0, 1, 1);
     assert(s.transmission == HA_TRANSMISSION_MANUAL && s.shift_rpm==ENG_UPSHIFT_RPM_FOR_TEST);
     assert(!ha_shift_mode(1,s.have_shift_rpm,s.shift_rpm,3,ENG_UPSHIFT_RPM_FOR_TEST-1,8000,s.transmission,1));
@@ -830,6 +895,7 @@ int main(void) {
     test_speed_readout();
     test_retail_gauges();
     test_retail_shift_scripts();
+    test_drag_caption_lifecycle();
     test_retail_style_nos();
 
     test_tachometer_uses_current_bounded_sample();

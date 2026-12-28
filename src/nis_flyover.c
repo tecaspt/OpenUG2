@@ -36,6 +36,7 @@ static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32
                     k->look[a][c]=rdf(q+48+a*12+c*4);
                 }
                 k->lens[0]=rdf(q+72); k->lens[1]=rdf(q+76);
+                k->near_clip[0]=rdf(q+80); k->near_clip[1]=rdf(q+84);
                 if(!isfinite(k->time) || k->time<0 || k->time>1 ||
                    (i && k->time<=t->keys[i-1].time) || k->eye_space!=k->look_space ||
                    (k->eye_space!=1 && k->eye_space!=3) || k->eye_space!=t->keys[0].eye_space ||
@@ -137,17 +138,32 @@ void nis_flyover_sample(float tick,const NisFlyoverPose *end,NisFlyoverPose *out
     for(int k=0;k<3;k++) {out->eye[k]=cubic(p[a].eye[k],p[i].eye[k],p[i+1].eye[k],p[d].eye[k],t); out->look[k]=cubic(p[a].look[k],p[i].look[k],p[i+1].look[k],p[d].look[k],t);}
     out->fov=0.9f;
 }
-void nis_flyover_sample_track(const NisFlyoverTrack *t,float tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
-    if(!t || t->count<1 || t->ticks<=0) {nis_flyover_sample(tick,end,out);return;}
+static const NisFlyoverKey *sample_key(const NisFlyoverTrack *t,float tick,float *u) {
+    if(!t || t->count<1 || t->ticks<=0) return NULL;
     float x=tick/t->ticks; if(x<0)x=0; if(x>1)x=1;
     int i=0; while(i+1<t->count && x>=t->keys[i+1].time)i++;
     const NisFlyoverKey *a=&t->keys[i];
     float finish=i+1<t->count?t->keys[i+1].time:1.0f;
-    float u=finish>a->time?(x-a->time)/(finish-a->time):1.0f;
-    if(u<0)u=0;
-    if(u>1)u=1;
+    *u=finish>a->time?(x-a->time)/(finish-a->time):1.0f;
+    if(*u<0)*u=0;
+    if(*u>1)*u=1;
+    return a;
+}
+void nis_flyover_sample_track(const NisFlyoverTrack *t,float tick,const NisFlyoverPose *end,NisFlyoverPose *out) {
+    float u; const NisFlyoverKey *a=sample_key(t,tick,&u);
+    if(!a) {nis_flyover_sample(tick,end,out);return;}
     sample_curve(a,u,0,out->eye); sample_curve(a,u,1,out->look);
     out->fov=2*atanf(15.96f/lerp(a->lens[0],a->lens[1],u));
+}
+float nis_flyover_sample_near(const NisFlyoverTrack *t,float tick) {
+    float u; const NisFlyoverKey *a=sample_key(t,tick,&u);
+    /* The world far plane is at least 500; keep the near plane below it. */
+    if(!a || !isfinite(a->near_clip[0]) || !isfinite(a->near_clip[1]) ||
+       a->near_clip[0]<=0 || a->near_clip[1]<=0 ||
+       a->near_clip[0]>=500 || a->near_clip[1]>=500) return 0.1f;
+    float s=u*u*(3-2*u);
+    float z=(1-s)*a->near_clip[0]+s*a->near_clip[1];
+    return z>0 && z<500 ? z : 0.1f;
 }
 static void to_world(const NisAnchor *a,const float in[3],float out[3]) {
     float c=cosf(a->yaw),s=sinf(a->yaw);

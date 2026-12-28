@@ -208,7 +208,7 @@ void cm_pointer_click(ControlsMenu *m, float x, float y) {
 void cm_reset_device(ControlsMenu *m) {
     int p = cur_pad(m);
     if (p < 0) cb_kb_reset(&m->b->kb);
-    else cb_pad_defaults(&m->b->pad[p].dev, &m->b->pad[p].info);
+    else cb_device_defaults(&m->b->pad[p]);
     m->modified = 1;
 }
 int cm_take_reset(ControlsMenu *m) { int v = m->want_reset; m->want_reset = 0; return v; }

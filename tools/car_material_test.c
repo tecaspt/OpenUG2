@@ -799,6 +799,23 @@ int texture_record_tests(void) {
     printf("\n  T texture-record decode: authored format/draw-mode bytes\n");
     texture_record_rejection_tests();
 
+    /* The hash table in front of the records can look like a name; the record leaf says where they are. */
+    {
+        unsigned char b[8 + 32 + 8 + 2 * 0x7c] = {0}; uint32_t w;
+        w = 0x33310002u; memcpy(b, &w, 4); w = 32; memcpy(b + 4, &w, 4);
+        b[8 + 31] = 'A';                                  /* 24 bytes on: a zero, as after a name */
+        w = 0x33310004u; memcpy(b + 40, &w, 4); w = 2 * 0x7c; memcpy(b + 44, &w, 4);
+        for (int k = 0; k < 2; k++) {
+            unsigned char *r = b + 48 + k * 0x7c; memcpy(r + 0x0c, k ? "SECOND" : "FIRST", 6);
+            w = 0x7000u + (uint32_t)k; memcpy(r + 0x24, &w, 4);
+        }
+        N2TpkBlk blk = {.hbeg = 0, .hsize = sizeof b}; N2Tpk pack = {.blk = &blk, .nblk = 1};
+        uint32_t keys[4] = {0};
+        chk("every record of the leaf is listed, the first included",
+            n2_tpk_keys(b, pack, keys, 4) == 2 && keys[0] == 0x7000u && keys[1] == 0x7001u);
+        chk("and no more than asked for", n2_tpk_keys(b, pack, keys, 1) == 1);
+    }
+
     /* Digit-leading names are valid HUD texture records, not padding. Cover
        enumeration and decoding with synthetic BGRA palettes and pixel indices. */
     for (int digit = 0; digit < 10; ++digit) {
@@ -1245,6 +1262,20 @@ static void rim_tier_test(void) {
     }
     n2_free_scene(&s);
     chk("missing library remains an empty fallback",n2_rim_select_tier(&s)==0 && n2_rim_select_tier(NULL)==0);
+
+    static const char *const size[]={"BBS_STYLE01_15_23_A","BBS_STYLE01_17_25_A","BBS_STYLE01_19_25_A","BBS_STYLE01_20_26_A"};
+    static const struct {float tyre;const char *want;} pick[]={{.292f,"15_23"},{.317f,"19_25"},{.338f,"20_26"},{.429f,"20_26"}};
+    int right=1;
+    for(int k=0;k<4;k++) {
+        Buf lib;lib.n=0;char name[64]="";
+        for(int i=0;i<4;i++)object(&lib,size[i],tex,2,NULL,0,sub,2,p,6,idx,12);
+        n2_load_car(lib.b,lib.n,&s,tex,2,&cfg);
+        int n=n2_rim_select_size(lib.b,&s,pick[k].tyre);
+        if(n)n2_car_mesh_name(lib.b,s.meshes[0].car_source,s.meshes[0].car_source+n2_u32(lib.b+s.meshes[0].car_source-4),name);
+        right &= n==2 && strstr(name,pick[k].want)!=NULL;
+        n2_free_scene(&s);
+    }
+    chk("the tyre nearest the car's own decides the size, with its largest rim",right);
 }
 
 /* Car offset-slot TPK, literal-only JDLZ payload: exercise the same loader
@@ -1819,8 +1850,13 @@ static void stock_attachment_and_trim_test(void) {
     chk("chrome/aluminium stay unpainted; glass, plastic and body paint stay distinct",
         n2_car_metal_trim(N2_MAT_CHROME) && n2_car_metal_trim(N2_MAT_ALUMINUM) &&
         n2_car_metal_trim(N2_MAT_MAGCHROME) && n2_car_metal_trim(N2_MAT_MAGSILVER) &&
+        n2_car_metal_trim(N2_MAT_MAGGUNMETAL) &&
         !n2_car_metal_trim(N2_MAT_CARSKIN) && !n2_car_metal_trim(N2_MAT_WINDSHIELD) &&
         !n2_car_metal_trim(N2_MAT_DULLPLASTIC) && !n2_car_metal_trim(0));
+    chk("only rim faces accept rim paint",
+        n2_car_rim_metal(N2_MAT_MAGGUNMETAL) && n2_car_rim_metal(N2_MAT_MAGCHROME) &&
+        n2_car_rim_metal(N2_MAT_MAGSILVER) && !n2_car_rim_metal(N2_MAT_CHROME) &&
+        !n2_car_rim_metal(N2_MAT_ALUMINUM) && !n2_car_rim_metal(N2_MAT_RUBBER));
 
     Buf f={.n=0};
     const float pos[][3]={{0,0,0},{.2f,0,0},{0,.1f,.1f}};
@@ -2110,6 +2146,19 @@ int main(int argc,char **argv) {
             total_nidx(&sc) == 36);
         for (int i = 0; i < sc.count; i++) { free(sc.meshes[i].verts); free(sc.meshes[i].idx); free(sc.meshes[i].vcol); }
         free(sc.meshes);
+
+        /* Decode complete source names and prefer B on Low even when A has
+           more geometry. The two slices of B must remain together. */
+        f.n = 0;
+        object(&f, "TESTPART_KIT00_ROOF_A", texB, 1, matB, 2, subB, 2, posB, 36, idxB, 36);
+        object(&f, "TESTPART_KIT00_ROOF_B", NULL, 0, NULL, 0, NULL, 0, posA, 6, idxA, 6);
+        N2CarConfig low = {0}; low.min_lod = 1;
+        n2_load_car(f.b, f.n, &sc, NULL, 0, &low);
+        chk("low detail chooses the decoded B source tier", sc.count == 1 && sc.meshes[0].car_lod == 2 && total_nidx(&sc) == 6);
+        n2_free_scene(&sc);
+        n2_load_car(f.b, f.n, &sc, NULL, 0, NULL);
+        chk("default detail retains higher-scoring A slices", sc.count == 2 && sc.meshes[0].car_lod == 1 && total_nidx(&sc) == 36);
+        n2_free_scene(&sc);
     }
 
     /* -------------------------------------------------------------------

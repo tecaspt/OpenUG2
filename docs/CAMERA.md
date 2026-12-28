@@ -143,8 +143,12 @@ The "unknown" decisions are isolated behind a named constant or input flag.
   surface id, as retail (car+0x394..0x3a0, `0x452f30-0x452f8c`), through
   `cam_wheel_surfaces`; a wheel without contact is NONE (host choice). The mesh
   class is not used: the airport apron and some streets are terrain mesh with
-  ROAD polygons, which gave 11 to 20 times the retail shake. vmax is 100 m/s
-  (`GAMECAM_SHAKE_VMAX`). "Drag event" = race kind drag, nitrous = the engine's
+  ROAD polygons, which gave 11 to 20 times the retail shake. The host reads
+  the model's stock speed limit in mph and converts it to m/s for shake.
+  An absent or invalid limit uses 100 m/s. Removing the limiter leaves that
+  reference unchanged. This follows the development branch's choice. The
+  original source for this value is still unconfirmed.
+  "Drag event" = race kind drag, nitrous = the engine's
   `nitro_active`, "effectively stopped" = below 2.2 m/s. The camera-space axes
   and signs follow SPEC 1/8 literally: pitch about camera x then yaw about camera
   y, then a translation, converted to the GL view convention by conjugating
@@ -201,7 +205,7 @@ The "unknown" decisions are isolated behind a named constant or input flag.
 
 ## Known gaps
 
-No split-screen, no cinematic/jump/highlight cameras, no per-surface ids (only
-road/terrain), no per-car vmax, no world-collision solver beyond the existing
-sphere sweep. The spec's capture requests (SPEC 12) have not been compared
+The second player's camera lacks the obstruction probe used in the main view.
+The stock speed reference still needs validation. The world-collision solver
+uses the existing sphere sweep. The spec's capture requests (SPEC 12) have not been compared
 against screenshots from the original; the tests are the derived vectors only.

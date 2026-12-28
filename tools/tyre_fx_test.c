@@ -73,6 +73,14 @@ static void emission(void) {
     tyre_fx_update(&batched,effect,w,v,0,3,.1f);
     for(int i=0;i<3;i++)tyre_fx_update(&car[0],effect,w,v,0,1,.1f);
     assert(!memcmp(&batched,&car[0],sizeof batched)); /* batched frames advance exactly the owed ticks */
+    /* Unrelated emitters between player ticks must not change any player bytes. */
+    static TyreFxCar player_alone, player_mixed, others[6];
+    for(int tick=0;tick<30;tick++) {
+        tyre_fx_update(&player_alone,effect,w,v,0,1,.1f);
+        tyre_fx_update(&player_mixed,effect,w,v,0,1,.1f);
+        for(int i=0;i<6;i++)tyre_fx_update(&others[i],effect,w,v,0,1,.1f);
+    }
+    assert(!memcmp(&player_alone,&player_mixed,sizeof player_alone));
     for(int i=0;i<4;i++)w[i].gripping=1;
     int n=car[0].fx[1].n;
     float left=car[0].fx[1].live[0].p.left;

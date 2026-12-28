@@ -298,6 +298,11 @@ static int retail_check(const char *root) {
                    (node->obj->name_hash>=0x0c6e4198u && node->obj->name_hash<=0x0c6e41a0u)))subjects++;
             }
             CK(subjects==n,"retail list populates one row per received message");
+            int delete_node=-1;
+            for(int i=0;i<screen.scene.n;i++) if(screen.scene.nodes[i].obj->name_hash==0x56b00632u) delete_node=i;
+            CK(delete_node>=0 && !screen.scene.nodes[delete_node].app_hidden,"delete hint visible for a nonempty list");
+            fe_sms_open_list(&box,NULL,0); fe_sms_sync(&box,&screen);
+            CK(delete_node>=0 && screen.scene.nodes[delete_node].app_hidden,"delete hint hidden for an empty list");
         }
         gv_screen_free(&screen);ug_assets_close(&assets);
     }

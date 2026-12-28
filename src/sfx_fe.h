@@ -2,15 +2,12 @@
  *
  * The menu (gui_view and the FE hosts) names navigation events; this module owns the two retail
  * front-end banks and plays one short sample per event, on the audio thread, through sfx_play.
- * The game thread never touches the mixer: it pushes at most SFX_FE_QUEUE events into a lock-free
- * single-producer/single-consumer ring of plain ints, and the host's audio callback drains it once
- * per callback with sfx_fe_render, which starts voices and adds the mix into the device buffer
- * (the sfx_game volatile-globals pattern, with a queue because menu events are discrete and two
- * can fire inside one 1024-frame callback).
+ * The game thread pushes up to SFX_FE_QUEUE - 1 events into a single-producer/single-consumer
+ * ring. Atomic indices publish each slot and release it after use. Each audio callback drains
+ * the events already queued when sfx_fe_render starts, then mixes the voices into the buffer.
  *
- * Which retail sample means what is [inferred] from measurable sample traits (tools/sfx_fe_traits.py;
- * the table and evidence in docs/parity/AUDIO.md). An event with no defensible sample stays silent;
- * a bank that failed to open keeps every event silent. Pure C99, no SDL. */
+ * The default action table selects common-bank samples and starts their three graph layers.
+ * Page overrides, shared audio RNG state and the original panning law require further tracing. */
 #ifndef OPENUG2_SFX_FE_H
 #define OPENUG2_SFX_FE_H
 
@@ -31,6 +28,8 @@ enum {
     SFX_FE_SCREEN_OUT,     /* a screen began exiting */
     SFX_FE_DIALOG_OPEN,
     SFX_FE_DIALOG_CLOSE,
+    SFX_FE_UP, SFX_FE_DOWN, SFX_FE_LEFT, SFX_FE_RIGHT,
+    SFX_FE_GPS_CONNECTED,
     SFX_FE_EVENT_COUNT
 };
 
@@ -41,26 +40,18 @@ enum {
 SfxFe *sfx_fe_create(const char *dataroot, uint32_t out_rate);
 void sfx_fe_destroy(SfxFe *m);
 
-/* The host publishes the volume here (it owns the settings): the value played is
- * gain = voice_table_gain * volume, clamped to 0..1. `volume` is the product of the profile's
- * master and SFX sliders (0..1); negative or NaN becomes 0, above 1 clamps. Volatile float,
- * same benign race as g_sfx_master. */
+/* The host publishes the product of the master and SFX sliders (0..1). */
 void sfx_fe_set_volume(SfxFe *m, float volume);
 
 /* Game thread: push one event. 1 when queued, 0 when the ring is full (dropped). Thread-safe
  * against the audio thread (producer = this thread only). */
 int sfx_fe_event(SfxFe *m, int event);
 
-/* Audio thread (from the device callback): drains the ring, starting the mapped voice per event
- * with three gates -- the role's own debounce window, the one-shot gate (one one-shot sound at a
- * time, like the retail menus; a loop bed would not silence one-shots, but no event starts the
- * loop today), and volume (at 0 the ring is drained and dropped with sfx_fe_dropped counting, so
- * the queue never backs up) -- then ADDS the mix into out[0..n) (mono s16, saturating). n is
- * frames at the rate given to sfx_fe_create (the debounce clock advances by n/44100 seconds). */
+/* Audio thread: drains the queue and adds the mono mix to the device buffer. */
 void sfx_fe_render(SfxFe *m, int16_t *out, int n);
 
-unsigned sfx_fe_dropped(const SfxFe *m);    /* ring-full + debounce drops (tests/telemetry) */
-int sfx_fe_voices(const SfxFe *m);          /* voices currently playing (tests) */
+unsigned sfx_fe_dropped(const SfxFe *m);    /* ring-full and muted drops (tests/telemetry) */
+int sfx_fe_voices(const SfxFe *m);          /* observe only while the callback is idle (tests) */
 int sfx_fe_event_voice(const SfxFe *m, int event);  /* mapped clip index, -1 = silent event */
 
 #endif

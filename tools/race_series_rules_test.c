@@ -1,3 +1,4 @@
+#include <math.h>
 #include "race_rules.h"
 #include "career_url_result.h"
 #include <assert.h>
@@ -22,8 +23,52 @@ static void check_grid(void) {
     assert(rr_grid_order_career(3)==RR_GRID_FIRST && rr_grid_order_career(2)==RR_GRID_LAST &&
            rr_grid_order_career(0)==RR_GRID_RANDOM);
 }
+static void check_finish_places(void) {
+    RrRound r;int finished[RR_MAX_CARS]={0},failed[RR_MAX_CARS]={0};
+    float progress[RR_MAX_CARS]={0};int places[RR_MAX_CARS]={0};
+    assert(!rr_round_finish_place(NULL,0));
+    assert(rr_round_init(&r,5));
+    assert(!rr_round_finish_place(&r,-1) && !rr_round_finish_place(&r,5));
+    assert(!rr_round_finish_place(&r,0));
+    /* The tick before GO never enters the collector. P1 wins equal clocks by slot. */
+    const int crossings[][2]={{1,1},{5,6},{6,5}};
+    for(int test=0;test<3;test++) {
+        assert(rr_round_init(&r,2));
+        int a=crossings[test][0],b=crossings[test][1];
+        for(int tick=1;tick<=a || tick<=b;tick++) {
+            finished[0]=tick>=a;finished[1]=tick>=b;
+            int both=finished[0] && finished[1];
+            assert(rr_round_step_grace(&r,finished,failed,progress,1.0/60,0)==both);
+            assert(rr_round_finish_place(&r,0)==(finished[0] ? 1+(a>b) : 0));
+            assert(rr_round_finish_place(&r,1)==(finished[1] ? 1+(b>=a) : 0));
+            assert(rr_round_places(&r,places)==both);
+        }
+        assert(places[0]==1+(a>b) && places[1]==1+(b>=a));
+        assert(fabs(r.finish_time[0]-a/60.0)<1e-10 && fabs(r.finish_time[1]-b/60.0)<1e-10);
+    }
+    /* A prior finisher, tied AI, failure, and trailing car in one field. */
+    assert(rr_round_init(&r,6));
+    finished[0]=finished[1]=0;finished[2]=1;failed[4]=1;
+    assert(!rr_round_step_grace(&r,finished,failed,progress,1.0/60,0));
+    finished[0]=finished[1]=finished[3]=1;
+    assert(!rr_round_step_grace(&r,finished,failed,progress,1.0/60,0));
+    assert(rr_round_finish_place(&r,2)==1 && rr_round_finish_place(&r,0)==2);
+    assert(rr_round_finish_place(&r,1)==3 && rr_round_finish_place(&r,3)==4);
+    assert(!rr_round_finish_place(&r,4) && !rr_round_finish_place(&r,5));
+    assert(!rr_round_places(&r,places));
+    finished[5]=1;
+    assert(rr_round_step_grace(&r,finished,failed,progress,1.0/60,0));
+    assert(rr_round_finish_place(&r,5)==5 && rr_round_places(&r,places));
+    for(int k=0;k<6;k++) assert(places[k]==rr_round_finish_place(&r,k));
+    /* A recorded zero time is valid; an unfinished zero time is not a finish. */
+    assert(rr_round_init(&r,3));r.done[1]=1;r.finish_time[1]=0;
+    assert(rr_round_finish_place(&r,1)==1 && !rr_round_finish_place(&r,0));
+    r.done[0]=1;assert(rr_round_finish_place(&r,0)==1 && rr_round_finish_place(&r,1)==2);
+    r.count=0;assert(!rr_round_finish_place(&r,0));
+    r.count=RR_MAX_CARS+1;assert(!rr_round_finish_place(&r,0));
+}
 int main(void) {
-    check_grid();
+    check_grid();check_finish_places();
     RrKnockout ko;assert(rr_knockout_init(&ko,4));float progress[RR_MAX_CARS]={10,8,6,4};
     assert(rr_knockout_lap(&ko,1,progress)==3 && ko.place[3]==4 && ko.remaining==3);
     assert(rr_knockout_lap(&ko,1,progress)==-1 && ko.remaining==3);

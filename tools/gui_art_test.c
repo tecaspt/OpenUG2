@@ -383,6 +383,14 @@ static void test_tvg10(void) {
           gps.label_key[0] == 0xf770u && gps.label_key[1] == 0x61cu &&
           gps.result_msg[0] == 0x51123592u && gps.result_msg[1] == 0xb4623f67u &&
           gps.back_msg == 0xb4623f67u && gps.initial_focus == 1, "map GPS confirmation specification");
+    GdSpec off; gd_spec(&off, GD_MAP_GPS_OFF, NULL);
+    CHECK(off.single && off.message_key==0x12c23b2cu && off.label_key[0]==0x639u &&
+          off.result_msg[0]==0x34dc1becu && off.back_msg==0x34dc1becu,
+          "map GPS deactivation notice specification");
+    GuiDialog clear; gd_open(&clear,&off); gd_input(&clear,GD_IN_BACK);
+    gd_update(&clear,1.0f);
+    CHECK(gd_poll(&clear)==GD_RES_FIRST && gd_poll(&clear)==GD_RES_NONE,
+          "map GPS deactivation back acknowledges once");
     CHECK(d.label_key[0] == 0x0000F770u && !strcmp(d.label[0], "Yes") && d.label_key[1] == 0x0000061Cu && !strcmp(d.label[1], "No"), "defaults buttons");
     CHECK(d.initial_focus == 1 && d.back_msg == 0x34DC1BCFu, "defaults: focus on No, Back = No (0x34DC1BCF)");
     GdSpec en;   /* M6 career engage: same package, Yes/No, retail message key */

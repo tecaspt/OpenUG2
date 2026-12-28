@@ -86,12 +86,17 @@ typedef struct {
 extern EngineSynthState g_engine;
 extern volatile float g_road_vol;   /* road noise 0..0.35 (road_noise_level), before every volume option */
 extern volatile float g_road_mps;   /* road speed, for the pitch of the road noise */
+extern volatile int g_road_surface_valid, g_road_surface[2];
+extern volatile int g_turbo_present, g_nitrous_active, g_nitrous_variant;
+extern volatile int g_sfx_turbo_bank;
 extern volatile float g_tire_gain;  /* the Tire volume option: skids and road noise */
 extern volatile float g_hit;        /* collision thud amplitude (main sets, cb decays) */
 extern volatile float g_skid2;      /* second local car tyre slide */
 extern volatile float g_skid;       /* tyre-screech volume while drifting */
 struct SfxGame;
 extern struct SfxGame *volatile g_sfx_game;   /* M8 retail effects (sfx_game.h); set after audio_init */
+extern volatile int g_sfx_shift_bank;
+extern volatile int g_audio_spatial_enabled;
 extern volatile int g_sfx_gear;                /* current gear for shift sounds */
 extern volatile float g_sfx_master;            /* FE master volume for effects */
 struct SfxFe;
@@ -103,9 +108,14 @@ extern volatile float g_speech_volume;
 /* In-game music (music_player.c): the callback adds fn(user, out, frames, gain) with the menu or
  * the in-game gain. Set user before fn; NULL fn = no music. */
 extern void (*volatile g_music_render)(void *user, int16_t *out, int frames, float gain);
+extern void (*volatile g_music_render_stereo)(void *user, int16_t *out, int frames, float gain);
 extern void *volatile g_music_user;
 extern volatile float g_music_gain_menu, g_music_gain_game;
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues);
+/* The caller keeps a requested clip alive until the device is closed. */
+void audio_speech_clip(SDL_AudioDeviceID device, Speech *clip);
+/* Takes ownership of clip; NULL stops and frees the previous owned clip. */
+void audio_speech_owned(SDL_AudioDeviceID device, Speech *clip);
 void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues);
 extern volatile float g_scrape;     /* quiet, continuous world-wall friction */
 /* Game-thread collision input, independent of when the device consumes its latch. */
@@ -113,7 +123,25 @@ void audio_impact(float strength);
 float audio_tick_impact(void);
 /* Enter, clear on discontinuity, and leave the replay's private sound state. */
 void audio_replay(SDL_AudioDeviceID device, int mode);
+/* Publish replay Slow state without locking the audio device. */
+void audio_replay_slow(int slow);
 void audio_wall_contact(float inward_mps,float tangent_mps,float dt);
+/* Wall response approximation: exchanged momentum is mass * velocity change.
+ * forward_normal_dot is the dot product of the car forward axis and wall normal. */
+void audio_wall_contact_event(SDL_AudioDeviceID device, float inward_mps, float tangent_mps,
+                              float dt, float mass_tonnes, float forward_normal_dot);
+/* Class and momentum come from a collision contact; device serializes the callback. */
+int audio_collision(SDL_AudioDeviceID device, int contact_class, float momentum_tonne_mps);
+/* A batch contains every observed local-player contact for one simulation tick.
+   Keys must include actor/placement generation; material -1 means unresolved.
+   Momentum is zero for a near contact without an actual inward response. */
+typedef struct {
+    uint64_t key;
+    int contact_class, material;
+    float momentum, tangent_mps, fallback_hit;
+} AudioContact;
+void audio_contacts(SDL_AudioDeviceID device, const AudioContact *contacts, int count, float dt);
+void audio_contacts_reset(SDL_AudioDeviceID device);
 /* Trigger the existing exhaust pop from a driving event. */
 void audio_backfire(SDL_AudioDeviceID device, float intensity);
 
@@ -172,12 +200,14 @@ const OpsMix *audio_opponent_mix(const char *dataroot);
 void audio_mix_levels_load(const char *dataroot);
 int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const char *const *cars, int n);
 void audio_opponent_set(int voice, float revs, float load, float gain, float pitch, float cutoff);
+void audio_opponent_pan(int voice, float bearing);
 /* Traffic engines (traffic_sound.h). open reads the bank once and returns its curves; loaded = 0 without it.
  * set: serial names one engine's life and picks its recording, rate 1 = as recorded; volume follows the
  * road speed and gain the distance. Voices fall silent when set is no longer called. */
 const TrsBank *audio_traffic_open(SDL_AudioDeviceID adev, const char *dataroot);
 const OpsMix *audio_traffic_mix(const char *dataroot);
 void audio_traffic_set(int voice, unsigned serial, float rate, float volume, float gain);
+void audio_traffic_pan(int voice, float bearing);
 int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *out);   /* without the exe table */
 /* One 60 Hz update of the retail layer mix (0x4701a0 / 0x470540). throttle 0..1, delta = |mean rpm
  * change per update| in sound rpm, rpm = mapped record rpm, state = slewed mix (starts at 0).
@@ -191,19 +221,30 @@ int audio_engine_select(SDL_AudioDeviceID adev, const char *dataroot, const char
 
 /* Open + start the synth device. Returns 0 if unavailable (engine runs silent). */
 SDL_AudioDeviceID audio_init(void);
+/* Callback channel count: negotiated mono or stereo; mono before device open. */
+int audio_output_channels(void);
 /* Menu-only mode: game audio silent, menu sounds still play (device stays running). */
 void audio_menu_only(SDL_AudioDeviceID adev, int on);
+/* Require a new simulation sample after a blocked interval. */
+static inline int audio_nitrous_live_sample(int *needs_tick, int blocked, int sim_steps, int active) {
+    if (blocked) *needs_tick=1;
+    else if (sim_steps>0) *needs_tick=0;
+    return !blocked && !*needs_tick && active;
+}
+/* Publish live or replay nitrous input while serialized with the callback. */
+void audio_nitrous_input(SDL_AudioDeviceID device, int active, int variant, int blocked);
 
 /* A host that must own the device's whole output — the movie player (task BL) plays a
- * 32 kHz stereo soundtrack through the game's one mono 44.1 kHz device. `fill` runs on the
- * audio thread and must not decode or allocate: it writes `frames` mono S16 samples and
+ * 32 kHz stereo soundtrack through the game's 44.1 kHz device. `fill` runs on the
+ * audio thread and must not decode or allocate: it writes `frames` S16 frames with
+ * audio_output_channels() interleaved channels and
  * returns. Pass NULL to hand the device back to the game's mix. */
 typedef struct {
     void (*fill)(void *user, int16_t *out, int frames);
     void *user;
 } AudioSink;
 void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink);
-/* The format a sink must write into the callback buffer (mono S16 at the rate audio_init asked
+/* The format a sink must write into the callback buffer (interleaved S16 at the rate audio_init asked
  * for), as printable text. SDL2 cannot read a live device's format back, so audio_init publishes
  * it; "format unknown" until a device is actually open. */
 const char *audio_sink_format_text(void);
@@ -226,7 +267,7 @@ extern volatile int g_audio_sink_probe;
 extern volatile long g_audio_sink_frames;
 extern volatile double g_audio_sink_energy;
 extern volatile long g_audio_sink_peak;
-/* Mono S16 frames the callback has produced since the device opened (audio-thread
+/* S16 frames the callback has produced since the device opened (audio-thread
  * bookkeeping a movie host paces its last frames against). */
 Sint64 audio_produced_frames(void);
 

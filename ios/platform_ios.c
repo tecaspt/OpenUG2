@@ -25,7 +25,7 @@ static const char *const k_required[] = {
 };
 #define N_REQUIRED ((int)(sizeof k_required / sizeof k_required[0]))
 
-static SDL_atomic_t g_background;
+static SDL_atomic_t g_background, g_resumed;
 
 static int ios_event_watch(void *ud, SDL_Event *e) {
     (void)ud;
@@ -35,6 +35,7 @@ static int ios_event_watch(void *ud, SDL_Event *e) {
         SDL_AtomicSet(&g_background, 1);
         break;
     case SDL_APP_DIDENTERFOREGROUND:
+        if (SDL_AtomicGet(&g_background)) SDL_AtomicSet(&g_resumed, 1);
         SDL_AtomicSet(&g_background, 0);
         break;
     default:
@@ -145,6 +146,11 @@ void n2_ios_apply_render_scale(SDL_Window *win) { (void)win; }   /* ios-host che
 
 void n2_ios_frame_gate(void) {
     while (SDL_AtomicGet(&g_background)) { SDL_PumpEvents(); SDL_Delay(50); }
+}
+
+int n2_ios_take_resume(void) {
+    /* The entire suspension can also happen between two calls to the gate. */
+    return SDL_AtomicGet(&g_resumed) && SDL_AtomicSet(&g_resumed, 0);
 }
 
 static int copy_str(char *dst, size_t cap, const char *src) {

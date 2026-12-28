@@ -148,7 +148,7 @@ static int perf_packages(const ShopUi *u) {
 static int swatches(const ShopUi *u) {
     if (!u->menu || u->cat < 0 || u->cat >= u->menu->ncat || !u->menu->cat[u->cat].count) return 0;
     int a = u->menu->item[u->menu->cat[u->cat].first].action;
-    return (a == SHOP_DO_PAINT || a == SHOP_DO_RIMPAINT) && u->menu->cat[u->cat].count <= 60;
+    return (a == SHOP_DO_PAINT || a == SHOP_DO_RIMPAINT || a == SHOP_DO_VINYLCOL) && u->menu->cat[u->cat].count <= 60;
 }
 static uint32_t swatch_name(int k) {          /* PAINT_SWATCH_<k>, k = 1..60 */
     char b[24]; snprintf(b, sizeof b, "PAINT_SWATCH_%d", k);
@@ -163,7 +163,8 @@ static const char *package_for(const ShopUi *u, SuScreen s) {
     if (s == SU_ITEMS && specialty_screen(u)) return specialty_screen(u);
     if (s == SU_ITEMS) return generic_browser(u) ? "UI_GenericParts_Browser.fng" : "UI_Rims_Browser.fng";
     switch (u->menu ? u->menu->kind : SHOP_BODY) {
-    case SHOP_GRAPHICS: return "UI_ChoosePaintCategory.fng";
+    case SHOP_GRAPHICS:   /* its own carousel has art for a handful of entries; the kinds of vinyl take the longer one */
+        return u->menu->ncat > 4 ? "UI_ChooseCustomizeCategory.fng" : "UI_ChoosePaintCategory.fng";
     case SHOP_PERFORMANCE: return "UI_ChoosePerformanceCategory.fng";
     case SHOP_GARAGE: return "UI_CareerCrib.fng";
     default: return "UI_ChooseCustomizeCategory.fng";
@@ -275,7 +276,6 @@ static void load_screen(ShopUi *u, SuScreen s, int focus) {
                 if (k > c->count) { u->scr.scene.nodes[n].app_hidden = 1; continue; }
                 const ShopItem *it = &u->menu->item[c->first + k - 1];
                 float rgb[4] = { 255*it->rgb[0], 255*it->rgb[1], 255*it->rgb[2], 255 };
-                if (!it->a) rgb[0] = rgb[1] = rgb[2] = 128;   /* stock: the car's own colour */
                 ug_scene_app_write(&u->scr.scene, n, UG_P_COLOR, 4, rgb);
             }
             int panel = ug_scene_find_name(&u->scr.scene, N_PAINT_PANEL), total = ug_scene_find_name(&u->scr.scene, N_PAINT_TOTAL);

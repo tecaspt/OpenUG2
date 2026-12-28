@@ -7,7 +7,6 @@
 #include <stdlib.h>
 #include <string.h>
 extern unsigned rhi_vk_validation_messages;
-extern RhiResult rhi_vk_clear_main_depth(float);
 extern int rhi_vk_texture_readback(RhiTexture, int32_t, int32_t, void *);
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (0)
 int main(void) {
@@ -161,7 +160,7 @@ int main(void) {
             CHECK(rhi_read_pixels(32,24,1,1,RHI_READ_RGBA8,p,0)==RHI_OK);
             if (i==2) {
                 CHECK(p[0]==0);
-                CHECK(rhi_vk_clear_main_depth(1)==RHI_OK);
+                CHECK(rhi_cmd_clear_main_depth(1)==RHI_OK);
                 CHECK(rhi_read_pixels(32,24,1,1,RHI_READ_RGBA8,p,0)==RHI_OK && p[0]==0);
                 rhi_cmd_draw(3,0);
                 CHECK(rhi_read_pixels(32,24,1,1,RHI_READ_RGBA8,p,0)==RHI_OK && p[0]>240 && p[1]<10);

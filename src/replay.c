@@ -102,6 +102,16 @@ size_t replay_markers(const Replay *r, double *times, size_t capacity) {
     }
     return n;
 }
+size_t replay_timeline(const Replay *r, double *times, size_t capacity) {
+    size_t total = replay_markers(r, NULL, 0), n = 0, index = 0;
+    if (!times || !capacity || !total) return 0;
+    size_t step = (total + capacity - 1) / capacity;
+    for (size_t i = 0; i < r->count && n < capacity; i++) if (marker(r, i)) {
+        if (index % step == 0) times[n++] = header(r, i).time;
+        index++;
+    }
+    return n;
+}
 int replay_skip_back(Replay *r) {
     double now; size_t i;
     if (!r || !r->count) return 0;

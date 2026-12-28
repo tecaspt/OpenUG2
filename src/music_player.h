@@ -1,5 +1,5 @@
 /* Music playback on top of music.c: the main thread decodes into a ring, the audio callback mixes.
- * Output is mono at the device rate (audio.c opens 44.1 kHz mono). */
+ * Output preserves the source channels at the device rate. */
 #ifndef MUSIC_PLAYER_H
 #define MUSIC_PLAYER_H
 
@@ -32,6 +32,8 @@ void music_player_menu_ready(MusicPlayer *p);
 void music_player_pump(MusicPlayer *p);
 /* Audio thread: adds gain * music into out (mono s16). Never blocks or decodes. */
 void music_player_render(MusicPlayer *p, int16_t *out, int frames, float gain);
+/* Interleaved stereo counterpart; shares the same consumer cursor. */
+void music_player_render_stereo(MusicPlayer *p, int16_t *out, int frames, float gain);
 
 /* Song now playing (song-table index) or -1, and a counter that changes on every new song
  * (for the now-playing caption, docs/parity/MUSIC-CHYRON.md). */

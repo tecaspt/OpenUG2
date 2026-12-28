@@ -376,11 +376,26 @@ static void best_text(FeChoice *c,const GcEvent *e) {
  * shows the place in the list and hides the arrow at its end (retail captures r04-trackselect, r06-carselect). */
 void fet_rail(GvScreen *s,int count,int current) {
     int rail=ug_scene_find_name(&s->scene,ug_hash_upper("ScrollBar_Backing"));
+    int lot=rail<0;
+    /* UI_CareerCarLot uses its own backing, tab and arrow identities. */
+    if(lot)rail=ug_scene_find_name(&s->scene,0x66eaf210u);
     if(rail<0)return;
     const UgNode *n=&s->scene.nodes[rail];
     GuiCarousel all;gc_init(&all,n->obj->size[0]);
     all.rail_cx=n->we;all.rail_cy=n->wf;all.n=count;all.cur=current;
-    gv_carousel_rail(s,&all);
+    if(!lot)gv_carousel_rail(s,&all);
+    else {
+        int tab=ug_scene_find_name(&s->scene,0x95043b2du);
+        int left=ug_scene_find_name(&s->scene,0x42aa46bcu);
+        int right=ug_scene_find_name(&s->scene,0x42aa46bdu);
+        s->scene.nodes[rail].app_hidden=!gc_tab_visible(&all);
+        if(tab>=0) {
+            s->scene.nodes[tab].app_hidden=!gc_tab_visible(&all);
+            if(gc_tab_visible(&all))ug_scene_app_set_world_pos(&s->scene,tab,gc_tab_x(&all),s->scene.nodes[tab].wf);
+        }
+        if(left>=0)s->scene.nodes[left].app_hidden=!gc_left_arrow_visible(&all);
+        if(right>=0)s->scene.nodes[right].app_hidden=!gc_right_arrow_visible(&all);
+    }
 }
 void fet_sync(FeChoice *c,GvScreen *s,float ms,int options) {
     if(options) {

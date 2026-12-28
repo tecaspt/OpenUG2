@@ -17,7 +17,7 @@ GRAMMAR
     with the C wording, so a linter message and a start-up log line read the same. Commands are
     separated by ',' or whitespace; '#' starts a comment tail that ends on a newline character and
     on nothing else; a command is "FRAME:what", FRAME a run of ASCII digits; the verbs are key=,
-    pad=, click=, fdown=, fup=, tdown=, tup=, hold=, rel=, tap=, shot= and the bare quit (words are strcmp'ed, so
+    pad=, text=, click=, fdown=, fup=, tdown=, tup=, hold=, rel=, tap=, shot= and the bare quit (words are strcmp'ed, so
     they are lower case). handoffs/TASK-P-LOG.md tabulates each rejection rule against its line in
     src/input_script.c.
 
@@ -159,7 +159,7 @@ class Event(object):
 
     def __init__(self, frame, kind, value, what, line=1, a=0, b=0):
         self.frame = frame    # long, as parsed
-        self.kind = kind      # key pad click fdown fup tdown tup shot quit
+        self.kind = kind      # key text pad click fdown fup tdown tup shot quit
         self.value = value    # text after the '=', "" for quit
         self.what = what      # "what" of FRAME:what as written, which is what --timeline prints
         self.line = line      # 1-based line the token started on
@@ -352,6 +352,11 @@ def _parse_token(token, count):
         if not _key_name_known(value):
             raise ParseError("unknown key name '%s'" % value)
         return Event(frame, "key", value, body)
+
+    if command == "text":
+        if len(value.encode("utf-8", "surrogateescape")) >= 32:
+            raise ParseError("text too long: '%s'" % value)
+        return Event(frame, "text", value, body)
 
     if command == "pad":
         if _fold(value) not in _PAD_LOOKUP:

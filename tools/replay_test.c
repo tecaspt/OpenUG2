@@ -49,6 +49,8 @@ int main(void) {
     replay_free(&r); assert(replay_init(&r, 1000, 1)); memset(&f,0,sizeof f);
     for (int i=0;i<901;i++) { f.time=i/60.0; f.lap_marker = i == 420; assert(replay_push(&r,&f)); }
     { double marks[5]; assert(replay_markers(&r, marks, 5) == 5); assert(marks[0] == 0 && marks[1] == 5 && marks[2] == 7 && marks[3] == 10 && marks[4] == 15); }
+    { double marks[3]; assert(replay_timeline(&r, marks, 3) == 3); assert(marks[0] == 0 && marks[1] == 7 && marks[2] == 15);
+      assert(replay_timeline(&r, marks, 0) == 0); assert(replay_timeline(&r, NULL, 3) == 0); }
     assert(replay_seek(&r, 8)); assert(replay_skip_back(&r)); assert(replay_sample(&r,0,&out) && out.time == 7); assert(replay_skip_back(&r)); assert(replay_sample(&r,0,&out) && out.time == 5);
     assert(replay_skip_forward(&r)); assert(replay_sample(&r,0,&out) && out.time == 7); assert(replay_skip_forward(&r)); assert(replay_sample(&r,0,&out) && out.time == 10);
     replay_free(&r); puts("replay-test: ok"); return 0;

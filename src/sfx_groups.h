@@ -9,8 +9,9 @@
  *               decodable — verified over all 176 retail banks.
  *   [inferred]  what the bank *contains*, guessed from the retail file and
  *               directory names only. The banks carry no sample names, so no
- *               row is more than a guess, and the sample order inside a bank is
- *               unverified. See the doc for the counts behind each row.
+ *               row is more than a guess unless explicitly marked [linked].
+ *   [linked]    event and recording roles traced through the bank graph and
+ *               its caller; see docs/parity/DRIVING-SOUNDS.md.
  *
  * The retail names are quoted exactly, misspellings and all — "Stich" in the
  * collision bank versus "Stitch" in the whoosh bank is on disk, not a typo
@@ -26,7 +27,7 @@ typedef struct SfxGroup {
     const char *path;    /* bank path relative to the data root [data] */
 } SfxGroup;
 
-/* Every row is [data] for the path; the group column is [inferred]. */
+/* Every row is [data] for the path; group meanings carry the tags below. */
 static const SfxGroup SFX_GROUPS[] = {
     /* front-end menu: 68 samples at 44100 Hz — the only group that needs no
      * resampling for a 44100 output. [inferred] index 0..67 = menu moves,
@@ -45,9 +46,9 @@ static const SfxGroup SFX_GROUPS[] = {
     { "skid",        "SOUND/SKIDS/SKIDS_DRIFT_MB.abk" },
     { "skid",        "SOUND/SKIDS/SKIDS_DRIFT2_MB.abk" },
 
-    /* nitrous / NOS: 6 + 6 + 7 samples; Nitrous_00 vs _01 is likely two
-     * mixes of the same event, Hydraulics is valve/solenoid chatter.
-     * [inferred] */
+    /* [linked] Nitrous_00/01 export FX_NITROUS and FX_PURGE; the driving
+     * event graph identifies start, held and release descriptors. Higher
+     * nitrous upgrades select _01. Hydraulics' role remains [inferred]. */
     { "nos",         "SOUND/NOS/Nitrous_00_MB.abk" },
     { "nos",         "SOUND/NOS/Nitrous_01_MB.abk" },
     { "nos",         "SOUND/NOS/Hydraulics_00_MB.abk" },
@@ -72,9 +73,9 @@ static const SfxGroup SFX_GROUPS[] = {
     { "shifting",    "SOUND/SHIFTING/GEAR_TK_Lev2.abk" },
     { "shifting",    "SOUND/SHIFTING/GEAR_TK_Lev3.abk" },
 
-    /* turbo: 5 samples per bank at 22050 Hz, BIG/MED/SML1/SML2/TRUCK by
-     * engine size and _0/_1/_2 probably a boost stage. A loop candidate, not a
-     * one-shot: same shape as the engine banks. [inferred] */
+    /* [linked] Each turbo bank exports FX_TURBO_01. The car/upgrade-to-family
+     * link is not established in ordinary data, so recorded playback is
+     * omitted. Individual recording roles remain [inferred]. */
     { "turbo",       "SOUND/TURBO/TURBO_SML1_0_MB.abk" },
     { "turbo",       "SOUND/TURBO/TURBO_SML2_0_MB.abk" },
     { "turbo",       "SOUND/TURBO/TURBO_MED_0_MB.abk" },
@@ -91,7 +92,9 @@ static const SfxGroup SFX_GROUPS[] = {
      * variant. [inferred] */
     { "rain",        "SOUND/IG_GLOBAL/FX_Rain_MB.abk" },
 
-    /* road noise: 14 samples at 22050 Hz, likely per surface. [inferred] */
+    /* [linked] FX_ROADNOISE: seven continuous surface descriptors; separate
+     * transition/bump lists use the remaining recordings. Read ordering from
+     * the bank's own reference list rather than duplicating sample IDs. */
     { "roadnoise",   "SOUND/IG_GLOBAL/ROADNOISE_00_MB.abk" },
 
     /* Not in the requested list, but the same IG_GLOBAL bag holds these and a

@@ -26,14 +26,29 @@ typedef struct UgAssets {
     UgAssetPackage *pk; int npk, pk_cap;
     UgFace *face; int nface, face_cap;
     UgStrTab strings;
-    int have_strings;        /* nonempty table from the requested LANGUAGES file */
+    int have_strings;        /* nonempty validated table, including English fallback */
     int main_face;            /* index of the main UI font in face[] or -1 */
     int n_global_tex, n_front_tex;
     char log[1024];           /* human-readable summary / warnings */
 } UgAssets;
 
+/* Set once at startup, before opening assets. NULL or empty selects English. */
+void ug_assets_set_language(const char *language);
+const char *ug_assets_language(void);
+/* Resource basename appropriate for this language, without path or extension. */
+void ug_assets_font_name(const char *language, const char *requested, char *out, size_t cap);
+
+/* Load one complete installed table, comparing its keys with English. The
+ * destination must be initialized and is left unchanged on failure. */
+int ug_assets_load_language(UgStrTab *out, const char *dir, const char *language,
+                            char *err, size_t errlen);
+/* Check a table and the main face for non-ASCII glyphs used by texts that differ
+ * from English. On missing glyph, *missing receives its Unicode code point. */
+int ug_assets_language_supported(const UgAssets *fonts, const char *dir,
+                                 const char *language, uint32_t *missing);
+
 /* Opens the game data directory `dir` (the install root). `language` may be
- * NULL (English). Returns 1 when at least the screens were found, 0 when the
+ * NULL (the startup default). Returns 1 when at least the screens were found, 0 when the
  * directory holds nothing usable (message in `msg`). Missing optional files
  * only add a warning to a->log. */
 int  ug_assets_open(UgAssets *a, const char *dir, const char *language, char *msg, size_t msglen);

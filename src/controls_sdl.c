@@ -99,7 +99,7 @@ static void open_pad(CxInput *c, int device_index, int slot) {
     p->info.wheel = SDL_JoystickGetType(j) == SDL_JOYSTICK_TYPE_WHEEL;
     memcpy(p->dev.guid, p->guid, 16);
     if (c->gc[slot] && !p->info.wheel) fill_std(&p->info, c->gc[slot], j);
-    cb_pad_defaults(&p->dev, &p->info);
+    cb_device_defaults(p);
     p->present = 1;
 }
 
@@ -154,8 +154,19 @@ int cx_save(CxInput *c) {
         st_reg_close(&s);
     } else rc = -1;
     if (c->profile && c->have_root && c->profile_writable) {
-        cs_pads_store(c->profile, &c->b);
-        if (st_profile_save(c->profile_root, c->profile) != ST_OK) rc = -1;
+        StProfile *latest = (StProfile *)malloc(sizeof *latest);
+        if (!latest) return -1;
+        int load_rc = st_profile_load(c->profile_root, CS_PROFILE_NAME, latest);
+        if (load_rc != ST_OK && st_profile_status(c->profile_root, CS_PROFILE_NAME) == ST_E_NOTFOUND) {
+            *latest = *c->profile;
+            load_rc = ST_OK;
+        }
+        if (load_rc == ST_OK) {
+            cs_pads_store(latest, &c->b);
+            if (st_profile_save(c->profile_root, latest) == ST_OK) *c->profile = *latest;
+            else rc = -1;
+        } else rc = -1;
+        free(latest);
     } else rc = -1;
     return rc;
 }
@@ -192,7 +203,18 @@ void cx_platform(CxInput *c, CmPlatform *out) {
 /* Virtual button 14 + k (a trigger fed by an analog axis) of pad i is held. */
 static int vbtn_down(const CxInput *c, int i, int k) {
     const CbPadInfo *in = &c->b.pad[i].info;
-    return in->std && in->vbtn_axis[k] >= 0 && c->joy[i] && SDL_JoystickGetAxis(c->joy[i], in->vbtn_axis[k]) > CX_TRIGGER_PRESS;
+    return in->std && in->vbtn_axis[k] >= 0 && c->gc[i] && SDL_GameControllerGetAxis(c->gc[i], k ? SDL_CONTROLLER_AXIS_TRIGGERRIGHT : SDL_CONTROLLER_AXIS_TRIGGERLEFT) > CX_TRIGGER_PRESS;
+}
+
+/* Keep record offsets stable. Both capture and driving use the coordinates
+ * selected when the device bindings were created. */
+static Sint16 axis_value(const CxInput *c, int i, int slot) {
+    const CbPadInfo *in = &c->b.pad[i].info;
+    if (c->b.pad[i].mapped_sticks && in->std && c->gc[i]) {
+        if (slot == in->std_steer_axis) return SDL_GameControllerGetAxis(c->gc[i], SDL_CONTROLLER_AXIS_LEFTX);
+        if (slot == in->std_pedal_axis) return SDL_GameControllerGetAxis(c->gc[i], SDL_CONTROLLER_AXIS_RIGHTY);
+    }
+    return SDL_JoystickGetAxis(c->joy[i], slot);
 }
 
 void cx_sample(const CxInput *c, int i, CbPadSample *out) {
@@ -203,7 +225,7 @@ void cx_sample(const CxInput *c, int i, CbPadSample *out) {
     int nb = SDL_JoystickNumButtons(j), nh = SDL_JoystickNumHats(j), na = SDL_JoystickNumAxes(j);
     for (int b = 0; b < nb && b < CB_BIND_BUTTONS; b++) if (SDL_JoystickGetButton(j, b)) out->buttons |= 1u << b;
     for (int h = 0; h < nh && h < CB_BIND_POVS; h++) out->pov[h] = hat_centidegrees(SDL_JoystickGetHat(j, h));
-    for (int a = 0; a < na && a < CB_AXIS_COUNT; a++) out->axis[a] = SDL_JoystickGetAxis(j, a);
+    for (int a = 0; a < na && a < CB_AXIS_COUNT; a++) out->axis[a] = axis_value(c, i, a);
     for (int k = 0; k < CB_VBTN_COUNT; k++) if (vbtn_down(c, i, k)) out->buttons |= 1u << (CB_VBTN_FIRST + k);
 }
 
@@ -305,7 +327,7 @@ uint32_t cx_event_source(const CxInput *c, const SDL_Event *e) {
     }
 }
 
-#ifdef N2_IOS
+#if defined(N2_IOS) || defined(N2_ANDROID)
 /* Controllers connected or removed after launch (SDL also sends ADDED for pads
  * present at startup, which are skipped because a slot already holds them). */
 static void cx_hotplug(CxInput *c, const SDL_Event *e) {
@@ -338,7 +360,7 @@ static void cx_hotplug(CxInput *c, const SDL_Event *e) {
 
 uint32_t cx_joy_edges(CxInput *c, const SDL_Event *e) {
     uint32_t out = 0;
-#ifdef N2_IOS
+#if defined(N2_IOS) || defined(N2_ANDROID)
     cx_hotplug(c, e);
 #endif
     if (e->type == SDL_JOYBUTTONDOWN) {
@@ -347,12 +369,13 @@ uint32_t cx_joy_edges(CxInput *c, const SDL_Event *e) {
             int b = e->jbutton.button;
             if (b >= 0 && b < CB_BIND_BUTTONS) { int a = c->b.pad[i].dev.binding[b]; if (a > 0 && a < 32) out |= 1u << a; }
         }
-    } else if (e->type == SDL_JOYAXISMOTION) {
+    } else if (e->type == SDL_CONTROLLERAXISMOTION) {
         for (int i = 0; i < CB_MAX_PADS; i++) {
-            if (!c->joy[i] || SDL_JoystickInstanceID(c->joy[i]) != e->jaxis.which || !c->b.pad[i].info.std) continue;
+            if (!c->joy[i] || SDL_JoystickInstanceID(c->joy[i]) != e->caxis.which || !c->b.pad[i].info.std) continue;
             for (int k = 0; k < CB_VBTN_COUNT; k++) {
-                if (c->b.pad[i].info.vbtn_axis[k] != e->jaxis.axis) continue;
-                Uint8 now = e->jaxis.value > CX_TRIGGER_PRESS;
+                if (c->b.pad[i].info.vbtn_axis[k] < 0 ||
+                    e->caxis.axis != (k ? SDL_CONTROLLER_AXIS_TRIGGERRIGHT : SDL_CONTROLLER_AXIS_TRIGGERLEFT)) continue;
+                Uint8 now = e->caxis.value > CX_TRIGGER_PRESS;
                 int fresh = now && !c->vbtn_prev[i][k];
                 c->vbtn_prev[i][k] = now;
                 int a = c->b.pad[i].dev.binding[CB_VBTN_FIRST + k];
@@ -401,7 +424,7 @@ int cx_joy_button_is(const CxInput *c, SDL_JoystickID instance, int button, int 
 static float axis_unit(const CxInput *c, int pad, int offset) {      /* -1..1 */
     int slot = offset / 4;
     if (!c->joy[pad] || slot >= SDL_JoystickNumAxes(c->joy[pad])) return 0.0f;
-    float v = (float)SDL_JoystickGetAxis(c->joy[pad], slot) / 32768.0f;
+    float v = (float)axis_value(c, pad, slot) / 32768.0f;
     return v > 1.0f ? 1.0f : v < -1.0f ? -1.0f : v;
 }
 static float dead(float v) {

@@ -9,6 +9,7 @@
 
 #include "nfsu2.h"
 #include "world_scenery.h"
+#include "object_sound.h"
 
 #define WINST_WORLD_LIMIT 1e8f
 
@@ -955,6 +956,7 @@ int winst_test_collect_placements(const unsigned char *section_data,
 
 typedef struct {
     const WInstLibrary *library;
+    const ObjectSoundMap *sound;
     N2Scene *scene;
     N2Scene *vista;
     WInstStats *stats;
@@ -1020,6 +1022,8 @@ static int winst_build_visit(const WInstPlacement *placement,
         }
         if(build->source) {
             placed->placement_id=((uint64_t)build->source<<32)|placement->placement_id;
+            placed->sound_object=(unsigned char)object_sound_lookup(build->sound,placement->placement_id,
+                                                                      &placed->sound_material_hash);
             if(placement->knockdown)placed->prop_id=placed->placement_id;
             if(shop_door_model(placed->world_model_key)) {   /* dynamic door panel */
                 placed->prop_id=placed->placement_id;placed->prop_door=1;
@@ -1318,6 +1322,7 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
     WInstLibrary library;
     N2Scene built_scene, built_vista;
     WGSelection scenery = {0};
+    ObjectSoundMap object_sound = {0};
     int ok = 0;
     memset(&local_stats, 0, sizeof local_stats);
     local_stats.home_region = -1;
@@ -1329,7 +1334,7 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
         !isfinite(focus_x) || !isfinite(focus_y) || !isfinite(view_radius) ||
         view_radius < 0.0f || shared_len < 0 ||
         (secondary && (!isfinite(secondary[0]) || !isfinite(secondary[1]))) ||
-        scenery_event < -6 || scenery_event > 65535) goto cleanup;
+        scenery_event < -6 || scenery_event > 0x1ffff || (scenery_event>0 && !wg_scenery_event(scenery_event))) goto cleanup;
 
     for (int i = 0; i < bundle_count; i++) {
         const char *bundle = bundles[i];
@@ -1391,14 +1396,15 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
 
     /* No own group means common scenery only, not every other race's barriers.
      * Shared and unclassified memberships retain their existing selection rules. */
-    int effective_event = scenery_event;
+    int effective_event = wg_scenery_event(scenery_event);
     {
         const char *stem = !strncmp(local_stats.bundle,"STREAM",6)
                          ? local_stats.bundle+6 : local_stats.bundle;
         long len=0;unsigned char *data=winst_read_named(track_root,stem,&len);
+        if (data) object_sound_parse(data,len,bundle_data,bundle_len,&object_sound);
         WGTable table;
         int valid=data && wg_open_file(data,(size_t)len,&table);
-        valid=valid && wg_selection_open(&table,effective_event,scenery_markers,&scenery);
+        valid=valid && wg_selection_open(&table,scenery_event,scenery_markers,&scenery);
         if(data && records) {
             /* Without zones the records are never consulted: everything is drawn. */
             winst_parse_zones(data,len,records);
@@ -1474,7 +1480,7 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
     const char *stem=!strncmp(local_stats.bundle,"STREAM",6)?local_stats.bundle+6:local_stats.bundle;
     uint32_t source=0;
     if(strlen(stem)==4)for(int k=0;k<4;k++)source|=(uint32_t)winst_fold_char((unsigned char)stem[k])<<(8*k);
-    WInstBuildVisit visit = { &library, &built_scene, &built_vista, &local_stats, source, 0, 0 };
+    WInstBuildVisit visit = { &library, &object_sound, &built_scene, &built_vista, &local_stats, source, 0, 0 };
     WInstWalk collect;
     memset(&collect, 0, sizeof collect);
     /* Companion polygons locate home and choose this one bundle, but are not a
@@ -1506,6 +1512,7 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
     ok = 1;
 
 cleanup:
+    object_sound_free(&object_sound);
     free(scenery.items);
     if (!ok) {
         winst_free_scene(&built_scene);

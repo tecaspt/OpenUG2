@@ -660,30 +660,39 @@ static void test_assets_selected_language_source(void) {
     snprintf(path, sizeof path, "%s/LANGUAGES/French.bin", si.dir);
     CHECK(!remove(path));
     CHECK(ug_assets_open(&a, si.dir, "French", msg, sizeof msg));
-    CHECK(!a.have_strings && a.strings.n == 0);
+    CHECK(a.have_strings && !strcmp(a.language,"English") && a.strings.n == 4);
+    text=ug_strtab_get(&a.strings,ug_hash_upper("COMMON_OK"));
+    CHECK(text && !strcmp(text,"OK"));
     CHECK(strstr(a.log, "requested language table unavailable") != NULL);
     ug_assets_close(&a);
     CHECK(write_file(si.dir, "global/InGameCommon.bun", shared, sl, NULL, 0));
     CHECK(ug_assets_open_ingame(&a, si.dir, "French", msg, sizeof msg));
-    CHECK(!a.have_strings && a.strings.n == 0);
+    CHECK(a.have_strings && !strcmp(a.language,"English") && a.strings.n == 4);
+    text=ug_strtab_get(&a.strings,ug_hash_upper("COMMON_OK"));
+    CHECK(text && !strcmp(text,"OK"));
     ug_assets_close(&a);
     char common_path[600];
     snprintf(common_path, sizeof common_path, "%s/global/InGameCommon.bun", si.dir);
     CHECK(!remove(common_path));
-    /* A malformed selected table must not silently use the unrelated one. */
+    /* A malformed selected table must fall back to the complete English table,
+     * never keep an unrelated table from GLOBALA or InGameCommon. */
     selected[8] = 0;
     CHECK(write_file(si.dir, "LANGUAGES/French.bin", selected, sl, NULL, 0));
     CHECK(ug_assets_open(&a, si.dir, "French", msg, sizeof msg));
-    CHECK(!a.have_strings && a.strings.n == 0);
+    CHECK(a.have_strings && !strcmp(a.language,"English") && a.strings.n == 4);
+    text=ug_strtab_get(&a.strings,ug_hash_upper("COMMON_OK"));
+    CHECK(text && !strcmp(text,"OK"));
     CHECK(strstr(a.log, "bad header size") != NULL);
     ug_assets_close(&a);
     CHECK(!remove(path));
-    /* Empty chunks inside the requested file must not hide a later table. */
+    /* A duplicate chunk makes the whole English file invalid. Do not silently
+     * choose the later table or a table from a shared global bundle. */
     memcpy(selected, strings, sl); memset(selected + 12, 0, 4);
     CHECK(write_file(si.dir, "LANGUAGES/english.BIN", selected, sl, strings, sl));
+    ug_assets_set_language("English");
     CHECK(ug_assets_open(&a, si.dir, NULL, msg, sizeof msg));
-    text = ug_strtab_get(&a.strings, ug_hash_upper("COMMON_OK"));
-    CHECK(a.have_strings && text && !strcmp(text, "OK"));
+    CHECK(!a.have_strings && a.strings.n == 0);
+    CHECK(strstr(a.log, "invalid or empty language table") != NULL);
     ug_assets_close(&a);
     free(shared); free(selected); free(strings); free(font);
     syn_install_remove(&si);

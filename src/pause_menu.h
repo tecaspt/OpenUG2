@@ -40,6 +40,7 @@ void pause_menu_set_world_map_enabled(PauseMenu *p, int enabled);
  * the store may be NULL. */
 void pause_menu_set_options(PauseMenu *p, StGraphics *gfx, const StGfxCaps *caps, StRegStore *store);
 void pause_menu_set_mouse_look(PauseMenu *p, int *enabled); /* host-owned OpenUG2 camera setting */
+void pause_menu_set_resolution(PauseMenu *p, const OmHostRow *row);   /* the window sizes Display offers, borrowed */
 /* Controls screen (CONTROLS_SPEC): lends the bindings and joysticks and verifies the original resources the
  * screen needs; the hub gets its fifth entry only when they are all present. Call after pause_menu_set_options. */
 struct CxInput;
@@ -65,6 +66,13 @@ const char *pause_menu_text(const PauseMenu *p, uint32_t key, const char *fallba
 struct GdSpec;
 int pause_menu_confirm_spec(PauseMenu *p, const struct GdSpec *spec);
 int pause_menu_confirm(PauseMenu *p, int kind);
+struct CdRace;
+int pause_menu_race_offer(PauseMenu *p, const struct CdRace *race, uint32_t random_value);
+int pause_menu_race_offer_data(PauseMenu *p, const struct CdRace *race, uint32_t random_value,
+                               int imperial, uint32_t purse);
+int pause_menu_offer_info(const PauseMenu *p, int *focus, int *lines, int *scroll);
+int pause_menu_offer_map_info(const PauseMenu *p, int *length, const char **distance,
+                              const char **purse, int *texture);
 int pause_menu_take_confirm(PauseMenu *p);
 /* Confirmation dialog over the pause screen or the options screens (UI_InGameDialog.fng OK/Cancel,
  * GenericDialog_SMALL.fng Yes/No): the authored dialog, or logic only when its resources are unavailable. */

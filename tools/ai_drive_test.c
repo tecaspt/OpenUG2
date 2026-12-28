@@ -2,14 +2,222 @@
  * player physics as gameplay. Live audit separately checks tyre/world contact. */
 #include "ai.h"
 #include "physics.h"
+#include "race.h"
 #include "world.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include "traffic_heatmap.h"
+#include "finish_roll.h"
+#ifdef AI_ALLOC_GUARD
+static int traffic_allocation_guard;
+void *__real_malloc(size_t);
+void *__real_calloc(size_t,size_t);
+void *__real_realloc(void *,size_t);
+void __real_free(void *);
+void __real_qsort(void *,size_t,size_t,int (*)(const void *,const void *));
+void *__wrap_malloc(size_t n) { assert(!traffic_allocation_guard); return __real_malloc(n); }
+void *__wrap_calloc(size_t n,size_t s) { assert(!traffic_allocation_guard); return __real_calloc(n,s); }
+void *__wrap_realloc(void *p,size_t n) { assert(!traffic_allocation_guard); return __real_realloc(p,n); }
+void __wrap_free(void *p) { assert(!traffic_allocation_guard); __real_free(p); }
+void __wrap_qsort(void *p,size_t n,size_t s,int (*cmp)(const void *,const void *)) {
+    assert(!traffic_allocation_guard); __real_qsort(p,n,s,cmp);
+}
+#define TRAFFIC_GUARD(value) (traffic_allocation_guard=(value))
+#else
+#define TRAFFIC_GUARD(value) ((void)(value))
+#endif
+static void test_finish_roll_clear(void) {
+    float floor[]={-10,-10,0,0,0, 10,-10,0,0,0, 10,10,0,0,0, -10,10,0,0,0};
+    float wall[]={2.2f,-10,0,0,0, 2.2f,10,0,0,0, 2.2f,10,4,0,0, 2.2f,-10,4,0,0};
+    uint16_t indices[]={0,1,2,0,2,3};
+    N2Mesh meshes[]={{.verts=floor,.nverts=4,.idx=indices,.nidx=6,.cat=N2_ROAD},
+                     {.verts=wall,.nverts=4,.idx=indices,.nidx=6,.cat=N2_TERRAIN}};
+    N2Scene scene={meshes,2,2};
+    const float bounds[][4]={{-10,-10,10,10},{2.2f,-10,2.2f,10}};
+    WGroundGrid grid={0};
+    VehicleWheelConfig wheel={.front_axle=1,.rear_axle=-1,.front_track=1,.rear_track=1};
+    const float bb[]={-1.5f,-.5f,0,1.5f,.5f,1.5f};
+    const float from[]={0,0,0},clear[]={.5f,0,0},blocked[]={1,0,0};
+    AiTrafficWorld world={.scene=&scene};
+    PhysRideState ride={.contact_mask=15},before=ride;
+    assert(!finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,clear,0,NULL));
+    assert(world_ground_grid_build(&grid,&scene,bounds));
+    world_ground_grid_activate(&grid);
+    assert(finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,clear,0,NULL));
+    assert(!finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,blocked,0,NULL));
+    /* Half a metre reaches the other car. Neither an absent slot nor a
+     * car one deck above should block a clear sweep. */
+    AiCar cars[2]={{.pos={3.25f,0,0},.half_length=1.5f,.half_width=.8f,.height=1.5f},
+                   {.pos={0,0,6},.half_length=1.5f,.half_width=.8f,.height=1.5f}};
+    int present[2]={0,1};
+    FinishRollField field={cars,present,2};
+    assert(finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,clear,0,&field));
+    present[0]=1;
+    assert(finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,from,0,&field));
+    assert(!finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,clear,0,&field));
+    assert(cars[0].pos[0]==3.25f && cars[0].vel[0]==0 && cars[1].pos[2]==6);
+    assert(!memcmp(&ride,&before,sizeof ride));
+    world_ground_grid_free(&grid);
+    /* A fresh index for a wall-free road edge. */
+    float edge[]={-10,-10,0,0,0, 1.7f,-10,0,0,0, 1.7f,10,0,0,0, -10,10,0,0,0};
+    N2Mesh edge_mesh={.verts=edge,.nverts=4,.idx=indices,.nidx=6,.cat=N2_ROAD};
+    N2Scene edge_scene={&edge_mesh,1,1};
+    const float edge_bounds[][4]={{-10,-10,1.7f,10}};
+    world.scene=&edge_scene;
+    assert(world_ground_grid_build(&grid,&edge_scene,edge_bounds));world_ground_grid_activate(&grid);
+    assert(!finish_roll_clear(&world,&wheel,bb,0,&ride,from,0,blocked,0,NULL));
+    world_ground_grid_free(&grid);
+    /* The two diagonal poses clear the wall. Rotation through straight does not. */
+    float turn_wall[]={1.46f,-10,0,0,0, 1.46f,10,0,0,0, 1.46f,10,4,0,0, 1.46f,-10,4,0,0};
+    N2Mesh turning[]={{.verts=floor,.nverts=4,.idx=indices,.nidx=6,.cat=N2_ROAD},
+                      {.verts=turn_wall,.nverts=4,.idx=indices,.nidx=6,.cat=N2_TERRAIN}};
+    N2Scene turn_scene={turning,2,2};
+    const float turn_bounds[][4]={{-10,-10,10,10},{1.46f,-10,1.46f,10}};
+    world.scene=&turn_scene;
+    assert(world_ground_grid_build(&grid,&turn_scene,turn_bounds));world_ground_grid_activate(&grid);
+    const float diagonal=.7853981634f;
+    assert(finish_roll_clear(&world,&wheel,bb,0,&ride,from,-diagonal,from,-diagonal,NULL));
+    assert(finish_roll_clear(&world,&wheel,bb,0,&ride,from,diagonal,from,diagonal,NULL));
+    assert(!finish_roll_clear(&world,&wheel,bb,0,&ride,from,-diagonal,from,diagonal,NULL));
+    world_ground_grid_free(&grid);
+}
+
+static void test_finish_crossing(void) {
+    WRace race={.active=1,.kind=N2_RACE_SPRINT,.ngate=2,.maxlaps=1,
+                .gate={{.x=-8,.dx=1,.half=6},{.x=0,.dx=1,.half=6,.course_segment=1}}};
+    FinishCrossing result={0};
+    float pos[3]={.25f,1,0};
+    world_race_begin(&race,-.25f,1);
+    int line=race.next;
+    assert(world_race_progress_update(&race,0,pos[0],pos[1]) && race.finished);
+    finish_roll_record(&result,&race,line,pos,0);
+    assert(result.recorded && result.segment==0 && result.pos[0]==.25f);
+    /* A constant-speed input tests the time limit independently of braking. */
+    for(int tick=0;tick<180;tick++) {
+        FinishRollInput in=finish_roll_step(&result.roll,1,NULL,-1,1,pos,0,12,6,1/PHYS_TICKRATE,1);
+        assert(in.active && !in.handbrake && !in.throttle);
+        pos[0]+=12/PHYS_TICKRATE;
+        AiCar player={.pos={pos[0],pos[1],0},.head=1,.spd=.2f,.vel={.2f,.1f},.half_length=2};
+        finish_roll_field_player(&result,&player);
+        assert(player.pos[0]==.25f && player.pos[1]==1 && !player.head && !player.spd &&
+               !player.vel[0] && !player.vel[1] && player.half_length==2);
+        assert(!world_race_progress_update(&race,0,pos[0],pos[1]));
+    }
+    assert(pos[0]>36 && result.pos[0]==.25f && race.finished && race.cleared==1);
+    FinishRollInput stop=finish_roll_step(&result.roll,1,NULL,-1,1,pos,0,12,6,1/PHYS_TICKRATE,1);
+    assert(stop.handbrake && result.roll.stopped);
+    AiCar free_car={.pos={99,0,0},.spd=1};
+    finish_roll_field_player(&(FinishCrossing){0},&free_car);
+    assert(free_car.pos[0]==99 && free_car.spd==1);
+}
+
+static void test_finish_roll(void) {
+    FinishCrossing result={0};
+    WRace race={.active=1,.ngate=2,.gate={{.course_segment=2,.half=6},{.course_segment=3,.half=7}}};
+    float gate_pos[3]={10,2,4};
+    finish_roll_record(&result,&race,1,gate_pos,0);assert(!result.recorded);
+    race.finished=1;race.failed=1;
+    finish_roll_record(&result,&race,1,gate_pos,0);assert(!result.recorded);
+    race.failed=0;
+    finish_roll_record(&result,&race,2,gate_pos,0);assert(!result.recorded);
+    finish_roll_record(&result,&race,1,gate_pos,.25f);
+    assert(result.recorded && result.segment==2 && result.half==7);
+    gate_pos[0]=11;finish_roll_record(&result,&race,0,gate_pos,.75f);
+    assert(result.pos[0]==10 && result.heading==.25f && result.segment==2);
+    result=(FinishCrossing){0};race.gate[0].course_segment=0;
+    finish_roll_record(&result,&race,0,gate_pos,.75f);
+    assert(result.recorded && result.segment==-1 && result.pos[0]==11);
+
+    /* A bend exercises the existing driver's lookahead in both directions. */
+    float xy[]={0,0,20,0,20,20,40,20};
+    N2Path path={xy,4};
+    float pos[]={16,2,0};
+    FinishRoll r={0};
+    FinishRollInput in=finish_roll_step(&r,1,&path,0,1,pos,0,10,8,.01f,1);
+    assert(in.active && !in.handbrake && !in.straight && in.steer>0 && in.brake==0);
+    assert(r.line.segment==0 && r.line.direction==1 && fabsf(r.lane-2)<.0001f);
+    in=finish_roll_step(&r,1,&path,0,1,pos,0,10,8,1.20f,1);
+    assert(in.brake==FINISH_ROLL_BRAKE && in.throttle==0);
+    in=finish_roll_step(&r,1,&path,0,1,pos,0,.5f,8,.01f,1);
+    assert(in.handbrake && !in.brake && !in.throttle);
+    in=finish_roll_step(&r,1,&path,0,1,pos,0,10,8,.01f,1);
+    assert(in.handbrake && r.stopped); /* cannot drive away after stopping */
+    in=finish_roll_step(&r,0,&path,0,1,pos,0,10,8,.01f,1);
+    assert(!in.active && !r.live && !r.stopped && !r.seconds);
+
+    pos[0]=22;pos[1]=2;
+    in=finish_roll_step(&r,1,&path,1,-1,pos,-1.570796327f,10,8,.01f,1);
+    assert(!in.straight && r.line.direction==-1 && fabsf(r.lane-2)<.0001f);
+    assert(in.steer<0); /* reverse travel follows the same bend */
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+
+    /* A crossing must keep the known segment, even when another is nearer. */
+    float crossxy[]={-20,0,20,0,20,20,0,20,0,-20};
+    N2Path cross={crossxy,5};float crossing[]={0,.1f,0};
+    in=finish_roll_step(&r,1,&cross,0,1,crossing,0,8,8,.01f,1);
+    assert(!in.straight && r.line.segment==0 && r.line.direction==1);
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+    in=finish_roll_step(&r,1,&cross,3,1,crossing,0,8,8,.01f,1);
+    assert(in.straight && r.joined<0); /* wrong heading refuses that road */
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+
+    in=finish_roll_step(&r,1,NULL,-1,0,crossing,0,8,8,.01f,1);
+    assert(in.active && in.straight && !in.handbrake && in.throttle==0);
+    in=finish_roll_step(&r,1,NULL,-1,0,crossing,0,8,8,.01f,0);
+    assert(in.handbrake && r.stopped); /* no support: host holds the safe pose */
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+    in=finish_roll_step(&r,1,&path,0,1,pos,0,-2,8,.01f,1);
+    assert(in.handbrake && !in.throttle && !in.brake); /* never select reverse */
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+    pos[0]=39;pos[1]=20;
+    in=finish_roll_step(&r,1,&path,2,1,pos,0,8,8,.01f,1);
+    assert(in.straight && !in.handbrake); /* open route ends, host checks support */
+    finish_roll_step(&r,0,NULL,-1,0,NULL,0,0,0,0,0);
+    in=finish_roll_step(&r,1,&path,0,1,pos,0,NAN,8,.01f,1);
+    assert(in.handbrake && !in.throttle);
+}
+
 static TrafficHeatmap test_heat;
 static void test_heat_contact(const float a[3],const float b[3],int kind) {
     heatmap_contact(&test_heat,a,b,kind);
+}
+
+static void traffic_hit_test(void) {
+    for(int player=0;player<2;player++)for(int order=0;order<2;order++) {
+        AiCar cars[3]={0};
+        for(int k=0;k<3;k++) {
+            cars[k]=(AiCar){.pos={30.0f*k,0,0},.half_length=2,.half_width=1,
+                .height=1.5f,.mass=1.4f};
+        }
+        cars[2].traffic=1;cars[2].pos[0]=cars[player].pos[0]+3.8f;
+        cars[player].vel[0]=.3f;cars[player].spd=.3f;
+        AiCar *pair[3]={&cars[order?2:player],&cars[order?player:2],&cars[1-player]};
+        ai_car_contacts(pair,3,NULL,&cars[player]);
+        assert(cars[player].contact_impulse>0 && cars[player].traffic_hit);
+        assert(cars[2].contact_impulse>0 && !cars[2].traffic_hit);
+        assert(!cars[1-player].contact_impulse && !cars[1-player].traffic_hit);
+        ai_car_contacts(pair,3,NULL,&cars[player]);
+        for(int k=0;k<3;k++)assert(!cars[k].contact_impulse && !cars[k].traffic_hit);
+    }
+    /* A rival impact and an observed near-contact with traffic are distinct. */
+    AiCar cars[3]={
+        {.pos={0,0,0},.vel={.3f,0},.spd=.3f,.half_length=2,.half_width=1,.height=1.5f,.mass=1.4f},
+        {.pos={3.8f,0,0},.half_length=2,.half_width=1,.height=1.5f,.mass=1.4f},
+        {.pos={30,0,0},.traffic=1,.half_length=2,.half_width=1,.height=1.5f,.mass=1.4f}
+    };
+    AiCar *pair[3]={&cars[0],&cars[1],&cars[2]};
+    ai_car_contacts(pair,3,NULL,&cars[0]);
+    assert(cars[0].contact_impulse>0 && !cars[0].traffic_hit && !cars[1].traffic_hit);
+    cars[0].pos[0]=0;cars[0].vel[0]=.3f;cars[0].spd=.3f;
+    cars[1].pos[0]=30;cars[2].pos[0]=4.01f;
+    AiCarContact observed[2];int count=0;
+    ai_car_contacts_observed(pair,3,NULL,&cars[0],observed,2,&count);
+    assert(count==1 && observed[0].other==&cars[2] && !observed[0].normal_impulse);
+    assert(!cars[0].traffic_hit && !cars[2].traffic_hit);
+    cars[2].pos[0]=3.8f;cars[0].vel[0]=cars[2].vel[0]=0;cars[0].spd=0;
+    ai_car_contacts(pair,3,NULL,&cars[0]);
+    assert(!cars[0].contact_impulse && !cars[0].traffic_hit && !cars[2].traffic_hit);
 }
 
 static void traffic_pileup(int count,float angle,int order,int heavy,int backed,float gap) {
@@ -67,6 +275,7 @@ static void traffic_pileup(int count,float angle,int order,int heavy,int backed,
     assert(after_energy<=energy+1e-5f);
     AiCar settled[N_OPENWORLD_AI+1];memcpy(settled,cars,sizeof cars);
     assert(ai_car_contacts(contacts,count,&world,&cars[0])==0);
+    for(int k=0;k<count;k++){assert(cars[k].contact_impulse==0);settled[k].contact_impulse=0;} /* the measured hit is cleared */
     assert(!memcmp(settled,cars,sizeof cars)); /* no contact: no extra simulation */
     world_ground_grid_free(&grid);
 }
@@ -321,15 +530,33 @@ static void traffic_spawn_search(void) {
         next[at]=j<4?at+1:-1;width[at]=5;
     }
     AiRoadNet roads={.xy=xy,.next=next,.half_width=width,.n=205};
+    roads.n=10;assert(ai_roads_index(&roads));assert(roads.spawn_capacity>=10);
+    roads.n=205;assert(ai_roads_index(&roads));assert(roads.spawn_capacity>=205);
+    AiSpawnCandidate *scratch=roads.spawn_scratch;
+    assert(ai_roads_index(&roads) && roads.spawn_scratch==scratch);
+    float saved_x=xy[0];xy[0]=1500000000.0f;
+    assert(!ai_roads_index(&roads) && roads.spawn_scratch==scratch && roads.spawn_capacity>=205);
+    xy[0]=saved_x;
     AiTrafficWorld world={.scene=&scene,.view={1,0}};
     AiCar cars[N_OPENWORLD_AI]={0};AiTraffic routes[N_OPENWORLD_AI]={0};
     g_ai_perf.spawn_checks=0;
+    TRAFFIC_GUARD(1);
     assert(ai_traffic_respawn(&roads,&world,cars,routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
     /* Closest eligible node is chain39, point1; chain40 ties but has a later index. */
     assert(routes[0].from==196 && routes[0].to==197);
     assert(fabsf(cars[0].pos[0]+103)<.001f && fabsf(cars[0].pos[1]-30)<.001f);
     fprintf(stderr,"spawn search: selected%d full clearance checks%ld\n",routes[0].from,g_ai_perf.spawn_checks);
     assert(g_ai_perf.spawn_checks==1);
+    /* The fallback scan must select the identical tied candidate and pose. */
+    AiRoadNet linear=roads;linear.spawn_capacity=5;
+    linear.pred_start=linear.cell_start=linear.join_start=NULL;
+    AiCar linear_cars[N_OPENWORLD_AI]={0};AiTraffic linear_routes[N_OPENWORLD_AI]={0};
+    TRAFFIC_GUARD(1);
+    assert(ai_traffic_respawn(&linear,&world,linear_cars,linear_routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
+    assert(linear_routes[0].from==routes[0].from && linear_routes[0].to==routes[0].to);
+    assert(!memcmp(linear_cars[0].pos,cars[0].pos,sizeof cars[0].pos));
     /* Reject the closest chain if a solid wall blocks its fifteen-metre run. */
     float wall[]={-104,35,0,0,0,-94,35,0,0,0,-94,35,5,0,0,-104,35,5,0,0};
     N2Mesh meshes[]={mesh,{.verts=wall,.nverts=4,.idx=idx,.nidx=6,.cat=N2_OTHER,.scen=N2_SC_WALL}};
@@ -340,20 +567,46 @@ static void traffic_spawn_search(void) {
     world.nobst=phys_collect_walls(&scene,obs,src,oz,2);assert(world.nobst>0);
     world.obst=obs;world.obstz=oz;world.obstsrc=src;phys_wall_index_build(obs,oz,world.nobst);
     for(int chain=0;chain<2;chain++)for(int j=0;j<5;j++)xy[2*(chain*5+j)]=-100-100.0f*chain;
-    roads.n=10;memset(routes,0,sizeof routes);g_ai_perf.spawn_checks=0;
+    roads.n=10;assert(ai_roads_index(&roads) && roads.spawn_scratch==scratch);
+    memset(routes,0,sizeof routes);g_ai_perf.spawn_checks=0;
+    TRAFFIC_GUARD(1);
     assert(ai_traffic_respawn(&roads,&world,cars,routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
     assert(routes[0].from==6 && routes[0].to==7);
     assert(fabsf(cars[0].pos[0]+198)<.001f && fabsf(cars[0].pos[1]-30)<.001f);
     assert(g_ai_perf.spawn_checks>1);
+    linear=roads;linear.spawn_capacity=0;linear.pred_start=linear.cell_start=linear.join_start=NULL;
+    memset(linear_cars,0,sizeof linear_cars);memset(linear_routes,0,sizeof linear_routes);
+    TRAFFIC_GUARD(1);
+    assert(ai_traffic_respawn(&linear,&world,linear_cars,linear_routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
+    assert(linear_routes[0].from==routes[0].from && linear_routes[0].to==routes[0].to);
+    assert(!memcmp(linear_cars[0].pos,cars[0].pos,sizeof cars[0].pos));
     /* The first-pass side-street preference still outranks a closer parallel road. */
     world.scene=NULL;world.obst=NULL;world.nobst=0;
     for(int j=0;j<5;j++) {
         xy[2*j]=-300;xy[2*j+1]=30+10.0f*j;
         xy[2*(j+5)]=-120+10.0f*j;xy[2*(j+5)+1]=0;
     }
+    assert(ai_roads_index(&roads) && roads.spawn_scratch==scratch);
     memset(routes,0,sizeof routes);
+    TRAFFIC_GUARD(1);
     assert(ai_traffic_respawn(&roads,&world,cars,routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
     assert(routes[0].from==0 && routes[0].to==1);
+    linear=roads;linear.spawn_capacity=0;linear.pred_start=linear.cell_start=linear.join_start=NULL;
+    memset(linear_cars,0,sizeof linear_cars);memset(linear_routes,0,sizeof linear_routes);
+    TRAFFIC_GUARD(1);
+    assert(ai_traffic_respawn(&linear,&world,linear_cars,linear_routes,0,(float[3]){0},0));
+    TRAFFIC_GUARD(0);
+    assert(linear_routes[0].from==routes[0].from && linear_routes[0].to==routes[0].to);
+    assert(!memcmp(linear_cars[0].pos,cars[0].pos,sizeof cars[0].pos));
+    world.traffic_target=1;memset(routes,0,sizeof routes);
+    TRAFFIC_GUARD(1);
+    ai_traffic_update(&roads,&world,cars,routes,(float[3]){0},0);
+    TRAFFIC_GUARD(0);
+    free(roads.pred_start);free(roads.pred_list);free(roads.cell_start);free(roads.cell_list);
+    free(roads.join_start);free(roads.spawn_scratch);
     phys_wall_index_build(NULL,NULL,0);
     world_ground_grid_activate(NULL);world_ground_grid_free(&grid);
     puts("traffic spawn search: bounded sweeps, nearest safe node, ties, blocked runs and side-street priority PASS");
@@ -508,7 +761,7 @@ static void traffic_junction_exit(int reverse,int tail) {
 
 /* Authored joins must beat nearby unrelated roads; malformed IDs cannot invent a join. */
 static void traffic_source_connections(void) {
-    char root[]="/tmp/openug2-traffic-XXXXXX";assert(mkdtemp(root));
+    char root[]="build/scratch/openug2-traffic-XXXXXX";assert(mkdtemp(root));
     char directory[256],file[300];snprintf(directory,sizeof directory,"%s/ROUTESTEST",root);
     assert(!mkdir(directory,0700));snprintf(file,sizeof file,"%s/RoutesFreeRoam.bin",directory);
     unsigned char bytes[896]={0};uint32_t head[]={0x34121,812};memcpy(bytes,head,8);
@@ -602,7 +855,7 @@ static void traffic_authored_terrain(void) {
         assert(ai_road_next(&roads,&world,NULL,4,3,0)==5); /* terrain -> road */
         assert(ai_road_next(&roads,&world,NULL,4,5,0)==3); /* reverse traversal */
     }
-    free(roads.pred_start);free(roads.pred_list);free(roads.cell_start);free(roads.cell_list);
+    free(roads.pred_start);free(roads.pred_list);free(roads.cell_start);free(roads.cell_list);free(roads.spawn_scratch);
     roads=(AiRoadNet){.xy=xy,.next=next,.n=9};
     next[2]=-1;
     assert(ai_road_next(&roads,&world,NULL,2,1,0)==-1); /* no terrain junction hop */
@@ -675,8 +928,10 @@ static void traffic_closed_road(void) {
     roads.xy=malloc(sizeof spur);memcpy(roads.xy,spur,sizeof spur);
     roads.next=malloc(sizeof links);memcpy(roads.next,links,sizeof links);
     assert(ai_roads_index(&roads));
+    assert(roads.spawn_scratch && roads.spawn_capacity>=7);
     assert(ai_road_next(&roads,&w,&small,1,0,0)==6);
     ai_roads_free(&roads);
+    assert(!roads.spawn_scratch && !roads.spawn_capacity);
     puts("traffic closed road: direct/preview/size/layer checks PASS");
 }
 
@@ -945,12 +1200,53 @@ static void roam_racer_regressions(void) {
             branch|=dt[0].from>=4;
             assert(dt[0].from!=2 && dt[0].from!=3);
         }
-        assert(branch && dt[0].stop_reason!=2);
+        printf("detour end: branch=%d from=%d to=%d reason=%d pos=%.3f,%.3f\n",
+            branch,dt[0].from,dt[0].to,dt[0].stop_reason,dc[0].pos[0],dc[0].pos[1]);
+        fflush(stdout);
+        assert(branch && dt[0].from==7 && dt[0].to==-1 && dt[0].after==-1 && dt[0].stop_reason==2);
+        float remaining=((250-dc[0].pos[0])*50+(65-dc[0].pos[1])*15)/hypotf(50,15);
+        assert(remaining>0 && remaining<=dc[0].half_length+2);
     }
     puts("roam racers: backwards chain exit, forward stub end, opposing clearance, overtaking, outrun challenge/lead/chase, corner window, dead-end detour PASS");
 }
 
-int main(void) {
+static void roam_racer_stop_regression(void) {
+    float xy[]={0,0,100,0};int next[]={1,-1};
+    AiRoadNet roads={.xy=xy,.next=next,.n=2};
+    AiCar cars[N_OPENWORLD_AI]={0};AiTraffic routes[N_OPENWORLD_AI]={0};
+    cars[0]=(AiCar){.pos={96,-2,0},.half_length=2,.half_width=.85f,.height=1.5f};
+    routes[0]=(AiTraffic){.prev=-1,.from=0,.to=1,.after=-1,.present=1,.racer=1,
+        .along=96,.plan_end=-1,.racer_limit=INFINITY,.cruise_speed=.45f*phys_vehicle_top_speed(NULL)};
+    AiCar player={.pos={-4,-2,0},.half_length=2,.half_width=.85f};
+    for(int tick=0;tick<1200;tick++) {
+        ai_traffic_follow(cars,routes,&roads,0,1,&player);
+        ai_traffic_step(cars,routes,&roads,NULL);
+    }
+    printf("terminal racer: to=%d reason=%d pos=%.3f,%.3f speed=%.3f\n",
+        routes[0].to,routes[0].stop_reason,cars[0].pos[0],cars[0].pos[1],PHYS_KMH(cars[0].spd));
+    fflush(stdout);
+    assert(routes[0].to<0 && routes[0].stop_reason==2 && routes[0].present);
+    assert(fabsf(cars[0].pos[0]-96)<.001f);
+    xy[2]=2000;
+    cars[0]=(AiCar){.pos={100,-2,0},.half_length=2,.half_width=.85f,.height=1.5f};
+    routes[0]=(AiTraffic){.prev=-1,.from=0,.to=1,.after=-1,.present=1,.racer=1,
+        .along=100,.plan_end=-1,.racer_limit=INFINITY,.cruise_speed=.45f*phys_vehicle_top_speed(NULL)};
+    player.pos[0]=0;
+    for(int tick=0;tick<1200;tick++) {
+        ai_traffic_follow(cars,routes,&roads,0,1,&player);
+        ai_traffic_step(cars,routes,&roads,NULL);
+    }
+    assert(routes[0].to>=0 && routes[0].stop_reason==0 && cars[0].pos[0]>200 && cars[0].spd>0);
+    puts("roam racer stop: PASS (terminal recognition / no 100 m player wait)");
+}
+
+int main(int argc,char **argv) {
+    traffic_hit_test();
+    test_finish_roll_clear();
+    test_finish_crossing();
+    test_finish_roll();
+    roam_racer_stop_regression();
+    if(argc==2 && !strcmp(argv[1],"--racer-stop"))return 0;
     traffic_spawn_search();
     for(int reverse=0;reverse<2;reverse++)for(int tail=0;tail<2;tail++)traffic_junction_exit(reverse,tail);
     traffic_default_footprint();
@@ -1289,7 +1585,7 @@ int main(void) {
                 if (a >= 0 && a != rnext[at]) junction++;
             }
         assert(junction > 50);   /* the junction pass, not only the chain, is covered */
-        free(idx.pred_start); free(idx.pred_list); free(idx.cell_start); free(idx.cell_list);
+        free(idx.pred_start); free(idx.pred_list); free(idx.cell_start); free(idx.cell_list);free(idx.spawn_scratch);
         printf("road index: %d next-node queries identical (%d junction hops)\n", checked, junction);
     }
     puts("ai_drive_test: PASS");return 0;

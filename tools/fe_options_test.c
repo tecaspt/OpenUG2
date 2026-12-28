@@ -3,7 +3,45 @@
 #include <stdio.h>
 #include <string.h>
 static void tick(OptionsMenu *m){om_update(m,2);}
+static void every_profile_row(void) {
+    static StProfile profile, loaded;
+    static unsigned char before[ST_PAYLOAD_SIZE], after[ST_PAYLOAD_SIZE], again[ST_PAYLOAD_SIZE];
+    StGraphics gfx; StGfxCaps caps; StRegStore store;
+    st_gfx_defaults(&gfx); st_gfx_caps_full(&caps,1);
+    assert(st_reg_open_memory(&store)==ST_OK);
+    for(int ctx=0;ctx<2;ctx++)for(int roam=0;roam<2;roam++)for(int page=0;page<4;page++) {
+        if(page==1)continue;
+        st_profile_defaults(&profile,0);
+        OmConfig cfg; om_config_default(&cfg,ctx?OM_CTX_INGAME:OM_CTX_FRONTEND);
+        cfg.profile=&profile; cfg.free_roam=roam;
+        OptionsMenu menu={0}; om_open_hub(&menu,&cfg,&gfx,&caps,&store);
+        for(int k=0;k<page;k++)om_input(&menu,OM_IN_RIGHT);
+        om_input(&menu,OM_IN_ACCEPT);tick(&menu);
+        assert(menu.screen==(page==0?OM_SCREEN_AUDIO:page==2?OM_SCREEN_GAMEPLAY:OM_SCREEN_PLAYER));
+        for(int row=0;row<menu.nrows;row++) {
+            st_profile_pack_payload(&profile,before);
+            om_input(&menu,OM_IN_LEFT);
+            st_profile_pack_payload(&profile,after);
+            if(!memcmp(before,after,sizeof before)) {
+                om_input(&menu,OM_IN_RIGHT);
+                st_profile_pack_payload(&profile,after);
+            }
+            assert(memcmp(before,after,sizeof before));
+            assert(om_take_profile_request(&menu));
+            memset(&loaded,0,sizeof loaded);
+            st_profile_unpack_payload(&loaded,after);
+            st_profile_pack_payload(&loaded,again);
+            assert(!memcmp(after,again,sizeof after));
+            om_input(&menu,OM_IN_DOWN);
+        }
+        om_input(&menu,OM_IN_BACK);tick(&menu);
+        assert(menu.screen==OM_SCREEN_HUB);
+        om_close(&menu);
+    }
+    st_reg_close(&store);
+}
 int main(void) {
+    every_profile_row();
     static StProfile profile;st_profile_defaults(&profile,0);
     OptionsMenu menu={0};OmConfig cfg;om_config_default(&cfg,OM_CTX_FRONTEND);cfg.profile=&profile;
     StGraphics gfx;StGfxCaps caps;StRegStore store;st_gfx_defaults(&gfx);st_gfx_caps_full(&caps,1);assert(st_reg_open_memory(&store)==ST_OK);

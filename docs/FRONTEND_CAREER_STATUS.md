@@ -84,3 +84,11 @@ sandbox collector. The current collector's gameplay entries are not UI entries;
 keep their executable, scene names and result meanings intact. Synthetic parser
 and state tests can proceed locally without game data while that runtime
 contract remains unavailable.
+
+Desktop Options now shares the host's window-size choices between the full
+front end and pause menu. Resolution resizes the window immediately and saves
+its dimensions for the next launch; an explicit `--resolution` takes precedence.
+The iPad build keeps its platform-owned window. Vsync changes apply through the
+renderer and survive detail-preset changes. Profile options retain the full
+page layouts and typed profile fields; camera, audio and HUD changes use the
+same active profile in the front end and pause menu.

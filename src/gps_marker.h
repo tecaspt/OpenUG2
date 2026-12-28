@@ -222,6 +222,86 @@ static int gps_marker_geom_load(const char *dataroot, GpsMarkerGeom *g,
     return tris;
 }
 
+/* The two GPS textures contain a short authored DXT mip chain.  Keep it
+   separate from the generic TPK decoder, which only returns level zero. */
+typedef struct {
+    int w, h, levels, authored_levels;
+    unsigned char *rgba[13];
+} GpsMarkerMips;
+
+static void gps_marker_mips_free(GpsMarkerMips *m) {
+    if (!m) return;
+    for (int i=0;i<13;i++) free(m->rgba[i]);
+    memset(m,0,sizeof *m);
+}
+
+static int gps_marker_mips_decode(const unsigned char *raw,size_t size,int w,int h,
+                                  int fmt,GpsMarkerMips *out) {
+    GpsMarkerMips m={0};
+    if(!raw || !out || w<1 || h<1 || w>4096 || h>4096 ||
+       (w&(w-1)) || (h&(h-1)) || (fmt!=1 && fmt!=3)) return 0;
+    m.w=w;m.h=h;
+    size_t off=0;
+    int lw=w,lh=h;
+    while(off<size) {
+        size_t n=(size_t)((lw+3)/4)*((lh+3)/4)*(fmt==1?8u:16u);
+        if(n>size-off || m.levels>=13) goto fail;
+        size_t pixels=(size_t)lw*lh;
+        unsigned char *rgb=malloc(pixels*3),*alpha=malloc(pixels);
+        unsigned char *rgba=malloc(pixels*4);
+        if(!rgb || !alpha || !rgba) {free(rgb);free(alpha);free(rgba);goto fail;}
+        if(fmt==1)n2_dxt1(raw+off,lw,lh,rgb,alpha);
+        else n2_dxt3(raw+off,lw,lh,rgb,alpha);
+        for(size_t p=0;p<pixels;p++) {
+            memcpy(rgba+4*p,rgb+3*p,3);rgba[4*p+3]=alpha[p];
+        }
+        free(rgb);free(alpha);m.rgba[m.levels++]=rgba;off+=n;
+        if(lw==1 && lh==1) {if(off!=size)goto fail;break;}
+        if(off==size)break;
+        if(lw>1)lw/=2;
+        if(lh>1)lh/=2;
+    }
+    if(!m.levels)goto fail;
+    m.authored_levels=m.levels;
+    /* ES2 needs a complete pyramid. Continue from the final authored level;
+       this only affects minification below the original's final level. */
+    while(lw>1 || lh>1) {
+        int nw=lw>1?lw/2:1,nh=lh>1?lh/2:1;
+        unsigned char *rgba=malloc((size_t)nw*nh*4);
+        if(!rgba || m.levels>=13) {free(rgba);goto fail;}
+        const unsigned char *prev=m.rgba[m.levels-1];
+        for(int y=0;y<nh;y++)for(int x=0;x<nw;x++)for(int c=0;c<4;c++) {
+            int sx=lw>1?2:1,sy=lh>1?2:1,sum=0;
+            for(int dy=0;dy<sy;dy++)for(int dx=0;dx<sx;dx++)
+                sum+=prev[((size_t)(y*sy+dy)*lw+x*sx+dx)*4+c];
+            rgba[((size_t)y*nw+x)*4+c]=(unsigned char)((sum+sx*sy/2)/(sx*sy));
+        }
+        m.rgba[m.levels++]=rgba;lw=nw;lh=nh;
+    }
+    *out=m;return 1;
+fail:
+    gps_marker_mips_free(&m);return 0;
+}
+
+static int gps_marker_mips_from_tpk(const unsigned char *d,long len,N2Tpk t,
+                                    uint32_t hash,GpsMarkerMips *out) {
+    if(!d || len<0 || !out || !hash || (t.nblk && !t.blk))return 0;
+    for(int b=0;b<t.nblk;b++) {
+        long beg=t.blk[b].hbeg,sz=t.blk[b].hsize,base=t.blk[b].dbase;
+        if(beg<0 || sz<0 || beg>len || sz>len-beg || base<0 || base>len)continue;
+        for(long i=beg;i<=beg+sz-0x40;i++) {
+            if(!((d[i]>='A'&&d[i]<='Z')||(d[i]>='0'&&d[i]<='9')) ||
+               n2_u32(d+i+0x18)!=hash)continue;
+            uint32_t off=n2_u32(d+i+0x24),bytes=n2_u32(d+i+0x2c);
+            int w=d[i+0x38]|d[i+0x39]<<8,h=d[i+0x3a]|d[i+0x3b]<<8;
+            int fmt=d[i+0x3e]==N2_TEXFMT_DXT1?1:d[i+0x3e]==N2_TEXFMT_DXT3?3:0;
+            if((uint64_t)off+bytes>(uint64_t)(len-base))return 0;
+            return gps_marker_mips_decode(d+base+off,bytes,w,h,fmt,out);
+        }
+    }
+    return 0;
+}
+
 /* Camera-space offsets and model parameters. Positive pitch raises the authored tip;
    negative pitch lowers it. Pitch is about the marker's local right axis. */
 typedef struct GpsMarkerPose { float ahead_m,height_m,pitch_deg,scale; } GpsMarkerPose;
@@ -326,9 +406,6 @@ static int gps_marker_project_bounds(const GpsMarkerGeom *g,const float model[16
 }
 
 #ifndef GPS_MARKER_NO_GPU
-#ifndef N2_VULKAN
-#include "rhi_gl_state.h"
-#endif
 #include "render.h"
 
 /* Capture pixel shader e41a79a8 modulates texture and vertex colour by two. */
@@ -351,6 +428,29 @@ typedef struct GpsMarker {
     int keep_depth;             /* the scene depth is still needed afterwards */
 } GpsMarker;
 
+static RhiTexture gps_marker_upload_mips(const GpsMarkerMips *m) {
+    /* Use the ordinary upload once for sampler policy and live texture-detail
+       tracking, then replace its generated levels with the authored chain. */
+    size_t pixels=(size_t)m->w*m->h;
+    N2Tex base={0};base.w=m->w;base.h=m->h;
+    base.rgb=malloc(pixels*3);base.alpha=malloc(pixels);
+    if(!base.rgb || !base.alpha) {free(base.rgb);free(base.alpha);return (RhiTexture){0};}
+    for(size_t p=0;p<pixels;p++) {
+        memcpy(base.rgb+p*3,m->rgba[0]+p*4,3);base.alpha[p]=m->rgba[0][p*4+3];
+    }
+    RhiTexture t=upload_tex(&base);
+    free(base.rgb);free(base.alpha);
+    if(!t.id)return t;
+    for(int i=0;i<m->levels;i++)
+        if(rhi_texture_upload(t,0,i,m->rgba[i],0)!=RHI_OK)goto fail;
+    /* The complete tail remains usable when the backend cannot cap mips. */
+    RhiResult cap=rhi_texture_set_max_mip_level(t,m->authored_levels-1);
+    if(cap!=RHI_OK && cap!=RHI_ERR_UNSUPPORTED)goto fail;
+    return t;
+fail:
+    rhi_texture_destroy(t);return (RhiTexture){0};
+}
+
 static void gps_marker_free(GpsMarker *m) {
     if(!m)return;
     free_scene_gpu(m->gpu,m->geom.scene.count);
@@ -367,9 +467,10 @@ static GpsMarker *gps_marker_load(const char *dataroot) {
     if(m->core<0){fprintf(stderr,"gps_marker: unsupported material ranges\n");free(data);gps_marker_free(m);return NULL;}
     N2Tpk tpk=n2_tpk_open(data,len);
     for(int i=0;i<2;i++) {
-        N2Tex tex={0};
-        if(n2_tpk_decode(data,len,tpk,m->geom.scene.meshes[i].texkey,&tex))m->tex[i]=upload_tex(&tex);
-        free(tex.rgb);free(tex.alpha);free(tex.dxt);
+        GpsMarkerMips mip={0};
+        if(gps_marker_mips_from_tpk(data,len,tpk,m->geom.scene.meshes[i].texkey,&mip))
+            m->tex[i]=gps_marker_upload_mips(&mip);
+        gps_marker_mips_free(&mip);
     }
     free(tpk.blk);free(data);
     if(!m->tex[0].id || !m->tex[1].id){fprintf(stderr,"gps_marker: authored textures unavailable\n");gps_marker_free(m);return NULL;}
@@ -406,42 +507,10 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     float model[16]; (void)heading; (void)t_ms;
     if(!gps_marker_camera_transform(cfg,mvp,bearing,model))return;
     RhiStateSnapshot saved;rhi_cmd_save_state(&saved);
-    /* The scene colour is retained while the marker gets a fresh depth buffer.
-       Restore clear state and scissor so neither clips the clear or leaks out. */
-#ifdef N2_VULKAN
-    extern RhiResult rhi_vk_clear_main_depth(float depth);
-    if (rhi_vk_clear_main_depth(1.0f) != RHI_OK) return;
-#else
-    GLboolean depth_mask, scissor=gls_is_enabled(GL_SCISSOR_TEST);
-    GLfloat clear_depth;
-    gls_get_booleanv(GL_DEPTH_WRITEMASK,&depth_mask);
-    gls_get_floatv(GL_DEPTH_CLEAR_VALUE,&clear_depth);
-    if(scissor) glDisable(GL_SCISSOR_TEST);
-    glDepthMask(GL_TRUE);
-    /* With the scene depth kept, the marker gets the nearest slice of the
-       range instead: in front of the world, and still self-occluding. */
-    if(m->keep_depth) {
-#ifdef N2_GLES
-        glDepthRangef(0.0f,0.02f);
-#else
-        glDepthRange(0.0,0.02);
-#endif
-    } else {
-#ifdef N2_GLES
-    glClearDepthf(1.0f);
-#else
-    glClearDepth(1.0);
-#endif
-    glClear(GL_DEPTH_BUFFER_BIT);
-#ifdef N2_GLES
-    glClearDepthf(clear_depth);
-#else
-    glClearDepth(clear_depth);
-#endif
-    }
-    glDepthMask(depth_mask);
-    if(scissor) glEnable(GL_SCISSOR_TEST);
-#endif
+    /* Preserve scene depth for light streaks when a depth slice is supported. */
+    RhiResult depth=m->keep_depth?rhi_cmd_set_depth_range(0.0f,0.02f):RHI_ERR_UNSUPPORTED;
+    if(depth==RHI_ERR_UNSUPPORTED)depth=rhi_cmd_clear_main_depth(1.0f);
+    if(depth!=RHI_OK) {rhi_cmd_restore_state(&saved);return;}
     UG2Params *p=m->material.p;
     mat_mul(mvp,model,p->uMVP);ug2_copy(p->uModel,model,16);p->uTex=0;
     /* Opaque atlas first; the authored band then lights its front faces as
@@ -452,15 +521,6 @@ static void gps_marker_draw(GpsMarker *m,const RProg *rp,const float mvp[16],
     ug2_vec3(p->uColor,1.0f,1.0f,1.0f);
     rhi_cmd_bind_pipeline(m->halo);rhi_cmd_bind_texture(0,m->tex[1-m->core]);
     render_draw_gpumesh(m->gpu+1-m->core);
-#ifndef N2_VULKAN
-    if(m->keep_depth) {
-#ifdef N2_GLES
-        glDepthRangef(0.0f,1.0f);
-#else
-        glDepthRange(0.0,1.0);
-#endif
-    }
-#endif
     rhi_cmd_restore_state(&saved);
 }
 

@@ -78,8 +78,10 @@ void glsColorMask(GLboolean r, GLboolean g, GLboolean b, GLboolean a);
 void glsClearColor(GLfloat r, GLfloat g, GLfloat b, GLfloat a);
 #ifdef N2_GLES
 void glsClearDepthf(GLfloat depth);
+void glsDepthRangef(GLfloat near_value, GLfloat far_value);
 #else
 void glsClearDepth(GLdouble depth);
+void glsDepthRange(GLdouble near_value, GLdouble far_value);
 #endif
 void glsViewport(GLint x, GLint y, GLsizei w, GLsizei h);
 void glsLineWidth(GLfloat width);
@@ -198,8 +200,10 @@ unsigned gls_fallback_queries(void);
 #  define glClearColor(r,g,b,a)           glsClearColor(r,g,b,a)
 #  ifdef N2_GLES
 #    define glClearDepthf(d)              glsClearDepthf(d)
+#    define glDepthRangef(n,f)             glsDepthRangef(n,f)
 #  else
 #    define glClearDepth(d)               glsClearDepth(d)
+#    define glDepthRange(n,f)              glsDepthRange(n,f)
 #  endif
 #  define glViewport(x,y,w,h)             glsViewport(x,y,w,h)
 #  define glLineWidth(w)                  glsLineWidth(w)

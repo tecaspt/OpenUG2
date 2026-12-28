@@ -70,6 +70,8 @@ int replay_tick(const Replay *r, size_t tick, ReplayFrame *out);
 float replay_fraction(const Replay *r, float alpha);
 /* Writes up to capacity marker times and returns the total number available. */
 size_t replay_markers(const Replay *r, double *times, size_t capacity);
+/* Evenly thin chronological markers into caller-owned storage, without allocation. */
+size_t replay_timeline(const Replay *r, double *times, size_t capacity);
 int replay_skip_back(Replay *r);
 int replay_skip_forward(Replay *r);
 #endif

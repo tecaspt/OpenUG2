@@ -18,8 +18,9 @@ struct PostRace {
     UgAssets assets;UgSkin skin;UgGL *gl;UgCanvas canvas;UgCtx ui;
     GvScreen result,menu,family,mapbase,help;FeWorldMap map;GvCarousel view;GuiCarousel carousel;GvEntry entries[6];PostRaceInfo info;
     GuiDialog save_dialog;GvDialog save_view;
-    int open,visual,pending,pressed,phase,flow[7],flow_count,flow_at,stats_from_menu;
+    int open,visual,pending,pressed,phase,flow[7],flow_count,flow_at,stats_origin;
     char values[12][64];
+    char lap_values[PR_STATS_LAPS][2][64];
     char status[256],place[16],time[32],title[384],bank[32];
     char row_points[RR_MAX_CARS][32],row_places[RR_MAX_CARS][16],row_times[RR_MAX_CARS][32];
 };
@@ -41,6 +42,14 @@ void pr_info_stats(PostRaceInfo *info,const PrRaceStats *stats) {
     info->average_speed_kmh=info->have_average_speed?pr_stats_average(stats):0;
     info->have_best_lap=stats && stats->lap_race && stats->laps>0;
     info->best_lap=info->have_best_lap?stats->best_lap:0;
+    info->have_shift_counts=stats && stats->active;
+    info->shifts=stats?stats->shifts:0;info->perfect_shifts=stats?stats->perfect_shifts:0;
+    info->have_laps_led=stats && stats->active && stats->lap_race;
+    info->laps_led=stats?stats->laps_led:0;
+    info->lap_count=stats?(unsigned)(stats->laps<PR_STATS_LAPS?stats->laps:PR_STATS_LAPS):0;
+    memset(info->lap_seconds,0,sizeof info->lap_seconds);memset(info->lap_place,0,sizeof info->lap_place);
+    if(stats){memcpy(info->lap_seconds,stats->lap_seconds,sizeof info->lap_seconds);
+        memcpy(info->lap_place,stats->lap_place,sizeof info->lap_place);}
 }
 int pr_flow(const PostRaceInfo *info,int screens[7]) {
     if(!info || !screens)return 0;
@@ -51,7 +60,6 @@ int pr_flow(const PostRaceInfo *info,int screens[7]) {
     /* Career page list, 0x4f3f09-0x4f40ab: results (or round results and standings), the reward of a won
      * event, the menu. Race Stats is reached from the menu only. */
     if(info->career){if(info->reward.available)screens[n++]=PR_SCREEN_REWARD;screens[n++]=PR_SCREEN_MENU;return n;}
-    if(info->kind>=N2_RACE_CIRCUIT && info->kind<=N2_RACE_URL)screens[n++]=PR_SCREEN_STATS;
     screens[n++]=PR_SCREEN_MENU;return n;
 }
 int pr_screen(const PostRace *p){return p && p->open?p->phase:-1;}
@@ -62,6 +70,12 @@ const char *pr_bound_text(const PostRace *p,uint32_t hash) {
     int at=ug_scene_find_name(&s->scene,hash);
     return at>=0?s->scene.nodes[at].text_override:NULL;
 }
+int pr_node_hidden(const PostRace *p,uint32_t hash) {
+    if(!p)return 1;
+    const GvScreen *s=p->phase==PR_SCREEN_RESULTS?&p->result:p->phase==PR_SCREEN_MENU?&p->menu:p->phase==PR_SCREEN_SAVE?&p->save_view.scr:&p->family;
+    int at=ug_scene_find_name(&s->scene,hash);
+    return at<0 || s->scene.nodes[at].app_hidden;
+}
 static void hash_text(GvScreen *s,uint32_t hash,const char *value) {
     int node=ug_scene_find_name(&s->scene,hash);
     if(node>=0){s->scene.nodes[node].text_override=value;s->scene.nodes[node].app_hidden=!value[0];}
@@ -70,6 +84,35 @@ static void format_time(char out[64],double seconds) {
     if(!isfinite(seconds) || seconds<=0){out[0]=0;return;}
     unsigned c=(unsigned)floor(fmin(seconds,359999)*100+1e-6);
     snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
+}
+static void format_stats_time(char out[64],double seconds) {
+    if(!isfinite(seconds) || seconds<0){out[0]=0;return;}
+    unsigned c=(unsigned)floor(fmin(seconds,359999)*100+1e-6);
+    if(c<6000)snprintf(out,64,"%u.%02u",c/100,c%100);
+    else snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
+}
+static const char *failure_text(PostRace *p,int kind,int failure) {
+    if(failure==PR_FAIL_DISCONNECTED)return gv_text(&p->assets,0xa7db717fu,"Disconnected");
+    if(kind==N2_RACE_DRAG && failure==RR_FAIL_ENGINE)return gv_text(&p->assets,0x01e66364u,"Blown Engine");
+    if(kind==N2_RACE_DRAG && failure==RR_FAIL_CRASH)return gv_text(&p->assets,0xb7b75185u,"Totaled");
+    return NULL;
+}
+static int stats_laps(const PostRaceInfo *info) {
+    if(info->kind==N2_RACE_DRAG || info->kind==N2_RACE_DRIFT)return 0;
+    return info->have_course_type?!info->point_to_point:
+        info->kind==N2_RACE_CIRCUIT || info->kind==N2_RACE_STREETX || info->kind==N2_RACE_URL;
+}
+static void stats_cell(GvScreen *s,uint32_t hash,uint32_t master,int row,int align,float step,const char *value) {
+    int at=ug_scene_find_name(&s->scene,hash),m=ug_scene_find_name(&s->scene,master);
+    if(at<0 || m<0)return;
+    UgNode *n=&s->scene.nodes[at],*box=&s->scene.nodes[m];
+    n->text_override=value;n->app_hidden=0;
+    float white[4]={255,255,255,255};ug_scene_app_write(&s->scene,at,UG_P_COLOR,4,white);
+    float z=-1;ug_scene_app_write(&s->scene,at,UG_P_POS+2,1,&z);
+    float width=box->obj->size[0],height=box->obj->size[1];
+    float x=box->obj->pos[0]+(align<0?-width*.5f:align>0?width*.5f:0);
+    float y=box->obj->pos[1]-height*.5f+row*step;
+    ug_scene_app_set_world_pos(&s->scene,at,x,y);
 }
 /* [data] the post-race screens' words in the exe's screen table (help-bar buttons and layout). The
  * post-race world map is not in it, so that page keeps the touch box. */
@@ -133,36 +176,79 @@ static void family_open(PostRace *p) {
         if(!footer_open(p,1)){p->visual=0;snprintf(p->status,sizeof p->status,"%s",p->help.status);return;}
         hash_text(s,0x0019de3eu,"");hash_text(s,0x5e9e0a8fu,"");
     } else if(p->phase==PR_SCREEN_STATS) {
-        /* [data] The stats package stores its reusable rows below the viewport.
-         * [inferred] Bring only measured player rows into its authored frame. */
+        /* Templates begin outside the viewport; position them using the package's master rectangles. */
         for(int i=0;i<s->scene.n;i++) {
             UgNode *n=&s->scene.nodes[i];const char *t=n->obj->text;
-            if(n->obj->is_text && t && (!strcmp(t,"option_data") || !strcmp(t,"option_name") ||
-               !strcmp(t,"Race Time") || !strcmp(t,"Position")))n->app_hidden=1;
+            if(n->obj->is_text && t && (!strcmp(t,"option_data") || !strcmp(t,"option_name"))) {
+                n->app_hidden=1;n->text_override="";
+            }
         }
-        const char *labels[]={"Race Time","Top Speed (km/h)","Average Speed (km/h)","Best Lap",
-                              "Drift Points","Banked Drifts","Cancelled Drifts"};
-        memset(p->values,0,sizeof p->values);
-        format_time(p->values[0],info->seconds);
+        const int laps=stats_laps(info),drift=info->kind==N2_RACE_DRIFT,drag=info->kind==N2_RACE_DRAG;
+        int row=0;uint32_t keys[6];const char *fallback[6];
+        memset(p->values,0,sizeof p->values);memset(p->lap_values,0,sizeof p->lap_values);
+        if(drift) {
+            keys[0]=0xe8aebfafu;keys[1]=0xd7d8ca79u;keys[2]=0x5c17ec47u;
+            fallback[0]="SCORE:";fallback[1]="BEST DRIFT SCORE:";fallback[2]="LONGEST DRIFT:";
+            if(info->have_drift_points)snprintf(p->values[0],64,"%u",info->drift_points);
+            if(info->have_drift_details){snprintf(p->values[1],64,"%u",info->best_drift_points);
+                format_stats_time(p->values[2],info->longest_drift);}
+            row=3;
+        } else {
+            keys[0]=0xf9d7f4c2u;keys[1]=0xab44ed8bu;fallback[0]="FINISH TIME:";fallback[1]="TIME BEHIND:";
+            format_stats_time(p->values[0],info->seconds);
+            const char *reason=failure_text(p,info->kind,info->failed);
+            if(reason)snprintf(p->values[1],64,"%s",reason);
+            else if(info->finish_place==1 && !info->failed)snprintf(p->values[1],64,"%s",gv_text(&p->assets,0x61c9b7a2u,"--:--.--"));
+            else if(info->have_time_behind)format_stats_time(p->values[1],info->time_behind);
+            row=2;
+        }
+        keys[row]=0x5d304669u;fallback[row]="TOP SPEED:";
+        keys[row+1]=0x5f38e63eu;fallback[row+1]="AVERAGE SPEED:";
+        const char *unit=gv_text(&p->assets,info->imperial_units?0xe74b86f8u:0xe74b7e13u,
+                                 info->imperial_units?"mph":"km/h");
+        double scale=info->imperial_units?2.237/3.6:1;
         if(info->have_top_speed && isfinite(info->top_speed_kmh) && info->top_speed_kmh>=0)
-            snprintf(p->values[1],64,"%.1f",info->top_speed_kmh);
+            snprintf(p->values[row],64,"%.1f %s",info->top_speed_kmh*scale,unit);
         if(info->have_average_speed && isfinite(info->average_speed_kmh) && info->average_speed_kmh>=0)
-            snprintf(p->values[2],64,"%.1f",info->average_speed_kmh);
-        if(info->have_best_lap)format_time(p->values[3],info->best_lap);
-        if(info->have_drift_points)snprintf(p->values[4],64,"%u",info->drift_points);
-        if(info->have_drift_chains) {
-            snprintf(p->values[5],64,"%u",info->drift_banked);
-            snprintf(p->values[6],64,"%u",info->drift_cancelled);
+            snprintf(p->values[row+1],64,"%.1f %s",info->average_speed_kmh*scale,unit);
+        row+=2;
+        if(drag) {
+            keys[row]=0x680ac597u;fallback[row]="PERFECT SHIFTS:";
+            if(info->have_shift_counts)snprintf(p->values[row],64,"%u/%u",info->perfect_shifts,info->shifts);
+            row++;
+        } else if(laps) {
+            keys[row]=0xaf6943cbu;fallback[row]="BEST LAP TIME:";
+            if(info->have_best_lap || info->have_course_type || info->have_laps_led)
+                format_stats_time(p->values[row],info->best_lap);
+            row++;keys[row]=0xadbfd917u;fallback[row]="LAPS LED:";
+            if(info->have_laps_led && info->laps_total)snprintf(p->values[row],64,"%u/%u",info->laps_led,info->laps_total);
+            row++;
         }
-        for(int row=0;row<7;row++)for(int col=0;col<2;col++) {
-            uint32_t hash=(col?0x9b483b01u:0xb2980ba8u)+(unsigned)row;
-            int at=ug_scene_find_name(&s->scene,hash);if(at<0)continue;
-            UgNode *n=&s->scene.nodes[at];n->text_override=col?p->values[row]:labels[row];
-            float white[4]={255,255,255,255};ug_scene_app_write(&s->scene,at,UG_P_COLOR,4,white);
-            float z=-1;ug_scene_app_write(&s->scene,at,UG_P_POS+2,1,&z);
-            n->app_hidden=0;ug_scene_app_set_world_pos(&s->scene,at,col?260:-275,-75+row*30);
+        int title=ug_scene_find_name(&s->scene,0xa753c46cu);
+        float spacing=title>=0?s->scene.nodes[title].obj->size[1]:36;
+        for(int i=0;i<row;i++) {
+            stats_cell(s,0xb2980ba8u+(unsigned)i,0xa753c46cu,i,-1,spacing,gv_text(&p->assets,keys[i],fallback[i]));
+            stats_cell(s,0x9b483b01u+(unsigned)i,0xc128b184u,i,1,spacing,p->values[i]);
         }
-        hash_text(s,0xb4701445u,info->car);
+        const uint32_t headers[]={0x16ee2626u,0x16ee2627u};
+        for(int i=0;i<2;i++){int at=ug_scene_find_name(&s->scene,headers[i]);if(at>=0)s->scene.nodes[at].app_hidden=!laps;}
+        int time_master=ug_scene_find_name(&s->scene,0xb8e8cb19u);
+        float lap_spacing=time_master>=0?s->scene.nodes[time_master].obj->size[1]:26;
+        for(unsigned i=0;laps && i<info->laps_total && i<PR_STATS_LAPS;i++) {
+            char lap_time[64]={0},time_name[32],position_name[32];
+            format_stats_time(lap_time,i<info->lap_count?info->lap_seconds[i]:0);
+            snprintf(p->lap_values[i][0],64,"%u   %.48s",i+1,lap_time);
+            snprintf(p->lap_values[i][1],64,"%d",i<info->lap_count?info->lap_place[i]:0);
+            snprintf(time_name,sizeof time_name,"TIME_DATA_%u",i+1);
+            snprintf(position_name,sizeof position_name,"POSITION_DATA_%u",i+1);
+            stats_cell(s,ug_hash_upper(time_name),0xb8e8cb19u,(int)i,-1,lap_spacing,p->lap_values[i][0]);
+            stats_cell(s,ug_hash_upper(position_name),0x154a2affu,(int)i,0,lap_spacing,p->lap_values[i][1]);
+        }
+        const uint32_t masters[]={0xa753c46cu,0xc128b184u,0xb8e8cb19u,0x154a2affu};
+        for(int i=0;i<4;i++){int at=ug_scene_find_name(&s->scene,masters[i]);if(at>=0)s->scene.nodes[at].app_hidden=1;}
+        snprintf(p->title,sizeof p->title,"%2d   %s - %s",info->finish_place,
+                 info->profile[0]?info->profile:gv_text(&p->assets,0xfa37740bu,"Player"),info->car);
+        hash_text(s,0xb4701445u,p->title);
     } else if(p->phase==PR_SCREEN_TOURN_RESULTS || p->phase==PR_SCREEN_TOURN_STANDINGS) {
         int total=p->phase==PR_SCREEN_TOURN_STANDINGS;
         int count=info->standing_count;if(count<0)count=0;if(count>RR_MAX_CARS)count=RR_MAX_CARS;
@@ -202,11 +288,9 @@ static void family_open(PostRace *p) {
         int hint=ug_scene_find_guid(&p->mapbase.scene,0xe6af6);
         if(hint>=0)p->mapbase.scene.nodes[hint].text_override="";
     }
-    /* [inferred] A shared bottom-right Next target keeps all input methods aligned.
-     * The stats package has only Back; its reused caption denotes forward flow. */
-    uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
+    uint32_t next=p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
     int at=ug_scene_find_name(&s->scene,next);
-    if(at>=0 && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
+    if(at>=0 && p->phase!=PR_SCREEN_STATS && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){for(int j=0;j<s->pkg.nobj;j++)if(s->pkg.obj[j].guid==s->scene.nodes[at].obj->guid)
             s->pkg.obj[j].flags&=~(UG_OF_CONSOLE|UG_OF_INVISIBLE|4u);
         hash_text(s,next,p->phase==PR_SCREEN_WORLD_MAP?"Accept":"Next");
         ug_scene_app_set_world_pos(&s->scene,at,200,180);
@@ -230,7 +314,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
     if(!p || !info)return;
     gv_screen_free(&p->result);p->info=*info;p->info.car[31]=0;
     p->title[0]=0;
-    p->flow_count=pr_flow(info,p->flow);p->flow_at=0;p->phase=p->flow[0];p->open=1;p->pending=0;p->pressed=0;p->visual=0;
+    p->flow_count=pr_flow(info,p->flow);p->flow_at=0;p->phase=p->flow[0];p->open=1;p->pending=0;p->pressed=0;p->visual=0;p->stats_origin=0;
     if(!p->gl){snprintf(p->status,sizeof p->status,"postrace: renderer unavailable");return;}
     if(!gv_screen_load(&p->result,&p->assets,"UI_PostRaceResults.fng"))goto fail;
     for(int i=0;i<fe_binding_sets[5].count;i++)if(fe_identity_find(p->result.pk,&fe_binding_sets[5].identity[i])<0){
@@ -251,7 +335,8 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
     text(&p->result,"player_data_1",gv_text(&p->assets,0xfa37740bu,"Player"));   /* LABEL_PLAYER (no PLAYER key in the table) */
     rank_label(&p->result,"ranking_data_1",info->failed?"DNF":p->place);
     text(&p->result,"car_data_1",p->info.car);
-    text(&p->result,"time_data_1",info->failed?"DNF":p->time);
+    const char *player_failure=failure_text(p,info->kind,info->failed);
+    text(&p->result,"time_data_1",player_failure?player_failure:p->time);
     for(int row=2;row<=6;row++) {
         const char *prefix[]={"player_data_","ranking_data_","car_data_","time_data_"};
         for(int k=0;k<4;k++){char name[40];snprintf(name,sizeof name,"%s%d",prefix[k],row);
@@ -285,7 +370,10 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
             double s=isfinite(entry->seconds) && entry->seconds>0?fmin(entry->seconds,359999):0;
             unsigned c=(unsigned)floor(s*100+1e-6);
             if(entry->status==PR_STAND_OUT){snprintf(p->row_places[row],sizeof p->row_places[row],"DNF");
-                snprintf(p->row_times[row],sizeof p->row_times[row],"DNF");}
+                const char *reason=failure_text(p,info->kind,entry->failure);
+                if(reason)snprintf(p->row_times[row],sizeof p->row_times[row],"%s",reason);
+                else if(c)snprintf(p->row_times[row],sizeof p->row_times[row],"%u:%02u.%02u",c/6000,c/100%60,c%100);
+                else p->row_times[row][0]=0;}
             else {snprintf(p->row_places[row],sizeof p->row_places[row],"%d",entry->place);
                 if(info->kind==N2_RACE_DRIFT || info->kind==LAN_RACE_OUTRUN)snprintf(p->row_times[row],sizeof p->row_times[row],"%u",entry->points);
                 else if(entry->status==PR_STAND_FINISHED && c)snprintf(p->row_times[row],sizeof p->row_times[row],"%u:%02u.%02u",c/6000,c/100%60,c%100);
@@ -328,14 +416,15 @@ static int hit(float x,float y) {
 }
 static int pointer_hit(const PostRace *p,float x,float y) {
     int action=hit(x,y);
+    if(p->phase==PR_SCREEN_STATS)return y>=385 && y<=472 && x<220?-1:0;
     if(p->phase!=PR_SCREEN_MENU && p->phase!=PR_SCREEN_RESULTS) {
         action=0;
         if(y>=385 && y<=472)action=x<220?(p->flow_at>0?-1:PR_ACT_QUIT_MAIN):x>=400?PR_ACT_CONTINUE:0;
         if(p->phase==PR_SCREEN_REWARD)action=x>=465?(y>=425&&y<457?-1:y>=457?PR_ACT_CONTINUE:0):0;
     }
-    if(p->phase==PR_SCREEN_RESULTS)      /* the one pill, Continue (219,174); quick results keep the Restart caption */
+    if(p->phase==PR_SCREEN_RESULTS)      /* Continue on the right, Race Stats or Quit Race on the left. */
         action=(y>=402 && y<=426 && x>=467 && x<=611)?PR_ACT_CONTINUE:
-            action==PR_ACT_RESTART && !(p->info.career && !p->info.have_url_standings)?PR_ACT_RESTART:0;
+            action==PR_ACT_RESTART?(p->info.network?PR_ACT_QUIT_MAIN:PR_ACT_STATS):0;
     /* The action menu owns the whole screen: the authored results labels below the
      * carousel must not stay live there (they used to fire Continue under the pointer). */
     if(p->phase==PR_SCREEN_MENU) {
@@ -406,17 +495,17 @@ void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
         return;
     }
     if(e->type==SDL_KEYDOWN && !e->key.repeat) {
-        if(e->key.keysym.sym==SDLK_RETURN)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
+        if(e->key.keysym.sym==SDLK_RETURN && p->phase!=PR_SCREEN_STATS)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->key.keysym.sym==SDLK_RIGHT)gc_step(&p->carousel,1);
-        if(e->key.keysym.sym==SDLK_r)p->pending=PR_ACT_RESTART;
-        if(e->key.keysym.sym==SDLK_ESCAPE)p->pending=(p->stats_from_menu || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
+        if(e->key.keysym.sym==SDLK_r && p->phase!=PR_SCREEN_STATS)p->pending=(p->phase==PR_SCREEN_RESULTS || p->phase==PR_SCREEN_TOURN_RESULTS) && !p->info.network?PR_ACT_STATS:PR_ACT_RESTART;
+        if(e->key.keysym.sym==SDLK_ESCAPE)p->pending=(p->phase==PR_SCREEN_STATS || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
     } else if(e->type==SDL_CONTROLLERBUTTONDOWN) {
-        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
+        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_A && p->phase!=PR_SCREEN_STATS)p->pending=p->phase==PR_SCREEN_MENU?menu_activate(p):PR_ACT_CONTINUE;
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_LEFT)gc_step(&p->carousel,-1);
         if(p->phase==PR_SCREEN_MENU && e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_RIGHT)gc_step(&p->carousel,1);
-        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_X)p->pending=PR_ACT_RESTART;
-        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_B)p->pending=(p->stats_from_menu || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
+        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_X && p->phase!=PR_SCREEN_STATS)p->pending=(p->phase==PR_SCREEN_RESULTS || p->phase==PR_SCREEN_TOURN_RESULTS) && !p->info.network?PR_ACT_STATS:PR_ACT_RESTART;
+        if(e->cbutton.button==SDL_CONTROLLER_BUTTON_B)p->pending=(p->phase==PR_SCREEN_STATS || p->flow_at>0)?-1:PR_ACT_QUIT_MAIN;
     } else if(win && (e->type==SDL_MOUSEBUTTONDOWN || e->type==SDL_MOUSEBUTTONUP) && e->button.button==SDL_BUTTON_LEFT && e->button.which!=SDL_TOUCH_MOUSEID) {
         int w,h;float x,y;SDL_GetWindowSize(win,&w,&h);if(w<=0 || h<=0)return;
         pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);
@@ -479,12 +568,14 @@ int pr_update(PostRace *p,float seconds) {
         }
         return 0;
     }
-    if(action==PR_ACT_STATS && p->phase==PR_SCREEN_MENU) {   /* Race Stats: the stats page, then back */
-        p->stats_from_menu=1;p->phase=PR_SCREEN_STATS;family_open(p);return 0;
+    if(action==PR_ACT_STATS && (p->phase==PR_SCREEN_MENU || p->phase==PR_SCREEN_RESULTS || p->phase==PR_SCREEN_TOURN_RESULTS)) {
+        p->stats_origin=p->phase+1;p->phase=PR_SCREEN_STATS;family_open(p);return 0;
     }
-    if(p->stats_from_menu && p->phase==PR_SCREEN_STATS && (action==PR_ACT_CONTINUE || action==-1 || action==PR_ACT_QUIT_MAIN)) {
-        p->stats_from_menu=0;p->phase=PR_SCREEN_RESULTS;action=PR_ACT_CONTINUE;   /* falls into the menu rebuild below */
-        p->flow_at=p->flow_count-1;
+    if(p->phase==PR_SCREEN_STATS && action==-1) {
+        int origin=p->stats_origin-1;p->stats_origin=0;
+        if(origin==PR_SCREEN_MENU) {
+            p->phase=PR_SCREEN_RESULTS;action=PR_ACT_CONTINUE;p->flow_at=p->flow_count-1;
+        } else {p->phase=origin;family_open(p);return 0;}
     }
     if(action==-1) {if(p->flow_at>0)p->phase=p->flow[--p->flow_at];family_open(p);return 0;}
     if(action==PR_ACT_CONTINUE && p->phase!=PR_SCREEN_MENU) {
@@ -544,9 +635,9 @@ int pr_update(PostRace *p,float seconds) {
     }
     if(p->visual && p->phase!=PR_SCREEN_RESULTS) {
         gv_screen_update(&p->family,seconds>0?seconds*1000:0);
-        uint32_t next=p->phase==PR_SCREEN_STATS?0x1c7fcf8bu:p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
+        uint32_t next=p->phase==PR_SCREEN_WORLD_MAP?0x74806286u:0x0019de3eu;
         int at=ug_scene_find_name(&p->family.scene,next);
-        if(at>=0 && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
+        if(at>=0 && p->phase!=PR_SCREEN_STATS && p->phase!=PR_SCREEN_REWARD && !(bar_mask(p)&GV_BAR_CONTINUE)){float alpha=255;p->family.scene.nodes[at].app_hidden=0;
             ug_scene_app_write(&p->family.scene,at,UG_P_COLOR+3,1,&alpha);}
         ug_scene_relayout(&p->family.scene);
         if(p->phase==PR_SCREEN_REWARD)gv_screen_update(&p->help,seconds>0?seconds*1000:0);
@@ -562,18 +653,19 @@ int pr_update(PostRace *p,float seconds) {
             p->result.scene.nodes[i].app_hidden=0;
             float alpha=255;ug_scene_app_write(&p->result.scene,i,UG_P_COLOR+3,1,&alpha);
         }
-        /* Restart stays a tap target; the way on is retail's Continue pill, so no "Next" caption. */
+        /* The secondary results action opens the statistics detail view. */
         int restart=ug_scene_find_name(&p->result.scene,ug_hash_upper("restart"));
         if(restart>=0){p->result.scene.nodes[restart].app_hidden=0;
             if(p->info.network)p->result.scene.nodes[restart].text_override=gv_text(&p->assets,0xfe4b4cfau,"Quit Race");   /* 0x4e9731 */
+            else p->result.scene.nodes[restart].text_override=gv_text(&p->assets,0xf82df37eu,"Race Stats");
             float alpha=255;ug_scene_app_write(&p->result.scene,restart,UG_P_COLOR+3,1,&alpha);
             ug_scene_app_set_world_pos(&p->result.scene,restart,-256,180);}
         int next=ug_scene_find_name(&p->result.scene,ug_hash_upper("next"));
         if(next>=0)p->result.scene.nodes[next].app_hidden=1;
         ug_scene_relayout(&p->result.scene);
         if(p->info.career && !p->info.have_url_standings) {
-            const uint32_t hidden[]={0x62e6b564u,0x0019de3eu,0x97b71ddeu};
-            for(int k=0;k<3;k++){int i=ug_scene_find_name(&p->result.scene,hidden[k]);if(i>=0)p->result.scene.nodes[i].app_hidden=1;}
+            const uint32_t hidden[]={0x0019de3eu,0x97b71ddeu};
+            for(int k=0;k<2;k++){int i=ug_scene_find_name(&p->result.scene,hidden[k]);if(i>=0)p->result.scene.nodes[i].app_hidden=1;}
             ug_scene_relayout(&p->result.scene);
             gv_screen_update(&p->help,seconds>0?seconds*1000:0);
         }

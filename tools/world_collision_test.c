@@ -305,7 +305,7 @@ static void bun_walls(void) {
     N2Mesh *m=calloc(3,sizeof *m);assert(m);N2Scene scene={m,3,3};
     m[0]=mesh(1,1,0,0);m[0].scen=N2_SC_BUILDING;
     m[1]=mesh(2,2,20,1);m[2]=mesh(3,3,40,0);m[2].prop_id=3;
-    UG2TrackPolygon polys[2]={{0}};UG2TrackPolygon *poly=polys;
+    UG2TrackPolygon polys[2]={0};UG2TrackPolygon *poly=polys;
     poly->source_offset=104;poly->section=121;
     const float corners[4][3]={{10,-4,0},{10,4,0},{10,4,12},{10,-4,12}};
     memcpy(poly->corners,corners,sizeof corners);
@@ -332,7 +332,7 @@ static int bun_probe(const N2Scene *scene,float x) {
 }
 static void bun_event_walls(void) {
     static const char *names[]={"NONE","PLAYER_BARRIERS_4004","BARRIERS_4103","COMMON_UNKNOWN","BARRIERS_CAREER0","BARRIERS_DEMO"};
-    UG2TrackPolygon polygons[6]={{0}};UG2TrackCollision data={0};data.polygons=polygons;data.count=6;data.activation.count=6;
+    UG2TrackPolygon polygons[6]={0};UG2TrackCollision data={0};data.polygons=polygons;data.count=6;data.activation.count=6;
     for(int k=0;k<6;k++) {
         float x=10+10*k;
         float points[4][3]={{x,-4,0},{x,4,0},{x,4,8},{x,-4,8}};

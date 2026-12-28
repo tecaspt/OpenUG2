@@ -17,6 +17,7 @@
 #include "gui_view.h"
 #include "career.h"
 #include "garage.h"
+#include "touch_controls.h"
 #include <math.h>
 
 /* Count visible pixels in a 960x720 reference rectangle, scaled with the fixture. */
@@ -118,6 +119,29 @@ static void click(FeMenu *m, SDL_Window *win, int x, int y) {
     e.type = SDL_MOUSEBUTTONUP;
     fem_event(m, &e, win);
 }
+static void mouse_click(FeMenu *m, SDL_Window *win, int x, int y) {
+    SDL_Event e; memset(&e, 0, sizeof e);
+    e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;e.button.x=x;e.button.y=y;
+    fem_event(m,&e,win);e.type=SDL_MOUSEBUTTONUP;fem_event(m,&e,win);
+}
+static void finger_click(FeMenu *m, SDL_Window *win, float x, float y) {
+    SDL_Event e;memset(&e,0,sizeof e);
+    e.type=SDL_FINGERDOWN;e.tfinger.fingerId=1;e.tfinger.x=x;e.tfinger.y=y;
+    fem_event(m,&e,win);e.type=SDL_FINGERUP;fem_event(m,&e,win);
+}
+/* Host browse adapter receives only finger down/up; SDL's duplicate mouse events are suppressed. */
+static void browse_finger_click(FeMenu *m, SDL_Window *win, TouchControls *tc, float x, float y) {
+    SDL_Event e={0}, translated[2]; int w,h;
+    SDL_GetWindowSize(win,&w,&h);
+    e.tfinger.fingerId=19;e.tfinger.x=x;e.tfinger.y=y;
+    e.type=SDL_FINGERDOWN;
+    assert(fem_browse(m));
+    int n=tc_browse_events(tc,&e,w,h,translated);
+    for(int i=0;i<n;i++)fem_event(m,&translated[i],win);
+    e.type=SDL_FINGERUP;
+    n=tc_browse_events(tc,&e,w,h,translated);
+    for(int i=0;i<n;i++)fem_event(m,&translated[i],win);
+}
 static const char *dir;
 static int W = 960, H = 720;
 static FemRequest frames(FeMenu *m, int n, const char *png) {
@@ -153,6 +177,27 @@ static void perf_preview_check(FeMenu *m) {
     assert(fem_screen(m) == FEM_SCR_CAREER_PERF && fem_visual_available(m));
 }
 static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
+    /* The original footer uses Back first and the localized GPS action second. */
+    UgAssets art={0};GvScreen bar={0};
+    assert(ug_assets_open(&art,data,"English",NULL,0));
+    assert(gv_screen_load(&bar,&art,"UI_PC_Help_Bar.fng"));
+    unsigned shown=GV_BAR_BACK|GV_BAR_ACTIVATE_GPS|GV_BAR_DEACTIVATE_GPS;
+    for(int active=0;active<2;active++) {
+        unsigned action=active?GV_BAR_DEACTIVATE_GPS:GV_BAR_ACTIVATE_GPS;
+        uint32_t key=active?0x11159f62u:0x43512519u;
+        gv_helpbar_mask(&bar,&art,0x18400u|action,shown,NULL,NULL);
+        gv_screen_update(&bar,0);
+        int first=ug_scene_find_name(&bar.scene,0xb8a7c6ccu);
+        int second=ug_scene_find_name(&bar.scene,0xb8a7c6cdu);
+        const char *label=ug_strtab_get(&art.strings,key);
+        assert(first>=0 && second>=0 && label && label[0]);
+        assert(!strcmp(bar.scene.nodes[first].text_override,ug_strtab_get(&art.strings,0x1c0787e6u)));
+        assert(!strcmp(bar.scene.nodes[second].text_override,label));
+        unsigned bits[6];float x[6],y[6];
+        assert(gv_helpbar_pills(&bar,0x18400u|action,shown,bits,x,y)==2);
+        assert(bits[0]==GV_BAR_BACK && bits[1]==action);
+    }
+    gv_screen_free(&bar);ug_assets_close(&art);
     CareerData *cd=calloc(1,sizeof *cd); assert(cd && cd_load(cd,data));
     FeMapIcon icons[4]={{0}};
     const char *shops[]={"UC_CAR_LOT","CRIB_1"};
@@ -179,7 +224,7 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
     for(int i=0;i<4;i++) {
         char png[48];snprintf(png,sizeof png,"worldmap-control%d.png",i);
         fem_open_world_map(m,icons,4,icons[i].x,icons[i].y,(float)i*1.57079632679f);
-        frames(m,60,png);report(m,"worldmap");assert(fem_visual_available(m));
+        frames(m,5,png);report(m,"worldmap");assert(fem_visual_available(m));
         const FeWorldMap *state=fem_world_map_state(m);assert(state && state->selected==i);
         float x,y;double wx,wy;
         assert(fwm_project(&state->projection,icons[i].x,icons[i].y,&x,&y));
@@ -196,19 +241,49 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
         assert(r.destination.x==icons[i].x && r.destination.y==icons[i].y);
         assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
     }
-    fem_open_world_map(m,icons,4,icons[0].x,icons[0].y,1);frames(m,30,NULL);
+    fem_open_world_map(m,icons,4,icons[0].x,icons[0].y,1);frames(m,5,NULL);
     const FeWorldMap *state=fem_world_map_state(m);float x,y;
     assert(fwm_project(&state->projection,icons[3].x,icons[3].y,&x,&y));
-    click(m,win,(int)lroundf((x+320)*W/640),(int)lroundf((y+240)*H/480));
+    /* The game host only translates finger taps into pointer clicks on browse screens. */
+    assert(fem_browse(m));
+    TouchControls tc; tc_init(&tc,1,1,0);
+    browse_finger_click(m,win,&tc,(x+320)/640,(y+240)/480);
     assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
-    click(m,win,375,668); /* authored Select Event caption */
+    browse_finger_click(m,win,&tc,810.0f/W,663.0f/H); /* Activate GPS on the in-game help bar */
     assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
-    key(m,SDLK_LEFT); key(m,SDLK_RETURN);
+    finger_click(m,win,170.0f/640,314.0f/480); /* Yes, raw finger events */
     FemRequest touch=frames(m,8,"worldmap-destination.png");
     assert(touch.kind==FEM_REQ_SET_DESTINATION && touch.destination.id==icons[3].id);
+    assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
+    /* Active guidance changes the map action to Deactivate GPS. */
+    fem_world_map_guidance(m,1); frames(m,2,"worldmap-active.png");
+    browse_finger_click(m,win,&tc,810.0f/W,663.0f/H);
+    assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
+    finger_click(m,win,320.0f/640,314.0f/480); /* one-button OK notice */
+    FemRequest clear=frames(m,8,NULL);
+    assert(clear.kind==FEM_REQ_CLEAR_DESTINATION && fem_screen(m)==FEM_SCR_WORLD_MAP);
+    assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
+    fem_world_map_guidance(m,0);frames(m,2,NULL);
+    /* Select a different target with a real mouse, then answer Yes by finger. */
+    assert(fwm_project(&state->projection,icons[2].x,icons[2].y,&x,&y));
+    mouse_click(m,win,(int)lroundf((x+320)*W/640),(int)lroundf((y+240)*H/480));
+    assert(fem_world_map_state(m)->selected==2);
+    mouse_click(m,win,810,663);
+    assert(frames(m,2,NULL).kind==FEM_REQ_NONE);
+    finger_click(m,win,170.0f/640,314.0f/480);
+    click(m,win,255,471); /* SDL may also generate a touch-mouse click for that finger. */
+    FemRequest replacement=frames(m,8,NULL);
+    assert(replacement.kind==FEM_REQ_SET_DESTINATION && replacement.destination.id==icons[2].id);
+    assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
+    fem_world_map_guidance(m,1);frames(m,2,NULL);
+    key(m,SDLK_RETURN);frames(m,2,NULL);
+    key(m,SDLK_ESCAPE); /* Back on the one-button notice has its OK response. */
+    assert(frames(m,8,NULL).kind==FEM_REQ_CLEAR_DESTINATION);
+    assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
+    fem_world_map_guidance(m,0);
     fem_open_world_map(m,icons,4,icons[0].x,icons[0].y,0);frames(m,5,NULL);
     SDL_Event e={0};e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;
-    e.button.x=375;e.button.y=668;e.button.which=SDL_TOUCH_MOUSEID;fem_event(m,&e,win);
+    e.button.x=810;e.button.y=663;e.button.which=SDL_TOUCH_MOUSEID;fem_event(m,&e,win);
     SDL_Event lost={0};lost.type=SDL_WINDOWEVENT;lost.window.event=SDL_WINDOWEVENT_FOCUS_LOST;fem_event(m,&lost,win);
     e.type=SDL_MOUSEBUTTONUP;fem_event(m,&e,win);
     assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
@@ -216,8 +291,15 @@ static void worldmap_checks(FeMenu *m, SDL_Window *win, const char *data) {
     fem_open_world_map(m,NULL,0,icons[0].x,icons[0].y,0);frames(m,5,NULL);key(m,SDLK_RETURN);
     assert(frames(m,1,NULL).kind==FEM_REQ_NONE);key(m,SDLK_ESCAPE);
     assert(frames(m,1,NULL).kind==FEM_REQ_CAREER_ROAM);
+    fem_open_world_map(m,NULL,0,icons[0].x,icons[0].y,0);
+    fem_world_map_guidance(m,1);frames(m,5,NULL);
+    mouse_click(m,win,810,663);frames(m,2,NULL);
+    mouse_click(m,win,480,471); /* centered OK on the single-button notice */
+    assert(frames(m,8,NULL).kind==FEM_REQ_CLEAR_DESTINATION);
+    assert(frames(m,1,NULL).kind==FEM_REQ_NONE);
+    fem_world_map_guidance(m,0);
     fem_open_world_map(m,icons,4,icons[0].x,icons[0].y,0);frames(m,5,NULL);
-    click(m,win,145,680);assert(frames(m,1,NULL).kind==FEM_REQ_CAREER_ROAM);
+    click(m,win,155,663);assert(frames(m,1,NULL).kind==FEM_REQ_CAREER_ROAM);
     free(cd);
 }
 static void pause_key(PauseMenu *p, SDL_Keycode k) {
@@ -343,6 +425,31 @@ static void lot_logo_check(const char *root) {
 }
 
 static int sms_read_ok(void *user,uint32_t hash) { (void)user;(void)hash; return 1; }
+static int tip_sms_read(void *user,uint32_t hash) { return cr_sms_read((CareerState *)user,hash); }
+/* A collected airport tip is a received SMS; exercise the ordinary mailbox by both inputs. */
+static void tip_sms_check(FeMenu *m, SDL_Window *win, const char *data) {
+    CareerData *cd=calloc(1,sizeof *cd); CareerState *st=calloc(1,sizeof *st);
+    assert(cd && st && cd_load(cd,data));
+    uint32_t hash=0x5f04c43au; int at=cd_find_sms(cd,hash); assert(at>=0);
+    UgAssets assets={0}; assert(ug_assets_open(&assets,data,"English",NULL,0));
+    FeSmsItem item={0}; assert(fe_sms_build(cd,&assets.strings,&at,1,&item,1)==1);
+    const char *subject=ug_strtab_get(&assets.strings,0x3a64a189u);
+    const char *body=ug_strtab_get(&assets.strings,0x22c71a87u);
+    assert(subject && body && subject[0] && body[0]);
+    assert(!strcmp(item.subject,subject) && !strcmp(item.body,body));
+    ug_assets_close(&assets);
+    assert(cr_sms_receive(st,hash,0));
+    fem_open_sms(m,cd,st,tip_sms_read,st);frames(m,5,NULL);
+    key(m,SDLK_RETURN);frames(m,8,"tip-sms-keyboard.png");
+    assert(st->sms[0].read && fem_screen(m)==FEM_SCR_SMS && fem_visual_available(m));
+    st->sms[0].read=0;
+    fem_open_sms(m,cd,st,tip_sms_read,st);frames(m,5,NULL);
+    TouchControls tc;tc_init(&tc,1,1,0);
+    browse_finger_click(m,win,&tc,103.0f/640,442.0f/480);
+    frames(m,8,"tip-sms-touch.png");
+    assert(st->sms[0].read && fem_screen(m)==FEM_SCR_SMS && fem_visual_available(m));
+    fem_close(m);free(st);free(cd);
+}
 static unsigned char *grab(FeMenu *m) {
     unsigned char *px=malloc((size_t)W*H*3);
     rhi_frame_begin(NULL);static const float black[4]={0,0,0,1};rhi_cmd_clear_main(black,1);fem_draw(m,W,H);
@@ -451,11 +558,11 @@ static void bar_screens_check(SDL_Window *win,const char *data,const GameCatalog
         pill_click(m,win,p[0]);frames(m,30,"pills-mailbox-read.png");
         pill_click(m,win,(Pill){220,203});assert(frames(m,30,NULL).kind==FEM_REQ_NONE && fem_screen(m)==FEM_SCR_SMS);
     }
-    {   /* the driving map is UI_InGame_WorldMap, 0x18400: Back alone */
-        const Pill p={-217,202};
+    {   /* Retail appends Activate GPS to the driving map's Back bar. */
+        const Pill p[2]={{-217,202},{220,202}};
         FeMapIcon icon={0};icon.kind=FWM_ICON_SHOP;icon.label_key=ug_hash_upper("MINIMAP_GARAGE");
-        fem_open_world_map(m,&icon,1,0,0,0);pills_check(m,"worldmap",1,&p);
-        pill_click(m,win,p);assert(frames(m,8,NULL).kind==FEM_REQ_CAREER_ROAM);
+        fem_open_world_map(m,&icon,1,0,0,0);pills_check(m,"worldmap",2,p);
+        pill_click(m,win,p[0]);assert(frames(m,8,NULL).kind==FEM_REQ_CAREER_ROAM);
     }
     const Pill three[3]={QUIT,CONT,BACK3};
     fem_open(m,FEM_SCR_PROFILE);pills_check(m,"profile",3,three);
@@ -468,6 +575,14 @@ static void bar_screens_check(SDL_Window *win,const char *data,const GameCatalog
     {const Pill sub[2]={QUIT,CONT};pills_check(m,"options-page",2,sub);}
     pill_click(m,win,CONT);frames(m,45,NULL);assert(fem_screen(m)==FEM_SCR_OPTIONS);
     fem_open_crib(m);pills_check(m,"crib",3,three);
+    {   /* Back to Main goes through the host before a profile can be changed. */
+        for (int i = 1; i < FE_CRIB_COUNT; i++) { key(m, SDLK_RIGHT); frames(m, 15, NULL); }
+        key(m, SDLK_RETURN);
+        FemRequest r = frames(m, 30, NULL);
+        assert(r.kind == FEM_REQ_CRIB && r.event_id == FE_CRIB_MAIN_MENU);
+        assert(fem_screen(m) == FEM_SCR_CRIB);
+        fem_open_crib(m); frames(m, 45, NULL);
+    }
     pill_click(m,win,BACK3);assert(frames(m,30,NULL).kind!=FEM_REQ_QUIT);
     fem_open_crib_rewards(m,~0u);pills_check(m,"crib-rewards",3,three);
     pill_click(m,win,BACK3);frames(m,30,NULL);assert(fem_screen(m)==FEM_SCR_CRIB);
@@ -508,6 +623,14 @@ int main(int argc, char **argv) {
     SDL_Window *win = SDL_CreateWindow("fe smoke", 0, 0, W, H, rhi_window_flags(RHI_BACKEND_DEFAULT) | SDL_WINDOW_HIDDEN);
     RhiDeviceDesc dev = { RHI_BACKEND_DEFAULT, 0, win };
     if (rhi_device_create(&dev) != RHI_OK) { printf("rhi fail\n"); return 1; }
+    if (getenv("FE_WORLDMAP_ONLY")) {
+        FeMenu *one=fem_create(argv[1],NULL,1);assert(one);
+        fem_set_current(one,"MIATA","STREAML4RA");
+        worldmap_checks(one,win,argv[1]);
+        tip_sms_check(one,win,argv[1]);
+        fem_destroy(one);rhi_device_destroy();
+        return 0;
+    }
     if (getenv("FE_BARS_ONLY")) {   /* only the help-bar screens */
         static GameCatalog none;
         bar_screens_check(win, argv[1], &none, dir);
@@ -697,8 +820,28 @@ int main(int argc, char **argv) {
         key(m,SDLK_RIGHT);frames(m,15,NULL);assert(!strcmp(fem_preview_car(m),"RX7"));
         click(m,win,594,664);frames(m,30,"lot_must_buy.png") /* help-bar Back pill */;assert(fem_screen(m)==FEM_SCR_CAREER_LOT);
         click(m,win,480,360);frames(m,30,"lot_confirm.png");
-        click(m,win,255,471) /* Yes: button group (-150,74) in 640x480, FrontB 0x4e7480 */;FemRequest b=frames(m,15,NULL) /* result after the 180 ms Call / 140 ms Forward exit */;
+        /* The purchase question receives native touches, never the duplicate
+         * mouse pair. Only the first answer in one event poll can win. */
+        assert(fem_lot_confirming(m) && !fem_browse(m));
+        click(m,win,255,471);
+        assert(frames(m,15,NULL).kind==FEM_REQ_NONE && fem_lot_confirming(m));
+        SDL_Event finger={0},back={0};
+        finger.type=SDL_FINGERDOWN;finger.tfinger.fingerId=3;
+        finger.tfinger.x=170.f/640;finger.tfinger.y=314.f/480;
+        back.type=SDL_MOUSEBUTTONDOWN;back.button.button=SDL_BUTTON_RIGHT;
+        fem_event(m,&finger,win);
+        assert(frames(m,10,NULL).kind==FEM_REQ_NONE && fem_lot_confirming(m));
+        fem_event(m,&back,win);
+        finger.type=SDL_FINGERUP;fem_event(m,&finger,win);
+        assert(frames(m,15,NULL).kind==FEM_REQ_NONE && !fem_lot_confirming(m));
+        click(m,win,480,360);frames(m,15,NULL);
+        assert(fem_lot_confirming(m) && !fem_browse(m));
+        finger_click(m,win,170.f/640,314.f/480);
+        fem_event(m,&back,win);
+        click(m,win,255,471);
+        FemRequest b=frames(m,15,NULL);
         printf("lot request=%d car=%s\n",b.kind,b.car);assert(b.kind==FEM_REQ_LOT_BUY && !strcmp(b.car,"RX7"));
+        assert(frames(m,10,NULL).kind==FEM_REQ_NONE);
         lot[0].owned=1;fem_open_lot(m,lot,2,0,12345);key(m,SDLK_LEFT);frames(m,1,NULL);key(m,SDLK_RETURN);frames(m,30,"lot_same_car.png");
         key(m,SDLK_ESCAPE);assert(frames(m,2,NULL).kind==FEM_REQ_CAREER_ROAM);
     }

@@ -23,9 +23,15 @@ typedef enum {
     FEL_MSG_NONE = 0,        /* CAREER_CAR_LOT_TITLE 0x7edc9715 "Car Lot" */
     FEL_MSG_MUST_BUY,        /* CAR_LOT_MUST_BUY 0x272ebeba */
     FEL_MSG_SAME_CAR,        /* CAR_SELECT_SAME_CAR 0x7ee84e4e, %s = car display name */
-    FEL_MSG_FULL, FEL_MSG_NO_FUNDS
+    FEL_MSG_FULL, FEL_MSG_NO_FUNDS, FEL_MSG_SAVE_FAILED, FEL_MSG_UNAVAILABLE
 } FelMsg;
 typedef enum { FEL_EV_NONE = 0, FEL_EV_BUY, FEL_EV_LEAVE } FelEvent;
+
+typedef struct {
+    int button, touch;             /* zero button disarms the press */
+    int64_t device, finger;
+    float x, y;
+} FelPress;
 
 typedef struct FeLot {
     FeLotCar car[FEL_MAX];
@@ -33,10 +39,12 @@ typedef struct FeLot {
     uint32_t make_logo[FEL_MAX];
     int must_buy;            /* Back is refused (CAR_LOT_MUST_BUY) until a car is bought */
     GuiDialog purchase;
+    FelPress press;
     FelMsg msg;
     long long bank;
     float preview_wait;
     char preview[32];        /* car for the 3D preview, after the same 0.3 s debounce as QR Car Select */
+    int preview_blocked;     /* asset failure suppresses dwell until selection changes */
     float header_scale;      /* view: scale the header carries (1 = authored size) */
     char caption[192], question[512], cash[48], status[160];
 } FeLot;
@@ -44,6 +52,10 @@ typedef struct FeLot {
 /* Copies at most FEL_MAX cars; selection starts on the first car not owned (else the first). */
 void fel_open(FeLot *l, const FeLotCar *cars, int n, int must_buy, long long bank);
 /* A must-buy visit cannot return to free roam without a purchase. */
+void fel_buy_failed(FeLot *l, const char *model, int save_failed);
+/* Dispatch modal events in arrival order. A nonpositive window size disables pointer answers. */
+union SDL_Event;
+GdInput fel_dialog_event(FeLot *l, const union SDL_Event *e, int w, int h);
 int fel_leave_allowed(int must_buy);
 /* Browses the lot or routes input to the active purchase dialog. */
 FelEvent fel_input(FeLot *l, int in);

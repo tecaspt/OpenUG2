@@ -61,6 +61,20 @@ static void gaps(void) {
     hud_race_leaderboard_text(&g,&s,0,out);assert(!strcmp(out,"No Profile"));
     s.leaderboard_name[0]="Test Profile";
     hud_race_leaderboard_text(&g,&s,0,out);assert(!strcmp(out,"Test Profile"));
+    s.leaderboard_drift=1;s.elapsed_seconds=0;
+    hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"Rival A"));
+    s.leaderboard_sort_value[0]=10;s.leaderboard_sort_value[1]=30;s.leaderboard_sort_value[2]=20;
+    int order[6];hud_race_leaderboard_order(&s,order);assert(order[0]==1&&order[1]==2&&order[2]==0);
+    s.leaderboard_place[0]=s.leaderboard_place[1]=1;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==1&&order[1]==0&&order[2]==2);
+    s.leaderboard_place[1]=0;
+    s.leaderboard_drift=0;s.leaderboard_place[0]=1;s.leaderboard_out[1]=1;s.leaderboard_place[1]=3;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==2&&order[2]==1);
+    s.leaderboard_out[2]=1;s.leaderboard_place[2]=2;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==2&&order[2]==1);
+    s.network_outrun=1;s.leaderboard_progress[0]=0;s.leaderboard_progress[1]=-1;s.leaderboard_progress[2]=-2;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1&&order[2]==2);
+    s.network_outrun=0;
     s.leaderboard_finished[1]=1;s.leaderboard_finished_text="Finished";
     hud_race_leaderboard_text(&g,&s,1,out);assert(!strcmp(out,"Finished"));
     s.elapsed_seconds=10;
@@ -108,9 +122,11 @@ static void fields(void) {
     s.racing=1;s.position=2;s.cars=4;
     assert(hud_race_text(&s,HR_POSITION,out)&&!strcmp(out,"2"));
     assert(hud_race_text(&s,HR_ORDINAL,out)&&!strcmp(out,"nd"));
+    s.hide_position=1;assert(!hud_race_text(&s,HR_POSITION,out)&&!hud_race_text(&s,HR_CARS,out));s.hide_position=0;
     s.position=11;s.cars=12;assert(hud_race_text(&s,HR_ORDINAL,out)&&!strcmp(out,"th"));
     s.position=13;s.cars=12;assert(!hud_race_text(&s,HR_POSITION,out));
     s.circuit=1;s.lap=2;s.laps=3;assert(hud_race_text(&s,HR_LAP,out)&&!strcmp(out,"2"));
+    s.hide_laps=1;assert(!hud_race_text(&s,HR_LAP,out)&&!hud_race_text(&s,HR_LAPS,out)&&hud_race_text(&s,HR_POSITION,out)==0);s.hide_laps=0;
     s.lap=4;assert(hud_race_text(&s,HR_LAP,out)&&!strcmp(out,"3"));
     s.circuit=0;s.sprint_progress=.426f;
     assert(hud_race_text(&s,HR_LAP_LABEL,out)&&!strcmp(out,"Complete"));
@@ -200,6 +216,7 @@ static void package_rejections(void) {
 static void m9(void){
  HudState s={0};assert(!hud_race_box_laps(&s));
  s.racing=1;s.circuit=1;s.laps=3;assert(hud_race_box_laps(&s));
+ s.hide_laps=1;assert(!hud_race_box_laps(&s));s.hide_laps=0;
  s.race_kind=N2_RACE_DRAG;assert(!hud_race_box_laps(&s));s.race_kind=N2_RACE_CIRCUIT;
  s.circuit=0;assert(!hud_race_box_laps(&s));s.circuit=1;s.laps=0;assert(!hud_race_box_laps(&s));
  double f=-1;char t[64];HudState o={0};
@@ -272,6 +289,18 @@ static void powerslide(void) {
 }
 static void nearmiss(void) {
  HudNearMiss n={0}; HudAccidentChain ch={1}; double t;
+ {
+  /* A shop scene cut or recovery can move an armed candidate far away. */
+  HudNearMiss stale[2]={{.active=1},{.active=1,.invalid=1}};
+  HudPowerSlide slide={.state=HUD_PS_SHOW,.score=200};
+  double contact=12;
+  hud_style_detectors_reset(stale,2,&slide,NULL);
+  assert(!stale[0].active && !stale[1].active && !stale[1].invalid);
+  assert(!slide.state && !slide.score && contact==12);
+  assert(!hud_nearmiss_step(&stale[0],1,2.0f,37,25,15,contact,0));
+  hud_style_detectors_reset(stale,2,&slide,&contact);
+  assert(contact==-1e9);
+ }
  /* 25 m/s player vs oncoming 12 m/s: relative 37 > 35.76 */
  assert(!hud_nearmiss_step(&n,1,1.0f,37,25,10,-9,0));
  assert(!hud_nearmiss_step(&n,1,1.5f,37,25,10.02,-9,0));

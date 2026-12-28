@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static int fails, checks;
 #define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -134,6 +135,162 @@ static int zone_centre_of(const CareerHost *ch, uint32_t zone_hash, float *x, fl
     return 1;
 }
 
+typedef struct {
+    CareerHost *host;
+    const CareerState *before;
+    const char *car;
+    int price, calls, valid, succeed;
+} LotPreparation;
+
+static int prepare_lot(void *ctx, const CareerState *proposed, int index)
+{
+    LotPreparation *p = ctx;
+    p->calls++;
+    p->valid = index == 1 && !memcmp(&p->host->st, p->before, sizeof *p->before) &&
+               proposed->bank == p->before->bank - p->price &&
+               proposed->nowned == p->before->nowned + 1 &&
+               cr_owns(proposed, p->car) && !strcmp(proposed->car, p->car);
+    return p->succeed;
+}
+
+/* Exercise a failed save on an isolated copy, then retry at the same lot.
+ * A missing directory exercises host rollback, not replacement of an existing file. */
+static void paid_lot_check(const CareerHost *original, const char *tmp, float lx, float ly)
+{
+    static CareerHost purchase;
+    static CareerState before, loaded;
+    CrLotCar paid[64];
+    GfLaunch retry, unchanged;
+    char root[256], profile_dir[288], missing[256];
+    purchase = *original;
+    purchase.st.bank = 20000000;
+    int count = ch_lot_list(&purchase, paid, 64), chosen = -1;
+    for (int i = 0; i < count; i++)
+        if (!paid[i].owned && paid[i].price > 0 && paid[i].price <= purchase.st.bank) {
+            chosen = i;
+            break;
+        }
+    CHECK(chosen >= 0, "an eligible paid car is available for the save-failure test");
+    if (chosen < 0) return;
+    int n = snprintf(root, sizeof root, "%s/lot-save-XXXXXX", tmp);
+    if (n <= 0 || (size_t)n + sizeof "/missing/subdir" > sizeof root || !mkdtemp(root)) {
+        CHECK(0, "create isolated lot-purchase save root");
+        return;
+    }
+    snprintf(profile_dir, sizeof profile_dir, "%s/LOTTEST", root);
+    if (mkdir(profile_dir, 0700) != 0) {
+        CHECK(0, "create isolated lot-purchase profile");
+        CHECK(!rmdir(root), "remove empty test root");
+        return;
+    }
+    memcpy(missing, root, (size_t)n);
+    memcpy(missing+n, "/missing/subdir", sizeof "/missing/subdir");
+    snprintf(purchase.root, sizeof purchase.root, "%s", root);
+    snprintf(purchase.profile, sizeof purchase.profile, "LOTTEST");
+    before = purchase.st;
+    int baseline = cr_save_file(root, purchase.profile, &before);
+    CHECK(baseline == ST_OK, "save the original paid-lot state");
+    if (baseline == ST_OK) {
+        CrOutcome prior = {{17, 19}, 23, 29, 31}, accepted;
+        float prior_spawn[] = {23.f, 19.f, 17.f, 11.f};
+        purchase.outcome = prior;
+        purchase.spawn_valid = 1;
+        purchase.at_shop = -1;
+        memcpy(purchase.spawn, prior_spawn, sizeof prior_spawn);
+        memset(&retry, 0xa5, sizeof retry);
+        memcpy(&unchanged, &retry, sizeof unchanged);
+        char models[2][64];
+        snprintf(models[0], sizeof models[0], "%s", before.car);
+        snprintf(models[1], sizeof models[1], "%s", paid[chosen].name);
+        int pending = 0;
+        LotPreparation prep = {&purchase, &before, paid[chosen].name, paid[chosen].price, 0, 0, 1};
+        CHECK(!ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 1, prepare_lot, &prep, &retry, &pending) &&
+              purchase.lot_rc == CR_LOT_E_ARG && pending == 0 &&
+              !memcmp(&before, &purchase.st, sizeof before) && !memcmp(&retry, &unchanged, sizeof retry),
+              "a car missing from the load list cannot be bought");
+        CHECK(prep.calls == 0, "missing model does not invoke preparation");
+        snprintf(models[0], sizeof models[0], "%s", paid[chosen].name);
+        CHECK(!ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 2, prepare_lot, &prep, &retry, &pending) &&
+              purchase.lot_rc == CR_LOT_E_ARG && prep.calls == 0 && pending == 0 &&
+              !memcmp(&before, &purchase.st, sizeof before) && !memcmp(&retry, &unchanged, sizeof retry),
+              "duplicate models cannot be selected");
+        snprintf(models[0], sizeof models[0], "%s", before.car);
+        CHECK(!ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 2, NULL, &prep, &retry, &pending) &&
+              purchase.lot_rc == CR_LOT_E_ARG && prep.calls == 0, "preparation callback is required");
+        prep.succeed = 0;
+        CHECK(!ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 2, prepare_lot, &prep, &retry, &pending) &&
+              purchase.lot_rc == CR_LOT_E_ARG && prep.calls == 1 && prep.valid && pending == 0 &&
+              !memcmp(&before, &purchase.st, sizeof before) && !memcmp(&retry, &unchanged, sizeof retry) &&
+              !memcmp(&purchase.outcome, &prior, sizeof prior) && purchase.spawn_valid == 1 &&
+              purchase.at_shop == -1 && !memcmp(purchase.spawn, prior_spawn, sizeof prior_spawn) &&
+              !strcmp(purchase.last, "career: selected car is unavailable"),
+              "failed preparation leaves live state and outputs unchanged");
+        CHECK(cr_load_file(root, purchase.profile, &loaded) == ST_OK &&
+              loaded.bank == before.bank && loaded.nowned == before.nowned &&
+              !strcmp(loaded.car, before.car), "failed preparation leaves the save unchanged");
+        prep.succeed = 1;
+        prep.calls = 0;
+        snprintf(purchase.root, sizeof purchase.root, "%s", missing);
+        CHECK(!ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 2, prepare_lot, &prep, &retry, &pending) &&
+              pending == 0 && prep.calls == 1 && prep.valid &&
+              purchase.lot_rc == CR_LOT_E_SAVE &&
+              !memcmp(&before, &purchase.st, sizeof before) &&
+              !memcmp(&unchanged, &retry, sizeof retry),
+              "failed paid purchase restores state and does not launch a new car");
+        CHECK(!strcmp(purchase.last, "career: lot purchase could not be saved") &&
+              purchase.outcome.reward.cash == prior.reward.cash &&
+              purchase.outcome.reward.rep == prior.reward.rep &&
+              purchase.outcome.first_win == prior.first_win &&
+              purchase.outcome.stage_before == prior.stage_before &&
+              purchase.outcome.stage_after == prior.stage_after &&
+              purchase.spawn_valid == 1 && purchase.at_shop == -1 &&
+              !memcmp(purchase.spawn, prior_spawn, sizeof prior_spawn),
+              "save failure retains the prior outcome and spawn, with a specific diagnostic");
+        CHECK(cr_load_file(root, purchase.profile, &loaded) == ST_OK &&
+              loaded.bank == before.bank && loaded.nowned == before.nowned &&
+              !strcmp(loaded.car, before.car) && !cr_owns(&loaded, paid[chosen].name),
+              "the separate baseline still reloads after the failed purchase");
+        purchase.at_shop = original->at_shop;
+        snprintf(purchase.root, sizeof purchase.root, "%s", root);
+        prep.calls = 0;
+        int bought = ch_lot_buy_for_load(&purchase, paid[chosen].name, models, 2, prepare_lot, &prep, &retry, &pending);
+        CHECK(bought && prep.calls == 1 && prep.valid && pending == 1 && !strcmp(models[pending], retry.car) &&
+              purchase.st.bank == before.bank - paid[chosen].price &&
+              purchase.st.nowned == before.nowned + 1 &&
+              cr_owns(&purchase.st, paid[chosen].name) &&
+              !strcmp(purchase.st.car, paid[chosen].name) &&
+              retry.free_run && !strcmp(retry.car, paid[chosen].name) &&
+              purchase.outcome.stage_before == before.stage &&
+              purchase.outcome.stage_after == purchase.st.stage,
+              "retry buys the selected car and charges once");
+        float sp[4];
+        CHECK(bought && !strcmp(retry.track, CH_CITY_TRACK) && purchase.at_shop == original->at_shop &&
+              ch_take_spawn(&purchase, sp) && sp[0] == lx && sp[1] == ly,
+              "successful retry launches in the city at the original lot");
+        accepted = purchase.outcome;
+        CHECK(!ch_lot_buy(&purchase, paid[chosen].name, &retry) &&
+              purchase.lot_rc == CR_LOT_E_SAME &&
+              purchase.st.bank == before.bank - paid[chosen].price &&
+              purchase.outcome.reward.cash == accepted.reward.cash &&
+              purchase.outcome.reward.rep == accepted.reward.rep &&
+              purchase.outcome.first_win == accepted.first_win &&
+              purchase.outcome.stage_before == accepted.stage_before &&
+              purchase.outcome.stage_after == accepted.stage_after,
+              "repeating the accepted purchase cannot charge again");
+        CHECK(cr_load_file(root, purchase.profile, &loaded) == ST_OK &&
+              loaded.bank == before.bank - paid[chosen].price &&
+              loaded.nowned == before.nowned + 1 &&
+              cr_owns(&loaded, before.car) && cr_owns(&loaded, paid[chosen].name) &&
+              !strcmp(loaded.car, paid[chosen].name),
+              "the purchased car and single charge survive reload");
+        char file[384];
+        snprintf(file, sizeof file, "%s/%s", profile_dir, CR_FILE_NAME);
+        CHECK(!remove(file), "remove test purchase");
+    }
+    CHECK(!rmdir(profile_dir), "remove empty lot profile");
+    CHECK(!rmdir(root), "remove empty test root");
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: career_host_check DATAROOT TMPDIR\n"); return 2; }
@@ -156,15 +313,32 @@ int main(int argc, char **argv)
         ch_first_message_shown(&msg);
         CHECK(!ch_first_message(&msg,name,&hash), "startup message opens only once");
     }
+    {
+        static CareerHost failure;
+        failure=ch; failure.active=1;
+        snprintf(failure.root,sizeof failure.root,"%s/nonexistent/subdir",argv[2]);
+        snprintf(failure.profile,sizeof failure.profile,"SMSFAIL");
+        CHECK(cr_sms_receive(&failure.st,0x12345678u,0), "seed receipt for failed save");
+        CareerState before=failure.st;
+        CHECK(!ch_sms_delete(&failure,0x12345678u) && !memcmp(&before,&failure.st,sizeof before),
+              "failed deletion save rolls back receipt and unrelated state");
+    }
     CHECK(ch.cd.nshop == 24 && ch.cd.nunlock == 24, "shops %d unlocks %d", ch.cd.nshop, ch.cd.nunlock);
     char prof[512]; snprintf(prof, sizeof prof, "%s/CAREERT", argv[2]); mkdir(prof, 0700);
     { char f[640]; snprintf(f, sizeof f, "%s/%s", prof, CR_FILE_NAME); remove(f); }   /* start without a save */
 
     GfLaunch gl;
     CrLotCar lot[64];
-    float lx, ly, cx, cy, sp[4];
+    float lx=0, ly=0, cx=0, cy=0, sp[4];
     HudMapIcon ic[64];
+    CareerState quit_saved;
+    CHECK(ch_save_on_quit(&ch, argv[2], "CAREERT") == ST_OK &&
+          cr_load_file(argv[2], "CAREERT", &quit_saved) == ST_E_NOTFOUND,
+          "quit before a career starts leaves no save");
     CHECK(!ch_begin(&ch, 0, argv[2], "CAREERT", "GOLF", &gl), "continue without a save must fail");
+    CHECK(ch_save_on_quit(&ch, argv[2], "CAREERT") == ST_OK &&
+          cr_load_file(argv[2], "CAREERT", &quit_saved) == ST_E_NOTFOUND,
+          "quit after failed continue leaves no save");
 
     /* Task AX, the sequence itself, on its own profile: a new career answers with the prologue launch in the
      * car the data names (the 350Z, event 4011), and closing that drive leaves the career owning it and placed
@@ -314,6 +488,7 @@ int main(int argc, char **argv)
     printf("%s\n", ch.last);
     CHECK(!strncmp(ch.last, "career: bought FOCUS", 20), "bought log");
     CHECK(gl.free_run && !strcmp(gl.car, "FOCUS") && !strcmp(ch.st.car, "FOCUS") && cr_owns(&ch.st, "FOCUS"), "now FOCUS");
+    paid_lot_check(&ch, argv[2], lx, ly);
     CHECK(ch_take_spawn(&ch, sp) && sp[0] == lx && sp[1] == ly, "spawn at the lot marker after buying");
     CHECK(ch.st.stage == 0, "still stage 0 after the lot (stage %d)", ch.st.stage);
     CHECK(!ch_lot_buy(&ch, "FOCUS", &gl) && ch.lot_rc == CR_LOT_E_SAME, "same car refused");
@@ -419,6 +594,7 @@ int main(int argc, char **argv)
         CHECK(zone_of(&ch, r, &x, &y), "zone for %s", ch.cd.race[r].name);
         CHECK(ch_zone(&ch, x, y, 50.0f) < 0, "too fast must not engage");
         CHECK(ch_prompt(&ch, x, y, 0.0f, 0.0f, NULL, buf, sizeof buf) != NULL, "prompt in zone %s", ch.cd.race[r].name);
+        CHECK(strstr(buf, ch.cd.race[r].name) != NULL, "prompt names career race independently of loaded city");
         CHECK(ch_prompt(&ch, x + 500.0f, y + 500.0f, 0.0f, 0.0f, NULL, buf, sizeof buf) == NULL, "no prompt far away");
         /* Retail copies the vehicle pose (0x5411dc), so supply a nonzero vehicle height at this data event. */
         const float vehicle_z = 37.25f, vehicle_heading = 1.0f;
@@ -436,6 +612,21 @@ int main(int argc, char **argv)
         CHECK(!gl.free_run && gl.event_id == ch.cd.race[r].heat[0].track, "launch event %d", gl.event_id);
         CHECK(ch_icons(&ch, ic, 64) == 0, "no icons while racing");
         int64_t bank = ch.st.bank;
+        if (k == 0) {
+            int nrec = ch.st.nrec;
+            unsigned entered = ch.st.entered, won = ch.st.won;
+            int marker = cd_find_marker(&ch.cd, ch.cd.race[r].name_hash);
+            int zone = cd_find_zone(&ch.cd, ch.cd.race[r].locator_hash);
+            CHECK(ch_explore(&ch, "GOLF", &gl) && gl.free_run, "pause explore leaves race");
+            CHECK(ch.st.nrec == nrec && ch.st.entered == entered && ch.st.won == won && ch.st.bank == bank,
+                  "pause explore records no attempt, win or reward");
+            float sp[4]; CHECK(ch_take_spawn(&ch, sp), "pause explore has a city spawn");
+            CHECK(marker >= 0 ? sp[0] == ch.cd.marker[marker].x && sp[1] == ch.cd.marker[marker].y &&
+                  sp[2] == ch.cd.marker[marker].z : zone >= 0 && sp[0] == ch.cd.zone[zone].cx && sp[1] == ch.cd.zone[zone].cy,
+                  "pause explore stands at event marker");
+            CHECK(ch_engage(&ch, x, y, vehicle_z, vehicle_heading, 0.0f, "GOLF", &gl) == r,
+                  "pause explore leaves event available");
+        }
         if (k == 0) {   /* first attempt lost: no pay, still available */
             CHECK(ch_on_result(&ch, (CrResult){.place = 3, .ncars = 4, .seconds = 100.0}), "apply loss");
             CHECK(ch.st.bank == bank, "loss pays nothing");
@@ -464,7 +655,81 @@ int main(int argc, char **argv)
     nicon = ch_icons(&ch, ic, 64);
     printf("stage %d: %d icons, bank %lld rep %u\n", ch.st.stage, nicon, (long long)ch.st.bank, ch.st.rep);
     CHECK(nicon > 0, "stage 2 has events");
-    ch_suspend(&ch, 10.0f, 20.0f, 0.0f, 0.5f);
+    ch_suspend(&ch, 10.0f, 20.0f, 0.0f, 0.5f, 1);
+    {
+        static CareerHost probe;
+        CareerState saved;
+        int64_t bank = ch.st.bank;
+        char alternate_root[512];
+        snprintf(alternate_root, sizeof alternate_root, "%s/.", argv[2]);
+        probe = ch;
+        probe.st.bank = bank + 1;
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank,
+              "quit while suspended leaves the saved bank unchanged");
+        probe.active = 1;
+        ch_suspend(&probe, 30.0f, 40.0f, 0.0f, 1.0f, 0);
+        CHECK(!probe.active && !probe.suspend_save_pending &&
+              ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK &&
+              saved.bank == bank && saved.pose[0] == 10.0f && saved.pose[1] == 20.0f,
+              "leaving the crib without autosave detaches without a write or retry");
+        probe.active = 1;
+        probe.loaded = 0;
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank,
+              "quit without loaded career data leaves the save unchanged");
+        probe.loaded = 1;
+        probe.st.started = 0;
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank,
+              "quit with an unstarted career leaves the save unchanged");
+        probe.st.started = 1;
+        CHECK(ch_save_on_quit(&probe, alternate_root, "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank,
+              "quit with a different root leaves the save unchanged");
+        snprintf(probe.profile, sizeof probe.profile, "OTHER");
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank,
+              "quit with a different profile leaves the save unchanged");
+        snprintf(probe.profile, sizeof probe.profile, "CAREERT");
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank + 1,
+              "quit saves the matching live career");
+        probe.st.bank = bank;
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK,
+              "restore the saved bank for the continue checks");
+        snprintf(probe.root, sizeof probe.root, "%s/nonexistent/subdir", argv[2]);
+        CHECK(ch_save_on_quit(&probe, probe.root, probe.profile) != ST_OK,
+              "quit reports a matching career save failure");
+        probe.st.bank = bank + 2;
+        ch_suspend(&probe, 30.0f, 40.0f, 0.0f, 1.0f, 1);
+        CHECK(!probe.active && probe.suspend_save_pending,
+              "failed suspension leaves an inactive career pending save");
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              probe.suspend_save_pending && cr_load_file(argv[2], "CAREERT", &saved) == ST_OK &&
+              saved.bank == bank && saved.pose[0] == 10.0f && saved.pose[1] == 20.0f,
+              "a different owner does not consume the pending suspension");
+        snprintf(probe.root, sizeof probe.root, "%s", argv[2]);
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              !probe.suspend_save_pending && cr_load_file(argv[2], "CAREERT", &saved) == ST_OK &&
+              saved.bank == bank + 2 && saved.pose[0] == 30.0f && saved.pose[1] == 40.0f &&
+              saved.pose[3] == 1.0f, "matching quit retries the suspended state");
+        probe.st.bank = bank + 3;
+        CHECK(ch_save_on_quit(&probe, argv[2], "CAREERT") == ST_OK &&
+              cr_load_file(argv[2], "CAREERT", &saved) == ST_OK && saved.bank == bank + 2,
+              "a second quit does not rewrite a completed suspension");
+        CHECK(cr_save_file(argv[2], "CAREERT", &ch.st) == ST_OK,
+              "restore the original suspension for the continue checks");
+        probe.active = 1;
+        snprintf(probe.root, sizeof probe.root, "%s/nonexistent/subdir", argv[2]);
+        ch_suspend(&probe, 30.0f, 40.0f, 0.0f, 1.0f, 1);
+        CHECK(!probe.active && probe.suspend_save_pending, "seed pending suspension before failed begin");
+        CHECK(ch_begin(&probe, 0, argv[2], "NOSAVE", "GOLF", &gl) == CH_BEGIN_FAIL &&
+              !probe.active && !probe.suspend_save_pending &&
+              ch_save_on_quit(&probe, argv[2], "NOSAVE") == ST_OK,
+              "failed switch clears the pending suspension and active session");
+    }
 
     /* Reads the CAREERT save back through the *full* catalogue (that is the point: a save made on a data set
      * without the prologue still continues), so the stage/bank/owned-car assertions below hold. */
@@ -490,7 +755,7 @@ int main(int argc, char **argv)
     CHECK(cr_save_file(argv[2], "CAREER0", &fresh) == ST_OK, "write a pre-lot Stage-0 save");
     CHECK(ch_begin(&z, 0, argv[2], "CAREER0", "GOLF", &gl) == CH_BEGIN_LOT, "continue stage 0 without a car -> lot (%s)", z.last);
     CHECK(ch_lot_buy(&z, "PEUGOT", &gl), "buy PEUGOT");
-    ch_suspend(&z, 1.0f, 2.0f, 0.0f, 0.0f);
+    ch_suspend(&z, 1.0f, 2.0f, 0.0f, 0.0f, 1);
     CHECK(ch_begin(&z, 0, argv[2], "CAREER0", "GOLF", &gl) == CH_BEGIN_ROAM && !strcmp(gl.car, "PEUGOT") && z.st.stage == 0,
           "continue stage 0 with a car -> roam in it");
 

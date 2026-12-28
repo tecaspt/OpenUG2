@@ -94,7 +94,7 @@ void cb_pad_defaults(StInputDevice *d, const CbPadInfo *info);
 typedef struct CbPadSample {            /* one frame of a device */
     uint32_t buttons;                   /* bit i = button i is down (0..15) */
     int pov[CB_BIND_POVS];              /* centidegrees clockwise from up, -1 = centred */
-    int axis[CB_AXIS_COUNT];            /* raw axis values */
+    int axis[CB_AXIS_COUNT];            /* joystick slots in the active device's coordinates */
 } CbPadSample;
 
 typedef struct CbPadCapture {
@@ -127,10 +127,12 @@ void cb_format_name(const char *os_name, int joystick, char out[CB_NAME_MAX]);
 #define CB_MAX_PADS 5                   /* the six profile records minus the keyboard's */
 typedef struct CbPad {
     int present;
+    int mapped_sticks;                  /* raw for legacy records, mapped for new standard bindings */
     uint8_t guid[16];                   /* device GUID, what the profile record is matched by */
     CbPadInfo info;
     StInputDevice dev;
 } CbPad;
+void cb_device_defaults(CbPad *pad);
 typedef struct CbBindings {
     CbKeyTable kb;
     CbPad pad[CB_MAX_PADS];

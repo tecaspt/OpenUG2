@@ -15,7 +15,7 @@ static void synthetic(void)
     assert(!career_heat_reverse(&race, 0) && career_heat_reverse(&race, 1) && !career_heat_reverse(&race, 2));
     assert(!career_heat_reverse(&race, 3) && !career_heat_reverse(&race, -1) && !career_heat_reverse(NULL, 0));
     RrOptions o = career_heat_options(&race, 1);
-    assert(o.reverse == 1 && o.opponents == 5 && o.traffic == -1 && o.catch_up == -1 && !o.lap_knockout);
+    assert(o.reverse == 1 && o.opponents == 5 && o.traffic == 0 && o.catch_up == -1 && !o.lap_knockout);
     char names[RR_MAX_CARS][32] = {"x"};
     assert(career_opponent_names(&race, names) == 5 && !strcmp(names[4], "E") && !names[5][0]);
     race.opponent[2][0] = 0; strcpy(names[0], "keep");

@@ -21,6 +21,7 @@
 #define GEN_MASK           ((1u << GEN_BITS) - 1u)
 
 typedef struct Voice {
+    const SfxClip *clip;         /* identity of the caller's clip */
     const int16_t *pcm;          /* borrowed from the caller's clip */
     uint32_t frames;
     uint32_t rate;               /* clip rate, so sfx_set can re-derive step */
@@ -180,6 +181,7 @@ int sfx_play(SfxPlayer *p, const SfxClip *c, float gain, float pitch, int loop)
         double step = ((double)c->rate / (double)p->out_rate) *
                       clampf(pitch, 0.25f, 4.0f);
         memset(vo, 0, sizeof *vo);
+        vo->clip = c;
         vo->pcm = c->pcm;
         vo->frames = c->frames;
         vo->rate = c->rate;
@@ -219,6 +221,13 @@ void sfx_stop(SfxPlayer *p, int voice)
     Voice *vo = handle_get(p, voice);
     if (!vo) return;
     voice_release(p, (int)((unsigned)voice & HANDLE_SLOT_MASK) - 1);
+}
+
+void sfx_stop_clip(SfxPlayer *p, const SfxClip *clip)
+{
+    if (!p || !clip) return;
+    for (int i = 0; i < SFX_MAX_VOICES; i++)
+        if (p->voice[i].used && p->voice[i].clip == clip) voice_release(p, i);
 }
 
 void sfx_stop_all(SfxPlayer *p)

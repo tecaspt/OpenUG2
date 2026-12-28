@@ -56,7 +56,7 @@ typedef struct CdRace {
     uint8_t  unlock_mode, suv, type, category, stage, nai, hidden, nheat;   /* +0x0C +0x0D +0x0F +0x34 +0x37 +0x7C +0x7F */
     CdHeat   heat[4];                    /* +0x18, 4 bytes each; nheat = entries with track != 0 */
     int      kind;                       /* N2_RACE_* from race.h, mapped from `type` */
-    char     opponent[CD_MAX_OPPONENTS][16]; /* +0x40 + 12k, name offset into the 0x34A1D blob; "" when absent */
+    char     opponent[CD_MAX_OPPONENTS][16]; /* first name also supplies the sender when nai is zero */
     uint8_t  raw[CD_RACE_BYTES];
 } CdRace;
 #define CD_MAX_SPONSORS 20
@@ -156,6 +156,7 @@ typedef struct CdPaint { uint32_t key, material; uint8_t group, level, rgb[3], g
 typedef struct CdVinylPart { uint32_t key; int remap; char texture[32]; } CdVinylPart;
 int cd_parse_vinyl_parts(CdVinylPart *parts, int capacity, const uint8_t *buf, size_t len);
 typedef struct CdZone   { uint32_t hash; float cx, cy, poly[4][2];
+                          float z; /* authored type-13 trigger height, zero when absent */
                           int gps[3]; /* record +20/+24/+28: the GPS goal x,y,z (read at 0x5294bc) */
                         } CdZone;                                                     /* hash = locator hash */
 /* PathsFreeRoam 0x3414D road closures named BARRIERS_CAREER<stage> (0x5d5010). */

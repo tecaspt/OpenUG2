@@ -170,6 +170,10 @@ static int parse_token(InputScript *s, char *tok, char *err, size_t en) {
             it->a = (int)k;
             it->scancode = (int)SDL_GetScancodeFromKey(k);
             if (it->scancode == SDL_SCANCODE_UNKNOWN) it->scancode = (int)SDL_GetScancodeFromName(name);
+        } else if (strcmp(p, "text") == 0) {
+            if (strlen(val) >= SDL_TEXTINPUTEVENT_TEXT_SIZE) { set_err(err, en, "text too long: '%s'", val); return 0; }
+            it->kind = IS_TEXT;
+            memcpy(it->path, val, strlen(val) + 1);
         } else if (strcmp(p, "pad") == 0) {
             SDL_GameControllerButton b = SDL_GameControllerGetButtonFromString(val);
             if (b == SDL_CONTROLLER_BUTTON_INVALID) { set_err(err, en, "unknown pad button '%s'", val); return 0; }
@@ -282,6 +286,18 @@ int is_parse(InputScript *s, const char *spec, char *err, size_t n) {
     }
     ok = parse_text(s, buf, err, n);
     free(buf);
+    /* A tap releases at its last down position, including interleaved fingers.
+       Resolve by frame because scripts need not list commands in time order. */
+    if (ok) for (int i = 0; i < s->n; i++) if (s->item[i].kind == IS_FUP) {
+        IsItem *up = &s->item[i]; const IsItem *down = NULL;
+        for (int j = 0; j < s->n; j++) {
+            const IsItem *q = &s->item[j];
+            if (q->kind == IS_FDOWN && q->a == up->a &&
+                (q->frame < up->frame || (q->frame == up->frame && j < i)) &&
+                (!down || q->frame >= down->frame)) down = q;
+        }
+        if (down) { up->x = down->x; up->y = down->y; }
+    }
     if (ok && s->n == 0) { set_err(err, n, "input script has no commands%s", ""); ok = 0; }
     if (!ok) s->n = 0;
     return ok;
@@ -300,6 +316,10 @@ static int emit(const IsItem *it, int release, SDL_Event *out, int *cnt, int max
         e.key.state = release ? SDL_RELEASED : SDL_PRESSED;
         e.key.keysym.sym = (SDL_Keycode)it->a;
         e.key.keysym.scancode = (SDL_Scancode)it->scancode;
+        break;
+    case IS_TEXT:
+        e.type = SDL_TEXTINPUT;
+        memcpy(e.text.text, it->path, strlen(it->path) + 1);
         break;
     case IS_PAD:
         e.type = release ? SDL_CONTROLLERBUTTONUP : SDL_CONTROLLERBUTTONDOWN;
@@ -391,7 +411,7 @@ int is_events(InputScript *s, long frame, SDL_Event *out, int max, int win_w, in
         SDL_Event e;
         if (it->kind == IS_WAIT || it->frame != sf) continue;
         switch (it->kind) {
-        case IS_KEY: case IS_PAD: case IS_CLICK: case IS_STAP: case IS_MOVE:
+        case IS_KEY: case IS_PAD: case IS_CLICK: case IS_STAP: case IS_MOVE: case IS_TEXT:
             if (!emit(it, 0, out, &cnt, max, win_w, win_h)) return cnt;
             break;
         case IS_FDOWN: case IS_FUP:

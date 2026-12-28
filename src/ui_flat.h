@@ -18,6 +18,8 @@ void uf_begin(UiFlat *u, int w, int h);
 void uf_end(UiFlat *u);
 void uf_color(UiFlat *u, float r, float g, float b, float a);
 void uf_rect(UiFlat *u, float x, float y, float w, float h);
+/* Multiplies the whole picture by 1 + add (0..1). A call of its own, outside uf_begin/uf_end. */
+void uf_brighten(UiFlat *u, int w, int h, float add);
 void uf_circle(UiFlat *u, float cx, float cy, float r);
 /* Outline circle: band from radius r - width to r. */
 void uf_ring(UiFlat *u, float cx, float cy, float r, float width);

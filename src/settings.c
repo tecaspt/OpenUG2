@@ -656,7 +656,11 @@ static int user_base(const char *kind, char *out, size_t cap) {
     if (snprintf(tmp, sizeof tmp, "%s\\AppData\\Local", e) >= (int)sizeof tmp) return ST_E_ARG;
     return join(out, cap, tmp, "");
 #else
+#ifdef N2_ANDROID
+    const char *home = getenv("OPENUG2_ANDROID_PRIVATE_DIR");
+#else
     const char *home = getenv("HOME");
+#endif
     int cfg = !strcmp(kind, "config");
     (void)cfg;
 #ifdef __APPLE__
