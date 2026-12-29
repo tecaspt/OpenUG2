@@ -17,6 +17,9 @@ original PC game and copy its data folder onto the device yourself.
 
 Switching to the Files app while copying is safe; the game pauses in the background.
 
+Update the app from TestFlight or the App Store without deleting it first: deleting it also deletes the `NFSU2` folder
+and your saves.
+
 ## Controls
 
 Pause with **Start** on a controller, the on-screen **pause button** or a quick **two-finger tap** away from the buttons, or **Esc** on a keyboard.

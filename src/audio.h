@@ -91,6 +91,12 @@ extern volatile int g_turbo_present, g_nitrous_active, g_nitrous_variant;
 extern volatile int g_sfx_turbo_bank;
 extern volatile float g_tire_gain;  /* the Tire volume option: skids and road noise */
 extern volatile float g_hit;        /* collision thud amplitude (main sets, cb decays) */
+/* What the tyres of the two local cars do: car, side, {spin, limit, side}, 0..1. */
+extern volatile float g_tyre[2][2][3], g_tyre_mps[2];
+extern volatile int g_tyre_ground[2][2];         /* surface id under each side, below 0 = not known */
+extern volatile int g_tyre_bank[2], g_tyre_sides;   /* tys_select(); 2 alone, 1 in split screen */
+void audio_tyres(int car, const TyreNoise *noise, float mps);   /* NULL = silent */
+int audio_car_sound_class(const char *carname);                 /* 0 small, 1 sports, 2 off-roader and V8 */
 extern volatile float g_skid2;      /* second local car tyre slide */
 extern volatile float g_skid;       /* tyre-screech volume while drifting */
 struct SfxGame;
@@ -198,6 +204,10 @@ const OpsMix *audio_opponent_mix(const char *dataroot);
 /* Levels of the in-game buses relative to the player's engine, from the user's mix map (mix_levels.h).
  * Read once; the built-in levels serve until then and when the file is missing. */
 void audio_mix_levels_load(const char *dataroot);
+/* Echo on the player's engine (echo.h). track: the loaded TRACKS/<stem>.BUN; call when the track changes.
+ * audio_echo: one simulation tick with the player's car at x,y,z. */
+void audio_echo_track(SDL_AudioDeviceID adev, const char *dataroot, const char *stem, const unsigned char *track, long size);
+void audio_echo(float x, float y, float z, float dt);
 int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const char *const *cars, int n);
 void audio_opponent_set(int voice, float revs, float load, float gain, float pitch, float cutoff);
 void audio_opponent_pan(int voice, float bearing);
@@ -271,7 +281,11 @@ extern volatile long g_audio_sink_peak;
  * bookkeeping a movie host paces its last frames against). */
 Sint64 audio_produced_frames(void);
 
-/* Game-thread NIS engine controls for event 13 patterns 3-8 and 10-12.
+/* Load additional curves once before playback. Returns zero when unavailable. */
+int audio_nis_engine_load(const char *dataroot);
+int audio_nis_engine_available(unsigned pattern);
+
+/* Game-thread NIS engine controls for event 13 patterns 3-15.
  * Pass the number of audio updates since the cue (zero on its first update).
  * Call after normal drivetrain controls while the scene owns the engine.
  * Returns zero for unsupported patterns and leaves controls alone. */

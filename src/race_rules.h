@@ -4,13 +4,18 @@
 #ifndef OPENUG2_RACE_RULES_H
 #define OPENUG2_RACE_RULES_H
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "drift_route.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
-#define RR_DRAG_BLOW_SECONDS 1.5f
-#define RR_DRAG_COOL_PER_SECOND .5f
+/* Over-revving in a drag race, 0x5a11e0-0x5a1289 and 0x5943ba-0x594412. */
+#define RR_DRAG_HEAT_PER_SECOND .45f
+#define RR_DRAG_COOL_PER_SECOND .1f
+#define RR_DRAG_WEAK_HEAT .6f
+#define RR_DRAG_WEAK_LOSS .75f
+#define RR_DRAG_BLOWN_HEAT 1.2f
 #define RR_SHIFT_FEEDBACK_SECONDS 1.0f
 #define RR_DRAG_WALL_FAILURE_IMPULSE 8.0f
 #define RR_DRAG_VEHICLE_FAILURE_IMPULSE 0.0f
@@ -31,10 +36,18 @@ static inline int rr_drag_grade_value(float rpm,float shift,float window,int fro
     }
     return -delta<window-early?RR_SHIFT_PERFECT:RR_SHIFT_LATE;
 }
-static inline float rr_drag_heat_value(float heat,float rpm,float limiter,float throttle,float dt) {
-    if(!isfinite(heat)||!isfinite(rpm)||!isfinite(limiter)||limiter<=0||!isfinite(throttle)||!isfinite(dt)||dt<=0)return heat;
-    return fminf(1,fmaxf(0,heat+(rpm>=limiter && throttle>0?
-        dt/RR_DRAG_BLOW_SECONDS:-dt*RR_DRAG_COOL_PER_SECOND)));
+/* 0x594fc0-0x594fea: what a shift counts for afterwards. Up to the best moment it is one of two steps. */
+static inline float rr_drag_shift_strength(float rpm,float shift,float window,int from,int to) {
+    int grade=rr_drag_grade_value(rpm,shift,window,from,to);
+    return grade==RR_SHIFT_GOOD?.5f:grade==RR_SHIFT_PERFECT?(rpm>shift?1:.85f):0;
+}
+static inline float rr_drag_heat_value(float heat,float rpm,float redline,float dt) {
+    if(!isfinite(heat)||!isfinite(rpm)||!isfinite(redline)||redline<=0||!isfinite(dt)||dt<=0)return heat;
+    return fminf(RR_DRAG_BLOWN_HEAT,fmaxf(0,heat+dt*(rpm>redline?RR_DRAG_HEAT_PER_SECOND:-RR_DRAG_COOL_PER_SECOND)));
+}
+/* What a hot engine still pulls: all of it up to .6, a quarter from 1 on. */
+static inline float rr_drag_heat_power(float heat) {
+    return heat>RR_DRAG_WEAK_HEAT?1-RR_DRAG_WEAK_LOSS*(fminf(heat,1)-RR_DRAG_WEAK_HEAT)/(1-RR_DRAG_WEAK_HEAT):1;
 }
 static inline int rr_drag_failure_value(int blown,float wall,float vehicle) {
     return blown?RR_FAIL_ENGINE:wall>RR_DRAG_WALL_FAILURE_IMPULSE ||
@@ -42,7 +55,7 @@ static inline int rr_drag_failure_value(int blown,float wall,float vehicle) {
 }
 int rr_drag_failure(int blown,float wall,float vehicle);
 int rr_drag_grade(float rpm,float shift_rpm,float window_rpm,int from_gear,int to_gear);
-float rr_drag_heat(float heat,float rpm,float limiter_rpm,float throttle,float dt);
+float rr_drag_heat(float heat,float rpm,float redline_rpm,float dt);
 /* [data] Installed English label keys; zero for no feedback. */
 uint32_t rr_drag_grade_label(int grade);
 #define RR_MAX_CARS 6
@@ -380,6 +393,8 @@ static inline void rr_drift_step_inputs(RrDrift *d,const RrDriftInputs *i,float 
             d->state=RR_DRIFT_ACTIVE;
     }
 }
+/* A standing car has no direction of travel: its settling read 180 degrees. */
+static inline float rr_drift_angle(float side,float forward,float speed) {return speed>.5f?atan2f(side,forward):0;}
 /* The legacy host lacks retail wheel surfaces. A contact boolean carries no
  * strength, so collision is not used: walls arrive through rr_drift_wall_hit. */
 static inline void rr_drift_step_factors(RrDrift *d,const float velocity[2],float heading,
@@ -391,7 +406,8 @@ static inline void rr_drift_step_factors(RrDrift *d,const float velocity[2],floa
     RrDriftInputs i=rr_drift_inputs_default();
     i.vehicle_class=vehicle_class>=0 && vehicle_class<4?vehicle_class:0;
     i.object_factor=object_factor;
-    i.angle=atan2f(side,forward);i.speed=hypotf(velocity[0],velocity[1]);
+    i.speed=hypotf(velocity[0],velocity[1]);
+    i.angle=rr_drift_angle(side,forward,i.speed);
     i.directional_trigger=forward<0;
     i.wall_cancel=rr_drift_wall_step(&d->wall,d->wall.pending,dt);d->wall.pending=0;
     rr_drift_step_inputs(d,&i,dt);
@@ -458,6 +474,24 @@ int rr_round_project(RrRound *,float course_length);
 #define RR_RACER_NAME_COUNT 53
 int rr_racer_names_load(const char *root,char names[RR_RACER_NAME_COUNT][32]);
 void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t seed,int count,char out[RR_MAX_CARS][32]);
+
+enum { RR_DOWNHILL_FIRST = 4174, RR_DOWNHILL_COURSES = 6, RR_DOWNHILL_RIVALS = 3 };
+typedef struct {
+    float score[RR_DOWNHILL_COURSES][4][3];
+    int loaded;
+} RrDownhillData;
+typedef struct {
+    int count;
+    float score[RR_DOWNHILL_RIVALS];
+    char name[RR_MAX_CARS][32];
+} RrDownhillRivals;
+int rr_downhill_parse(const unsigned char *data,size_t size,RrDownhillData *out);
+void rr_downhill_builtin(RrDownhillData *out);
+int rr_downhill_load(const char *root,RrDownhillData *out);
+void rr_downhill_init(RrDownhillRivals *out,const RrDownhillData *data,int course,
+                      int local_players,int network,int car_class,int difficulty,
+                      const char names[RR_RACER_NAME_COUNT][32],uint32_t seed);
+int rr_downhill_place(const RrDownhillRivals *rivals,float banked);
 /* Rank recorded successful finishers so far; unfinished, failed or invalid entrants return zero. */
 int rr_round_finish_place(const RrRound *,int entrant);
 int rr_round_places(const RrRound *,int places[RR_MAX_CARS]);

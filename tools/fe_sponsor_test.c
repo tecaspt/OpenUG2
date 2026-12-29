@@ -304,7 +304,10 @@ int main(void) {
     CK(fsp_input(&p,FES_IN_ACCEPT)==FSP_PAGE && p.page==1);
     fsp_input(&p,FES_IN_RIGHT);CK(p.sel==1);
     CK(fsp_input(&p,FES_IN_ACCEPT)==FSP_NONE);
-    fsp_input(&p,5);CK(p.sel==0 && fsp_input(&p,FES_IN_ACCEPT)==FSP_SIGN);
+    p.detail_count=11;                              /* up and down move the contract, not the choice */
+    fsp_input(&p,6);fsp_input(&p,6);fsp_input(&p,6);CK(p.sel==1 && p.detail_first==2);
+    fsp_input(&p,5);CK(p.sel==1 && p.detail_first==1);
+    fsp_input(&p,FES_IN_LEFT);CK(p.sel==0 && p.detail_first==0 && fsp_input(&p,FES_IN_ACCEPT)==FSP_SIGN);
     CK(fsp_input(&p,FES_IN_BACK)==FSP_PAGE && p.page==0);
     CK(fsp_input(&p,FES_IN_BACK)==FSP_LEAVE);
     CK(fe_reward_availability(NULL)==0 && fe_reward_availability(&s)==0);

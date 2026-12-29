@@ -10,7 +10,7 @@
 
 #define CR_BUF_MAX 16384u
 /* Maximum known TLV payloads plus the unknown-TLV buffer. */
-#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 8u + 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * CR_MAX_OWNED + 4096u)
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 8u + 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * CR_MAX_OWNED + 8u + 12u * CR_MAX_OWNED + 4096u)
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -1038,6 +1038,7 @@ static int config_valid(const GarageConfig *c)
     for (int i = 0; i < N2_PART_COUNT; i++) if (c->car.parts[i] < 0 || c->car.parts[i] > 5999) return 0;
     return 1;
 }
+static void clear_hood_decals(CareerState *s);
 int cr_shop_install(CareerState *s, const CareerData *cd, int shop, const GarageConfig *c)
 {
     const GarageConfig *old = cr_car_config(s);
@@ -1055,7 +1056,10 @@ int cr_shop_install(CareerState *s, const CareerData *cd, int shop, const Garage
     if (cost < 0) return ST_E_ARG;
     s->bank -= cost;
     if (old->car.parts[N2_PART_HOOD] != c->car.parts[N2_PART_HOOD] ||
-        old->car.hood_style != c->car.hood_style) s->extra_visual[s->active][9] = 0;
+        old->car.hood_style != c->car.hood_style) {
+        s->extra_visual[s->active][9] = 0;
+        clear_hood_decals(s);
+    }
     if (old->car.parts[N2_PART_SPOILER] != c->car.parts[N2_PART_SPOILER] ||
         old->car.spoiler_style != c->car.spoiler_style) s->extra_visual[s->active][12] = 0;
     if (old->car.parts[N2_PART_SCOOP] != c->car.parts[N2_PART_SCOOP])
@@ -1146,6 +1150,7 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
     s->active = (uint8_t)new_slot;
     memset(&s->config[new_slot], 0, sizeof s->config[new_slot]);
     memset(s->perf[new_slot], 0, sizeof s->perf[new_slot]);
+    memset(s->perf_bought[new_slot], 0, sizeof s->perf_bought[new_slot]);
     memset(s->paint[new_slot], 0, sizeof s->paint[new_slot]);
     memset(s->vinyl[new_slot], 0, sizeof s->vinyl[new_slot]);
     memset(s->extra_visual[new_slot], 0, sizeof s->extra_visual[new_slot]);
@@ -1232,20 +1237,57 @@ int cr_perf_owned(const CareerState *s, int comp)
 
 static int pkg_has(const CdPerfPkg *p, int comp) { for (int i = 0; i < p->n; i++) if (p->comp[i] == comp) return 1; return 0; }
 
-int32_t cr_perf_price(const CareerState *s, const CareerData *cd, int cat, int lvl, int comp)
+int cr_perf_bought(const CareerState *s, int comp)
+{
+    if (comp < 0 || comp >= CD_PERF_COMPS || s->nowned == 0 || s->active >= s->nowned) return 0;
+    return cr_perf_owned(s, comp) || ((s->perf_bought[s->active][comp >> 5] >> (comp & 31)) & 1u);
+}
+
+static int perf_level(const CareerData *cd, int comp)
+{
+    for (int c = 0; c < CD_PERF_CATS; c++) for (int l = 1; l <= CD_PERF_LEVELS; l++)
+        if (pkg_has(&cd->perf_pkg[c][l - 1], comp)) return l;
+    return 0;
+}
+
+int cr_perf_worse(const CareerState *s, const CareerData *cd, int comp)
+{
+    if (comp < 0 || comp >= CD_PERF_COMPS) return 0;
+    for (int j = 0; j < 5; j++) {
+        int e = cd->perf_comp[comp].excl[j];
+        if (e >= 0 && e != comp && cr_perf_owned(s, e)) return perf_level(cd, comp) < perf_level(cd, e);
+    }
+    return 0;
+}
+
+static int perf_megalow(const CareerData *cd, int shop)
+{
+    return shop >= 0 && shop < cd->nshop && cd->shop[shop].hash == 0x7fc8d0d0u;   /* CC_MEGALOW */
+}
+int cr_perf_shop_levels(const CareerData *cd, int shop) { return perf_megalow(cd, shop) ? 2 : CD_PERF_LEVELS; }
+int cr_perf_shop_discount(const CareerData *cd, int shop) { return perf_megalow(cd, shop) ? 20 : 10; }
+
+int32_t cr_perf_price(const CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp)
 {
     const CdPerfPkg *p;
     int64_t sum = 0;
+    int wanted = 0;
     if (cat < 0 || cat >= CD_PERF_CATS || lvl < 1 || lvl > CD_PERF_LEVELS) return -1;
     p = &cd->perf_pkg[cat][lvl - 1];
-    if (comp >= 0) return pkg_has(p, comp) ? cd->perf_comp[comp].price : -1;
-    for (int i = 0; i < p->n; i++) if (!cr_perf_owned(s, p->comp[i])) sum += cd->perf_comp[p->comp[i]].price;
-    return (int32_t)((sum * 9 + 5) / 10);   /* package discount 10% ("LABEL_DISCOUNT") [inferred formula] */
+    if (comp >= 0) return !pkg_has(p, comp) ? -1 : cr_perf_bought(s, comp) ? 0 : cd->perf_comp[comp].price;
+    for (int i = 0; i < p->n; i++) if (!cr_perf_bought(s, p->comp[i])) { sum += cd->perf_comp[p->comp[i]].price; wanted++; }
+    /* 0x5415e0: no discount on a single missing part; the price is rounded down. */
+    return (int32_t)(wanted > 1 ? sum * (100 - cr_perf_shop_discount(cd, shop)) / 100 : sum);
 }
 
 static int pkg_all_owned(const CareerState *s, const CdPerfPkg *p)
 {
     for (int i = 0; i < p->n; i++) if (!cr_perf_owned(s, p->comp[i])) return 0;
+    return 1;
+}
+static int pkg_all_bought(const CareerState *s, const CdPerfPkg *p)
+{
+    for (int i = 0; i < p->n; i++) if (!cr_perf_bought(s, p->comp[i])) return 0;
     return 1;
 }
 
@@ -1282,6 +1324,14 @@ void cr_perf_preview_effective_package(const CareerState *s, const CareerData *c
     for (int i = 0; i < p->n && i < 4; ++i) perf_effective_install(cd, out, p->comp[i]);
 }
 
+void cr_perf_preview_effective_part(const CareerState *s, const CareerData *cd, int comp, uint32_t out[3])
+{
+    if (!out) return;
+    cr_perf_effective_mask(s, cd, out);
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED || comp < 0 || comp >= CD_PERF_COMPS) return;
+    perf_effective_install(cd, out, comp);
+}
+
 int cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp, int32_t *charged)
 {
     const CdPerfPkg *p;
@@ -1292,14 +1342,19 @@ int cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl
     if (cat < 0 || cat >= CD_PERF_CATS || lvl < 1 || lvl > CD_PERF_LEVELS) return CR_PERF_E_ARG;
     p = &cd->perf_pkg[cat][lvl - 1];
     if (!p->n || (comp >= 0 && !pkg_has(p, comp))) return CR_PERF_E_ARG;
-    if (!cr_perf_level_open(s, cd, cat, lvl)) return CR_PERF_E_LOCKED;
+    if (lvl > cr_perf_shop_levels(cd, shop)) return CR_PERF_E_LOCKED;
+    if (!cr_perf_level_open(s, cd, cat, lvl) && !(comp >= 0 ? cr_perf_bought(s, comp) : pkg_all_bought(s, p))) return CR_PERF_E_LOCKED;
     if (comp >= 0 ? cr_perf_owned(s, comp) : pkg_all_owned(s, p)) return CR_PERF_E_OWNED;
-    price = cr_perf_price(s, cd, cat, lvl, comp);
+    price = cr_perf_price(s, cd, shop, cat, lvl, comp);
     if (price < 0) return CR_PERF_E_ARG;
     if (s->bank < price) return CR_PERF_E_FUNDS;
     s->bank -= price;
+    uint32_t *bought = s->perf_bought[s->active];
+    for (int j = 0; j < 3; j++) bought[j] |= s->perf[s->active][j];   /* parts of saves from before the record */
     if (comp >= 0) perf_install(s->perf[s->active], cd, comp);
     else perf_install_package(s->perf[s->active], cd, p);
+    if (comp >= 0) bought[comp >> 5] |= 1u << (comp & 31);
+    else for (int i = 0; i < p->n; i++) bought[p->comp[i] >> 5] |= 1u << (p->comp[i] & 31);
     cr_covers_sync(s, cd);
     if (charged) *charged = price;
     return CR_PERF_OK;
@@ -1333,7 +1388,11 @@ int cr_paint_unlock_id(int group)
     case CD_PAINT_RIM: return 77;
     case CD_PAINT_MUFFLER: return 78;
     case CD_PAINT_CALIPER: return 79;
-    case CD_PAINT_GLOSS: case CD_PAINT_METAL: case CD_PAINT_PEARL: case CD_PAINT_HOSE: case CD_PAINT_VINYL: return 76;
+    case CD_PAINT_GLOSS: return 37;   /* 0x501f1f-0x50201b */
+    case CD_PAINT_METAL: return 38;
+    case CD_PAINT_PEARL: return 39;
+    case CD_PAINT_HOSE: return 40;
+    case CD_PAINT_VINYL: return 76;   /* [inferred] the original's vinyl colour slots have no category */
     default: return -1;
     }
 }
@@ -1390,9 +1449,7 @@ int cr_paint_buy(CareerState *s, const CareerData *cd, int shop, int paint, int3
 
 /* ---- vinyl shop (graphics): docs/parity/VINYLS.md ----
  * Designs have no global id table (the list lives per car, inside CARS/<CAR>/VINYLS.BIN, and the texture keys do
- * not overlap between cars), so career state stores cd_hash of the upper-cased design token. The token rules are
- * [data] from the slot names of all 29 cars (census in docs/parity/VINYLS.md): FAMILY_NUMBER[SET][STYLE], car art
- * inserts the car folder name, sponsor art carries the sponsor name, the art factory styles are ART_<letter>_<n>. */
+ * not overlap between cars), so career state stores cd_hash of the upper-cased design token. */
 uint32_t cr_vinyl_hash(const char *token) { return cd_hash(token); }
 
 const CrVinyl *cr_vinyl_layer(const CareerState *s, int layer)
@@ -1401,135 +1458,36 @@ const CrVinyl *cr_vinyl_layer(const CareerState *s, int layer)
     return &s->vinyl[s->active][layer];
 }
 
-/* Colour channels a design offers: art factory styles share one colour; every other family ships the three
- * colour layers A/B/C [data]. -1 when the name is not a design token at all. */
-int cr_vinyl_design_colors(const char *design)
+/* Price, unlock and points category of a vinyl group (0x501d8e-0x501e88). */
+static const uint8_t vinyl_category[CR_VINYL_GROUPS] = {
+    41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 56, 57, 58, 59,
+    65, 66, 67, 60, 61, 64, 62, 55, 63, 68
+};
+static const CdVisualPart *visual_vinyl(const CareerData *cd, uint32_t key, const char *car);
+
+const CdVisualPart *cr_vinyl_part(const CareerData *cd, const char *design, const char *car)
 {
-    char up[32];
-    size_t n;
-    if (!design || !design[0] || strlen(design) > 31) return -1;
-    for (n = 0; design[n]; n++) {
-        char c = design[n];
-        if (c >= 'a' && c <= 'z') c -= 32;
-        else if (!((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) return -1;
-        up[n] = c;
-    }
-    up[n] = 0;
-    /* the art factory styles ("ART_F_<n>" and the per-car "_ART_F_<n>" variants) ship one shared colour;
-     * every other family - including the per-car hood art ("*_VINYL_HOOD_ART_A/B/C", where the colour
-     * suffix proves A/B/C are colour layers) - ships the three colour channels [data]. */
-    if (strstr(up, "_ART_F_") || !strncmp(up, "ART_F_", 6)) return 1;
-    return CR_VINYL_COLORS;
+    const CdVisualPart *part = cd && design && design[0] ? visual_vinyl(cd, cr_vinyl_hash(design), car ? car : "") : NULL;
+    return part && part->variant < CR_VINYL_GROUPS ? part : NULL;
 }
 
-int cr_vinyl_color_channel(const char *design, int ch)
-{
-    int layers = cr_vinyl_design_colors(design);
-    if (layers < 0 || ch < 0) return -1;
-    if (layers == 1) return ch == 0 ? 0 : -1;
-    return ch < layers ? ch : -1;
-}
-
-/* Retail category of a design token (docs/parity/VINYLS.md). Returns CR_VINYL_CAT_* or -1 for names no retail
- * category admits (DEBUG, ...). The head token decides; sponsor/unique art is decided by its marker. */
-int cr_vinyl_category(const char *design, const char *car)
-{
-    static const struct { const char *key; int cat; } head[] = {
-        {"FLAME", CR_VINYL_CAT_FLAMES}, {"FLAMES", CR_VINYL_CAT_FLAMES},
-        {"STRIPE", CR_VINYL_CAT_STRIPE}, {"STRIPES", CR_VINYL_CAT_STRIPE},
-        {"MODERN", CR_VINYL_CAT_MODERN}, {"MODERNS", CR_VINYL_CAT_MODERN},
-        {"TEAR", CR_VINYL_CAT_TEAR}, {"TEARS", CR_VINYL_CAT_TEAR},
-        {"LIGHTNG", CR_VINYL_CAT_LIGHTNING}, {"LIGHTNING", CR_VINYL_CAT_LIGHTNING},
-        {"LIQUID", CR_VINYL_CAT_SPLASH}, {"LIQUIDS", CR_VINYL_CAT_SPLASH},
-        {"TRIBAL", CR_VINYL_CAT_TRIBAL}, {"WILD", CR_VINYL_CAT_WILD},
-        {"FLAG", CR_VINYL_CAT_FLAG}, {"FLAGS", CR_VINYL_CAT_FLAG},
-        {"CONTEST", CR_VINYL_CAT_CONTEST}, {"ART", CR_VINYL_CAT_ARTFACTORY}, {"ARTS", CR_VINYL_CAT_ARTFACTORY},
-        {"BODY", CR_VINYL_CAT_BODY}, {"UNIQUE", CR_VINYL_CAT_UNIQUE},
-        {"TOP", CR_VINYL_CAT_TOP}, {"HOOD", CR_VINYL_CAT_HOODS},
-        {"CHINGY", CR_VINYL_CAT_MANUFACTURER}, {"CAPONE", CR_VINYL_CAT_MANUFACTURER},
-        {"KENWOOD", CR_VINYL_CAT_MANUFACTURER}, {"STANZA", CR_VINYL_CAT_MANUFACTURER},
-        {"GIANELLE", CR_VINYL_CAT_MANUFACTURER}, {"SCORPION", CR_VINYL_CAT_MANUFACTURER},
-        {"TOMMY", CR_VINYL_CAT_AFTERMARKET}, {"GUMUT", CR_VINYL_CAT_AFTERMARKET},
-        {"BENSON", CR_VINYL_CAT_AFTERMARKET}, {"ROSSI", CR_VINYL_CAT_AFTERMARKET},
-        {"NOSESUCKER", CR_VINYL_CAT_AFTERMARKET}
-    };
-    char tok[32], head_tok[32];
-    const char *fam;                    /* token with the leading "<CAR>_" segment skipped */
-    size_t i = 0, n;
-    if (!design || !design[0] || strlen(design) > 31) return -1;
-    for (n = 0; design[n]; n++) tok[n] = (design[n] >= 'a' && design[n] <= 'z') ? (char)(design[n] - 32) : design[n];
-    tok[n] = 0;
-    /* sponsor-marked art ("AEM_" anywhere, or a bare _HOOD_ART suffix) is manufacturer art; art factory
-     * designs are named "<CAR>_ART_F_<n>", so the ART token needs no leading position */
-    if (strstr(tok, "ART_F_")) return CR_VINYL_CAT_ARTFACTORY;
-    if (strstr(tok, "AEM_") || strstr(tok, "_HOOD_ART")) return CR_VINYL_CAT_MANUFACTURER;
-    /* Retail names every design "<CAR>_<family>_<n>" (GOLF_TEAR_002, SKYLINE_FLAME_014), so the
-     * leading segment is usually the car folder rather than the family, and a token built from
-     * the family alone (FLAME_005) has no such prefix. The caller therefore supplies the car
-     * folder it loaded the catalogue from; strip it when it matches, so both spellings land on
-     * the same category. Design families never collide with a car folder name (the census over
-     * all 64 CARS/ folders in docs/parity/VINYLS.md checks this), and VINYL is a wrapper segment
-     * some names carry (GOLF_VINYL_HOOD_ART). Without the strip, only the two substring rules
-     * above ever fire on real data and the shop sells 63 of a car's designs instead of its set. */
-    fam = tok;
-    {
-        const char *p = fam;
-        if (car && car[0]) {
-            size_t cl = strlen(car), j = 0;
-            for (j = 0; j < cl && p[j]; j++) {
-                char a = p[j], b = car[j];
-                if (a >= 'a' && a <= 'z') a -= 32;
-                if (b >= 'a' && b <= 'z') b -= 32;
-                if (a != b) break;
-            }
-            if (j == cl && (p[j] == '_' || !p[j])) p += j ? j + 1 : j;
-        }
-        if (!strncmp(p, "VINYL_", 6)) p += 6;
-        /* A sponsor mark can hide behind the car segment (SKYLINE_AEM_DONZ): the substring
-         * rules above saw the whole token, so re-check the one that matters at the head. */
-        if (!strncmp(p, "AEM_", 4)) return CR_VINYL_CAT_MANUFACTURER;
-        fam = p;
-        for (i = 0; i < sizeof head_tok - 1 && p[i] && p[i] != '_'; i++) head_tok[i] = p[i];
-        head_tok[i] = 0;
-    }
-    if (!i) return -1;
-    /* aftermarket brands name their tops "TOP_<brand>_..." (TOP_NOSESUCKER_001): check the second token.
-     * Read it from p, the car-stripped name, or a retail "GOLF_TOP_NOSESUCKER_001" would look for a
-     * brand four characters in and find "TEAR"-style offsets instead. */
-    if (!strcmp(head_tok, "TOP")) {
-        char sub[32];
-        size_t m = 0, q = 4;
-        while (fam[q] && fam[q] != '_' && m < sizeof sub - 1) sub[m++] = fam[q++];
-        sub[m] = 0;
-        for (unsigned k = 0; k < sizeof head / sizeof head[0]; k++)
-            if (sub[0] && !strcmp(sub, head[k].key)) return head[k].cat;
-    }
-    for (unsigned k = 0; k < sizeof head / sizeof head[0]; k++)
-        if (!strcmp(head_tok, head[k].key)) return head[k].cat;
-    return -1;
-}
-
-/* Which of the four graphics unlock gates (table 0x34A1C [data], ids 76/80/83/86) admits a design.
- * [inferred, docs/parity/VINYLS.md] gate 80 tier 1 = buyable categories, gate 83 tier 2 = the exclusive-art
- * branch (art factory, hoods/tops, unique, manufacturer). 76 admits buying vinyl colours (paint rule),
- * 85/86 gate a late-race branch with no matching category names. */
-static int cr_vinyl_gate(const char *design, const char *car)
-{
-    switch (cr_vinyl_category(design, car)) {
-    case CR_VINYL_CAT_ARTFACTORY: case CR_VINYL_CAT_UNIQUE: case CR_VINYL_CAT_HOODS:
-    case CR_VINYL_CAT_TOP: case CR_VINYL_CAT_MANUFACTURER:
-        return 83;
-    default:
-        return 80;
-    }
-}
-
+/* 0x529d60: level 4 and the group of category 61 open only with a reward. */
 int cr_vinyl_open(const CareerState *s, const CareerData *cd, const char *design, const char *car)
 {
-    int gate;
-    if (!s || !cd || cr_vinyl_category(design, car) < 0) return 0;
-    gate = cr_vinyl_gate(design, car);
-    return cr_unlock_ok(s, cd, (uint32_t)gate, gate == 83 ? 2 : 1);
+    const CdVisualPart *part = s ? cr_vinyl_part(cd, design, car) : NULL;
+    if (!part || part->level < 1 || part->level > 3 || vinyl_category[part->variant] == 61) return 0;
+    return unlock_ok(s, cd, vinyl_category[part->variant], part->level, 0);
+}
+
+int cr_vinyl_full_layer(const CareerState *s, const CareerData *cd)
+{
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return -1;
+    for (int i = 0; i < CR_VINYL_LAYERS; i++) {
+        uint32_t key = s->vinyl[s->active][i].design;
+        const CdVisualPart *part = key ? visual_vinyl(cd, key, s->owned[s->active]) : NULL;
+        if (part && part->full) return i;
+    }
+    return -1;
 }
 
 int cr_vinyl_shop_open(const CareerState *s, const CareerData *cd, int shop)
@@ -1538,17 +1496,13 @@ int cr_vinyl_shop_open(const CareerState *s, const CareerData *cd, int shop)
     return cd->shop[shop].type == CD_SHOP_PAINT && cr_shop_open(s, cd, shop);
 }
 
-/* [inferred] one price per design: the `b` field of the gate that admits it - the same price source the paint
- * shop uses (cd_find_ulk + level `b`). Replacing a design charges the new one; recolouring or removing is free. */
+/* 0x514280. Replacing a design charges the new one; recolouring [inferred] or removing is free. */
 int32_t cr_vinyl_price(const CareerState *s, const CareerData *cd, const char *design, const char *car)
 {
-    int gate = cr_vinyl_gate(design, car), u;
-    uint16_t b;
-    if (!s || !cd || cr_vinyl_category(design, car) < 0) return -1;
     if (!cr_vinyl_open(s, cd, design, car)) return -1;
-    u = cd_find_ulk(cd, (uint32_t)gate);
-    if (u < 0) return 0;
-    b = cd->ulk[u].l[gate == 83 ? 1 : 0].b;
+    const CdVisualPart *part = cr_vinyl_part(cd, design, car);
+    int u = cd_find_ulk(cd, vinyl_category[part->variant]);
+    uint16_t b = u < 0 ? 0xFFFFu : cd->ulk[u].l[part->level - 1].b;
     return b == 0xFFFFu ? 0 : (int32_t)b;
 }
 
@@ -1564,35 +1518,34 @@ int cr_vinyl_buy(CareerState *s, const CareerData *cd, int shop, int layer, cons
     if (s->nowned == 0 || s->active >= s->nowned) return CR_PERF_E_ARG;
     if (!cr_vinyl_shop_open(s, cd, shop)) return CR_PERF_E_ARG;
     memset(&next, 0, sizeof next);
+    int full = 0, worn_full = cr_vinyl_full_layer(s, cd);
     if (design && design[0]) {
-        int colors = cr_vinyl_design_colors(design);
+        const CdVisualPart *part = cr_vinyl_part(cd, design, car);
         int idx;
-        if (cr_vinyl_category(design, car) < 0 || colors < 0) return CR_PERF_E_ARG;
-        /* an installed design carries its channel-0 colour (its own for artFactory, A otherwise); B/C may
-         * only be set on designs that ship those channels [data: every design except artFactory ships A/B/C] */
-        if (colour[0]) {
-            idx = cd_find_paint(cd, colour[0]);
-            if (idx < 0 || cd->paint[idx].group != CD_PAINT_VINYL || !cr_paint_open(s, cd, idx))
-                return CR_PERF_E_ARG;
-            next.colour[0] = colour[0];
-        }
-        for (int c = 1; c < CR_VINYL_COLORS; c++) {
+        if (!part) return CR_PERF_E_ARG;
+        full = part->full;
+        int colors = part->colours;   /* a design with its own palette has none */
+        for (int c = 0; c < CR_VINYL_COLORS; c++) {
             if (!colour[c]) continue;
-            if (c >= colors) return CR_PERF_E_ARG;                 /* 1-colour designs reject B/C */
+            if (c >= colors) return CR_PERF_E_ARG;
             idx = cd_find_paint(cd, colour[c]);
             if (idx < 0 || cd->paint[idx].group != CD_PAINT_VINYL || !cr_paint_open(s, cd, idx))
                 return CR_PERF_E_ARG;
             next.colour[c] = colour[c];
         }
         if (!cr_vinyl_open(s, cd, design, car)) return CR_PERF_E_LOCKED;
+        if (cr_vinyl_refusal(s, cd, design, car)) return CR_PERF_E_ARG;
         next.design = cr_vinyl_hash(design);
     } else if (colour[0] || colour[1] || colour[2]) return CR_PERF_E_ARG;
+    if (worn_full >= 0 && (!next.design || next.design == s->vinyl[s->active][worn_full].design)) layer = worn_full;
     if (!memcmp(&next, &s->vinyl[s->active][layer], sizeof next)) return CR_PERF_E_OWNED;
     price = next.design ? cr_vinyl_price(s, cd, design, car) : 0;
     if (next.design && s->vinyl[s->active][layer].design == next.design) price = 0;   /* recolour is free */
     if (price < 0) return CR_PERF_E_ARG;
     if (s->bank < price) return CR_PERF_E_FUNDS;
     s->bank -= price;
+    if (full) memset(s->vinyl[s->active], 0, sizeof s->vinyl[s->active]);   /* it needs all four layers */
+    else if (worn_full >= 0) memset(&s->vinyl[s->active][worn_full], 0, sizeof next);
     s->vinyl[s->active][layer] = next;
     cr_covers_sync(s, cd);
     if (charged) *charged = price;
@@ -1755,6 +1708,12 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
             for (int j = 0; j < CR_DECAL_SLOTS; j++, p += 4) p32(p, s->decal_colour[i][j]);
         }
     }
+    int have_bought = 0;   /* only written when a paid part is not on its car */
+    for (i = 0; i < s->nowned; i++) for (int j = 0; j < 3; j++) have_bought |= (s->perf_bought[i][j] & ~s->perf[i][j]) != 0;
+    if (have_bought) {
+        p = tlv(p, 20, 12u * s->nowned);
+        for (i = 0; i < s->nowned; i++) for (int j = 0; j < 3; j++, p += 4) p32(p, s->perf_bought[i][j]);
+    }
     if (s->outrun_result_seen > 1) return 0;
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
@@ -1776,7 +1735,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     uint32_t schema;
     size_t pos = 0;
     int have_sponsor = 0, have_sms = 0, have_owned = 0, config_count = -1, perf_count = -1, vinyl_count = -1;
-    int visual_count = -1, have_outrun = 0, tuning_count = -1, decal_count = -1;
+    int visual_count = -1, have_outrun = 0, tuning_count = -1, decal_count = -1, bought_count = -1;
     int rc = st_container_parse(buf, len, &v);
     if (rc != ST_OK) return ST_E_CORRUPT;
     if (v.size_a < 8 || g32(v.a) != CR_MAGIC) return ST_E_CORRUPT;
@@ -1961,6 +1920,14 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                 for (int j = 0; j < CR_DECAL_SLOTS; j++, d += 4) t.decal_colour[i][j] = g32(d);
             }
             break;
+        case 20:
+            if (bought_count >= 0 || !l || l % 12u || l / 12u > CR_MAX_OWNED) return ST_E_CORRUPT;
+            bought_count = (int)(l / 12u);
+            for (int i = 0; i < bought_count; i++, d += 12) {
+                for (int j = 0; j < 3; j++) t.perf_bought[i][j] = g32(d + 4 * j);
+                if (t.perf_bought[i][2] >> (CD_PERF_COMPS - 64)) return ST_E_CORRUPT;
+            }
+            break;
         default:
             if (8u + l > sizeof t.extra - t.nextra) return ST_E_CORRUPT;
             memcpy(t.extra + t.nextra, v.b + pos, 8u + l);
@@ -1980,6 +1947,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     if (tuning_count >= 0 && tuning_count != t.nowned) return ST_E_CORRUPT;
     if (visual_count >= 0 && visual_count != t.nowned) return ST_E_CORRUPT;
     if (decal_count >= 0 && decal_count != t.nowned) return ST_E_CORRUPT;
+    if (bought_count >= 0 && bought_count != t.nowned) return ST_E_CORRUPT;
     *dst = t;
     return ST_OK;
 }
@@ -2146,7 +2114,7 @@ int cr_mag_index(int stage, int nth_win)
     return -1;
 }
 
-enum { CR_POINTS_PER_STAR = 500, CR_MAX_VISUAL_POINTS = CR_POINTS_PER_STAR * CR_STARS_MAX };
+enum { CR_POINTS_PER_STAR = CR_STAR_POINTS, CR_MAX_VISUAL_POINTS = CR_POINTS_PER_STAR * CR_STARS_MAX };
 
 /* 0x501860 and 0x5142E0. The installed part's level is separate from its score category. */
 static int visual_part_points(const CareerData *cd, const CdVisualPart *part, int category)
@@ -2185,12 +2153,89 @@ static const CdVisualPart *extra_visual_part(const CareerData *cd, const char *c
     return slot == CD_VISUAL_WIDEBODY ? visual_widebody(cd, car, key) : cd_extra_visual_part(cd, slot, key);
 }
 
+/* Vinyls against carbon parts, 0x566c10-0x566d56: a carbon hood takes no hood vinyls (group 20), a carbon body none of
+ * the flags, bodies, sponsors and own-palette groups, and a carbon wide body only hood vinyls. */
+typedef struct CarbonParts { int hood, kit, wide; } CarbonParts;
+static CarbonParts carbon_parts(const CareerState *s, const CareerData *cd)
+{
+    const uint32_t *x = s->extra_visual[s->active];
+    const CdVisualPart *hood = extra_visual_part(cd, s->owned[s->active], 9, x[9]);
+    const CdVisualPart *kit = extra_visual_part(cd, s->owned[s->active], 93, x[93]);
+    const CdVisualPart *wide = visual_widebody(cd, s->owned[s->active], x[CD_VISUAL_WIDEBODY]);
+    return (CarbonParts){ hood && hood->carbon, kit && kit->level, wide && wide->level };
+}
+static int carbon_allows(CarbonParts c, int group)
+{
+    if (group == 20) return !c.hood;
+    if (!c.kit) return 1;
+    return !c.wide && group != 14 && group != 15 && (group < 21 || group > 26);
+}
+static int worn_vinyl_group(const CareerState *s, const CareerData *cd, int layer)
+{
+    uint32_t key = s->vinyl[s->active][layer].design;
+    const CdVisualPart *part = key ? visual_vinyl(cd, key, s->owned[s->active]) : NULL;
+    return part ? part->variant : -1;
+}
+static int carbon_drops(const CareerState *s, const CareerData *cd, CarbonParts c)
+{
+    for (int i = 0; i < CR_VINYL_LAYERS; i++) {
+        int group = worn_vinyl_group(s, cd, i);
+        if (group >= 0 && !carbon_allows(c, group)) return 1;
+    }
+    return 0;
+}
+static int hood_decals(const CareerState *s)
+{
+    for (int i = 0; i < 8; i++) if (s->extra_visual[s->active][CR_DECAL_FIRST + i]) return 1;
+    return 0;
+}
+static void clear_hood_decals(CareerState *s)
+{
+    memset(&s->extra_visual[s->active][CR_DECAL_FIRST], 0, 8 * sizeof(uint32_t));
+    memset(s->decal_colour[s->active], 0, 8 * sizeof s->decal_colour[0][0]);
+}
+
+uint32_t cr_vinyl_refusal(const CareerState *s, const CareerData *cd, const char *design, const char *car)
+{
+    const CdVisualPart *part = s && s->active < s->nowned && s->active < CR_MAX_OWNED ? cr_vinyl_part(cd, design, car) : NULL;
+    if (!part) return 0;
+    CarbonParts c = carbon_parts(s, cd);
+    if (carbon_allows(c, part->variant)) return 0;
+    return part->variant == 20 ? 0x3706f93du : c.wide ? 0xd8b8402au : 0xeb587f14u;
+}
+
+/* 0x566776-0x566b44 */
+uint32_t cr_visual_warning(const CareerState *s, const CareerData *cd, unsigned slot, uint32_t key)
+{
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    const CdVisualPart *part = extra_visual_part(cd, s->owned[s->active], slot, key);
+    CarbonParts c = carbon_parts(s, cd);
+    if (slot == 9) {
+        c = (CarbonParts){ .hood = part && part->carbon };
+        if (carbon_drops(s, cd, c)) return hood_decals(s) ? 0x9796dfb4u : 0xb3bbb11du;
+        return hood_decals(s) ? 0x903854f0u : 0;
+    }
+    if (!part || !part->level) return 0;
+    c.hood = 0;
+    if (slot == 93) { c.kit = 1; return carbon_drops(s, cd, c) ? (uint32_t)CR_WARN_CARBON_KIT : 0; }
+    if (slot == CD_VISUAL_WIDEBODY && c.kit) { c.wide = 1; return carbon_drops(s, cd, c) ? 0x82dfd62au : 0; }
+    return 0;
+}
+
 int cr_install_visual_part(CareerState *s, const CareerData *cd, unsigned slot, uint32_t key)
 {
     if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
         !cd_extra_visual_category(slot, NULL) ||
         (key && !extra_visual_part(cd, s->owned[s->active], slot, key))) return ST_E_ARG;
+    if (slot == 9 && s->extra_visual[s->active][9] != key) clear_hood_decals(s);
     s->extra_visual[s->active][slot] = key;
+    if (slot == 9 || slot == 93 || slot == CD_VISUAL_WIDEBODY) {
+        CarbonParts c = carbon_parts(s, cd);
+        for (int i = 0; i < CR_VINYL_LAYERS; i++) {
+            int group = worn_vinyl_group(s, cd, i);
+            if (group >= 0 && !carbon_allows(c, group)) memset(&s->vinyl[s->active][i], 0, sizeof s->vinyl[0][0]);
+        }
+    }
     cr_covers_sync(s, cd);
     return ST_OK;
 }
@@ -2820,11 +2865,6 @@ static const CdVisualPart *visual_vinyl(const CareerData *cd, uint32_t key, cons
 
 int cr_visual_points(const CareerState *s, const CareerData *cd)
 {
-    static const uint8_t paint_category[CD_PAINT_GROUPS] = {40, 38, 37, 77, 79, 78, 40, 0};
-    static const uint8_t vinyl_category[28] = {
-        41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 56, 57, 58, 59,
-        65, 66, 67, 60, 61, 64, 62, 55, 63, 68
-    };
     if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
     unsigned car = s->active;
     const CdVisualPart *wide = visual_widebody(cd, s->owned[car],
@@ -2850,15 +2890,41 @@ int cr_visual_points(const CareerState *s, const CareerData *cd)
         const CdPaint *paint = &cd->paint[index];
         if (cr_paint_slot(paint->group) != i) continue;
         const CdVisualPart part = {.level = paint->level};
-        points += visual_part_points(cd, &part, paint_category[paint->group]);
+        points += visual_part_points(cd, &part, paint->group == CD_PAINT_VINYL ? 0 : cr_paint_unlock_id(paint->group));
     }
     for (int i = 0; i < CR_VINYL_LAYERS; i++) {
         uint32_t key = s->vinyl[car][i].design;
         const CdVisualPart *part = visual_vinyl(cd, key, s->owned[car]);
-        if (part && part->variant < sizeof vinyl_category)
+        if (part && part->variant < CR_VINYL_GROUPS)
             points += visual_part_points(cd, part, vinyl_category[part->variant]);
     }
     return points < 0 ? 0 : points > CR_MAX_VISUAL_POINTS ? CR_MAX_VISUAL_POINTS : points;
+}
+int cr_visual_points_paint(const CareerState *s, const CareerData *cd, int slot, uint32_t key)
+{
+    int points = cr_visual_points(s, cd);
+    if (!s || !cd || s->active >= CR_MAX_OWNED || slot < 0 || slot >= CR_PAINT_SLOTS) return points;
+    CareerState *with = malloc(sizeof *with);
+    if (!with) return points;
+    *with = *s;
+    with->paint[s->active][slot] = key;
+    points = cr_visual_points(with, cd);
+    free(with);
+    return points;
+}
+int cr_visual_points_vinyl(const CareerState *s, const CareerData *cd, int layer, const char *design, int full)
+{
+    int points = cr_visual_points(s, cd);
+    if (!s || !cd || !design || s->active >= CR_MAX_OWNED || layer < 0 || layer >= CR_VINYL_LAYERS) return points;
+    CareerState *with = malloc(sizeof *with);
+    if (!with) return points;
+    *with = *s;
+    /* A design for the whole car stands alone, before and after. */
+    if (full || cr_vinyl_full_layer(s, cd) >= 0) memset(with->vinyl[s->active], 0, sizeof with->vinyl[s->active]);
+    with->vinyl[s->active][full ? 0 : layer].design = cr_vinyl_hash(design);
+    points = cr_visual_points(with, cd);
+    free(with);
+    return points;
 }
 
 int cr_star_rating(const CareerState *s, const CareerData *cd)

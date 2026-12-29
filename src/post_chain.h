@@ -39,4 +39,17 @@ int post_chain_prepare(PostChain *, int width, int height, RhiBackend);
 int post_chain_draw(PostChain *, RhiTexture source, RhiBuffer vertices,
                     int drawable_w, int drawable_h, const PostInputs *);
 void post_chain_destroy(PostChain *);
+
+/* Retained resources for a depth-of-field pass over the current view. */
+typedef struct DepthOfField {
+    RhiTexture scene, depth, half[2];
+    RhiShader shader;
+    RhiPipeline pipeline;
+    RhiBuffer vertices;
+    int width, height, failed_width, failed_height;
+} DepthOfField;
+
+int depth_of_field_draw(DepthOfField *, int x, int y, int width, int height,
+                        float center, float extent, const float projection[16]);
+void depth_of_field_destroy(DepthOfField *);
 #endif

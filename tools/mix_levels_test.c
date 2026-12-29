@@ -54,11 +54,26 @@ static void tyres(void) {
     TyreNoise n = {0}; for (int k = 0; k < 6; k++) tyre_noise_step(&n, w, &bend); assert(n.level == 0);   /* a short peak */
     all(w, (TyreSlip){1, 1, 0, .1f, .2f}); w[2] = w[3] = (TyreSlip){1, 0, 6, 0, 1}; float spin = settle(w, line);
     assert(spin > .5f && spin < .8f);                                               /* wheelspin off the line */
-    all(w, (TyreSlip){1, 0, -20, 0, 1}); float lock = settle(w, stop); assert(lock > .5f && lock < .8f);
-    all(w, (TyreSlip){1, 0, -4, 6, 1}); float drift = settle(w, slide); assert(drift > .95f && drift > lock && lock > hard);
+    all(w, (TyreSlip){1, 0, -20, 0, 1}); float lock = settle(w, stop); assert(lock > .35f && lock < .5f);
+    all(w, (TyreSlip){1, 0, -4, 6, 1}); float drift = settle(w, slide); assert(drift > .7f && drift > lock && lock > hard);
     all(w, (TyreSlip){0, 0, -4, 6, 0}); assert(settle(w, slide) == 0);               /* airborne */
     n.level = 1; assert(tyre_noise_step(&n, w, &slide) > .6f);                       /* and it fades, it does not click off */
     all(w, (TyreSlip){1, 0, NAN, 0, NAN}); assert(isfinite(settle(w, slide)));
+}
+static void controls(void) {
+    const TyreBody line = {20, 0, 0, 0, 1}, stop = {20, 0, 0, 1, 1}, slide = {20, .6f, 1, 0, 1}, angle = {20, .6f, 0, 0, 1};
+    TyreSlip w[4]; TyreNoise n = {0};
+    all(w, (TyreSlip){1, 1, 0, .1f, .2f}); w[2] = w[3] = (TyreSlip){1, 0, 6, 0, 1};
+    for (int k = 0; k < 60; k++) tyre_noise_step(&n, w, &line);
+    assert(n.control[0][0] > .5f && n.control[1][0] == n.control[0][0] && !n.control[0][1] && !n.control[0][2]);   /* wheelspin only */
+    n = (TyreNoise){0}; all(w, (TyreSlip){1, 0, -20, 0, 1});
+    for (int k = 0; k < 60; k++) tyre_noise_step(&n, w, &stop);
+    assert(!n.control[0][0] && !n.control[0][1] && n.control[0][2] > .4f);            /* locked wheels: the side sound (0x46e64a and 0x46e713 both weigh it) */
+    n = (TyreNoise){0}; all(w, (TyreSlip){1, 0, -4, 6, 1});
+    for (int k = 0; k < 60; k++) tyre_noise_step(&n, w, &slide);
+    assert(n.control[0][1] > .95f && fabsf(n.control[1][1] * 2 - n.control[0][1]) < .01f && n.control[0][2] > .3f);
+    n = (TyreNoise){0}; all(w, (TyreSlip){1, 1, 0, 0, .1f}); tyre_noise_step(&n, w, &angle);
+    assert(n.control[0][1] > .35f && n.control[0][1] < .45f);                         /* the slip angle counts on its own */
 }
 static void road(void) {
     assert(road_noise_level(0) == 0 && road_noise_level(15) > .3f);
@@ -66,7 +81,7 @@ static void road(void) {
     assert(road_noise_level(-20) == road_noise_level(20) && road_noise_level(200) > .3f);
 }
 int main(int argc, char **argv) {
-    parse(); tyres(); road();
+    parse(); tyres(); controls(); road();
     if (argc > 1) {
         char path[1024]; snprintf(path, sizeof path, "%s/SOUND/MIXMAPS/MAPOUTPUT.mxb", argv[1]);
         FILE *f = fopen(path, "rb");
@@ -75,6 +90,8 @@ int main(int argc, char **argv) {
             MixLevels m = MIX_LEVELS_BUILTIN;
             assert(mix_levels_parse(file, n, &m));
             printf("installed map, relative to the engine: music %.2f dB, skids %.2f dB, road %.2f dB\n", db(m.music), db(m.skid), db(m.road));
+            printf("tyre groups against the skid level: spin %.2f, limit %.2f, side %.2f\n", m.tyre[0], m.tyre[1], m.tyre[2]);
+            assert(m.tyre[1] > m.tyre[2] && m.tyre[2] > m.tyre[0]);
             assert(m.music < 1 && m.skid < 1 && m.road < m.skid);
         }
     }

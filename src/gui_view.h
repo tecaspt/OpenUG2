@@ -161,6 +161,9 @@ int gv_carousel_idle(const GvCarousel *v);                 /* no slot script run
 void gv_carousel_rewrite(GvCarousel *v);                  /* next apply rewrites every slot alpha */
 /* [data] GenericParts uses a duplicate-name pool and different master/title hashes. */
 int gv_carousel_bind_parts(GvCarousel *,GvScreen *,GuiCarousel *);
+/* The side list of UI_GenericParts_Browser: brings it in, then sets its dots, bar and arrows. */
+void gv_side_list_show(GvScreen *);
+void gv_side_list(GvScreen *,int cursor,int n);
 /* The same with the caption object named `title_name` instead of ICON_TITLE (UI_ChoosePerformancePackage). */
 int gv_carousel_bind_title(GvCarousel *v, GvScreen *s, GuiCarousel *car, uint32_t title_name);
 /* The same for a package whose slots are a pool of identically named objects (UI_GenericParts_Browser):
@@ -213,8 +216,9 @@ int gv_list_bind(GvList *v, GvScreen *s, const OptionsMenu *m);
 void gv_list_sync(GvList *v, const OptionsMenu *m, float dt_ms);
 
 /* General application list. Text pointers must survive until the next sync/draw. */
-typedef struct GvListRow { const char *label, *value; int enabled; } GvListRow;
+typedef struct GvListRow { const char *label, *value; int enabled, owned; } GvListRow;   /* owned: the "Purchased" style */
 int gv_list_bind_rows(GvList *, GvScreen *);
+void gv_owned_style(UgScene *sc, int node, int owned, uint32_t plain);
 void gv_list_sync_rows(GvList *, const GvListRow *, int count, int focus, float dt_ms);
 /* Attaches the menu whose values the adapter's rows edit, enabling navigation events for
  * gv_list_sync_rows (the OptionsMenu path needs nothing extra). The pointer must outlive the

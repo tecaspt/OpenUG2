@@ -349,6 +349,49 @@ int gv_set_hidden(GvScreen *s, uint32_t name_hash, int hidden) {
         if (s->scene.nodes[i].obj && s->scene.nodes[i].obj->name_hash == name_hash) { hide(&s->scene, i, hidden); n++; }
     return n;
 }
+/* Side list: PARTS_ICON images 36 units apart (their 16 and the 20 of 0x55ea69) around MINI_MASTER, inside the 200
+ * units of 0x55ea5f, so the part under the cursor stays in the middle. The bar and its arrows follow the list. */
+void gv_side_list(GvScreen *s,int cursor,int n)
+{
+ UgScene *scene=&s->scene;
+ int master=ug_scene_find_name(scene,0x38e39ad7u);
+ if(master<0)return;
+ const float pitch=36, *at=scene->nodes[master].obj->pos;
+ int reach=(int)(100/pitch),shown=0;
+ scene->nodes[master].app_hidden=1;
+ for(int i=0;i<scene->n;i++) {
+  if(scene->nodes[i].obj->name_hash!=0x0937e8f1u)continue;
+  int part=cursor-reach+shown;
+  while(part<0){shown++;part++;}
+  int show=part<n && part<=cursor+reach;
+  scene->nodes[i].app_hidden=!show;
+  if(!show)continue;
+  float pos[2]={at[0],at[1]+(float)(part-cursor)*pitch};
+  ug_scene_app_write(scene,i,UG_P_POS,2,pos);
+  shown++;
+ }
+ int bar=ug_scene_find_name(scene,0x884fba76u),tab=ug_scene_find_name(scene,0xf31e8ed3u);
+ int up=ug_scene_find_name(scene,0x640f0f22u),down=ug_scene_find_name(scene,0x640f0f23u);
+ if(up>=0)scene->nodes[up].app_hidden=cursor<=0;
+ if(down>=0)scene->nodes[down].app_hidden=cursor>=n-1;
+ if(tab>=0)scene->nodes[tab].app_hidden=n<2;
+ if(bar>=0 && tab>=0 && n>1) {
+  const UgFngObject *track=scene->nodes[bar].obj,*handle=scene->nodes[tab].obj;
+  float room=track->size[1]-handle->size[1],y=track->pos[1]-room*.5f+room*(float)cursor/(float)(n-1);
+  ug_scene_app_write(scene,tab,UG_P_POS+1,1,&y);
+ }
+}
+/* The page event MENUFADE of 0x567547: the side bar comes in with the authored FADEIN. */
+void gv_side_list_show(GvScreen *s)
+{
+ static const uint32_t bar[]={0x640f0f22u,0x640f0f23u,0x38e39ad7u,0xd82b4a08u,0xf31e8ed3u,0x4a1316e9u,0x884fba76u};
+ for(int i=0;i<s->scene.n;i++) {
+  uint32_t name=s->scene.nodes[i].obj->name_hash;
+  for(unsigned k=0;k<sizeof bar/sizeof bar[0];k++)
+   if(name==bar[k])ug_scene_start_script(&s->scene,i,ug_hash_upper("FADEIN"));
+ }
+ gv_set_hidden(s,0x0380b632u,0);   /* the price, which the carousel's binding hides */
+}
 int gv_texture_named(const UgAssets *a, const char *stored_name) {
     for (int i = 0; a && stored_name && i < a->tex.n; i++)
         if (!strcasecmp(a->tex.t[i].name, stored_name) && ug_texlib_pixels((UgTexLib *)&a->tex, i)) return i + 1;
@@ -1218,6 +1261,14 @@ void gv_list_attach_nav(GvList *v, OptionsMenu *m) {
     for (int i = 0; i < OM_MAX_ROWS; i++) v->rows_id_of[i] = -1;
 }
 
+/* Starts "Purchased" on an owned object, and `plain` on one that shows it without being owned any more. */
+void gv_owned_style(UgScene *sc,int node,int owned,uint32_t plain) {
+    if(node<0 || node>=sc->n)return;
+    const UgScript *now=sc->nodes[node].pl.cur;
+    int shown=now && now->id==hn("Purchased");
+    if(shown!=!!owned)ug_scene_start_script(sc,node,owned?hn("Purchased"):plain);
+}
+
 /* General list adapter; the pause/options interface above remains unchanged. */
 int gv_list_bind_rows(GvList *v, GvScreen *s) {
     OptionsMenu m; memset(&m,0,sizeof m);
@@ -1243,6 +1294,10 @@ void gv_list_sync_rows(GvList *v,const GvListRow *rows,int count,int focus,float
         if(rows[i].value)settext(&v->scr->scene,r->data,rows[i].value);
         if(!rows[i].enabled) {
             hide(&v->scr->scene,r->left,1);hide(&v->scr->scene,r->right,1);
+        }
+        if(i!=focus) {   /* 0x530610: name and price of an installed or paid row */
+            gv_owned_style(&v->scr->scene,r->name,rows[i].owned,hn("UnHighlight"));
+            gv_owned_style(&v->scr->scene,r->data,rows[i].owned,hn("UnHighlight"));
         }
     }
 }

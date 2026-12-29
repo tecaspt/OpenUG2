@@ -935,6 +935,7 @@ static int load_layout(Hud*h,int mode){
   h->drift_turbo_red[1]=node_key(h,0x1a33cbb6,HA_KIND_IMAGE);
  }
  for(int k=0;k<HR_FIELD_COUNT;k++)h->race_nodes[k]=mode?node_key(h,hud_race_field_key(kind,k),HA_KIND_TEXT):-1;
+ if(mode&&h->race_nodes[HR_COUNT]<0)h->race_nodes[HR_COUNT]=h->race_nodes[HR_BANNER];   /* most split-screen layouts have no place for the count */
  bind_animation(h,&h->result,h->race_nodes[HR_BANNER]);h->result_visible=0;
  h->leaderboard_root=node_key(h,0x5ed609a1,HA_KIND_GROUP);
  for(int k=0;k<4;k++){
@@ -1276,10 +1277,13 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
   else if(k==HR_TIME_LABEL&&!s->network_outrun)caption=hud_label(h,0x32a2cd8eu,buf);
   else if(k==HR_DRIFT_TOTAL_LABEL)caption=hud_label(h,0x86ffe723u,buf);
   if(caption&&caption!=buf)snprintf(buf,sizeof buf,"%s",caption);
+  if(k==HR_COUNT){
+   if(h->localized&&!strcmp(buf,"GO!"))caption=hud_label(h,0x00000535u,buf);
+   if(caption&&caption!=buf)snprintf(buf,sizeof buf,"%s",caption);
+  }
   if(k==HR_BANNER&&h->localized){
    uint32_t key=0;
-   if(!strcmp(buf,"GO!"))key=0x00000535u;
-   else if(!strcmp(buf,"Winner!")||!strcmp(buf,"WINNER"))key=0xe815bc6du;
+   if(!strcmp(buf,"Winner!")||!strcmp(buf,"WINNER"))key=0xe815bc6du;
    else if(!strcmp(buf,"FINISHED"))key=0xd4293449u;
    else if(!strcmp(buf,"ENGINE BLOWN"))key=0x7449d26du;
    if(key){const char *label=hud_label(h,key,buf);if(label!=buf)snprintf(buf,sizeof buf,"%s",label);}
@@ -1329,6 +1333,11 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    }else memset(h->tint_rgba,255,4);
    h->tint_on=1;
   }
+  if(k==HR_COUNT){   /* each number fades out while it grows to three times its size */
+   float phase=0;hud_race_count(s,&phase);
+   n->size[0]=n->size[1]=1+2*phase;
+   memcpy(h->tint_rgba,n->color,3);h->tint_rgba[3]=(unsigned char)lroundf(255*cosf(phase*(float)M_PI*.5f));h->tint_on=1;
+  }
   if(k==HR_BANNER)text_lines(h,i,buf,w,height);
   else text(h,i,buf,w,height);
   *n=saved;h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
@@ -1336,7 +1345,14 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
 }
 /* Gap sampling is independent of the name/gap presentation cycle. */
 static void leaderboard_text(Hud*h,const HudState*s,int w,int height){
- int n=s->leaderboard_count;if(n<2||n>6||h->split_slot>=0)return;
+ int n=s->leaderboard_count;if(n<2||n>6)return;
+ if(h->split_slot>=0){
+  if(s->leaderboard_downhill && n==2 && !s->hide_leaderboard){
+   char gap[64];hud_race_drift_gap(s,h->split_slot,gap);
+   text(h,h->leaderboard_data[0],gap,w,height);
+  }
+  return;
+ }
  if(!s->network_outrun&&!s->leaderboard_drift)hud_race_gaps_step(&h->leaderboard_gaps,s);
  if(s->hide_leaderboard)return;
  int order[6];hud_race_leaderboard_order(s,order);

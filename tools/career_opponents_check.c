@@ -56,7 +56,7 @@ int main(int argc,char **argv) {
         printf(" | ");
         for(int k=0;k<event->count;k++) {
             chosen[k]=career_opponent_car(&cd,event,names,count,player,race->suv,
-                race->nheat?race->heat[0].track:0,k,chosen,k);
+                race->nheat?race->heat[0].track:0,k,chosen,k,NULL);
             const char *old=old_names[(k%2)*old_count/2];
             printf("%d: %s → %s%s%s%s%s",k+1,old,chosen[k].car,
                 chosen[k].preset[0]?" (":"",chosen[k].preset,chosen[k].preset[0]?")":"",k+1<event->count?"; ":"");

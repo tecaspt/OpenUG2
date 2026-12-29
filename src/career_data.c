@@ -601,6 +601,7 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
                              .level = row[5] >> 5, .variant = row[5] & 31,
                              .order = (uint16_t)(i / 14)};
         if (row[7] < prefix_bytes/4) part.family = rd32(buf+prefixes+4*row[7]);
+        int remap = 0;
         size_t name = 4u * rd16(row + 8);
         if (name < ss) fixed_str(buf + so + name, ss - name, part.name, sizeof part.name);
         unsigned list = rd16(row + 10);
@@ -636,6 +637,10 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
                 }
                 if (key == 0x0019cbc0u) part.texture = value;
                 if (key == 0x6ba02c05u) part.material = value; /* 0x61f700 */
+                if (row[4] == 50 && key == cd_hash("REMAP")) remap = value != 0;
+                if (row[4] == 50 && key == cd_hash("NUMREMAPCOLOURS") && value <= 3) part.colours = (uint8_t)value;
+                if (row[4] == 50 && key == cd_hash("NUMCOLOURS")) part.full = value == 64;   /* 0x50ef10 */
+                if (row[4] == 50 && key == cd_hash("LANGUAGEHASH")) part.language = value;
                 if (row[4] == 28 && key == 0x10c98090u) part.texture = value;
                 if (row[4] == 28 && key == 0x931ff82eu) part.spinner_texture = value;
                 if (row[4] != 50 || key != 0xfd35fe70u || value >= ss / 4) continue;
@@ -647,6 +652,7 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
                 }
             }
         }
+        if (!remap) part.colours = 0;
         unsigned model=rd16(row+12);
         if(model<model_bytes/36) {
             uint32_t prefix=UINT32_MAX;

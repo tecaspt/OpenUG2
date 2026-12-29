@@ -112,6 +112,7 @@ typedef struct GdSpec {
     const char *label[GD_MAX_BUTTONS];
     const char *entry;           /* borrowed editable text for GD_CREATE_PROFILE */
     int single;                   /* a message with one button: the centred third one of the generic sheet (0x5585e0) */
+    int back_cancels;             /* Back on two buttons is GD_RES_CANCEL, for a second button that acts */
     uint32_t back_key;            /* help caption (B) text key; 0 for the other kinds */
     const char *back_text;        /* English text of that key (fallback when the table lacks it) */
     uint32_t result_msg[GD_MAX_BUTTONS];  /* message posted for each button */

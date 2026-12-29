@@ -92,9 +92,10 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
                 e->id,source->event[selected].name,difficulty,reference>=0);
         }
         if(driven==wanted) {
-            int invalid=0,returned=0;
+            int invalid=0,returned=0,ticks=0;
             EscState esc[N_RACE_AI+1]; memset(esc,0,sizeof esc);
             for(int frame=0;frame<90000;frame++) {
+                ticks=frame+1;
                 AiCar *contacts[N_RACE_AI+1];int done=0,failed=0;
                 g_ca.frame=frame;
                 for(int k=0;k<driven;k++) {
@@ -124,6 +125,12 @@ static int drive(const char *root,const WEvent *e,int *spawned,int *finished,
                 if(done==driven || failed)break;
             }
             ok=!invalid && *finished==driven && (reference<0 || drivers[reference].progress.finished || !drivers[reference].drive.failed);
+            int stuck=0;
+            for(int k=0;k<driven;k++)
+                stuck+=!drivers[k].progress.finished &&
+                       (drivers[k].drive.failed || drivers[k].drive.stalled>PHYS_TICKRATE/2);
+            printf("EVENT-DRIVE %d finished=%d/%d seconds=%.3f returned=%d stuck=%d\n",
+                e->id,*finished,driven,ticks/(double)PHYS_TICKRATE,returned,stuck);
             if(returned)printf("EVENT-RETURNED %d drivers put back on the course: %d\n",e->id,returned);
             int applied=0;
             for(int k=0;k<driven;k++)applied+=drivers[k].source!=NULL;

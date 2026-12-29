@@ -23,6 +23,76 @@ static void setup(void) {
     pipeline=rhi_pipeline_create(&pd); assert(pipeline.id);
 }
 static void gradient(void) { float clear[]={0,0,0,1}; assert(rhi_cmd_clear_main(clear,1)==RHI_OK); rhi_cmd_bind_pipeline(pipeline); rhi_cmd_bind_vertex_buffer(0,vertices,0); rhi_cmd_draw(3,0); }
+
+static void check_depth_of_field(RenderTarget *rt, float scale, int fault) {
+    DepthOfField dof={0};
+    const float near=1, far=101;
+    float projection[16]={0};
+    projection[10]=-(far+near)/(far-near);
+    projection[14]=-2*far*near/(far-near);
+    assert(rhi_frame_begin(NULL)==RHI_OK);
+    assert(render_target_begin(rt,256,128,scale)==(scale<1));
+    const int w=rt->active?rt->scene_w:256, h=rt->active?rt->scene_h:128;
+    assert(!depth_of_field_draw(&dof,0,0,w,h,0,0,projection));
+    assert(!dof.scene.id);
+#ifdef N2_GLES
+    rhi_gl_scene_depth_test_fault(fault==4?0:fault);
+    int armed=fault==4?0:rhi_gl_scene_depth_prepare(rt->active?rt->target:(RhiSceneTarget){0});
+    int es3=strstr((const char *)glGetString(GL_VERSION), "OpenGL ES 3.")!=NULL;
+    int expect_effect=rt->active && !fault && (rt->samples<2 || es3);
+    assert(armed==expect_effect);
+    if (rt->active && rt->samples>=2 && rhi_caps()->max_samples>=2)
+        assert(rhi_caps()->samples>=2);
+#else
+    (void)fault;
+    int expect_effect=1;
+#endif
+    assert(rhi_cmd_clear_main((float[]){0,0,0,1},1)==RHI_OK);
+    /* Identical stripes at 2 m, 10 m and 40 m expose near and far blur
+       while the middle band remains in focus. */
+    glDepthMask(GL_TRUE);
+    glEnable(GL_SCISSOR_TEST);
+    for (int band=0; band<3; band++) {
+        const float z=band==0?2:band==1?10:40;
+        const float depth=(1-projection[10]+projection[14]/z)*.5f;
+#ifdef N2_GLES
+        glClearDepthf(depth);
+#else
+        glClearDepth(depth);
+#endif
+        glScissor(0,band*h/3,w,(band+1)*h/3-band*h/3);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glClearColor(1,1,1,1);
+        for (int x=0; x<w; x+=8) {
+            glScissor(x,band*h/3,4,(band+1)*h/3-band*h/3);
+            glClear(GL_COLOR_BUFFER_BIT);
+        }
+    }
+    glDisable(GL_SCISSOR_TEST);
+    assert(depth_of_field_draw(&dof,0,0,w,h,10,1,projection)==expect_effect);
+    render_target_present(rt);
+    assert(rhi_read_pixels(0,0,256,128,RHI_READ_RGBA8,pixels,0)==RHI_OK);
+    int step=scale<1?2:1;
+    int near_dark=pixels[(106*256+6*step)*4];
+    int near_light=pixels[(106*256+2*step)*4];
+    int middle_dark=pixels[(64*256+6*step)*4];
+    int middle_light=pixels[(64*256+2*step)*4];
+    int far_dark=pixels[(21*256+6*step)*4];
+    int far_light=pixels[(21*256+2*step)*4];
+    assert(middle_dark<=2 && middle_light>=253);
+    if (expect_effect) {
+        assert(near_dark>15 && near_light<240 && near_light>near_dark);
+        assert(far_dark>50 && far_light<205 && far_light>far_dark);
+    } else {
+        assert(near_dark<=2 && near_light>=253);
+        assert(far_dark<=2 && far_light>=253);
+    }
+    assert(rhi_frame_end()==RHI_OK);
+    depth_of_field_destroy(&dof);
+#ifdef N2_GLES
+    rhi_gl_scene_depth_test_fault(0);
+#endif
+}
 static void check(float scale, RenderTarget *rt) {
     int x,y,c,vp[4];
     assert(rhi_frame_begin(NULL)==RHI_OK);
@@ -173,6 +243,37 @@ int main(void) {
     assert(!render_target_begin(&rt,256,128,1.f)); render_target_present(&rt); assert(rhi_read_pixels(0,0,256,128,RHI_READ_RGBA8,pixels,0)==RHI_OK);
     assert(!memcmp(pixels,reference,sizeof(reference))); assert(rhi_frame_end()==RHI_OK);
     check(.5f,&rt); check(.75f,&rt);
+    check_depth_of_field(&rt,1.f,0);
+    check_depth_of_field(&rt,.5f,0);
+#ifdef N2_GLES
+    /* The next frame has no focus and must not reuse the previous depth. */
+    check_depth_of_field(&rt,.5f,4);
+#ifdef N2_GLES
+    /* what cannot be read keeps its samples; what only multisampling hides gives them up */
+    rhi_gl_scene_depth_test_fault(1); assert(rhi_gl_scene_depth_samples(4)==4);
+    rhi_gl_scene_depth_test_fault(3); assert(rhi_gl_scene_depth_samples(4)==1 && rhi_gl_scene_depth_samples(1)==1);
+    rhi_gl_scene_depth_test_fault(0);
+    assert(rhi_gl_scene_depth_samples(4)==(strstr((const char *)glGetString(GL_VERSION),"OpenGL ES 3.")?4:1));
+#endif
+    for (int fault=1; fault<=2; fault++) {
+        RenderTarget fallback={0};
+        check_depth_of_field(&fallback,.5f,fault);
+        render_target_destroy(&fallback);
+    }
+#endif
+    if (rhi_caps()->max_samples>=2) {
+        rt.samples=2;
+        check_depth_of_field(&rt,.5f,0);
+#ifdef N2_GLES
+    /* The next frame has no focus and must not reuse the previous depth. */
+    check_depth_of_field(&rt,.5f,4);
+        RenderTarget fallback={0};
+        fallback.samples=2;
+        check_depth_of_field(&fallback,.5f,3);
+        render_target_destroy(&fallback);
+#endif
+        rt.samples=0;
+    }
     /* Frame end recovers a forgotten selection; next frame must composite new pixels. */
     assert(rhi_frame_begin(NULL)==RHI_OK); assert(render_target_begin(&rt,256,128,.5f));
     { float red[]={1,0,0,1}; assert(rhi_cmd_clear_main(red,1)==RHI_OK); }

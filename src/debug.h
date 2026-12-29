@@ -220,7 +220,7 @@ typedef struct {
     char body_kit_status[128];
 
     /* Red shop: engine-owned per-car catalogue; 0 = none, requests -1 = idle. */
-    const char (*vinyl_names)[32];
+    const char (*vinyl_names)[40];
     int vinyl_count, vinyl_current, vinyl_request;
     int vinyl_catalog_request, vinyl_catalog_ready;
     /* --no-vinyl: paint the car without its decal. The A/B that proves a career vinyl is

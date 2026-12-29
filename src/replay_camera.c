@@ -25,6 +25,8 @@ static int group(ReplayCameraData *data,const unsigned char *p,size_t n,int road
             rk->enabled=q[0];rk->transition=q[1];
             k->eye_curve=q[2]; k->look_curve=q[3]; k->eye_space=q[4]; k->look_space=q[5];
             k->time=real(q+12);k->tangent[0]=real(q+16);k->tangent[1]=real(q+20);
+            k->focus_distance[0]=real(q+104);k->focus_distance[1]=real(q+108);
+            k->aperture[0]=q[112];k->aperture[1]=q[113];
             int valid=isfinite(k->time) && k->time>=0 && k->time<=1 && (!i || k->time>shot.keys[i-1].curve.time) &&
                       k->eye_space<=2 && k->look_space<=2 && isfinite(k->tangent[0]) && isfinite(k->tangent[1]);
             for(int a=0;a<2;a++) {
@@ -252,5 +254,6 @@ int replay_camera_sample(const ReplayCameraTrack *track,float position,const Rep
     if(k->eye_space!=1)to_world(out->eye,k->eye_space==2?&state->anchor:car,mirror);
     if(k->look_space!=1)to_world(out->look,k->look_space==2?&state->anchor:car,mirror);
     out->fov=2*atanf(15.96f/(k->lens[0]+(k->lens[1]-k->lens[0])*u));
+    out->focus=nis_key_focus(k,u,out->fov);
     return 1;
 }

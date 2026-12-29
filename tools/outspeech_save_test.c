@@ -23,7 +23,7 @@ int main(void)
     z=st_container_build(b,sizeof b,head,sizeof head,body,view.size_b);
     CHECK(z && cr_parse(&t,b,z)==ST_OK && !t.outrun_result_seen);
     memset(&s,0,sizeof s);s.outrun_result_seen=1;
-    const unsigned char opaque[]={19,0,0,0,1,0,0,0,77,20,0,0,0,1,0,0,0,88};
+    const unsigned char opaque[]={19,0,0,0,1,0,0,0,77,21,0,0,0,1,0,0,0,88};
     memcpy(s.extra,opaque,sizeof opaque);s.nextra=sizeof opaque;
     n=cr_serialize(&s,a,sizeof a);CHECK(n && cr_parse(&t,a,n)==ST_OK);
     CHECK(t.outrun_result_seen && t.nextra==sizeof opaque && !memcmp(t.extra,opaque,sizeof opaque));

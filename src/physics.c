@@ -327,6 +327,11 @@ PhysVehicle phys_vehicle_from_source(const N2PhysicsAttr *a,int power_level,
     return v;
 }
 
+/* 0x5a166f-0x5a16b9: twice the shift's strength on top, fading out evenly. */
+#define PHYS_SHIFT_BOOST_SECONDS .5f
+float phys_shift_boost(const PhysManual *s) {
+    return s && s->boost_seconds>0 ? 1+2*s->boost_strength*s->boost_seconds/PHYS_SHIFT_BOOST_SECONDS : 1;
+}
 float phys_manual_step(PhysManual *s,const N2PhysicsAttr *a,int power,int transmission,
                        float radius,float speed,float throttle,int shift,float dt) {
     if(!s || !a || !isfinite(radius) || radius<.05f || !isfinite(speed) ||
@@ -348,22 +353,26 @@ float phys_manual_step(PhysManual *s,const N2PhysicsAttr *a,int power,int transm
             s->shift_sample_rpm=before;
             s->shift_quality=rr_drag_grade_value(before,center,s->shift_window_rpm,s->gear,gear);
             s->feedback_seconds=s->shift_quality?RR_SHIFT_FEEDBACK_SECONDS:0;
+            s->boost_strength=rr_drag_shift_strength(before,center,s->shift_window_rpm,s->gear,gear);
+            s->boost_seconds=s->boost_strength>0?PHYS_SHIFT_BOOST_SECONDS:0;
             s->gear=gear;s->shift=.15f;
         }
     }
+    if(s->shift<=0)s->boost_seconds=fmaxf(0,s->boost_seconds-dt);   /* the clock runs once the gear is in */
     s->shift=fmaxf(0,s->shift-dt);
     float ratio=box->forward[s->gear-1];if(!isfinite(ratio) || ratio<=0)return 0;
     s->rpm=fmaxf(a->idle_rpm,fabsf(speed)*PHYS_TICKRATE*60/(6.283185307f*radius)*ratio*box->final_drive);
     int over=s->rpm>=a->limiter_rpm;
-    s->heat=rr_drag_heat_value(s->heat,s->rpm,a->limiter_rpm,throttle,dt);
-    if(s->heat>=1)s->failed=1;
+    /* 0x5a120a-0x5a1221: first gear does not heat while a timed launch still pushes. */
+    if(s->gear>1 || s->boost_seconds<=0)s->heat=rr_drag_heat_value(s->heat,s->rpm,a->redline_rpm,dt);
+    if(s->heat>=RR_DRAG_BLOWN_HEAT)s->failed=1;
     if(over || s->shift>0 || s->failed)return 0;
     float sample=pv_clamp((s->rpm-a->idle_rpm)/(a->limiter_rpm-a->idle_rpm)*8,0,8);
     int i=(int)sample,j=i<8?i+1:i;float t=sample-i,peak=0;
     for(int k=0;k<9;k++)peak=fmaxf(peak,a->torque[k]+(power?a->torque_gain[power][k]:0));
     float lo=a->torque[i]+(power?a->torque_gain[power][i]:0);
     float hi=a->torque[j]+(power?a->torque_gain[power][j]:0);
-    return peak>0 ? pv_clamp((lo+(hi-lo)*t)/peak*ratio/box->forward[0],0,1.5f) : 0;
+    return peak>0 ? pv_clamp((lo+(hi-lo)*t)/peak*ratio/box->forward[0]*rr_drag_heat_power(s->heat),0,1.5f) : 0;
 }
 
 /* [inferred] Keep the legacy entry points unchanged. The host opts into
@@ -417,8 +426,9 @@ float phys_drag_step_nos(PhysManual *manual,const PhysDragConfig *c,float pos[3]
         int i=(int)sample,j=i<8?i+1:i;float t=sample-i;
         float lo=a->torque[i]+(c->power_level?a->torque_gain[c->power_level][i]:0);
         float hi=a->torque[j]+(c->power_level?a->torque_gain[c->power_level][j]:0);
-        float torque=lo+(hi-lo)*t;
+        float torque=(lo+(hi-lo)*t)*phys_shift_boost(manual);
         if(extra) { float delta=extra(context,manual->rpm,manual->gear); if(isfinite(delta) && delta>0)torque+=delta; }
+        torque*=rr_drag_heat_power(manual->heat);
         force=torque*box->forward[manual->gear-1]*box->final_drive/c->wheel_radius;
         force*=pedal*surface->accel*g_phys_tune.accel;
         force=fminf(force,a->mass_tonnes*PHYS_DRAG_GRAVITY*PHYS_DRAG_LAUNCH_GRIP);

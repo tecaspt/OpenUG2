@@ -30,6 +30,17 @@ static void machine(void) {
         CHECK(hold(&ri)==first[i]);
         CHECK(!race_intro_cues_enabled(&ri,0,ri.tick));
         CHECK(!ri.running && race_intro_step(&ri)==RACE_INTRO_DONE);
+        ri.a=ri.b+4;
+        float travel=0;
+        CHECK(race_intro_tail_tick(&ri,ri.tick,20,0,&travel)==ri.tick && travel==0);
+        CHECK(race_intro_tail_tick(&ri,ri.tick+1,20,2,&travel)==ri.tick+1 && travel==40);
+        CHECK(race_intro_tail_tick(&ri,ri.tick+2,-10,1,&travel)==ri.tick+2 && travel==40);
+        CHECK(race_intro_tail_tick(&ri,ri.tick+3,1001,1,&travel)==ri.tick+3 && travel==40);
+        CHECK(race_intro_tail_tick(&ri,ri.tick+4,1,1,&travel)==-1 && travel==41);
+        travel=0;
+        CHECK(race_intro_tail_tick(&ri,2*ri.a,0,1,&travel)==2*ri.a);
+        CHECK(race_intro_tail_tick(&ri,2*ri.a+1,0,1,&travel)==-1);
+        CHECK(race_intro_tail_tick(&ri,-1,50,1,&travel)==-1 && travel==0);
         race_intro_start(&ri,1);
         CHECK(!race_intro_cinematic(&ri) && hold(&ri)==again[i]);
         race_intro_start(&ri,0);

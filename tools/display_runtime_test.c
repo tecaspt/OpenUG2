@@ -5,13 +5,15 @@
 int main(void) {
     StGraphics g = {{0}};
     DisplayRuntime d = display_runtime(NULL);
-    assert(d.particles);
+    assert(d.particles && d.depth_of_field);
     assert(d.fog && d.tint && d.rain && d.texture_filter == 2 && !d.car_low && !d.world_low);
     d = display_runtime(&g);
     assert(d.fog && d.tint && d.rain && d.texture_filter == 2 && !d.car_low && !d.world_low);
     g.v[ST_GFX_PERF_LEVEL] = 3;
     d = display_runtime(&g);
-    assert(!d.particles);
+    assert(!d.particles && !d.horizon && !d.depth_of_field);
+    g.v[ST_GFX_DEPTH_OF_FIELD] = 1; assert(display_runtime(&g).depth_of_field);
+    g.v[ST_GFX_HORIZON_FOG] = 1; assert(display_runtime(&g).horizon && display_runtime(NULL).horizon);
     assert(!d.fog && !d.tint && !d.rain && d.texture_filter == 0 && d.car_low && d.world_low);
     g.v[ST_GFX_FOG] = g.v[ST_GFX_TINTING] = g.v[ST_GFX_RAIN] = 1;
     g.v[ST_GFX_CAR_LOD] = 1; g.v[ST_GFX_WORLD_LOD] = 2;

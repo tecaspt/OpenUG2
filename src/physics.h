@@ -73,11 +73,14 @@ typedef struct {
 typedef struct {
     int gear,failed;float rpm,heat,shift;
     /* [inferred] Optional caller-supplied per-gear shift center; zero uses redline.
-     * Feedback is presentation only and does not change thrust/shift timing. */
+     * Feedback is presentation only; the push a good shift gives is boost_*. */
     float shift_point_rpm,shift_window_rpm,feedback_seconds;
     float shift_sample_rpm;
     int shift_quality; /* RR_SHIFT_* */
+    float boost_strength,boost_seconds; /* extra engine torque after a good shift, from the moment the gear is in */
 } PhysManual;
+/* 1, or more for half a second after a good or perfect upward shift; multiplies engine torque. */
+float phys_shift_boost(const PhysManual *state);
 /* Manual drag drivetrain, using the active car's decoded gearbox and curve.
    Returns a thrust multiplier; zero while shifting/on the limiter/failed.
    Heat timing and thrust calibration are provisional, not retail recovery. */

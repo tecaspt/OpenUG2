@@ -9,9 +9,10 @@
 #define OPENUG2_MIX_LEVELS_H
 #include "opponent_sound.h"
 
-typedef struct { int loaded; float music, skid, road; } MixLevels;   /* linear, engine = 1 */
+/* linear, engine = 1; engine: its own level in the map; tyre: wheelspin, limit and side sounds relative to skid */
+typedef struct { int loaded; float music, skid, road, engine, tyre[3]; } MixLevels;
 /* Without the file: the project's own round values. */
-#define MIX_LEVELS_BUILTIN {0, .65f, .60f, .40f}
+#define MIX_LEVELS_BUILTIN {0, .65f, .60f, .40f, 1, {.7f, 1, .75f}}
 
 /* Static level in dB of output `out` of map `map`: its own item plus the buses it refers to. */
 static inline int mix_output_db(const unsigned char *d, size_t n, unsigned map, unsigned out, float *db) {
@@ -63,6 +64,26 @@ static inline int mix_pair_gain(const unsigned char *d, size_t n, unsigned map, 
     }
     return 0;
 }
+/* Voice k of an output, relative to 0 dB. */
+static inline int mix_voice_gain(const unsigned char *d, size_t n, unsigned map, unsigned out, unsigned voice, float *gain) {
+    if (n < 0x34) return 0;
+    size_t base = ops_u32(d + 0x10 + 4 * map);
+    if (base > n || n - base < 32) return 0;
+    size_t at = ops_u32(d + base + 4 * 5);
+    if (at > n - base) return 0;
+    const unsigned char *p = d + base + at; size_t left = (n - base - at) / 4;
+    while (left > 0) {
+        uint32_t id = ops_u32(p), count = id & 15;
+        if (id >> 28 != 0xe || (id >> 16 & 0xff) != map || count + 1 > left) return 0;
+        if ((id >> 8 & 15) == out) {
+            if (voice >= count) return 0;
+            *gain = powf(10, (float)(int16_t)(ops_u32(p + 4 + 4 * voice) & 0xffff) / 2000);
+            return *gain <= 2;
+        }
+        p += 4 * (count + 1); left -= count + 1;
+    }
+    return 0;
+}
 /* Keeps *out when anything is missing or out of shape. Map 0 = globals (output 1: music in the game),
  * map 1 = the player's car (0 engine, 6 skids, 7 road noise). */
 static inline int mix_levels_parse(const unsigned char *d, size_t n, MixLevels *out) {
@@ -73,23 +94,30 @@ static inline int mix_levels_parse(const unsigned char *d, size_t n, MixLevels *
     out->music = powf(10, (music - engine) / 20);
     out->skid = skids * powf(10, (skid - engine) / 20);
     out->road = roads * powf(10, (road - engine) / 20);
+    out->engine = fminf(1, powf(10, engine / 20));
+    static const unsigned voice[3] = {0, 2, 1};      /* 0x460da7..0x460e0c: wheelspin, limit, side */
+    float tyre[3]; int all = skids > 0;
+    for (int k = 0; k < 3; k++) all &= mix_voice_gain(d, n, 1, 6, voice[k], &tyre[k]);
+    for (int k = 0; k < 3 && all; k++) out->tyre[k] = tyre[k] / skids;
     out->loaded = 1;
     return 1;
 }
 
-/* Tyre noise 0..1 (SFXCTL_Skid 0x46dfe0 on the sums of SFXCTL_Wheel 0x46ea60), for each side of the car.
+/* Tyre noise (SFXCTL_Skid 0x46dfe0 on the sums of SFXCTL_Wheel 0x46ea60), for each side of the car.
  * A sliding wheel reports its slip and side speeds, a gripping one no slip and its side speed (0x5a85f0,
- * 0x5a8691). Three things are heard:
- *  - wheelspin: the slip sum when it is positive;
- *  - side speed, only on a side whose tyres drag (slip sum negative), half of the sideways sound;
- *  - a tyre close to its limit: its grip use (0x59d72f) above a threshold, held for a moment. It counts by how
- *    far the car's acceleration points sideways and by the body slip angle (the other half of the sideways
- *    sound), or, with a pedal down, by how far it points backwards (braking). Both rise slowly.
+ * 0x5a8691). Three controls come out, one for each group of tyre sounds:
+ *  - spin: the slip sum when it is positive;
+ *  - limit: a tyre close to its limit, by how far the acceleration points sideways, plus the body slip angle on
+ *    its own; full on the side the car slides to, half on the other (0x46e3fb..0x46e4b3);
+ *  - side: side speed while the tyres of that side drag (slip sum negative), blended with a tyre close to its
+ *    limit under braking (0x46e4c8, 0x46e61c..0x46e743).
+ * "Close to its limit" is grip use (0x59d72f) above a threshold, held for a moment; it rises slowly.
  * The limits are this project's round values. [inferred] that the vector at car +0x80 is the acceleration.
  * Wheels: 0 front left, 1 front right, 2 rear, 3 rear, sides {0,3} and {1,2}. */
 typedef struct { int contact, gripping; float spin, side, use; } TyreSlip;   /* m/s; use 0..1 of the grip */
 typedef struct { float speed, angle, lateral, braking, pedal; } TyreBody;    /* m/s, rad, shares 0..1 of the acceleration */
-typedef struct { float level, held[2], corner[2], brake[2]; } TyreNoise;
+/* control: spin, limit, side of each side, 0..1. level: one figure for all, for the synthesized stand-in. */
+typedef struct { float level, held[2], corner[2], brake[2], control[2][3]; } TyreNoise;
 static inline float tyre_unit(float v) { return v > 0 ? fminf(1, v) : 0; }    /* also NaN -> 0 */
 static inline float tyre_toward(float v, float to, float up, float down) { return fminf(v + up, fmaxf(v - down, to)); }
 /* One 60 Hz update. */
@@ -97,21 +125,25 @@ static inline float tyre_noise_step(TyreNoise *n, const TyreSlip w[4], const Tyr
     static const int side[2][2] = {{0, 3}, {1, 2}};
     float level = 0;
     for (int s = 0; s < 2; s++) {
-        float spin = 0, slide = 0, use = 0;
+        float spin = 0, slide = 0, use = 0; int contact = 0;
         for (int k = 0; k < 2; k++) {
             const TyreSlip *t = &w[side[s][k]];
             if (!t->contact) continue;
+            contact = 1;
             if (!t->gripping) spin += t->spin;
             slide += t->side; use = fmaxf(use, tyre_unit(t->use));
         }
-        float spinning = spin > 0 ? tyre_unit((1.25f * spin - .5f) / 11) : 0;
+        float *c = n->control[s];
         float dragging = spin < 0 ? tyre_unit((1.25f * fabsf(slide) - .5f) / 11) : 0;
-        n->held[s] = use > .55f && fabsf(b->speed) > .5f ? n->held[s] + 1 / 60.f : 0;
-        float near_limit = n->held[s] > .13f ? tyre_unit((use - .55f) / .45f) : 0;
-        float sideways = .6f * tyre_unit(b->lateral) + .4f * tyre_unit((fabsf(b->angle) - .1f) / .4f);
-        n->corner[s] = tyre_toward(n->corner[s], near_limit * sideways, .02f, .045f);
-        n->brake[s] = tyre_toward(n->brake[s], b->pedal > .1f ? near_limit * tyre_unit(b->braking) : 0, .035f, .04f);
-        level += .5f * fmaxf(spinning, fmaxf(.5f * (dragging + n->corner[s]), .65f * n->brake[s]));
+        n->held[s] = use > .6f && fabsf(b->speed) > .5f ? n->held[s] + 1 / 60.f : 0;
+        float near_limit = n->held[s] > .15f ? tyre_unit((use - .6f) / .4f) : 0;
+        n->corner[s] = tyre_toward(n->corner[s], near_limit * .6f * tyre_unit(b->lateral), .02f, .045f);
+        n->brake[s] = tyre_toward(n->brake[s], b->pedal > .1f ? near_limit * .65f * tyre_unit(b->braking) : 0, .035f, .04f);
+        c[0] = spin > 0 ? tyre_unit((1.25f * spin - .5f) / 11) : 0;
+        c[1] = (n->corner[s] + .4f * tyre_unit((fabsf(b->angle) - .1f) / .4f)) * ((b->angle > 0) == (s == 0) ? 1 : .5f);
+        c[2] = .35f * dragging + .65f * n->brake[s];
+        if (!contact) c[0] = c[1] = c[2] = 0;
+        level += .5f * fmaxf(c[0], fmaxf(c[1], c[2]));
     }
     n->level += (level - n->level) * .33f;
     if (n->level < .001f) n->level = 0;

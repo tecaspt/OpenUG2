@@ -10,7 +10,7 @@
 typedef struct { const char *name; const AiCar *car; int present, transmitted; float revs, load; } OpponentCar;
 /* Split screen: cars[index] is player two's own car. It is heard as a player's engine: at the player's level, without
  * distance, and with the revs and load of its real drivetrain. NULL or index -1 = no second player. */
-typedef struct { int index; float revs, load, skid; } OpponentLocal;
+typedef struct { int index; float revs, load, skid; const TyreNoise *tyres; float mps; } OpponentLocal;
 
 static inline float opponent_revs(OpsDrive *d, const AiCar *c, float dt) {
     float top[6], idle = 1 / 8.0f; int gears = 6;
@@ -31,6 +31,8 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
                                         const OpponentLocal *local) {
     static OpsDrive drive[OPS_VOICES];
     g_skid2 = local && local->index >= 0 && dt > 0 ? local->skid : 0;
+    g_tyre_sides = local && local->index >= 0 ? 1 : 2;
+    audio_tyres(1, g_skid2 > 0 ? local->tyres : NULL, local ? local->mps : 0);
     const char *name[OPS_VOICES];
     if (n > OPS_VOICES) n = OPS_VOICES;
     for (int k = 0; k < n; k++) name[k] = cars[k].name;

@@ -3,6 +3,20 @@
 #include <assert.h>
 #include <stdio.h>
 int main(void) {
+    {
+        GameCatalog tracks={0};
+        tracks.nev=3;
+        tracks.ev[0]=(GcEvent){.id=4174,.kind=N2_RACE_DRIFT,.downhill=1};
+        tracks.ev[1]=(GcEvent){.id=4175,.kind=N2_RACE_DRIFT,.downhill=1};
+        tracks.ev[2]=(GcEvent){.id=4100,.kind=N2_RACE_DRIFT};
+        FeChoice selection={.cat=&tracks,.kind=N2_RACE_DRIFT};
+        assert(fet_build_events(&selection) && selection.nevents==3);
+        selection.split_session=1;
+        assert(fet_build_events(&selection) && selection.nevents==2);
+        for(int i=0;i<selection.nevents;i++)assert(tracks.ev[selection.event_indices[i]].downhill);
+        selection.network=1;
+        assert(fet_build_events(&selection) && selection.nevents==3);
+    }
     GameCatalog cat={0};
     cat.nev=16;
     cat.ev[15]=(GcEvent){.id=4011,.kind=N2_RACE_CIRCUIT,.allows_reverse=1};

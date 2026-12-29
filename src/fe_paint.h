@@ -11,6 +11,7 @@ typedef struct FePaint {
  FePaintShop shop;
  int page, root_sel, cats[CD_PAINT_GROUPS + 5], ncats, cat_sel, rows[60], nrows, sel, confirm, buy_index;
  FptMsg msg;
+ int asked;   /* the host shows msg in a dialog */
  char caption[192], cash[48], total[32], label[96], mark[96], status[160];
 } FePaint;
 /* -1 selects decals, a nonnegative slot selects a visual paint target. */
@@ -22,6 +23,11 @@ void fpt_refresh(FePaint *, const FePaintShop *, FptMsg);
 FptEvent fpt_input(FePaint *, int);
 const FePaintColor *fpt_selected(const FePaint *);
 const char *fpt_package(const FePaint *);
+/* The 60 swatches of UI_Paint, shared with the vinyl colours. */
+typedef struct FePaintSwatch { uint8_t rgb[3], open; } FePaintSwatch;
+int fpt_palette(GvScreen *,const FePaintSwatch *,int count,int sel,char *status,int cap);
+enum { FPT_IN_PREV_FINISH = 10, FPT_IN_NEXT_FINISH = 11 };   /* the shoulders, as FVT_IN_PREV_TAB */
+int fpt_pick(FePaint *,int swatch);   /* a tapped swatch: 1 it was chosen already, 2 it is now, 0 none */
 int fpt_bind(FePaint *, GvScreen *, const UgAssets *);
 int fpt_sync(FePaint *, GvScreen *, float);
 #endif

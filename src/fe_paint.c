@@ -44,6 +44,13 @@ void fpt_refresh(FePaint *p,const FePaintShop *shop,FptMsg msg) {
 const FePaintColor *fpt_selected(const FePaint *p) {
  return p && p->page==PAINT_SWATCHES && p->nrows ? &p->shop.color[p->rows[p->sel]] : NULL;
 }
+/* Gloss, metallic and pearl of the body share the palette page; its small arrows and the shoulders switch (0x55d0d0). */
+static int finishes(const FePaint *p) {
+ int n=0;
+ if(p->page!=PAINT_SWATCHES || !p->ncats || p->cats[p->cat_sel]>CD_PAINT_PEARL)return 0;
+ for(int i=0;i<p->ncats;i++)n+=p->cats[i]<=CD_PAINT_PEARL;
+ return n;
+}
 FptEvent fpt_input(FePaint *p,int in) {
  if(!p)return FPT_EV_NONE;
  if(in==FES_IN_BACK){
@@ -60,6 +67,11 @@ FptEvent fpt_input(FePaint *p,int in) {
   else if(in<5){p->cat_sel=clamp(p->cat_sel+d,p->ncats);p->sel=0;rows(p);}
   return FPT_EV_NONE;
  }
+ if((in==FPT_IN_PREV_FINISH || in==FPT_IN_NEXT_FINISH) && finishes(p)>1) {
+  int d=in==FPT_IN_PREV_FINISH?-1:1;
+  do p->cat_sel=(p->cat_sel+d+p->ncats)%p->ncats; while(p->cats[p->cat_sel]>CD_PAINT_PEARL);
+  p->confirm=0;p->msg=FPT_MSG_NONE;rows(p);return FPT_EV_NONE;
+ }
  if(in!=FES_IN_ACCEPT)return FPT_EV_NONE;
  if(p->page==PAINT_ROOT) {
   if(p->root_sel==1)return FPT_EV_VINYL;
@@ -75,6 +87,11 @@ FptEvent fpt_input(FePaint *p,int in) {
  if(m){p->msg=m;p->confirm=0;return FPT_EV_NONE;}
  if(!p->confirm){p->confirm=1;p->msg=FPT_MSG_CONFIRM;return FPT_EV_NONE;}
  p->confirm=0;p->msg=FPT_MSG_NONE;p->buy_index=c->index;return FPT_EV_BUY;
+}
+int fpt_pick(FePaint *p,int swatch) {
+ if(!p || p->page!=PAINT_SWATCHES || swatch<0 || swatch>=p->nrows)return 0;
+ if(swatch==p->sel)return 1;
+ p->sel=swatch;p->confirm=0;p->msg=FPT_MSG_NONE;return 2;
 }
 int fpt_visual_target(const FePaint *p) {
  return p->page==PAINT_ROOT?-1:p->cats[p->cat_sel]-VISUAL_TARGET;
@@ -113,6 +130,40 @@ int fpt_bind(FePaint *p,GvScreen *s,const UgAssets *a) {
   }
  return 1;
 }
+int fpt_palette(GvScreen *s,const FePaintSwatch *swatch,int count,int sel,char *status,int cap) {
+ /* [data] The palette root's idle script starts transparent. The host owns its
+  * visibility while this page is active, as the shared carousel owns its rail. */
+ int palette=node(s,0xdb285767u);
+ if(palette>=0){float alpha=255;ug_scene_app_write(&s->scene,palette,UG_P_COLOR+3,1,&alpha);}
+ /* Retail palette: 60 mini icons; index order is spatially reversed in its middle row. */
+ int slots[60],n=0;
+ for(int i=0;i<s->scene.n && n<60;i++) {
+  const UgFngObject *o=s->scene.nodes[i].obj;
+  if(o->type==UG_OBJ_IMAGE && o->size[0]==16 && o->size[1]==16 && o->parent_guid==0x000df227u)slots[n++]=i;
+ }
+ /* GUID parent is verified by the identity set. Order by authored position. */
+ for(int i=0;i<n;i++)for(int j=i+1;j<n;j++){
+  const UgFngObject *a=s->scene.nodes[slots[i]].obj,*b=s->scene.nodes[slots[j]].obj;
+  if(b->pos[1]<a->pos[1] || (b->pos[1]==a->pos[1] && b->pos[0]<a->pos[0])){int t=slots[i];slots[i]=slots[j];slots[j]=t;}
+ }
+ if(n!=60){snprintf(status,(size_t)cap,"paint palette has %d of 60 swatches",n);return 0;}
+ for(int i=0;i<n;i++){
+  UgNode *v=&s->scene.nodes[slots[i]];v->app_hidden=i>=count;
+  if(i>=count)continue;
+  float rgba[4]={swatch[i].rgb[0],swatch[i].rgb[1],swatch[i].rgb[2],swatch[i].open?255:100};
+  ug_scene_app_write(&s->scene,slots[i],UG_P_COLOR,4,rgba);
+ }
+ int hi=node(s,0x9ba6d658u);
+ if(hi>=0 && sel>=0 && sel<count && sel<n){
+  /* Convert palette-local coordinates through its parent into the root highlight. */
+  UgNode *v=&s->scene.nodes[slots[sel]];
+  ug_scene_relayout(&s->scene);
+  float pos[3]={v->we,v->wf,0},alpha=255;
+  ug_scene_app_write(&s->scene,hi,UG_P_POS,3,pos);
+  ug_scene_app_write(&s->scene,hi,UG_P_COLOR+3,1,&alpha);
+ }
+ ug_scene_relayout(&s->scene);return 1;
+}
 int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  (void)ms;
  if(!p || !s || !s->loaded)return 0;
@@ -134,11 +185,12 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  static const char *const root_names[]={"Paint","Vinyls","Decals"};
  if(p->page==PAINT_ROOT)cat=gv_text(s->assets,root_labels[p->root_sel],root_names[p->root_sel]);
  uint32_t key=p->msg==FPT_MSG_NO_FUNDS?0xd1ac60beu:p->msg==FPT_MSG_LOCKED?0xc9f7f7e5u:p->msg==FPT_MSG_OWNED?0xda15d7e5u:p->msg==FPT_MSG_CONFIRM?0x44b7167fu:0;
+ if(p->asked)key=0;
  snprintf(p->caption,sizeof p->caption,"%s",p->msg==FPT_MSG_SAVE?"Could not save paint purchase":key?gv_text(s->assets,key,""):"Paint Shop");
  snprintf(p->cash,sizeof p->cash,"%s $%lld",gv_text(s->assets,0x3298ccdbu,"Bank:"),p->shop.bank);
  snprintf(p->total,sizeof p->total,"$%d",c?c->price:0);
  snprintf(p->label,sizeof p->label,"%s",cat);
- snprintf(p->mark,sizeof p->mark,"%s",c && c->installed?"Installed":"");
+ snprintf(p->mark,sizeof p->mark,"%s",c && c->installed?gv_text(s->assets,0xed56be1fu,"Installed"):"");
  text(s,0x42adb44cu,p->caption);text(s,0xeb406fecu,NULL);text(s,0xeb3a688au,p->cash);
  text(s,0x2f5e7da3u,p->total);text(s,0x5e7b09c9u,p->label);
  /* [data] PAINT_ICON_1..6 are numbered paint-drop icons, inspected from FrontB.
@@ -155,39 +207,14 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  for(int i=0;i<p->nrows;i++)if(p->shop.color[p->rows[i]].open)category_locked=0;
  hide(s,0xa2f11b13u,p->page==PAINT_ROOT || (p->page==PAINT_SWATCHES?!(c && !c->open):!category_locked));
  if(p->page!=PAINT_SWATCHES){hide(s,0x9ff84a88u,1);ug_scene_relayout(&s->scene);return 1;}
- /* [data] The palette root's idle script starts transparent. The host owns its
-  * visibility while this page is active, as the shared carousel owns its rail. */
- int palette=node(s,0xdb285767u);
- if(palette>=0){float alpha=255;ug_scene_app_write(&s->scene,palette,UG_P_COLOR+3,1,&alpha);}
- text(s,0xef653affu,p->label);text(s,0x0013c45eu,p->mark);
+ int arrows=finishes(p)>1 && p->msg!=FPT_MSG_CONFIRM;
+ hide(s,0xcf6f0439u,!arrows);hide(s,0xaba93d3fu,!arrows);
+ text(s,0xef653affu,p->label);text(s,0x0013c45eu,c?p->total:NULL);   /* CASH: the colour's price, 0x55d21d */
  hide(s,0x23a43844u,!(c && !c->open));
- /* Retail palette: 60 mini icons; index order is spatially reversed in its middle row. */
- int slots[60],n=0;
- for(int i=0;i<s->scene.n && n<60;i++) {
-  const UgFngObject *o=s->scene.nodes[i].obj;
-  if(o->type==UG_OBJ_IMAGE && o->size[0]==16 && o->size[1]==16 && o->parent_guid==0x000df227u)slots[n++]=i;
- }
- /* GUID parent is verified by the identity set. Order by authored position. */
- for(int i=0;i<n;i++)for(int j=i+1;j<n;j++){
-  const UgFngObject *a=s->scene.nodes[slots[i]].obj,*b=s->scene.nodes[slots[j]].obj;
-  if(b->pos[1]<a->pos[1] || (b->pos[1]==a->pos[1] && b->pos[0]<a->pos[0])){int t=slots[i];slots[i]=slots[j];slots[j]=t;}
- }
- if(n!=60){snprintf(p->status,sizeof p->status,"paint palette has %d of 60 swatches",n);return 0;}
- for(int i=0;i<n;i++){
-  UgNode *v=&s->scene.nodes[slots[i]];v->app_hidden=i>=p->nrows;
-  if(i>=p->nrows)continue;
+ FePaintSwatch swatch[60];
+ for(int i=0;i<p->nrows;i++) {
   const FePaintColor *col=&p->shop.color[p->rows[i]];
-  float rgba[4]={col->paint.rgb[0],col->paint.rgb[1],col->paint.rgb[2],col->open?255:100};
-  ug_scene_app_write(&s->scene,slots[i],UG_P_COLOR,4,rgba);
+  memcpy(swatch[i].rgb,col->paint.rgb,sizeof swatch[i].rgb);swatch[i].open=col->open!=0;
  }
- int hi=node(s,0x9ba6d658u);
- if(hi>=0 && c){
-  /* Convert palette-local coordinates through its parent into the root highlight. */
-  UgNode *v=&s->scene.nodes[slots[p->sel]];
-  ug_scene_relayout(&s->scene);
-  float pos[3]={v->we,v->wf,0},alpha=255;
-  ug_scene_app_write(&s->scene,hi,UG_P_POS,3,pos);
-  ug_scene_app_write(&s->scene,hi,UG_P_COLOR+3,1,&alpha);
- }
- ug_scene_relayout(&s->scene);return 1;
+ return fpt_palette(s,swatch,p->nrows,p->sel,p->status,sizeof p->status);
 }

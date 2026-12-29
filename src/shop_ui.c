@@ -45,6 +45,8 @@
 #define K_ASK_SHOP    0x15D6B438u    /* "Would you like to enter the Shop?" */
 #define K_ASK_LOT     0x201E4AA2u    /* "Would you like to enter the Car Lot?" */
 #define K_PURCHASED   0x1E6178FEu    /* "Purchased" */
+#define K_INSTALLED   0xED56BE1Fu    /* "Installed" */
+#define K_CURRENT_CAR 0x5E7309D1u    /* "Current Car" */
 #define K_BACK        0x001335F0u    /* "Back" */
 #define K_LOCKED      0xC9F7F7E5u    /* "LOCKED" */
 #define N_LOCK_ICON   0xA2F11B13u    /* U2_OL_LockIcon over the chosen slot, in every item package */
@@ -587,7 +589,7 @@ int shop_ui_update(ShopUi *u, float seconds, int64_t bank,
     if (u->shown == SU_ITEMS && swatches(u)) {
         const ShopCategory *c = &u->menu->cat[u->cat];
         const ShopItem *it = &u->menu->item[c->first + u->lot];
-        if (fitted && fitted(it)) snprintf(u->price, sizeof u->price, "Installed");
+        if (fitted && fitted(it)) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_INSTALLED, "Installed"));
         else if (owned && owned(it)) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_PURCHASED, "Purchased"));
         else if (it->locked) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_LOCKED, "LOCKED"));
         else price_text(u, u->price, sizeof u->price, it->price);
@@ -609,7 +611,7 @@ int shop_ui_update(ShopUi *u, float seconds, int64_t bank,
     if (u->shown == SU_ITEMS && car_lot(u)) {
         const ShopCategory *c = &u->menu->cat[u->cat];
         const ShopItem *it = &u->menu->item[c->first + u->lot];
-        const char *state = fitted && fitted(it) ? "Current car" : owned && owned(it) ? gv_text(&u->assets, K_PURCHASED, "Purchased") : NULL;
+        const char *state = fitted && fitted(it) ? gv_text(&u->assets, K_CURRENT_CAR, "Current Car") : owned && owned(it) ? gv_text(&u->assets, K_PURCHASED, "Purchased") : NULL;
         if (u->notice[0]) snprintf(u->price, sizeof u->price, "%s", u->notice);
         else if (state) snprintf(u->price, sizeof u->price, "%s - %s", it->label, state);
         else if (u->menu->first_car) snprintf(u->price, sizeof u->price, "%s", it->label);   /* the first car costs nothing */
@@ -647,7 +649,7 @@ int shop_ui_update(ShopUi *u, float seconds, int64_t bank,
             e[i].tex = item_texture(u, it, c);
             e[i].label = it->label;
             if (specialty_screen(u)) {   /* UI_CustomNeonMain / UI_ICEMAIN have no PRICE object */
-                const char *state = fitted && fitted(it) ? "Installed" : owned && owned(it) ? gv_text(&u->assets, K_PURCHASED, "Purchased")
+                const char *state = fitted && fitted(it) ? gv_text(&u->assets, K_INSTALLED, "Installed") : owned && owned(it) ? gv_text(&u->assets, K_PURCHASED, "Purchased")
                                   : it->locked ? gv_text(&u->assets, K_LOCKED, "LOCKED") : NULL;
                 if (u->notice[0] && u->off + i == focused(u)) snprintf(u->caption[i], sizeof u->caption[i], "%s", u->notice);
                 else if (state) snprintf(u->caption[i], sizeof u->caption[i], "%s - %s", it->label, state);
@@ -659,7 +661,7 @@ int shop_ui_update(ShopUi *u, float seconds, int64_t bank,
         snprintf(u->header, sizeof u->header, "%s", c->title);
         header = u->header;
         const ShopItem *it = &u->menu->item[c->first + focused(u)];
-        if (fitted && fitted(it)) snprintf(u->price, sizeof u->price, "Installed");
+        if (fitted && fitted(it)) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_INSTALLED, "Installed"));
         else if (owned && owned(it)) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_PURCHASED, "Purchased"));
         else if (it->locked) snprintf(u->price, sizeof u->price, "%s", gv_text(&u->assets, K_LOCKED, "LOCKED"));
         else price_text(u, u->price, sizeof u->price, it->price);

@@ -11,6 +11,19 @@ static FemRequest key(FeMenu *m,SDL_Keycode k) {
  SDL_Event e;memset(&e,0,sizeof e);e.type=SDL_KEYDOWN;e.key.keysym.sym=k;fem_event(m,&e,NULL);return fem_update(m,1.0f/30);
 }
 int main(void) {
+ {
+  static FePaintShop finish;static FePaint fp;
+  for(int g=0;g<4;g++)for(int i=0;i<3;i++) {
+   FePaintColor *c=&finish.color[finish.n++];
+   c->paint.group=g;c->paint.key=(unsigned)(g*10+i+1);c->index=finish.n-1;c->open=1;
+  }
+  fpt_open(&fp,&finish);fpt_input(&fp,FES_IN_ACCEPT);
+  fpt_input(&fp,FPT_IN_NEXT_FINISH);CK(fpt_selected(&fp)->paint.group==CD_PAINT_METAL);
+  fpt_input(&fp,FPT_IN_NEXT_FINISH);fpt_input(&fp,FPT_IN_NEXT_FINISH);CK(fpt_selected(&fp)->paint.group==CD_PAINT_GLOSS);
+  fpt_input(&fp,FPT_IN_PREV_FINISH);CK(fpt_selected(&fp)->paint.group==CD_PAINT_PEARL);
+  CK(fpt_pick(&fp,2)==2 && fpt_pick(&fp,2)==1 && !fpt_pick(&fp,3) && fpt_selected(&fp)->paint.key==23);
+ }
+
  static FePaintShop shop;static FePaint p;
  shop.n=63;shop.bank=1000;
  for(int i=0;i<shop.n;i++) {

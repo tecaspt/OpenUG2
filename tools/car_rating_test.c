@@ -202,6 +202,21 @@ int main(int argc, char **argv) {
             }
         }
     }
+    for (size_t i = 0; i < sizeof K / sizeof *K; i++) {   /* engine peaks: a bigger engine never lowers them */
+        CratParts engine = stock;
+        engine.unique = CRAT_UNIQUE_ENGINE | CRAT_UNIQUE_TURBO;
+        CratParts weight = stock;
+        weight.unique = CRAT_UNIQUE_WEIGHT;
+        float a[2], b[2], c[2], bar[2], more[2], same[2];
+        if (!crat_engine_peaks(d, K[i].n, &stock, a, bar) || !crat_engine_peaks(d, K[i].n, &engine, b, more) ||
+            !crat_engine_peaks(d, K[i].n, &weight, c, same) ||
+            a[0] < 80 || a[0] > 900 || a[1] < 50 || a[1] > 500 || b[0] < a[0] || b[1] < a[1] ||
+            c[0] != a[0] || c[1] != a[1] || more[0] < bar[0] || more[1] < bar[1] ||
+            bar[0] < 0 || more[0] > 1 || bar[1] < 0 || more[1] > 1) {
+            printf("FAIL %s engine peaks %.1f Nm %.1f kW, with parts %.1f %.1f\n", K[i].n, a[0], a[1], b[0], b[1]);
+            bad++;
+        }
+    }
     float r[3];
     if (crat_rating_parts(d, "NOSUCHCAR", &stock, r)) { printf("FAIL unknown car accepted\n"); bad++; }
     float opponent_score=0;

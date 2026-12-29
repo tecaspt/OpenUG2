@@ -20,15 +20,15 @@ static void goto_cat(FeVinyl *v,int cat) {
 }
 static void fill(FeVinylShop *s) {
  static const struct { const char *tok; int cat, colors; } d[] = {
-  {"FLAME_001",CR_VINYL_CAT_FLAMES,3},{"FLAME_002",CR_VINYL_CAT_FLAMES,3},
-  {"FLAME_003",CR_VINYL_CAT_FLAMES,3},{"UNIQUE_1",CR_VINYL_CAT_UNIQUE,3},
-  {"SKYLINE_ART_F_1",CR_VINYL_CAT_ARTFACTORY,1},{"SHUFFLE_1",-1,3} };
+  {"FLAME_001",8,3},{"FLAME_002",8,3},
+  {"FLAME_003",8,3},{"UNIQUE_1",24,3},
+  {"SKYLINE_ART_F_1",26,1},{"SHUFFLE_1",-1,3} };
  memset(s,0,sizeof *s);s->bank=1000;
  for(int i=0;i<6;i++) {
   FeVinylDesign *x=&s->design[s->ndesign++];
   snprintf(x->token,sizeof x->token,"%s",d[i].tok);
   x->category=d[i].cat;x->colors=d[i].colors;x->price=i==3?5000:250;
-  x->open=d[i].cat!=CR_VINYL_CAT_UNIQUE && i!=1;
+  x->open=d[i].cat!=24 && i!=1;
  }
  for(int i=0;i<4;i++) {
   FeVinylColor *c=&s->color[s->ncolor++];
@@ -42,23 +42,27 @@ int main(void) {
  fvt_open(&v,&shop);
  CK(v.page==FVT_PAGE_LAYER && v.shop.layer==0);
  CK(!fvt_selected(&v));                                   /* the layer row lists no design */
- CK(v.ncat==3 && v.cats[0]==CR_VINYL_CAT_FLAMES && v.cats[1]==CR_VINYL_CAT_UNIQUE
-    && v.cats[2]==CR_VINYL_CAT_ARTFACTORY);               /* the uncategorised slot is out */
+ CK(v.ncat==3 && v.cats[0]==8 && v.cats[1]==24
+    && v.cats[2]==26);               /* the uncategorised slot is out */
  CK(!strcmp(fvt_package(&v),"UI_ChooseVinylLayer.fng"));
 
  /* An empty layer walks straight into the design list of the first category. */
  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.page==FVT_PAGE_DESIGN);
  CK(v.nrows==3 && v.sel==0);
- char tok[24];uint32_t col[CR_VINYL_COLORS];
+ CK(!strcmp(fvt_package(&v),"UI_GenericParts_Browser.fng"));
+ fvt_input(&v,FES_IN_LEFT);CK(v.cat_sel==0);
+ fvt_input(&v,FES_IN_RIGHT);CK(v.cat_sel==1 && v.sel==0 && v.nrows==1);
+ fvt_input(&v,FES_IN_LEFT);CK(v.cat_sel==0 && v.nrows==3);
+ char tok[40];uint32_t col[CR_VINYL_COLORS];
  fvt_preview(&v,tok,sizeof tok,col);
  CK(!strcmp(tok,"FLAME_001"));
  CK(col[0]==0x100u && col[1]==0x101u && col[2]==0x103u);  /* the locked colour is skipped */
 
  /* A locked design and an unaffordable one are refused before the colour page. */
- CK(fvt_input(&v,FES_IN_RIGHT)==FVT_EV_NONE && v.sel==1);
+ CK(fvt_input(&v,6)==FVT_EV_NONE && v.sel==1);
  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_NONE && v.msg==FVT_MSG_LOCKED && v.page==FVT_PAGE_DESIGN);
  v.msg=FVT_MSG_NONE;
- CK(fvt_input(&v,FES_IN_RIGHT)==FVT_EV_NONE && v.sel==2);
+ CK(fvt_input(&v,6)==FVT_EV_NONE && v.sel==2);
  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.page==FVT_PAGE_COLOR);
 
  /* The colour page arms the invoice line first and buys it on the second Accept. */
@@ -83,7 +87,7 @@ int main(void) {
  fvt_open(&v,&shop);                                       /* a fresh visit starts on the first tab */
  CK(v.page==FVT_PAGE_LAYER && v.cat_sel==0 && v.nrows==3);
  fvt_input(&v,FES_IN_ACCEPT);                              /* layers -> design list */
- goto_cat(&v,CR_VINYL_CAT_ARTFACTORY);                     /* the tabs work at that level too */
+ goto_cat(&v,26);                     /* the tabs work at that level too */
  CK(v.nrows==1 && v.sel==0);
  fvt_input(&v,FES_IN_ACCEPT);                              /* the style offers one colour */
  CK(v.page==FVT_PAGE_COLOR && v.colour_sel[0]>=0 && v.colour_sel[1]<0 && v.colour_sel[2]<0);
@@ -118,6 +122,10 @@ int main(void) {
  CK(fvt_selected(&v) && fvt_selected(&v)->owned);           /* the first row is FLAME_001 */
  fvt_input(&v,FES_IN_ACCEPT);                              /* owned, so the colour page opens */
  CK(v.page==FVT_PAGE_COLOR && v.msg==FVT_MSG_NONE);
+ {int a=v.colour_sel[0],b=v.colour_sel[1],cat=v.cat_sel;       /* down: the second colour, right: changes only it */
+  fvt_input(&v,FVT_IN_NEXT_TAB);CK(v.channel==1 && v.cat_sel==cat);fvt_input(&v,FES_IN_RIGHT);
+  CK(v.colour_sel[0]==a && v.colour_sel[1]!=b);fvt_input(&v,FES_IN_LEFT);fvt_input(&v,FVT_IN_PREV_TAB);CK(v.channel==0);
+  CK(!strcmp(fvt_package(&v),"UI_Paint.fng") && fvt_pick(&v,a)==1 && !fvt_pick(&v,60));}
  fvt_input(&v,FES_IN_ACCEPT);fvt_input(&v,FES_IN_ACCEPT);  /* a recolour is a normal request */
  CK(!strcmp(v.req.token,"FLAME_001"));
 
@@ -136,6 +144,25 @@ int main(void) {
  CK(v.page==FVT_PAGE_COLOR && v.msg==FVT_MSG_NO_FUNDS && v.shop.bank==1000);
  fvt_refresh(&v,&shop,FVT_MSG_NONE);
  CK(v.msg==FVT_MSG_NONE);
+
+ /* Each layer knows what it wears; "Change" opens the list at that design. */
+ fill(&shop);strcpy(shop.worn[1],"FLAME_003");shop.worn_colour[1][0]=0x101u;
+ fvt_open(&v,&shop);
+ CK(!v.shop.current[0]);fvt_input(&v,FES_IN_RIGHT);
+ CK(v.shop.layer==1 && !strcmp(v.shop.current,"FLAME_003") && v.shop.current_colour[0]==0x101u && v.shop.design[2].owned);
+ CK(!fvt_question(&v));fvt_input(&v,FES_IN_ACCEPT);CK(fvt_question(&v)==0x6d7902cu);
+ fvt_decline(&v);CK(v.page==FVT_PAGE_LAYER && !v.confirm && v.shop.current[0]);
+ fvt_input(&v,FES_IN_ACCEPT);fvt_change(&v);
+ CK(v.page==FVT_PAGE_DESIGN && !strcmp(fvt_selected(&v)->token,"FLAME_003") && !fvt_question(&v));
+ fvt_open(&v,&shop);fvt_input(&v,FES_IN_RIGHT);fvt_input(&v,FES_IN_RIGHT);
+ CK(!v.shop.current[0] && !v.shop.design[2].owned);
+ /* A design with its own palette on all four layers asks before it takes the others off. */
+ shop.design[4].full=1;shop.design[4].colors=0;
+ fvt_open(&v,&shop);fvt_input(&v,FES_IN_ACCEPT);fvt_input(&v,FVT_IN_PREV_TAB);fvt_input(&v,FES_IN_ACCEPT);
+ CK(v.page==FVT_PAGE_COLOR && fvt_question(&v)==0xec8616fdu);
+ fvt_decline(&v);CK(v.page==FVT_PAGE_DESIGN && !v.req.token[0]);
+ shop.full_worn=1;for(int i=0;i<4;i++)strcpy(shop.worn[i],"SKYLINE_ART_F_1");strcpy(shop.current,shop.worn[0]);
+ fvt_open(&v,&shop);fvt_input(&v,FES_IN_ACCEPT);CK(fvt_question(&v)==0x80c151d5u);
 
  /* Nothing to browse at all: the layer row reports the category as locked. */
  fill(&shop);shop.ndesign=0;

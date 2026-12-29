@@ -211,6 +211,9 @@ typedef struct CdVisualPart {
     uint16_t order; /* original parts-database row */
     uint8_t slot, level, variant; /* slot is the parts-table type byte */
     uint8_t carbon, texture_length, spinner, anim_style, vertical_split;
+    uint8_t colours;             /* a vinyl's own colours the player picks: NUMREMAPCOLOURS, 0 without REMAP */
+    uint8_t full;                /* a vinyl that takes all four layers: NUMCOLOURS 64 */
+    uint32_t language;           /* LANGUAGEHASH: text key of the name, or 0 */
     char name[40]; /* display name from 0x34606 */
 } CdVisualPart;
 typedef struct CareerData {

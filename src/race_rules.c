@@ -10,8 +10,8 @@ int rr_drag_failure(int blown,float wall,float vehicle) {
 int rr_drag_grade(float rpm,float shift,float window,int from,int to) {
     return rr_drag_grade_value(rpm,shift,window,from,to);
 }
-float rr_drag_heat(float heat,float rpm,float limiter,float throttle,float dt) {
-    return rr_drag_heat_value(heat,rpm,limiter,throttle,dt);
+float rr_drag_heat(float heat,float rpm,float redline,float dt) {
+    return rr_drag_heat_value(heat,rpm,redline,dt);
 }
 uint32_t rr_drag_grade_label(int grade) {
     switch(grade) {
@@ -241,6 +241,98 @@ void rr_racer_names_select(const char names[RR_RACER_NAME_COUNT][32],uint32_t se
         unsigned slot=(unsigned)i+seed%(RR_RACER_NAME_COUNT-(unsigned)i),t=pool[i];pool[i]=pool[slot];pool[slot]=t;
         snprintf(out[i],32,"%.31s",names[pool[i]]);
     }
+}
+
+static uint32_t downhill_word(const unsigned char *p) {
+    return (uint32_t)p[0] | (uint32_t)p[1]<<8 | (uint32_t)p[2]<<16 | (uint32_t)p[3]<<24;
+}
+
+int rr_downhill_parse(const unsigned char *data,size_t size,RrDownhillData *out) {
+    enum { ROW_BYTES = 4 + 4*3*4, TABLE_BYTES = RR_DOWNHILL_COURSES*ROW_BYTES };
+    if(!out)return 0;
+    *out=(RrDownhillData){0};
+    if(!data || size<TABLE_BYTES)return 0;
+    RrDownhillData table={0};
+    /* Identify the complete table by its course keys and score layout. */
+    for(size_t at=0;at<=size-TABLE_BYTES;at+=4) {
+        int valid=1;
+        for(int course=0;course<RR_DOWNHILL_COURSES;course++) {
+            const unsigned char *row=data+at+course*ROW_BYTES;
+            if(downhill_word(row)!=(uint32_t)(RR_DOWNHILL_FIRST+course)){valid=0;break;}
+            for(int car=0;car<4;car++)for(int difficulty=0;difficulty<3;difficulty++) {
+                uint32_t bits=downhill_word(row+4+4*(3*car+difficulty));
+                float points;
+                memcpy(&points,&bits,sizeof points);
+                if(!isfinite(points) || points<=0 || points>RR_SCORE_LIMIT)valid=0;
+                table.score[course][car][difficulty]=points;
+            }
+            if(!valid)break;
+        }
+        if(!valid)continue;
+        if(out->loaded){*out=(RrDownhillData){0};return 0;}
+        *out=table;
+        out->loaded=1;
+    }
+    return out->loaded;
+}
+
+/* Without a readable table: the project's own round estimate, not the original's numbers. One figure a course for
+ * the lowest performance class on Medium; Easy and Hard two fifths below and above, each class 15 % lower. */
+void rr_downhill_builtin(RrDownhillData *out) {
+    static const float course_points[RR_DOWNHILL_COURSES]={60e3f,140e3f,110e3f,150e3f,240e3f,190e3f};
+    for(int course=0;course<RR_DOWNHILL_COURSES;course++)for(int car=0;car<4;car++)for(int difficulty=0;difficulty<3;difficulty++)
+        out->score[course][car][difficulty]=1000*roundf(course_points[course]/1000*(1-.15f*(float)car)*(.6f+.4f*(float)difficulty));
+    out->loaded=1;
+}
+
+/* 1 with the player's own table, 0 with the built-in estimate. */
+int rr_downhill_load(const char *root,RrDownhillData *out) {
+    if(!out)return 0;
+    rr_downhill_builtin(out);
+    if(!root)return 0;
+    char path[1024];
+    const char *source=getenv("OPENUG2_DRIFT_EXE");
+    int length=source && *source?snprintf(path,sizeof path,"%s",source):
+        snprintf(path,sizeof path,"%s/speed2.exe",root);
+    if(length<0 || length>=(int)sizeof path)return 0;
+    FILE *f=n2_data_fopen(path,"rb");
+    if(!f)return 0;
+    int ok=0;
+    RrDownhillData own;
+    if(!fseek(f,0,SEEK_END)) {
+        long size=ftell(f);
+        if(size>0 && size<=64*1024*1024 && !fseek(f,0,SEEK_SET)) {
+            unsigned char *data=malloc((size_t)size);
+            if(data && fread(data,1,(size_t)size,f)==(size_t)size)
+                ok=rr_downhill_parse(data,(size_t)size,&own);
+            free(data);
+        }
+    }
+    fclose(f);
+    if(ok)*out=own;
+    return ok;
+}
+
+void rr_downhill_init(RrDownhillRivals *out,const RrDownhillData *data,int course,
+                      int local_players,int network,int car_class,int difficulty,
+                      const char names[RR_RACER_NAME_COUNT][32],uint32_t seed) {
+    *out=(RrDownhillRivals){0};
+    if(!data || !data->loaded || !names || local_players!=1 || network ||
+       course<RR_DOWNHILL_FIRST || course>=RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES ||
+       car_class<0 || car_class>=4 || difficulty<0 || difficulty>=3)return;
+    float base=data->score[course-RR_DOWNHILL_FIRST][car_class][difficulty];
+    if(!isfinite(base) || base<=0 || base>RR_SCORE_LIMIT)return;
+    rr_racer_names_select(names,seed,RR_DOWNHILL_RIVALS+1,out->name);
+    out->count=RR_DOWNHILL_RIVALS;
+    out->score[0]=base;
+    out->score[1]=base*.95f;
+    out->score[2]=base*.90f;
+}
+
+int rr_downhill_place(const RrDownhillRivals *rivals,float banked) {
+    int place=1;
+    for(int k=0;k<rivals->count;k++)if(rivals->score[k]>banked)place++;
+    return place;
 }
 
 RrOptions rr_options_default(void){RrOptions r={-1,-1,-1,0,0};return r;}

@@ -85,7 +85,12 @@ static void main_present_implicit(void);
 
 #define SCENE_MAX 64u
 typedef struct { GLuint fbo, depth; RhiTexture color, spare; int32_t w, h; uint8_t generation;
-                 int samples, implicit; GLuint ms_fbo, ms_color, ms_depth; } GlScene;   /* implicit: EXT texture attachment; otherwise ms_* = 0 is single-sampled */
+                 int samples, implicit; GLuint ms_fbo, ms_color, ms_depth;
+#ifdef N2_GLES
+                 RhiTexture sampled_depth;
+                 int depth_armed;
+#endif
+} GlScene;   /* implicit: EXT texture attachment; otherwise ms_* = 0 is single-sampled */
 static GLuint scene_draw_fbo(const GlScene *s) { return s->ms_fbo ? s->ms_fbo : s->fbo; }
 static GlScene g_scenes[SCENE_MAX];
 static RhiSceneTarget g_scene_selected;
@@ -215,6 +220,16 @@ static void query_discard(const char *ext) {
 #endif
 }
 
+#ifdef N2_GLES
+static int g_scene_depth_es3, g_scene_depth_supported;
+#ifdef RHI_GL_DEPTH_TEST
+static int g_scene_depth_fault;
+void rhi_gl_scene_depth_test_fault(int fault) { g_scene_depth_fault = fault; }
+#else
+enum { g_scene_depth_fault = 0 };
+#endif
+#endif
+
 static void query_caps(RhiCaps *c) {
     GLint limit[2] = {0, 0};
     const char *ext = (const char *)glGetString(GL_EXTENSIONS);
@@ -222,8 +237,12 @@ static void query_caps(RhiCaps *c) {
     c->backend = RHI_GL_BUILD_BACKEND;
 #ifdef N2_GLES
     { const char *version = (const char *)glGetString(GL_VERSION);
-      c->scene_target = (uint8_t)(has_extension(ext, "GL_OES_packed_depth_stencil") ||
-                                  (version && strstr(version, "OpenGL ES 3."))); }
+      GLint range[2] = {0, 0}, precision = 0;
+      g_scene_depth_es3 = version && strstr(version, "OpenGL ES 3.");
+      c->scene_target = (uint8_t)(g_scene_depth_es3 || has_extension(ext, "GL_OES_packed_depth_stencil"));
+      glGetShaderPrecisionFormat(GL_FRAGMENT_SHADER, GL_HIGH_FLOAT, range, &precision);
+      g_scene_depth_supported = precision >= 23 && c->scene_target &&
+          (g_scene_depth_es3 || has_extension(ext, "GL_OES_depth_texture")); }
 #else
     c->scene_target = 1;
 #endif
@@ -1694,6 +1713,84 @@ static void scene_resolve(const GlScene *s, int depth) {
     glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fbo);
     set_cap(GL_SCISSOR_TEST, scissor);
 }
+#ifdef N2_GLES
+/* Both attachments must name the same packed image to preserve scene stencil. */
+static void scene_attach_depth(const GlScene *s, GLuint texture) {
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, texture, 0);
+    if (!texture) {
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, s->depth);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, s->depth);
+    }
+}
+
+static RhiTexture scene_allocate_sampled_depth(const GlScene *s) {
+    const RhiTextureDesc desc = {RHI_TEXTURE_2D, RHI_FORMAT_DEPTH, s->w, s->h,
+                                 RHI_TEXTURE_SAMPLED | RHI_TEXTURE_COPY_DST};
+    const RhiSamplerDesc nearest = {RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE,
+                                   RHI_WRAP_CLAMP, RHI_WRAP_CLAMP, 1.f};
+    RhiTexture depth = rhi_texture_create(&desc);
+    if (!depth.id) return depth;
+    RhiSampler sampler = rhi_sampler_create(&nearest);
+    if (sampler.id && rhi_texture_set_sampler(depth, sampler) == RHI_OK) {
+        GLint active = work_unit_bind(GL_TEXTURE_2D, texture_find(depth)->name);
+        const GLenum packed = 0x84F9; /* DEPTH_STENCIL */
+        if (g_scene_depth_fault != 2)
+            glTexImage2D(GL_TEXTURE_2D, 0, g_scene_depth_es3 ? 0x88F0 : packed,
+                         s->w, s->h, 0, packed, 0x84FA /* UNSIGNED_INT_24_8 */, NULL);
+        work_unit_done(active);
+        if (gl_result() == RHI_OK && g_scene_depth_fault != 2) return depth;
+    }
+    rhi_texture_destroy(depth);
+    return (RhiTexture){0};
+}
+
+int rhi_gl_scene_depth_samples(int samples) {
+    if (samples <= 1 || !g_scene_depth_supported || g_scene_depth_fault == 1) return samples;
+    return g_scene_depth_es3 && !g_msaa.texture && g_msaa.blit && g_scene_depth_fault != 3 ? samples : 1;
+}
+
+int rhi_gl_scene_depth_prepare(RhiSceneTarget h) {
+    GlScene *s = scene_find(h);
+    if (!s || !rhi_scene_target_is_selected(h) || g_in_pass || g_main_used ||
+        !g_scene_depth_supported || g_scene_depth_fault == 1) return 0;
+    /* EXT render-to-texture and APPLE MSAA have no readable depth in this path. */
+    if (s->samples > 1 && (!g_scene_depth_es3 || !s->ms_fbo || !g_msaa.blit ||
+                           g_scene_depth_fault == 3)) return 0;
+    if (s->depth_armed) return 1;
+    gl_take_error();
+    if (!s->sampled_depth.id) s->sampled_depth = scene_allocate_sampled_depth(s);
+    if (!s->sampled_depth.id) return 0;
+
+    GLint previous;
+    gls_get_integerv(GL_FRAMEBUFFER_BINDING, &previous);
+    glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+    scene_attach_depth(s, texture_find(s->sampled_depth)->name);
+    s->depth_armed = gl_result() == RHI_OK &&
+                     glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    if (!s->depth_armed) {
+        scene_attach_depth(s, 0);
+        rhi_texture_destroy(s->sampled_depth);
+        s->sampled_depth.id = 0;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)previous);
+    return s->depth_armed;
+}
+
+RhiTexture rhi_gl_scene_depth_read(int width, int height) {
+    const GlScene *s = scene_find(g_scene_selected);
+    if (!s || !s->depth_armed || g_in_pass || !g_main_used ||
+        width != s->w || height != s->h) return (RhiTexture){0};
+    if (s->ms_fbo) {
+        gl_take_error();
+        scene_resolve(s, 1);
+        g_main_open = 0;
+        if (gl_result() != RHI_OK) return (RhiTexture){0};
+    }
+    return s->sampled_depth;
+}
+#endif
+
 static void clear_target(GLbitfield bits, const float color[4], float depth);
 RhiTexture rhi_scene_target_flip(RhiSceneTarget h) {
     GlScene *s = scene_find(h);
@@ -1764,7 +1861,7 @@ RhiResult rhi_cmd_select_scene_target(RhiSceneTarget h) {
 RhiResult rhi_cmd_unselect_scene_target(void) {
     if (!g_rhi.in_frame || g_in_pass) return RHI_ERR_INVALID;
     if (!g_scene_selected.id) return RHI_OK;
-    const GlScene *s = scene_find(g_scene_selected);
+    GlScene *s = scene_find(g_scene_selected);
     if (s) {
         /* The scene's depth and stencil end here: drop them before the resolve
          * so the samples are not stored, then drop the resolved colour samples. */
@@ -1775,6 +1872,13 @@ RhiResult rhi_cmd_unselect_scene_target(void) {
             discard_attachments(GL_FRAMEBUFFER, 2, depth_stencil);
         }
         scene_resolve(s, 0);
+#ifdef N2_GLES
+        if (s->depth_armed) {
+            glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
+            scene_attach_depth(s, 0);
+            s->depth_armed = 0;
+        }
+#endif
         if (g_discard && s->ms_fbo) {
             glBindFramebuffer(0x8CA8 /* READ_FRAMEBUFFER */, s->ms_fbo);
             discard_attachments(0x8CA8, 1, color);
@@ -1799,6 +1903,10 @@ void rhi_scene_target_destroy(RhiSceneTarget h) {
     glDeleteRenderbuffers(1, &s->depth);
     rhi_texture_destroy(s->color);
     if (s->spare.id) rhi_texture_destroy(s->spare);
+#ifdef N2_GLES
+    if (s->sampled_depth.id) rhi_texture_destroy(s->sampled_depth);
+    s->sampled_depth.id = 0;
+#endif
     s->spare.id = 0;
     s->fbo = s->depth = 0; s->color.id = 0;
     if (s->generation != UINT8_MAX) ++s->generation;

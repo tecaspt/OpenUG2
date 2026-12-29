@@ -443,7 +443,7 @@ void gd_input(GuiDialog *d, GdInput in) {
     case GD_IN_LEFT: d->focus = 0; break;                    /* authored responses: no wrap (6) */
     case GD_IN_RIGHT: d->focus = 1; break;
     case GD_IN_ACCEPT: choose(d, d->focus ? GD_RES_SECOND : GD_RES_FIRST); break;
-    case GD_IN_BACK: choose(d, GD_RES_SECOND); break;        /* Back posts the cancel message */
+    case GD_IN_BACK: choose(d, d->spec.back_cancels ? GD_RES_CANCEL : GD_RES_SECOND); break;        /* Back posts the cancel message */
     default: break;                                          /* Up/Down/Start: nothing */
     }
 }

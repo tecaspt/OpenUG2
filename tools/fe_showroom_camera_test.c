@@ -495,9 +495,9 @@ static void check_view_slots(void) {
     check("windshield decal", shop_view_slot(105), 53);
     check("last quarter decal", shop_view_slot(152), 58);
     check("paint slot", shop_view_slot(63), 63);
-    check("vinyl hoods", shop_view_vinyl(CR_VINYL_CAT_HOODS), 0);
-    check("vinyl contest", shop_view_vinyl(CR_VINYL_CAT_CONTEST), 6);
-    check("other vinyls", shop_view_vinyl(CR_VINYL_CAT_FLAMES), -1);
+    check("vinyl hoods", shop_view_vinyl(20), 0);
+    check("vinyl contest", shop_view_vinyl(27), 6);
+    check("other vinyls", shop_view_vinyl(8), -1);
 }
 
 /* A made-up table with every field in range: the lookup and its refusals. */

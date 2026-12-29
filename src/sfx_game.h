@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include "shift_sound.h"
 #include "turbo_sound.h"
+#include "tyre_sound.h"
 
 typedef struct SfxGame SfxGame;
 
@@ -20,6 +21,10 @@ typedef struct SfgInput {
     float skid;     /* tyre slide level 0..0.35 (0 = gripping) */
     float road;     /* road noise level 0..0.35 */
     float scrape, scrape_gain; /* graph level and parent gain, normalized 0..1 */
+    TyreControls tyre[2][2];      /* local car, side: what its tyres do */
+    float tyre_mps[2]; int tyre_bank[2], tyre_sides; /* car speeds; tys_select(); sounds per car, 2 alone, 1 in split screen */
+    int tyre_ground[2][2];        /* surface id under each side, below 0 = not known */
+    float tyre_level[3];          /* levels of the three groups against skid_gain */
     float speed;    /* road speed, m/s: the pitch of the road noise */
     float skid_gain, road_gain;   /* bus levels, including the Tire volume option */
     float master;   /* overall effects gain 0..1 */
@@ -85,5 +90,6 @@ void sfg_nitrous_reset(SfxGame *g);
 /* Voices currently playing (tests). */
 /* mode 1 enters private replay voices, 2 clears them, 0 restores the live voices. */
 int sfg_replay(SfxGame *g, int mode);
+int sfg_tyre_voices(const SfxGame *g);   /* tyre loops playing now */
 int sfg_voices(const SfxGame *g);
 #endif

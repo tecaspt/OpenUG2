@@ -60,7 +60,9 @@ static int fe_showroom_finish_step(FeShowroomPrepared **p,FeShowroom **room){
     *p=NULL;*room=&new_room;return 1;
 }
 static void fe_showroom_free(FeShowroom *r){if(r)freed++;}
-static void career_open_shop(void *f){(void)f;opened++;}
+static int hud_imperial, mirror_session_profile;
+static int speedo_imperial(void *f,int *p,int forced){(void)f;(void)p;return forced;}
+static void career_open_shop(void *f,int imperial){(void)f;(void)imperial;opened++;}
 static void fe_showroom_slot_set(FeShowroomSlot *slot,const char *root,const char *file){
     (void)root;assert(!file);slot->room=NULL;slot->file[0]=0;
 }

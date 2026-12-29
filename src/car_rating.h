@@ -37,6 +37,9 @@ typedef struct {
 /* NULL parts gives the stock rating. Returns 0 if the car is unknown or
  * installed component bits require an unavailable performance table. */
 int crat_rating_parts(const CratData *d, const char *car_name, const CratParts *parts, float out[3]);
+/* Engine peaks of the car with these parts (parts page of the Performance Shop, 0x5b5810 and 0x5b56e0): torque in Nm
+ * and power in kW, searched every 50 rpm from idle to the limiter; bar = the same as shares of the range table. */
+int crat_engine_peaks(const CratData *d, const char *car_name, const CratParts *parts, float peak[2], float bar[2]);
 /* First and last raw scores in the car's 0x34A31 table. */
 int crat_package_score_bounds(const CratData *d, const char *car_name, float *low, float *high);
 /* Convert the mode-0/3 value to a reference car's raw score and handling

@@ -340,7 +340,7 @@ int ch_intro_start(CareerHost *ch, const char *const *inst, int n, GfLaunch *out
     snprintf(out->track, sizeof out->track, "STREAM%s", ev->region);
     snprintf(out->car, sizeof out->car, "%s", car);
     out->laps = cd->race[r].heat[0].laps;
-    out->difficulty = 1;                       /* [inferred] career difficulty: medium */
+    out->difficulty = 1;                       /* placeholder: the host applies the Career Difficulty option */
     ch->race = r; ch->resolved = 0; ch->intro = CH_BEGIN_INTRO;
     snprintf(ch->last, sizeof ch->last, "career: prologue %s (event %d, %s, car %s)",
              cd->race[r].name, ev->id, out->track, car);
@@ -527,7 +527,7 @@ int ch_engage(CareerHost *ch, float x, float y, float z, float heading, float km
     snprintf(out->track, sizeof out->track, "STREAM%s", ev->region);
     snprintf(out->car, sizeof out->car, "%s", car ? car : "");
     out->laps = race->heat[0].laps;   /* 0 lets the host keep the event default */
-    out->difficulty = 1;              /* [inferred] career difficulty: medium */
+    out->difficulty = 1;              /* placeholder: the host applies the Career Difficulty option */
     ch->st.pose[0] = x; ch->st.pose[1] = y; ch->st.pose[2] = z; ch->st.pose[3] = heading;
     if (car && car[0]) snprintf(ch->st.car, sizeof ch->st.car, "%s", car);
     ch->race = r; ch->resolved = 0;

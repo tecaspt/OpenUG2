@@ -88,8 +88,17 @@ int main(int argc,char **argv) {
     word(bytes+16,42);word(bytes+20,1);
     number(bytes+24+12,3);bytes[24+16]=1;
     unsigned char *key=bytes+56;key[0]=1;number(key+72,35);number(key+76,35);
+    number(key+104,2);number(key+108,2);key[112]=key[113]=12;
     ReplayCameraData d={0};assert(replay_camera_read(&d,bytes,sizeof bytes));
     assert(d.count==1 && d.tracks[0].group==42 && d.tracks[0].duration==3 && d.tracks[0].count==1);
+    assert(d.tracks[0].keys[0].curve.focus_distance[0]==2 && d.tracks[0].keys[0].curve.aperture[1]==12);
+    ReplayCameraTransform car={.forward={1,0,0},.left={0,1,0},.up={0,0,1}};
+    ReplayCameraSampleState sample={0}; NisFlyoverPose pose;
+    assert(replay_camera_sample(&d.tracks[0],0,&car,&sample,0,&pose));
+    assert(pose.focus.center>2 && pose.focus.extent>0);
+    d.tracks[0].keys[0].curve.aperture[0]=d.tracks[0].keys[0].curve.aperture[1]=37;
+    assert(replay_camera_sample(&d.tracks[0],0,&car,&sample,0,&pose));
+    assert(pose.focus.center==0 && pose.focus.extent==0);
     for(size_t n=1;n<sizeof bytes;n++) {
         ReplayCameraData broken={0};assert(!replay_camera_read(&broken,bytes,n));replay_camera_free(&broken);
     }

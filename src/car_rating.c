@@ -748,6 +748,38 @@ int crat_rating_parts(const CratData *d, const char *car_name, const CratParts *
     return 0;
 }
 
+int crat_engine_peaks(const CratData *d, const char *car_name, const CratParts *parts, float peak[2], float bar[2]) {
+    if (!d || !car_name || !parts || !peak || !bar) return 0;
+    if (!d->have_packages && (parts->components[0] || parts->components[1] || parts->components[2])) return 0;
+    for (int i = 0; i < d->n; i++) {
+        const unsigned char *at = d->rec + (size_t)i * REC;
+        if (strncmp((const char *)at, car_name, 32) != 0) continue;
+        unsigned char upgraded[REC];
+        float torque[9];
+        memcpy(upgraded, at, sizeof upgraded);
+        upgrade_record(d, parts, upgraded, torque);
+        apply_uniques(upgraded, parts->unique, torque);
+        float idle = rf(upgraded, 0x300), limit = rf(upgraded, 0x308), best[2] = {0, 0};
+        if (!isfinite(idle) || !isfinite(limit) || limit <= idle || limit - idle > 100000) return 0;
+        for (float rpm = idle; rpm < limit; rpm += 50) {
+            float at9 = (rpm - idle) * 8 / (limit - idle);
+            int k = at9 >= 7 ? 7 : (int)at9;
+            float t = torque[k] + (torque[k + 1] - torque[k]) * (at9 - k), p = t * 1000 * rpm * 0.000104712039f;
+            if (t > best[0]) best[0] = t;
+            if (p > best[1]) best[1] = p;
+        }
+        for (int k = 0; k < 2; k++) {   /* 0x86b3e0 torque in kNm, 0x86b3e8 power in kW */
+            double share = nrm(d, best[k], 2 + k);
+            if (!isfinite(share)) return 0;
+            bar[k] = unit(share);
+        }
+        peak[0] = best[0] * 1000;
+        peak[1] = best[1];
+        return 1;
+    }
+    return 0;
+}
+
 int crat_rating(const CratData *d, const char *car_name, float out[3]) {
     return crat_rating_parts(d, car_name, NULL, out);
 }

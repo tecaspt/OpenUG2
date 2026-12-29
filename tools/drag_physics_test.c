@@ -62,8 +62,32 @@ static float pull(const PhysDragConfig *config,int modern) {
     }
     return PHYS_KMH(speed);
 }
+/* Shifts near the best moment push for half a second; early and late ones do not. */
+static float shifted_speed(float rpm,float *strength,int *ticks) {
+    N2PhysicsAttr a=motor();PhysDragConfig c={&a,.3f,.0005f,0,0};
+    const N2GearboxAttr *box=a.gearbox;
+    float speed=rpm*6.283185307f*.3f/(PHYS_TICKRATE*60*box->forward[1]*box->final_drive),p[3]={0},v[2]={speed,0},h=0;
+    PhysManual m={.gear=2,.shift_point_rpm=6500,.shift_window_rpm=400};
+    *ticks=0;
+    for(int k=0;k<60;k++) {
+        phys_drag_step(&m,&c,p,v,&h,&speed,1,0,0,k==0,NULL,NULL,NULL);
+        if(!k)*strength=m.boost_strength;
+        if(m.shift<=0 && phys_shift_boost(&m)>1)++*ticks;
+    }
+    return PHYS_KMH(speed)-rpm*6.283185307f*.3f*3.6f/(60*box->forward[1]*box->final_drive);
+}
+static void shift_boost(void) {
+    float early,good,perfect,late;int t[4];
+    float a=shifted_speed(6050,&early,t),b=shifted_speed(6250,&good,t+1),c=shifted_speed(6450,&perfect,t+2),d=shifted_speed(6600,&late,t+3);
+    assert(early==0 && good==.5f && perfect==.85f && late==0 && !t[0] && !t[3]);
+    assert(abs(t[1]-30)<=1 && abs(t[2]-30)<=1);
+    assert(b>a+.3f && c>b+.3f && d<b);
+    fprintf(stderr,"one second from the shift: early +%.1f, good +%.1f, perfect +%.1f, late +%.1f km/h\n",a,b,c,d);
+    PhysManual m={.gear=3,.shift_point_rpm=6500,.shift_window_rpm=400};N2PhysicsAttr s=motor();
+    phys_manual_step(&m,&s,0,0,.3f,.3f,1,-1,1/PHYS_TICKRATE);assert(m.gear==2 && phys_shift_boost(&m)==1);   /* down: nothing */
+}
 int main(void) {
-    gearbox_regression();
+    gearbox_regression();shift_boost();
     N2PhysicsAttr a=motor();PhysDragConfig c={&a,.3f,.0005f,0,0};assert(phys_drag_config_valid(&c));
     float before=pull(&c,0),after=pull(&c,1);
     fprintf(stderr,"synthetic speed legacy=%.3f dimensional=%.3f km/h\n",before,after);

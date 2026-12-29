@@ -95,6 +95,8 @@ struct FeMenu {
     float gauge_limiter, gauge_redline;
     GvScreen help;               /* Shared UI_PC_Help_Bar.fng */
     int help_tried, accept_pressed, boot_fade;
+    GvScreen rating; int rating_tried; float rating_ms;       /* the shops' visual rating bar */
+    char rating_text[16], shop_cash[32];
     GvScreen help_sms; int help_sms_tried;     /* the same bar over the in-game resources */
     float mouse_x, mouse_y;      /* pointer of a real mouse; far outside when there is none */
     int bar_n, bar_down; unsigned bar_bit[6]; float bar_x[6], bar_y[6];   /* pills of the last draw */
@@ -136,7 +138,7 @@ struct FeMenu {
     const CareerData *visual_data;
     FegVisualBuyFn visual_buy;
     void *visual_user;
-    int visual_return_paint, vinyl_from_paint;
+    int visual_return_paint, vinyl_from_paint, garage_asked;
     int career_garage;           /* M6: Garage opened from career roam; leaving it requests FEM_REQ_CAREER_ROAM */
     FeWorldMap world_map;
     int map_pressed;
@@ -360,7 +362,7 @@ static void award_text(GvScreen *scr, uint32_t key, const char *text)
     }
 }
 
-/* Split screen supports three modes; LAN also carries drift points. */
+/* Split screen includes downhill drift; LAN also carries drift points. */
 static void lan_edit_event(FeMenu *m);
 static void lan_text_open(FeMenu *, int, FemScreen);
 static void lan_text_done(FeMenu *, int);
@@ -368,7 +370,8 @@ static int mode_entries(const FeMenu *m, FeEntry *e) {
     int n = m->lan_step ? fe_lan_mode_entries(e) : fe_mode_entries(e);
     if (m->split || m->lan_step) for (int i = 0; i < n; i++)
         e[i].disabled |= m->lan_step ? !fln_mode_available(e[i].id==FE_MODE_OUTRUN?LAN_RACE_OUTRUN:fe_mode_race_kind(e[i].id), 0) :
-            e[i].id != FE_MODE_CIRCUIT && e[i].id != FE_MODE_SPRINT && e[i].id != FE_MODE_STREET_X;
+            e[i].id != FE_MODE_CIRCUIT && e[i].id != FE_MODE_SPRINT && e[i].id != FE_MODE_STREET_X &&
+            e[i].id != FE_MODE_DRIFT;
     return n;
 }
 
@@ -769,6 +772,7 @@ static int sms_message_open(const FeMenu *m) { return m->screen==FEM_SCR_SMS && 
 static void views_update(FeMenu *m, float ms) {
     if (!m->visual || !m->scr.loaded) return;
     gv_screen_update(&m->scr, ms);
+    m->rating_ms+=ms;
     if (m->cover_back.loaded) gv_screen_update(&m->cover_back, ms);
     if(m->screen==FEM_SCR_SMS) {
         if(!fe_sms_showing(&m->sms))fe_sms_sync(&m->sms,&m->scr);
@@ -977,6 +981,7 @@ void fem_destroy(FeMenu *m) {
     drop_view(m);
     gv_screen_free(&m->gauges);
     gv_screen_free(&m->help_sms);
+    gv_screen_free(&m->rating);
     if (m->help.loaded) gv_screen_free(&m->help);
     ug_gl_destroy(m->sms_gl);
     ug_gl_destroy(m->gl);
@@ -1005,6 +1010,7 @@ void fem_open(FeMenu *m, FemScreen screen) {
        screen==FEM_SCR_CAREER_VINYL || screen==FEM_SCR_CRIB || (screen==FEM_SCR_GARAGE && m->career_garage))m->car_setup=-1;
     if (screen == FEM_SCR_MAIN || screen == FEM_SCR_LAN || screen == FEM_SCR_LAN_ROOM) m->lan_step = 0;
     m->choice.network = m->lan_step != 0; m->choice.lan_create = m->lan_step == 1;
+    m->choice.split_session = m->split;
     if (screen == FEM_SCR_NONE) { fem_close(m); return; }
     m->pending_input=0;m->pressed=0;
     memset(m->dyno.repeat, 0, sizeof m->dyno.repeat);
@@ -1223,12 +1229,35 @@ static int qr_has_bar(const FeMenu *m) {
     return (m->screen==FEM_SCR_QR_CAR || m->screen==FEM_SCR_QR_MODE || m->screen==FEM_SCR_QR_TRACK || m->screen==FEM_SCR_QR_OPTIONS) && m->help.loaded;
 }
 static int choice_hit(FeMenu *m,float x,float y,int select_row) {
-    if(m->screen==FEM_SCR_QR_CAR && !m->choice.owned_filter && m->visual) {
+    if(((m->screen==FEM_SCR_QR_CAR && !m->choice.owned_filter) || m->screen==FEM_SCR_CAREER_VINYL ||
+        m->screen==FEM_SCR_CAREER_PAINT) && m->visual) {
         static const uint32_t arrow[]={0xcf6f0439u,0xaba93d3fu};
         for(int i=0;i<2;i++) {int n=ug_scene_find_name(&m->scr.scene,arrow[i]);
             if(n>=0 && !m->scr.scene.nodes[n].app_hidden && fabsf(x-320-m->scr.scene.nodes[n].we)<=14 &&
-               fabsf(y-240-m->scr.scene.nodes[n].wf)<=14)return i?6:5;
+               fabsf(y-240-m->scr.scene.nodes[n].wf)<=14)
+                return m->screen!=FEM_SCR_QR_CAR?(i?FVT_IN_NEXT_TAB:FVT_IN_PREV_TAB):i?6:5;
         }
+    }
+    if(m->visual && !strcmp(m->scr.name,"UI_Paint.fng") && x>=336 && x<=620 && y>=380 && y<=428) {
+        /* The palette's swatches in reading order, 14 by 13 units apart. */
+        int best=-1,rank=0;float reach=7.5f;
+        for(int i=0;i<m->scr.scene.n;i++) {
+            const UgNode *n=&m->scr.scene.nodes[i];
+            if(n->obj->parent_guid!=0x000df227u || n->obj->size[0]!=16 || n->app_hidden)continue;
+            float away=fmaxf(fabsf(x-320-n->we),fabsf(y-240-n->wf));
+            if(away<=reach){reach=away;best=i;}
+        }
+        if(best<0)return 0;
+        const UgNode *hit=&m->scr.scene.nodes[best];
+        for(int i=0;i<m->scr.scene.n;i++) {
+            const UgNode *n=&m->scr.scene.nodes[i];
+            if(n->obj->parent_guid!=0x000df227u || n->obj->size[0]!=16)continue;
+            if(n->wf<hit->wf-1 || (fabsf(n->wf-hit->wf)<=1 && n->we<hit->we-1))rank++;
+        }
+        int vinyl=m->screen==FEM_SCR_CAREER_VINYL;
+        /* The first tap chooses the colour, a tap on the chosen one accepts it. */
+        if(select_row)return (vinyl?fvt_pick(&m->vinyl,rank):fpt_pick(&m->paint,rank))==1?FES_IN_ACCEPT:0;
+        return rank==(vinyl?m->vinyl.colour_sel[m->vinyl.channel]:m->paint.sel)?FES_IN_ACCEPT:0;
     }
     if (m->screen == FEM_SCR_CAREER_LOT && m->help.loaded &&
         x >= 471 && x <= 615 && y > 455 && y <= 478) return 0;
@@ -1293,6 +1322,9 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
             return x<440?FES_IN_LEFT:FES_IN_RIGHT;
         }
     }
+    if(((m->screen==FEM_SCR_GARAGE && feg_browser(m->garage)) ||
+        (m->screen==FEM_SCR_CAREER_VINYL && m->vinyl.page==FVT_PAGE_DESIGN)) && x>=16 && x<=76 && y>=160 && y<=420)
+        return fabsf(y-288)<=16?FES_IN_ACCEPT:y<288?5:6;           /* the side list of the parts page */
     return x<180?FES_IN_LEFT:x>460?FES_IN_RIGHT:FES_IN_ACCEPT;
 }
 /* [inferred] The authored Select Event caption is a touch Accept target. */
@@ -1325,6 +1357,54 @@ static unsigned bar_mask(const FeMenu *m) {
             (m->map_guidance ? GV_BAR_DEACTIVATE_GPS : GV_BAR_ACTIVATE_GPS) : 0u);
     return 0;
 }
+/* UI_Menu_Asset_Reputation: whole stars in the number, the fraction in the bar. The bar, number and star turn
+ * green when the part on show raises the rating and orange when it lowers it (0x54b000, 0x540e90). */
+static int shop_rating(const FeMenu *m,float *fitted,float *shown) {
+    if(m->screen==FEM_SCR_GARAGE)return feg_rating(m->garage,fitted,shown);
+    const FePaintColor *paint=m->screen==FEM_SCR_CAREER_PAINT?fpt_selected(&m->paint):NULL;
+    const FeVinylDesign *vinyl=m->screen==FEM_SCR_CAREER_VINYL?fvt_selected(&m->vinyl):NULL;
+    if(!m->visual_state || !m->visual_data || (!paint && !vinyl))return 0;
+    int now=cr_visual_points(m->visual_state,m->visual_data);
+    int slot=paint?cr_paint_slot(paint->paint.group):-1;
+    int with=vinyl?cr_visual_points_vinyl(m->visual_state,m->visual_data,m->vinyl.shop.layer,vinyl->token,vinyl->full):
+        slot>=0 && paint->paint.group!=CD_PAINT_VINYL?cr_visual_points_paint(m->visual_state,m->visual_data,slot,paint->paint.key):now;
+    *fitted=(float)now/CR_STAR_POINTS;*shown=(float)with/CR_STAR_POINTS;
+    return 1;
+}
+static void rating_draw(FeMenu *m,UgCanvas *cv) {
+    float fitted,shown;
+    if(!m->visual || !shop_rating(m,&fitted,&shown))return;
+    GvScreen *s=&m->rating;
+    if(!m->rating_tried) {
+        m->rating_tried=1;
+        if(!gv_screen_load(s,&m->assets,"UI_Menu_Asset_Reputation.fng"))fprintf(stderr,"fem: rating bar: %s\n",s->status);
+    }
+    if(!s->loaded)return;
+    UgScene *sc=&s->scene;
+    int base=ug_scene_find_name(sc,ug_hash_upper("vr_base")),fill=ug_scene_find_name(sc,ug_hash_upper("vr_handle"));
+    int tab=ug_scene_find_name(sc,ug_hash_upper("vr_slider")),number=ug_scene_find_name(sc,0x171d00cbu);
+    int star=ug_scene_find_name(sc,0x6ec2f0deu);
+    if(base<0 || fill<0 || tab<0 || number<0 || star<0)return;
+    gv_set_hidden(s,ug_hash_upper("vr_beg"),1);
+    gv_set_hidden(s,ug_hash_upper("vr_end"),1);
+    snprintf(m->rating_text,sizeof m->rating_text,"%.2f",shown);
+    sc->nodes[number].text_override=m->rating_text;
+    const UgFngObject *track=sc->nodes[base].obj;
+    float part=shown-floorf(shown),length=track->size[0]-88,bottom=track->pos[1]+length*.5f,reach=part*length*.95f;
+    float size[2]={sc->nodes[fill].obj->size[0],reach};
+    size[0]=reach;size[1]=sc->nodes[fill].obj->size[1];     /* authored a quarter turn round */
+    float y=bottom-reach*.5f-7,tab_y=bottom-reach-(part>0?7:0);
+    float tint[3]={202,244,138};
+    if(shown>fitted){tint[0]=128;tint[1]=255;tint[2]=0;}
+    else if(shown<fitted){tint[0]=207;tint[1]=128;tint[2]=48;}
+    ug_scene_app_write(sc,fill,UG_P_SIZE,2,size);
+    ug_scene_app_write(sc,fill,UG_P_POS+1,1,&y);
+    ug_scene_app_write(sc,tab,UG_P_POS+1,1,&tab_y);
+    const int coloured[]={fill,number,star};
+    for(int i=0;i<3;i++)ug_scene_app_write(sc,coloured[i],UG_P_COLOR,3,tint);
+    gv_screen_update(s,m->rating_ms);m->rating_ms=0;
+    gv_screen_draw(s,&m->ui,cv);
+}
 /* Draws the current screen's bar and records its pills for the pointer. */
 static int bar_draw(FeMenu *m,UgCanvas *cv,const UgAssets *assets) {
     unsigned mask=bar_mask(m);
@@ -1345,7 +1425,14 @@ static int bar_draw(FeMenu *m,UgCanvas *cv,const UgAssets *assets) {
     if(!(mask&GV_BAR_NO_PANEL))
         name=(m->profile && m->profile->valid && m->profile->current>=0 && m->profile->current<m->profile->count)?
             m->profile->names[m->profile->current]:gv_text(assets,0xcf4f80c2u,"No Profile");
-    gv_helpbar_mask(bar,assets,mask,shown,name,NULL);
+    /* The career's shops show the money where other pages show the player's name (0x566574). */
+    const char *cash=NULL;
+    if(name && m->visual_state && ((m->screen==FEM_SCR_GARAGE && m->career_garage) ||
+                                   m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_VINYL)) {
+        snprintf(m->shop_cash,sizeof m->shop_cash,"$%lld",(long long)m->visual_state->bank);
+        cash=m->shop_cash;name=NULL;
+    }
+    gv_helpbar_mask(bar,assets,mask,shown,name,cash);
     if(!m->map_confirm.open)gv_helpbar_hover(bar,m->mouse_x-320,m->mouse_y-240);
     gv_screen_update(bar,0);
     if(!gv_screen_draw(bar,&m->ui,cv))return 0;
@@ -1945,6 +2032,11 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
     if (e->type == SDL_WINDOWEVENT && (e->window.event == SDL_WINDOWEVENT_FOCUS_LOST ||
         e->window.event == SDL_WINDOWEVENT_HIDDEN)) { m->bar_down = m->back_pressed = m->accept_pressed = m->quit_pressed = m->pressed = 0; m->map_pressed=-1; return; }
     if(m->screen==FEM_SCR_OPTIONS || (m->screen==FEM_SCR_PROFILE && m->editing)){advanced_event(m,e,win);return;}
+    if(e->type==SDL_KEYDOWN && (e->key.keysym.sym==SDLK_PAGEUP || e->key.keysym.sym==SDLK_PAGEDOWN) &&
+       (m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_PAINT)) {
+        if(!m->locked)m->pending_input=e->key.keysym.sym==SDLK_PAGEUP?FVT_IN_PREV_TAB:FVT_IN_NEXT_TAB;
+        return;
+    }
     if(m->screen==FEM_SCR_WORLD_MAP) {
         if(e->type==SDL_KEYDOWN && !e->key.repeat && e->key.keysym.sym==SDLK_TAB) {
             m->pending_input=(e->key.keysym.mod&KMOD_SHIFT)?FWM_IN_PREVIOUS:FWM_IN_NEXT;return;
@@ -1968,6 +2060,8 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
         }
     } else if (e->type == SDL_CONTROLLERBUTTONDOWN) {
         switch (e->cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: if(m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_PAINT)m->pending_input=FVT_IN_PREV_TAB;return;
+        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: if(m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_PAINT)m->pending_input=FVT_IN_NEXT_TAB;return;
         case SDL_CONTROLLER_BUTTON_DPAD_UP: m->pending_input=5;return;
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: m->pending_input=6;return;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: in = FES_IN_LEFT; break;
@@ -2539,6 +2633,66 @@ static void boot_create(FeMenu *m) {
     if(!m->visual){memset(&m->prof_create,0,sizeof m->prof_create);m->editing=0;m->profile_action=-1;m->boot_create_return=0;SDL_StopTextInput();fem_open(m,FEM_SCR_MAIN);}
 }
 
+static void perf_request(FeMenu *m, FemRequest *req) {
+    req->kind = FEM_REQ_PERF_BUY;
+    req->perf_cat = m->perf.buy_cat; req->perf_lvl = m->perf.buy_lvl; req->perf_comp = m->perf.buy_comp;
+    m->locked = 1;
+}
+/* The Performance Shop's question and refusals (0x558790, 0x558430). Without the dialog art they stay in the header. */
+static void perf_dialog(FeMenu *m) {
+    uint32_t notice = fpr_notice(&m->perf);
+    int question = m->perf.confirm && m->perf.msg == FEP_MSG_CONFIRM;
+    if (!m->visual || m->locked || m->perf.asked || (!question && !notice)) return;
+    GdSpec spec;
+    gd_spec(&spec, question ? GD_LOT_PURCHASE : GD_NOTICE, NULL);
+    spec.message_key = question ? fpr_question(&m->perf) : notice;
+    spec.message = gv_text(&m->assets, spec.message_key, "");
+    gd_spec_fit(&spec, GD_FAM_GENERIC);
+    gd_open(&m->map_confirm, &spec);
+    if (gv_dialog_open(&m->map_confirm_v, &m->assets, &m->map_confirm)) { m->perf.asked = 1; gv_screen_dim(&m->scr, 1); }
+    else memset(&m->map_confirm, 0, sizeof m->map_confirm);
+}
+
+/* A shop's question (Yes / No, for a `layer` Change / Remove) or a message with one button, over the shop's screen. */
+static int shop_box(FeMenu *m, uint32_t key, int question, int layer) {
+    GdSpec spec;
+    gd_spec(&spec, question ? GD_LOT_PURCHASE : GD_NOTICE, NULL);
+    spec.message_key = key;
+    spec.message = gv_text(&m->assets, key, "");
+    if (layer) {
+        spec.label_key[0] = 0x548b4385u; spec.label[0] = "Change";
+        spec.label_key[1] = 0x7758f62du; spec.label[1] = "Remove";
+        spec.initial_focus = 0;
+        spec.back_cancels = 1;
+    }
+    gd_spec_fit(&spec, GD_FAM_GENERIC);
+    gd_open(&m->map_confirm, &spec);
+    if (gv_dialog_open(&m->map_confirm_v, &m->assets, &m->map_confirm)) { gv_screen_dim(&m->scr, 1); return 1; }
+    memset(&m->map_confirm, 0, sizeof m->map_confirm);
+    return 0;
+}
+static void paint_dialog(FeMenu *m) {
+    int question = m->paint.confirm && m->paint.msg == FPT_MSG_CONFIRM;
+    uint32_t key = question ? 0x44b7167fu : m->paint.msg == FPT_MSG_NO_FUNDS ? 0xd1ac60beu : m->paint.msg == FPT_MSG_OWNED ? 0xda15d7e5u : 0;
+    if (m->visual && !m->locked && !m->paint.asked && key) m->paint.asked = shop_box(m, key, question, 0);
+}
+static void garage_dialog(FeMenu *m) {
+    int notice;
+    uint32_t key = feg_question(m->garage, &notice);
+    if (m->visual && !m->garage_asked && key) feg_asked(m->garage, m->garage_asked = shop_box(m, key, !notice, 0));
+}
+
+/* The vinyl shop's questions and refusals: Yes / No, or Change / Remove on a layer that wears one (0x563100). */
+static void vinyl_dialog(FeMenu *m) {
+    uint32_t question = fvt_question(&m->vinyl), key = question ? question : fvt_notice(&m->vinyl);
+    if (m->visual && !m->locked && !m->vinyl.asked && key)
+        m->vinyl.asked = shop_box(m, key, question != 0, question && m->vinyl.page == FVT_PAGE_LAYER);
+}
+static void vinyl_request(FeMenu *m, FemRequest *req) {
+    req->kind = FEM_REQ_VINYL_BUY; req->vinyl = m->vinyl.req;
+    fvt_settle(&m->vinyl); m->locked = 1;
+}
+
 FemRequest fem_update(FeMenu *m, float seconds) {
     FemRequest req;
     memset(&req, 0, sizeof req);
@@ -2603,7 +2757,32 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             int boot=m->map_confirm.spec.kind==GD_NEW_PROFILE, quit=m->map_confirm.spec.kind==GD_FE_QUIT;
             GdResult answer=gd_poll(&m->map_confirm);
             gv_dialog_close(&m->map_confirm_v);
-            if(m->map_confirm.spec.kind==GD_SMS_DELETE) {
+            if(m->screen==FEM_SCR_CAREER_PERF && m->perf.asked) {
+                m->perf.asked=0; gv_screen_dim(&m->scr,0);
+                if(m->map_confirm.spec.kind!=GD_LOT_PURCHASE) m->perf.msg=FEP_MSG_NONE;
+                else if(fpr_input(&m->perf,answer==GD_RES_FIRST?FES_IN_ACCEPT:FES_IN_BACK)==FEP_EV_BUY) perf_request(m,&req);
+            } else if(m->screen==FEM_SCR_CAREER_PAINT && m->paint.asked) {
+                m->paint.asked=0; gv_screen_dim(&m->scr,0);
+                if(m->map_confirm.spec.kind!=GD_LOT_PURCHASE) m->paint.msg=FPT_MSG_NONE;
+                else if(fpt_input(&m->paint,answer==GD_RES_FIRST?FES_IN_ACCEPT:FES_IN_BACK)==FPT_EV_BUY) {
+                    req.kind=FEM_REQ_PAINT_BUY; req.paint_index=m->paint.buy_index; m->locked=1;
+                }
+            } else if(m->screen==FEM_SCR_GARAGE && m->garage_asked) {
+                m->garage_asked=0; feg_asked(m->garage,0); gv_screen_dim(&m->scr,0);
+                if(m->map_confirm.spec.kind!=GD_LOT_PURCHASE) feg_seen(m->garage);
+                else if(feg_input(m->garage,answer==GD_RES_FIRST?FES_IN_ACCEPT:FES_IN_BACK)==1) build_screen(m);
+            } else if(m->screen==FEM_SCR_CAREER_VINYL && m->vinyl.asked) {
+                m->vinyl.asked=0; gv_screen_dim(&m->scr,0);
+                if(m->map_confirm.spec.kind!=GD_LOT_PURCHASE) m->vinyl.msg=FVT_MSG_NONE;
+                else if(m->vinyl.page==FVT_PAGE_LAYER && answer==GD_RES_FIRST) { fvt_change(&m->vinyl); build_screen(m); }
+                else {
+                    int yes=answer==(m->vinyl.page==FVT_PAGE_LAYER?GD_RES_SECOND:GD_RES_FIRST);
+                    FvtEvent ev=FVT_EV_NONE;
+                    if(yes)ev=fvt_input(&m->vinyl,FES_IN_ACCEPT);
+                    else fvt_decline(&m->vinyl);
+                    if(ev==FVT_EV_BUY || ev==FVT_EV_REMOVE) vinyl_request(m,&req);
+                }
+            } else if(m->map_confirm.spec.kind==GD_SMS_DELETE) {
                 if(answer==GD_RES_FIRST && m->sms.n && m->sms_delete) {
                     const FeSmsItem *item=fe_sms_text(&m->sms);
                     uint32_t hash=cd_hash(item->name);
@@ -2713,6 +2892,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     }
     if(m->screen==FEM_SCR_GARAGE) {
         int event=in&&(m->visual||in==FES_IN_BACK)?feg_input(m->garage,in):0;
+        if (in == FES_IN_ACCEPT && feg_locked(m->garage)) gv_nav_notify(GV_NAV_ERROR);
         if (event && (in == FES_IN_BACK || in == FES_IN_ACCEPT))
             gv_nav_notify(in == FES_IN_BACK ? GV_NAV_BACK : GV_NAV_ACCEPT);
         if(event==2 && m->visual_return_paint) {
@@ -2727,6 +2907,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             in = 0;
         }
         else if(event==1||feg_advance(m->garage,seconds))build_screen(m);
+        if(m->screen==FEM_SCR_GARAGE && event!=2)garage_dialog(m);
     }
     /* Task AS: Status family and magazine covers. Both are page-enum flows whose state machine emits
      * one "leave the family" event (FSTAT_EV_BACK from Status master / FMAG_EV_BACK from Magazine
@@ -2918,6 +3099,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
         else if(ev==FPT_EV_BUY){req.kind=FEM_REQ_PAINT_BUY;req.paint_index=m->paint.buy_index;m->locked=1;}
         else if(ev==FPT_EV_LEAVE){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
         else if(ev==FPT_EV_PAGE){fprintf(stderr,"fem: paint shop page %s\n",fpt_package(&m->paint));build_screen(m);}
+        if(m->screen==FEM_SCR_CAREER_PAINT)paint_dialog(m);
     }
     if(m->screen==FEM_SCR_SPONSOR) {
         int ev=in && !m->locked?fsp_input(&m->sponsor,in):FSP_NONE;
@@ -2934,8 +3116,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                 gv_nav_notify(in == FES_IN_BACK ? GV_NAV_BACK : GV_NAV_ACCEPT);
             else if (in == FES_IN_ACCEPT && (m->vinyl.msg == FVT_MSG_LOCKED || m->vinyl.msg == FVT_MSG_OWNED || m->vinyl.msg == FVT_MSG_NO_FUNDS)) gv_nav_notify(GV_NAV_ERROR);
         }
-        if(ev==FVT_EV_BUY){req.kind=FEM_REQ_VINYL_BUY;req.vinyl=m->vinyl.req;fvt_settle(&m->vinyl);m->locked=1;}
-        else if(ev==FVT_EV_REMOVE){req.kind=FEM_REQ_VINYL_BUY;req.vinyl=m->vinyl.req;fvt_settle(&m->vinyl);m->locked=1;}
+        if(ev==FVT_EV_BUY || ev==FVT_EV_REMOVE)vinyl_request(m,&req);
         else if(ev==FVT_EV_LEAVE){
             if(m->vinyl_from_paint) {
                 m->vinyl_from_paint=0;
@@ -2944,6 +3125,7 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             } else {req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
         }
         else if(ev==FVT_EV_PAGE){fprintf(stderr,"fem: vinyl shop page %d\n",m->vinyl.page);build_screen(m);}
+        vinyl_dialog(m);
     }
     if (m->screen == FEM_SCR_DYNO && in && !m->locked) dyno_input(m, in);
     if(m->screen==FEM_SCR_CAREER_PERF) {
@@ -2954,9 +3136,10 @@ FemRequest fem_update(FeMenu *m, float seconds) {
                 gv_nav_notify(in == FES_IN_BACK ? GV_NAV_BACK : GV_NAV_ACCEPT);
             else if (in == FES_IN_ACCEPT && (m->perf.msg == FEP_MSG_LOCKED || m->perf.msg == FEP_MSG_OWNED || m->perf.msg == FEP_MSG_NO_FUNDS)) gv_nav_notify(GV_NAV_ERROR);
         }
-        if(ev==FEP_EV_BUY){req.kind=FEM_REQ_PERF_BUY;req.perf_cat=m->perf.buy_cat;req.perf_lvl=m->perf.buy_lvl;req.perf_comp=m->perf.buy_comp;m->locked=1;}
+        if(ev==FEP_EV_BUY)perf_request(m,&req);
         else if(ev==FEP_EV_LEAVE){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
         else if(ev==FEP_EV_PAGE){fprintf(stderr,"fem: performance shop page %s\n",fpr_package(&m->perf));build_screen(m);}
+        perf_dialog(m);
     }
     if (is_logic_screen(m)) {
         fes_update(&m->fes, seconds);
@@ -3266,6 +3449,7 @@ void fem_draw(FeMenu *m, int w, int h) {
         febd_draw_cover(cv, ug_assets_texture_for(&m->assets, "PC_load.tga") + 1, w, h, 150, 0.36f);
     }
     if (m->screen==FEM_SCR_GARAGE && m->visual)draw_gauges(m,cv);
+    rating_draw(m,cv);
     if (m->screen == FEM_SCR_DYNO && m->visual && m->dyno.page <= 2) dyno_apply_carousel(m);
     if (m->visual && !gv_screen_draw(&m->scr, &m->ui, cv)) {
         m->visual = 0;
@@ -3550,6 +3734,9 @@ void fem_garage_ack(FeMenu *m,uint32_t serial,int ok,const char *error){if(m)feg
 int fem_panel_slot(const FeMenu *m) {
     if(fem_screen(m)==FEM_SCR_CAREER_PAINT)return fpt_view_slot(&m->paint);
     return fem_screen(m)==FEM_SCR_GARAGE?feg_panel_slot(m->garage):-1;
+}
+int fem_open_slot(const FeMenu *m) {
+    return fem_screen(m)==FEM_SCR_GARAGE?feg_open_slot(m->garage):fem_panel_slot(m);
 }
 int fem_view_slot(const FeMenu *m,int *vinyl) {
     *vinyl=-1;

@@ -136,7 +136,7 @@ int main(void) {
     fpr_input(&p, FES_IN_ACCEPT);
     CK(fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_BUY && p.buy_cat == 3 && p.buy_lvl == 1 && p.buy_comp == -1, "second Accept buys the package");
 
-    /* refresh after the purchase: package owned, bank debited, position kept */
+    /* refresh after a purchase: package owned, bank debited, position kept */
     shop.bank -= shop.cat[3].lvl[0].price;
     for (int i = 0; i < 3; i++) shop.cat[3].lvl[0].part[i].owned = 1;
     shop.cat[3].lvl[0].owned_all = 1;
@@ -149,14 +149,20 @@ int main(void) {
     /* single parts */
     fpr_input(&p, FES_IN_RIGHT); fpr_input(&p, FES_IN_RIGHT);
     CK(fpr_level(&p) == FEP_SPECIFIC, "Choose Individual Parts focused");
-    CK(fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_PAGE && p.page == FEP_PAGE_PARTS && p.nrows == 5, "parts page lists every level's parts");
+    CK(fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_PAGE && p.page == FEP_PAGE_PARTS && p.nrows == 3, "parts page lists only unlocked parts");
     CK(!strcmp(fpr_package(&p), "UI_BuyPerformanceParts.fng"), "parts page package");
     CK(p.row_sel == 0, "every open part owned: first row focused");
     CK(fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_NONE && p.msg == FEP_MSG_OWNED, "owned part: OWNED");
     fpr_input(&p, 6); fpr_input(&p, 6); fpr_input(&p, 6);
-    CK(p.row_sel == 3 && fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_NONE && p.msg == FEP_MSG_LOCKED, "part of a locked level: LOCKED");
-    fpr_input(&p, 6); fpr_input(&p, 6);
-    CK(p.row_sel == 4, "down stops at the last row");
+    CK(p.row_sel == 2, "down stops at the last row");
+    {   /* a paid part of a locked level is listed, free and asks the install question */
+        shop.cat[3].lvl[1].part[1].bought = 1; shop.cat[3].lvl[1].part[1].worse = 1; shop.cat[3].lvl[1].part[1].price = 0;
+        fpr_refresh(&p, &shop, FEP_MSG_NONE);
+        fpr_input(&p, 6);
+        CK(p.nrows == 4 && p.row_sel == 3 && fpr_question(&p) == 0xf1bd1a8au, "paid part listed, warned about");
+        CK(fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_NONE && p.confirm && fpr_input(&p, FES_IN_ACCEPT) == FEP_EV_BUY && p.buy_comp == 14,
+           "paid part installs");
+    }
     CK(fpr_input(&p, FES_IN_BACK) == FEP_EV_PAGE && p.page == FEP_PAGE_PKG, "Back: parts -> packages");
     CK(fpr_input(&p, FES_IN_BACK) == FEP_EV_PAGE && p.page == FEP_PAGE_CAT && fpr_cat(&p) == 3, "Back: packages -> categories");
     fpr_input(&p, FES_IN_RIGHT);
@@ -346,6 +352,25 @@ int main(void) {
                    fabsf(row.base_w-204.785f)<.1f && fabsf(row.caption_y+55.7904f)<.1f &&
                    fabsf(row.value_x+48.3925f)<.1f, "scalar controls follow both authored masters");
                 gv_screen_free(&sliders);
+            }
+            {   /* Performance Stats on the parts page */
+                static FePerfShop stats; static FePerf page; GvScreen parts={0};
+                memset(&stats,0,sizeof stats);
+                level(&stats,3,1,1,2,200,10);
+                stats.peaks=(FePerfPeaks){1,{200,100},{.25f,.5f}};
+                stats.cat[3].lvl[0].part[0].with=(FePerfPeaks){1,{210,110},{.5f,.75f}};
+                stats.cat[3].lvl[0].part[1].owned=1;
+                fpr_open(&page,&stats);
+                fpr_input(&page,FES_IN_ACCEPT); fpr_input(&page,FES_IN_RIGHT); fpr_input(&page,FES_IN_ACCEPT);
+                CK(page.page==FEP_PAGE_PARTS && fpr_bind(&page,&parts,&assets) && fpr_sync(&page,&parts,16), "parts page binds");
+                CK(!strcmp(page.gain[0],"7.38 ft-lbs") && !strcmp(page.gain[1],"13.41 bhp"), "gain in ft-lbs and bhp");
+                int fill=parts.loaded?ug_scene_find_name(&parts.scene,0xe433adb4u):-1;
+                CK(fill>=0 && !parts.scene.nodes[fill].app_hidden, "torque gain on the bar");
+                page.shop.metric=1; fpr_sync(&page,&parts,16);
+                CK(!strcmp(page.gain[0],"10.00 Nm") && !strcmp(page.gain[1],"10.00 kW"), "gain in Nm and kW");
+                fpr_input(&page,6); fpr_sync(&page,&parts,16);
+                CK(!strcmp(page.gain[0],"0.00 Nm") && fill>=0 && parts.scene.nodes[fill].app_hidden, "installed part: no change");
+                gv_screen_free(&parts);
             }
             GvScreen screen={0};
             CK(gv_screen_load(&screen,&assets,"UI_PerformanceTuning_NOS.fng"), "load nitrous graph screen");

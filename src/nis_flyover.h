@@ -1,16 +1,47 @@
 #ifndef NIS_FLYOVER_H
 #define NIS_FLYOVER_H
 #include <stddef.h>
+#include <math.h>
 
 #define NIS_FLYOVER_TICKS 600
 #define NIS_FLYOVER_MAX_KEYS 127
 
-typedef struct { float eye[3], look[3], fov; } NisFlyoverPose;
+typedef struct { float center, extent; } NisFocus;
+typedef struct { float eye[3], look[3], fov; NisFocus focus; } NisFlyoverPose;
 typedef struct {
     float time, tangent[2], eye[2][3], look[2][3], lens[2];
     unsigned char eye_curve, look_curve, eye_space, look_space;
     float near_clip[2];
+    float focus_distance[2];
+    unsigned char aperture[2];
 } NisFlyoverKey;
+
+/* Sample the lens focus interval at the same normalized time as the pose. */
+static inline NisFocus nis_key_focus(const NisFlyoverKey *key, float u, float fov) {
+    NisFocus focus = {0};
+    if (!key || !isfinite(u) || !isfinite(fov) || fov <= 0.0f || fov >= 3.14159265f)
+        return focus;
+    float t = u*u*(3.0f - 2.0f*u);
+    float aperture = key->aperture[0] + t*(key->aperture[1] - key->aperture[0]);
+    if (aperture >= 37.0f) return focus;
+    float distance = key->focus_distance[0] + t*(key->focus_distance[1] - key->focus_distance[0]);
+    if (!isfinite(distance)) return focus;
+    int index = (int)(aperture + 0.5f);
+    if (index < 0) index = 0;
+    if (index > 36) index = 36;
+    float d = 1000.0f * fmaxf(distance, 0.01f);
+    float f = 15.96f / tanf(fov * 0.5f);
+    float n = exp2f(index / 6.0f);
+    float h = f*f / (0.03f*n) + f;
+    float q = (h-f)*d;
+    float near = 0.001f*q/(h+d-2.0f*f);
+    float far = h-d > 0.00001f ? 0.001f*q/(h-d) : 100000.0f;
+    if (!isfinite(near) || !isfinite(far) || near < 0.0f || far < near) return focus;
+    focus.center = 0.5f*(far+near);
+    focus.extent = far-near;
+    if (!isfinite(focus.center) || !isfinite(focus.extent)) return (NisFocus){0};
+    return focus;
+}
 typedef struct {
     NisFlyoverKey keys[NIS_FLYOVER_MAX_KEYS];
     int count, ticks;

@@ -97,6 +97,8 @@ struct SfxGame {
     SfgWander wander_pitch, wander_gain;
     float scrape_static_gain;
     uint32_t scrape_seed;
+    TysBank tyre_bank[TYS_BANKS]; SfxClip tyre_clip[TYS_BANKS][TYS_SAMPLES];
+    TysSide tyre_side[2][2]; int vtyre[2][2][TYS_LAYERS], tyre_quiet[2][2][TYS_LAYERS], tyre_playing[2];
     int vskid[2], vroad, vscrape, last_gear, skid_quiet[2];
     uint32_t since_impact, seed;
     SfgEvent event[SFG_EVENTS];
@@ -119,6 +121,7 @@ int sfg_replay(SfxGame *g, int mode) {
     if (mode && g->present) {
         sfx_stop_all(g->mix); g->vskid[0] = g->vskid[1] = g->vroad = g->vscrape = g->last_gear = 0;
         g->skid_quiet[0] = g->skid_quiet[1] = 0; g->since_impact = g->rate;
+        memset(g->vtyre, 0, sizeof g->vtyre); memset(g->tyre_quiet, 0, sizeof g->tyre_quiet); memset(g->tyre_side, 0, sizeof g->tyre_side);
         g->vroad_side[0]=g->vroad_side[1]=0;
         g->road_side_index[0]=g->road_side_index[1]=-1;
         g->nos_on=g->nos_fading=g->nos_dirty=g->nos_voice[0]=g->nos_voice[1]=0;
@@ -688,6 +691,14 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate)
     builtin_rules(g);
     if (open_bank(&g->bskid, dataroot, SFG_BANK_SKID))
         g->have_skid = sfx_clip_from_bank(&g->skid, &g->bskid, SFG_SKID_LOOP);
+    for (int i = 0; i < TYS_BANKS; i++) {
+        SfxBank bank = {0};
+        if (!open_bank(&bank, dataroot, tys_file[i])) continue;
+        if (bank.count == TYS_SAMPLES && tys_parse(bank.file, bank.file_len, i, &g->tyre_bank[i]))
+            for (int k = 0; k < TYS_SAMPLES; k++)
+                if (!sfx_clip_from_bank(&g->tyre_clip[i][k], &bank, k)) g->tyre_bank[i].loaded = 0;
+        sfx_bank_close(&bank);
+    }
     if (open_bank(&g->broad, dataroot, SFG_BANK_ROAD)) {
         g->have_road = sfx_clip_from_bank(&g->road, &g->broad, SFG_ROAD_LOOP);
         if (road_sound_parse(g->broad.file,g->broad.file_len,g->broad.count,&g->road_map)) {
@@ -741,6 +752,7 @@ void sfg_destroy(SfxGame *g)
     sfx_player_destroy(g->mix);   /* voices first: they borrow the clips */
     for (int i = 0; i < g->nimpact; i++) sfx_clip_free(&g->impact[i]);
     sfx_clip_free(&g->skid); sfx_clip_free(&g->road);
+    for (int i = 0; i < TYS_BANKS; i++) for (int k = 0; k < TYS_SAMPLES; k++) sfx_clip_free(&g->tyre_clip[i][k]);
     for (int i=0;i<SHIFT_COUNT;i++) { sfx_clip_free(&g->shift[i].up); sfx_clip_free(&g->shift[i].down); }
     for (int i=0;i<TURBO_COUNT;i++) for (int k=0;k<5;k++) sfx_clip_free(&g->turbo[i].clip[k]);
     sfx_clip_free(&g->scrape);
@@ -922,6 +934,41 @@ static void wander_advance(SfxGame *g, SfgWander *w, const TrsCurve *curve, unsi
     }
 }
 
+/* The layers of every side of both local cars. A layer that ends is silenced first and stopped a callback later. */
+static void tyres_update(SfxGame *g, const SfgInput *in, float master, int n)
+{
+    for (int c = 0; c < 2; c++) {
+        if (g->tyre_playing[c] == in->tyre_bank[c]) continue;
+        for (int s = 0; s < 2; s++) for (int k = 0; k < TYS_LAYERS; k++) { sfx_stop(g->mix, g->vtyre[c][s][k]); g->vtyre[c][s][k] = 0; }
+        memset(g->tyre_side[c], 0, sizeof g->tyre_side[c]);
+        g->tyre_playing[c] = in->tyre_bank[c];
+    }
+    for (int c = 0; c < 2; c++) for (int s = 0; s < 2; s++) {
+        const TysBank *bank = &g->tyre_bank[in->tyre_bank[c]];
+        TyreControls t = in->tyre[c][s]; TysOut layer[TYS_LAYERS];
+        if (in->tyre_sides < 2) {       /* one sound for the car: the mean of its sides (0x460bbe) */
+            const TyreControls *o = &in->tyre[c][1];
+            if (s) t = (TyreControls){0};
+            else t = (TyreControls){(t.spin + o->spin) / 2, (t.limit + o->limit) / 2, (t.side + o->side) / 2};
+        }
+        int ground = in->tyre_ground[c][s], loose = ground == 8 || ground == 9;   /* 0x460d6b */
+        int soft = ground == 14 || ground == 15 || ground == 22;                  /* 0x460ae4 */
+        tys_step(bank, &g->tyre_side[c][s], &t, in->tyre_mps[c], loose, s, (float)n / (float)g->rate, layer);
+        for (int k = 0; k < TYS_LAYERS; k++) {
+            int *v = &g->vtyre[c][s][k];
+            if (layer[k].on) {
+                const TysLayer *l = &bank->r->layer[k];
+                if (!sfx_active(g->mix, *v)) *v = sfx_play(g->mix, &g->tyre_clip[in->tyre_bank[c]][l->sample], 0, layer[k].pitch, 1);
+                sfx_set(g->mix, *v, master * in->skid_gain * SFG_PAN * in->tyre_level[l->input] * (soft ? .35f : 1) * layer[k].gain, layer[k].pitch);
+                g->tyre_quiet[c][s][k] = 0;
+            } else if (sfx_active(g->mix, *v)) {
+                if (g->tyre_quiet[c][s][k]++ == 0) sfx_set(g->mix, *v, 0, 1);
+                else { sfx_stop(g->mix, *v); *v = 0; }
+            }
+        }
+    }
+}
+
 void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
 {
     if (!g || !in || !out || n <= 0) return;
@@ -940,8 +987,11 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
         sfx_play(g->mix, c, master * g->impact_gain[k] * (0.25f + 0.55f * s), 1.0f, 0);
         g->since_impact = 0;
     }
-    /* Each local car uses the same loop and slide rules in the shared mixer. */
-    if (g->have_skid) for (int i = 0; i < 2; i++) {
+    /* Tyres: the bank's own layers; one plain loop when a bank cannot be read. */
+    int tyres = in->tyre_sides > 0;
+    for (int c = 0; c < 2; c++) tyres &= in->tyre_bank[c] >= 0 && in->tyre_bank[c] < TYS_BANKS && g->tyre_bank[in->tyre_bank[c]].loaded;
+    if (tyres) tyres_update(g, in, master, n);
+    else if (g->have_skid) for (int i = 0; i < 2; i++) {
         float s = clamp01((i ? in->skid2 : in->skid) / SFG_SKID_FULL);
         if (s > 0.02f) {
             if (!sfx_active(g->mix, g->vskid[i])) g->vskid[i] = sfx_play(g->mix, &g->skid, 0.0f, 1.0f, 1);
@@ -1046,7 +1096,13 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
     }
 }
 
+int sfg_tyre_voices(const SfxGame *g)
+{
+    int on = 0;
+    for (int i = 0; g && i < 4 * TYS_LAYERS; i++) on += sfx_active(g->mix, g->vtyre[i / (2 * TYS_LAYERS)][i / TYS_LAYERS % 2][i % TYS_LAYERS]);
+    return on;
+}
 int sfg_voices(const SfxGame *g)
 {
-    return g ? (sfx_active(g->mix, g->vskid[0]) + sfx_active(g->mix, g->vskid[1]) + sfx_active(g->mix, g->vroad) + sfx_active(g->mix,g->vroad_side[0]) + sfx_active(g->mix,g->vroad_side[1]) + sfx_active(g->mix,g->nos_voice[0]) + sfx_active(g->mix,g->nos_voice[1]) + sfx_active(g->mix, g->vscrape)) : 0;
+    return g ? (sfg_tyre_voices(g) + sfx_active(g->mix, g->vskid[0]) + sfx_active(g->mix, g->vskid[1]) + sfx_active(g->mix, g->vroad) + sfx_active(g->mix,g->vroad_side[0]) + sfx_active(g->mix,g->vroad_side[1]) + sfx_active(g->mix,g->nos_voice[0]) + sfx_active(g->mix,g->nos_voice[1]) + sfx_active(g->mix, g->vscrape)) : 0;
 }

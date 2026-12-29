@@ -46,7 +46,7 @@ static inline void race_drift_step_supplied(RaceDrift *d,const float velocity[2]
     float x=velocity[0]*RR_LEGACY_TICK_HZ,y=velocity[1]*RR_LEGACY_TICK_HZ;
     float forward=x*cosf(heading)+y*sinf(heading);
     float side=-x*sinf(heading)+y*cosf(heading);
-    i->angle=atan2f(side,forward);i->speed=hypotf(x,y);
+    i->speed=hypotf(x,y);i->angle=rr_drift_angle(side,forward,i->speed);
     i->directional_trigger=forward<0;
     i->wall_cancel=rr_drift_wall_step(&d->wall,d->wall.pending,dt);d->wall.pending=0;
     rr_drift_step_inputs(d,i,dt);

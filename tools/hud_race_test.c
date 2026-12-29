@@ -24,6 +24,15 @@ static void timing(void) {
     assert(!hud_race_leaderboard_names(12));
     assert(hud_race_leaderboard_names(22));
     assert(!hud_race_leaderboard_names(NAN));
+    HudState downhill={.leaderboard_drift=1,.leaderboard_downhill=1,
+        .leaderboard_name={"Player","Rival"},.leaderboard_sort_value={630,950}};
+    char drift[64];
+    hud_race_leaderboard_text(NULL,&downhill,0,drift);assert(!strcmp(drift,"630"));
+    hud_race_leaderboard_text(NULL,&downhill,1,drift);assert(!strcmp(drift,"950"));
+    downhill.elapsed_seconds=10;
+    hud_race_leaderboard_text(NULL,&downhill,1,drift);assert(!strcmp(drift,"Rival"));
+    hud_race_drift_gap(&downhill,0,drift);assert(!strcmp(drift,"-320"));
+    hud_race_drift_gap(&downhill,1,drift);assert(!strcmp(drift,"+320"));
     assert(hud_race_leaderboard_script(1)==0x213d4fb7u);
     assert(hud_race_leaderboard_script(0)==0x001744b3u);
     HudRaceClock c={0};
@@ -137,11 +146,17 @@ static void fields(void) {
     assert(hud_race_text(&s,HR_DRIFT_CHAIN,out)&&!strcmp(out,"123"));
     assert(hud_race_text(&s,HR_DRIFT_TOTAL,out)&&!strcmp(out,"456"));
     s.race_kind=N2_RACE_CIRCUIT;assert(!hud_race_text(&s,HR_DRIFT_CHAIN,out));
-    s.race_phase=HUD_RACE_COUNTDOWN;s.countdown_seconds=2.1;
-    assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"3"));
-    s.race_phase=HUD_RACE_RUNNING;s.have_race_time=1;s.elapsed_seconds=.1;
-    assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"GO!"));
-    s.elapsed_seconds=1;assert(!hud_race_text(&s,HR_BANNER,out));
+    float phase=-1;s.race_phase=HUD_RACE_COUNTDOWN;s.countdown_seconds=2.7;
+    assert(hud_race_text(&s,HR_COUNT,out)&&!strcmp(out,"3")&&!hud_race_text(&s,HR_BANNER,out));
+    assert(hud_race_count(&s,&phase)==3&&phase<1e-4f);
+    s.countdown_seconds=1.35;assert(hud_race_count(&s,&phase)==2&&fabsf(phase-.5f)<1e-4f);
+    s.countdown_seconds=1.8;assert(hud_race_count(&s,&phase)==2&&phase<1e-4f);
+    s.countdown_seconds=.09;assert(hud_race_count(&s,&phase)==1&&fabsf(phase-.9f)<1e-4f);
+    s.countdown_seconds=3;assert(!hud_race_text(&s,HR_COUNT,out));   /* the count has not begun */
+    s.race_phase=HUD_RACE_RUNNING;s.have_race_time=1;s.elapsed_seconds=.45;
+    assert(hud_race_text(&s,HR_COUNT,out)&&!strcmp(out,"GO!")&&hud_race_count(&s,&phase)==4&&fabsf(phase-.5f)<1e-4f);
+    s.intro_scene=1;assert(!hud_race_text(&s,HR_COUNT,out));s.intro_scene=0;   /* the flag girl counts */
+    s.elapsed_seconds=1;assert(!hud_race_text(&s,HR_COUNT,out));
     s.notice="OUTRUN WON";assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"OUTRUN WON")); /* outrun banner */
     s.notice="";assert(!hud_race_text(&s,HR_BANNER,out));s.notice=NULL;
     s.race_phase=HUD_RACE_FINISHED;s.position=1;s.cars=4;

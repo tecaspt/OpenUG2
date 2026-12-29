@@ -2,6 +2,7 @@
  * shipped UI_ChooseVinylLayer.fng and LANGUAGES/English.bin; docs/parity/VINYLS.md */
 #include "fe_vinyl.h"
 #include "fe_binding.h"
+#include "fe_paint.h"
 #include "fe_screen.h"
 #include <stdio.h>
 #include <string.h>
@@ -20,38 +21,43 @@ enum {
     KEY_BANK           = 0x3298ccdbu,   /* "Bank:" */
     KEY_TOTAL          = 0x420aa71au,   /* "Total Cost:" */
     KEY_INSTALLED      = 0xed56be1fu,   /* "Installed" */
+    KEY_FULL_WORN      = 0x80c151d5u,   /* the same question for a design on all four layers (0x563100) */
+    KEY_FULL_APPLY     = 0xec8616fdu,   /* "Unique vinyls require all four vinyl layers ..." (0x559240) */
     KEY_NO_FUNDS       = 0xd1ac60beu,   /* "You do not have enough bank to purchase this item." */
     KEY_LOCKED         = 0xc9f7f7e5u,   /* "LOCKED" */
     KEY_ALREADY        = 0xda15d7e5u    /* "The part you are trying to apply is already installed!" */
 };
 
-/* [data] Category tabs with the exact key spelling each one uses. Both oddities are in the
- * table itself: VINYL_CATEGORY_MANUFACTURER reads "Sponsor", and the key behind the top
- * plate is VINYL_CATEGORY_TOP_LAYER ("Top Layer") - plain _HOOD and _TOP are absent. */
-static const struct { int cat; uint32_t key; } cat_keys[] = {
-    { CR_VINYL_CAT_FLAMES,        0xb3ab0d65u },   /* Flames */
-    { CR_VINYL_CAT_UNIQUE,        0xd6d115e4u },   /* Unique */
-    { CR_VINYL_CAT_TEAR,          0xb6d9a479u },   /* Tear */
-    { CR_VINYL_CAT_SPARK,         0x9202238eu },   /* Spark */
-    { CR_VINYL_CAT_EXOTIC,        0xb236d659u },   /* Exotic */
-    { CR_VINYL_CAT_SMEAR,         0x92008d45u },   /* Smear */
-    { CR_VINYL_CAT_ANIMAL,        0xa829d5bfu },   /* Animal */
-    { CR_VINYL_CAT_CIRCUIT,       0x3c4cf1c0u },   /* Circuit */
-    { CR_VINYL_CAT_STRIPE,        0xd2982464u },   /* Stripes */
-    { CR_VINYL_CAT_SPLASH,        0xd24c5678u },   /* Splash */
-    { CR_VINYL_CAT_MODERN,        0xc436f812u },   /* Modern */
-    { CR_VINYL_CAT_LIGHTNING,     0x588a0a91u },   /* Lightning */
-    { CR_VINYL_CAT_FLAG,          0xb6d214e7u },   /* Flag */
-    { CR_VINYL_CAT_TRIBAL,        0xd4c40cebu },   /* Tribal */
-    { CR_VINYL_CAT_WILD,          0xb6db5bfdu },   /* Wild */
-    { CR_VINYL_CAT_MANUFACTURER,  0x34e6adbau },   /* Sponsor */
-    { CR_VINYL_CAT_BODY,          0xb6cff09bu },   /* Body */
-    { CR_VINYL_CAT_HOODS,         0x913ac36au },   /* Hoods */
-    { CR_VINYL_CAT_TOP,           0x6fd3b71cu },   /* Top Layer */
-    { CR_VINYL_CAT_AFTERMARKET,   0x64cf99a3u },   /* After Market */
-    { CR_VINYL_CAT_CONTEST,       0x4a0c932du },   /* Contest */
-    { CR_VINYL_CAT_ARTFACTORY,    0x8e076becu },   /* Art Factory */
-    { CR_VINYL_CAT_RACING,        0xcee2f041u }    /* Racing */
+/* Vinyl groups in menu order with their label and icon keys (0x546043-0x546257). */
+static const struct { int cat; uint32_t key, icon; } cat_keys[CR_VINYL_GROUPS] = {
+    {  1, 0x4e6ae825u, 0x2075eaf3u },   /* Tear Set */
+    {  0, 0xb6d9a479u, 0x695654a8u },   /* Tear */
+    {  3, 0xff8de430u, 0x4c12bc51u },   /* Stripe Set */
+    {  2, 0xd2982464u, 0xf7352706u },   /* Stripes */
+    {  5, 0x6e37cdc4u, 0x006a2c32u },   /* Splash Set */
+    {  4, 0xd24c5678u, 0x16b5ce67u },   /* Splash */
+    {  7, 0x687f411eu, 0x43a00accu },   /* Modern Set */
+    {  6, 0xc436f812u, 0x08a07001u },   /* Modern */
+    {  9, 0x4aa403deu, 0x4ef4919fu },   /* Flames Set */
+    {  8, 0xb3ab0d65u, 0xf8148554u },   /* Flames */
+    { 11, 0x0a16b73du, 0x8ca7c26bu },   /* Lightning Set */
+    { 10, 0x588a0a91u, 0xf2173020u },   /* Lightning */
+    { 13, 0x7f61feedu, 0x36da827bu },   /* Racing Set */
+    { 12, 0xcee2f041u, 0x134c6830u },   /* Racing */
+    { 15, 0x2909a9d3u, 0x4eece261u },   /* Flag Set */
+    { 14, 0xb6d214e7u, 0x694ec516u },   /* Flag */
+    { 17, 0xd55ad357u, 0x4bede425u },   /* Tribal Set */
+    { 16, 0xd4c40cebu, 0x192d84dau },   /* Tribal */
+    { 19, 0x3f6da129u, 0x31cfc477u },   /* Wild Set */
+    { 18, 0xb6db5bfdu, 0x69580c2cu },   /* Wild */
+    { 20, 0x913ac36au, 0x694fec66u },   /* Hoods */
+    { 21, 0x64cf99a3u, 0xe22eb851u },   /* After Market */
+    { 23, 0xb6cff09bu, 0x694ca0cau },   /* Body */
+    { 24, 0xd6d115e4u, 0x1b3a8dd3u },   /* Unique */
+    { 25, 0x6fd3b71cu, 0x0960dcabu },   /* Top Layer */
+    { 26, 0x8e076becu, 0x0dd7673au },   /* Art Factory */
+    { 27, 0x4a0c932du, 0x1ba508fcu },   /* Contest */
+    { 22, 0x34e6adbau, 0x93ec1ce9u },   /* Sponsor */
 };
 
 /* [data] The four layer thumbnails are the numbered art slots of the package, authored
@@ -75,6 +81,10 @@ static uint32_t cat_key(int cat) {
         if (cat_keys[i].cat == cat) return cat_keys[i].key;
     return 0;
 }
+static uint32_t cat_icon(int cat) {
+    for (int i = 0; i < CR_VINYL_GROUPS; i++) if (cat_keys[i].cat == cat) return cat_keys[i].icon;
+    return 0;
+}
 
 static int row_design(const FeVinyl *v, int row) {
     return row >= 0 && row < v->nrows ? v->rows[row] : -1;
@@ -96,15 +106,12 @@ static void design_rows(FeVinyl *v) {
     v->sel = clampi(v->sel, v->nrows);
 }
 
-/* [data] A design ships one colour layer per channel (VINYLS.BIN carries NAMEA/NAMEB/NAMEC
- * beside the design); artFactory house styles ship exactly one. An owned colour of the
- * layer keeps its selection, otherwise the first colour the career has unlocked.
+/* An owned colour of the layer keeps its selection, otherwise the first colour the career has unlocked.
  * The design list also uses this, so that a row selected in the carousel already previews in
  * the colour the car would wear; only the layer row of an empty layer stays uncoloured. */
 static void colour_defaults(FeVinyl *v) {
     const FeVinylDesign *d = fvt_selected(v);
     int colors = d ? d->colors : CR_VINYL_COLORS;
-    if (colors <= 0) colors = CR_VINYL_COLORS;   /* a snapshot that named none means "A/B/C" */
     if (colors > CR_VINYL_COLORS) colors = CR_VINYL_COLORS;
     /* Walks the catalogue once, filling each channel in turn, so a one-colour shop cannot
      * leave channels B and C pointing at a colour that does not exist. */
@@ -152,10 +159,54 @@ void fvt_open(FeVinyl *v, const FeVinylShop *shop) {
      * what it already wears. The shopper's position inside the list is deliberately not kept. */
     if (v->shop.layer < 0 || v->shop.layer >= CR_VINYL_LAYERS) v->shop.layer = 0;
     /* [data] The tabs are exactly the categories the car's own VINYLS.BIN can fill. */
-    for (int c = 1; c <= CR_VINYL_CAT_RACING && v->ncat < FEV_CATS; c++) {
+    for (int k = 0; k < CR_VINYL_GROUPS && v->ncat < FEV_CATS; k++) {
+        int c = cat_keys[k].cat;
         for (int i = 0; i < v->shop.ndesign; i++)
             if (v->shop.design[i].category == c) { v->cats[v->ncat++] = c; break; }
     }
+    design_rows(v);
+    colour_defaults(v);
+}
+
+uint32_t fvt_question(const FeVinyl *v) {
+    if (!v->confirm || v->msg != FVT_MSG_CONFIRM) return 0;
+    if (v->page == FVT_PAGE_LAYER) return v->shop.full_worn ? KEY_FULL_WORN : KEY_CHANGE_OR_REMOVE;
+    const FeVinylDesign *d = fvt_selected(v);
+    int any = 0;
+    for (int i = 0; i < CR_VINYL_LAYERS; i++) any |= v->shop.worn[i][0] != 0;
+    return d && d->full && any ? KEY_FULL_APPLY : KEY_ADD_TO_SETUP;
+}
+uint32_t fvt_notice(const FeVinyl *v) {
+    const FeVinylDesign *d = fvt_selected(v);
+    if (v->msg == FVT_MSG_REFUSED && d) return d->refusal;
+    return v->msg == FVT_MSG_NO_FUNDS ? KEY_NO_FUNDS : v->msg == FVT_MSG_OWNED ? KEY_ALREADY : 0;
+}
+
+static void set_layer(FeVinyl *v, int layer) {
+    v->shop.layer = layer;
+    snprintf(v->shop.current, sizeof v->shop.current, "%s", v->shop.worn[layer]);
+    memcpy(v->shop.current_colour, v->shop.worn_colour[layer], sizeof v->shop.current_colour);
+    for (int i = 0; i < v->shop.ndesign; i++)
+        v->shop.design[i].owned = v->shop.current[0] && !strcmp(v->shop.design[i].token, v->shop.current);
+}
+
+void fvt_decline(FeVinyl *v) {
+    const FeVinylDesign *d = fvt_selected(v);
+    memset(&v->req, 0, sizeof v->req);
+    v->confirm = 0; v->msg = FVT_MSG_NONE;
+    if (v->page == FVT_PAGE_COLOR && d && !d->colors) v->page = FVT_PAGE_DESIGN;   /* no colours to go back to */
+}
+
+void fvt_change(FeVinyl *v) {
+    v->confirm = 0; v->msg = FVT_MSG_NONE;
+    v->page = FVT_PAGE_DESIGN; v->sel = v->first = 0;
+    for (int i = 0; i < v->shop.ndesign; i++)
+        if (!strcmp(v->shop.design[i].token, v->shop.current))
+            for (int c = 0; c < v->ncat; c++) if (v->cats[c] == v->shop.design[i].category) v->cat_sel = c;
+    design_rows(v);
+    for (int i = 0; i < v->nrows; i++)
+        if (!strcmp(v->shop.design[v->rows[i]].token, v->shop.current)) v->sel = i;
+    v->first = v->sel;
     design_rows(v);
     colour_defaults(v);
 }
@@ -221,6 +272,15 @@ static void move_sel(FeVinyl *v, int d) {
     v->first = clampi(v->first, v->nrows);
 }
 
+static int palette_count(const FeVinyl *v) { return v->shop.ncolor < 60 ? v->shop.ncolor : 60; }
+int fvt_pick(FeVinyl *v, int swatch) {
+    const FeVinylDesign *d = fvt_selected(v);
+    if (!d || v->page != FVT_PAGE_COLOR || v->channel >= d->colors || swatch < 0 || swatch >= palette_count(v)) return 0;
+    if (v->colour_sel[v->channel] == swatch) return 1;
+    v->colour_sel[v->channel] = swatch;
+    v->confirm = 0; v->msg = FVT_MSG_NONE;
+    return 2;
+}
 FvtEvent fvt_input(FeVinyl *v, int in) {
     if (!v) return FVT_EV_NONE;
     /* Every input re-derives the row window and the colour selection, so a category tab
@@ -260,6 +320,28 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         v->msg = FVT_MSG_NONE;
         return FVT_EV_PAGE;
     }
+    /* The designs: Left and Right change the group, Up and Down the design, as on the parts page. */
+    if (v->page == FVT_PAGE_DESIGN && (in == FES_IN_LEFT || in == FES_IN_RIGHT)) {
+        if (in == FES_IN_LEFT ? v->cat_sel <= 0 : v->cat_sel >= v->ncat - 1) return FVT_EV_NONE;
+        in = in == FES_IN_LEFT ? FVT_IN_PREV_TAB : FVT_IN_NEXT_TAB;
+    } else if (v->page == FVT_PAGE_DESIGN && (in == 5 || in == 6)) in = in == 5 ? FES_IN_LEFT : FES_IN_RIGHT;
+    /* The palette: a swatch, or a row of twenty. The shoulders and the small arrows pick which colour changes. */
+    else if (v->page == FVT_PAGE_COLOR && in != FES_IN_ACCEPT && in != FVT_IN_PREV_TAB && in != FVT_IN_NEXT_TAB) {
+        const FeVinylDesign *d = fvt_selected(v);
+        int step = in == FES_IN_LEFT ? -1 : in == FES_IN_RIGHT ? 1 : in == 5 ? -20 : in == 6 ? 20 : 0;
+        if (!step || !d || v->channel >= d->colors || v->colour_sel[v->channel] < 0) return FVT_EV_NONE;
+        v->confirm = 0; v->msg = FVT_MSG_NONE;
+        v->colour_sel[v->channel] = clampi(v->colour_sel[v->channel] + step, palette_count(v));
+        return FVT_EV_NONE;
+    }
+    else if (in == 5 || in == 6) in = in == 5 ? FVT_IN_PREV_TAB : FVT_IN_NEXT_TAB;
+    if ((in == FVT_IN_PREV_TAB || in == FVT_IN_NEXT_TAB) && v->page == FVT_PAGE_COLOR) {
+        const FeVinylDesign *d = fvt_selected(v);
+        if (!d || d->colors < 2) return FVT_EV_NONE;
+        v->channel = (v->channel + (in == FVT_IN_PREV_TAB ? d->colors - 1 : 1)) % d->colors;
+        v->confirm = 0; v->msg = FVT_MSG_NONE;
+        return FVT_EV_NONE;
+    }
     if (in == FVT_IN_PREV_TAB || in == FVT_IN_NEXT_TAB) {
         /* The category carousel retail keeps on screen at every level of the flow, so it
          * works from the layer row and from an open design list alike. Tabs the car cannot
@@ -279,32 +361,13 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         v->confirm = 0; v->msg = FVT_MSG_NONE;
         return FVT_EV_NONE;
     }
-    if (in == FES_IN_LEFT || in == FES_IN_RIGHT || in == 5 || in == 6) {
-        int d = in == FES_IN_LEFT ? -1 : in == FES_IN_RIGHT ? 1 : in == 5 ? -FEV_ROWS : FEV_ROWS;
+    if (in == FES_IN_LEFT || in == FES_IN_RIGHT) {
+        int d = in == FES_IN_LEFT ? -1 : 1;
         v->confirm = 0; v->msg = FVT_MSG_NONE;
         if (v->page == FVT_PAGE_LAYER) {
-            /* The arrows step the layer itself, which is what the retail layer row is for;
-             * the triggers page the category tabs instead, matching retail's "Reorder
-             * Layers" prompt sitting on the same row. */
-            if (d == -1 || d == 1) {
-                v->shop.layer = (v->shop.layer + d + CR_VINYL_LAYERS) % CR_VINYL_LAYERS;
-                colour_defaults(v);
-            } else {
-                if (v->ncat) v->cat_sel = (v->cat_sel + d / FEV_ROWS + v->ncat) % v->ncat;
-                v->sel = v->first = 0;
-                design_rows(v);
-                colour_defaults(v);
-            }
-        } else if (v->page == FVT_PAGE_DESIGN) {
-            move_sel(v, d);
-        } else {
-            int ch = -1;
-            for (int c = 0; c < CR_VINYL_COLORS; c++)
-                if (v->colour_sel[c] >= 0) { ch = c; break; }
-            if (ch >= 0 && v->shop.ncolor)
-                v->colour_sel[ch] =
-                    (v->colour_sel[ch] + d % v->shop.ncolor + v->shop.ncolor) % v->shop.ncolor;
-        }
+            set_layer(v, (v->shop.layer + d + CR_VINYL_LAYERS) % CR_VINYL_LAYERS);
+            colour_defaults(v);
+        } else move_sel(v, d);
         return FVT_EV_NONE;
     }
     if (in != FES_IN_ACCEPT) return FVT_EV_NONE;
@@ -330,9 +393,11 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         const FeVinylDesign *d = fvt_selected(v);
         if (!d) return FVT_EV_NONE;
         if (!d->open) { v->msg = FVT_MSG_LOCKED; v->confirm = 0; return FVT_EV_NONE; }
+        if (d->refusal) { v->msg = FVT_MSG_REFUSED; v->confirm = 0; return FVT_EV_NONE; }
         if (!d->owned && d->price > v->shop.bank) { v->msg = FVT_MSG_NO_FUNDS; v->confirm = 0; return FVT_EV_NONE; }
-        v->page = FVT_PAGE_COLOR; v->confirm = 0;
+        v->page = FVT_PAGE_COLOR; v->confirm = 0; v->channel = 0;
         colour_defaults(v);
+        if (!d->colors) { arm(v); v->confirm = 1; v->msg = FVT_MSG_CONFIRM; }   /* nothing to pick: straight to the question */
         return FVT_EV_PAGE;
     }
     /* Colour page: the first Accept puts the design on the invoice, the second pays for it. */
@@ -370,7 +435,13 @@ void fvt_settle(FeVinyl *v) {
     design_rows(v);
 }
 
-const char *fvt_package(const FeVinyl *v) { (void)v; return "UI_ChooseVinylLayer.fng"; }
+/* Retail browses the designs on the parts page: its list of kinds is the vinyl groups (0x546030). */
+const char *fvt_package(const FeVinyl *v)
+{
+    /* Their colours are picked on the paint page (0x53bd85-0x53be5d). */
+    return !v || v->page == FVT_PAGE_LAYER ? "UI_ChooseVinylLayer.fng"
+         : v->page == FVT_PAGE_DESIGN ? "UI_GenericParts_Browser.fng" : "UI_Paint.fng";
+}
 
 static int node(GvScreen *s, uint32_t hash) {
     for (int i = 0; i < s->scene.n; i++) if (s->scene.nodes[i].obj->name_hash == hash) return i;
@@ -387,20 +458,16 @@ static void hide(GvScreen *s, uint32_t hash, int v) {
         if (!v) { float a = s->scene.nodes[i].obj->color.a; ug_scene_app_write(&s->scene, i, UG_P_COLOR + 3, 1, &a); }
     }
 }
-static void show_layer(GvScreen *s, int layer) {
-    for (int i = 0; i < CR_VINYL_LAYERS; i++) hide(s, layer_art(i), i != layer);
+static int icon_texture(const UgAssets *a, uint32_t key) {
+    int tex = key ? ug_texlib_find(&a->tex, key) : -1;
+    return tex >= 0 && ug_texlib_pixels((UgTexLib *)&a->tex, tex) ? tex : -1;
 }
-
-/* [inferred] One 118x59 thumbnail plate (0xb04669e3, centred where the four layer slots
- * stack) carries a design's own icon in the catalogue's key order, the same slot-list
- * trick the paint shop uses for PAINT_ICON_n. A missing icon stays hidden rather than
- * inventing art. */
-static void show_icon(GvScreen *s, const char *token) {
+/* The middle tile: the picture of the layer (its key is its label's, 0x548450) or of the design's group. */
+static void show_icon(GvScreen *s, uint32_t key) {
+    for (int i = 0; i < CR_VINYL_LAYERS; i++) hide(s, layer_art(i), 1);
     int plate = node(s, 0xb04669e3u);
     if (plate < 0) return;
-    char name[32];
-    snprintf(name, sizeof name, "%s", token);
-    int tex = token && token[0] ? ug_assets_texture_by_name(s->assets, name) : -1;
+    int tex = icon_texture(s->assets, key);
     s->scene.nodes[plate].tex_override = tex + 1;
     s->scene.nodes[plate].app_hidden = tex < 0;
 }
@@ -413,16 +480,82 @@ int fvt_bind(FeVinyl *v, GvScreen *s, const UgAssets *a) {
                 if (fe_identity_find(s->pk, &fe_binding_sets[k].identity[i]) < 0) {
                     snprintf(s->status, sizeof s->status, "vinyl shop identity mismatch"); return 0;
                 }
+    if (v->page == FVT_PAGE_DESIGN) {
+        gc_init(&v->carousel, GC_RAIL_PAUSE);
+        if (!gv_carousel_bind_parts(&v->view, s, &v->carousel)) return 0;
+        for (int i = 0; i < s->scene.n; i++)
+            if (s->scene.nodes[i].obj->guid == 0xe50fe) s->scene.nodes[i].app_hidden = 1;   /* the total */
+        gv_side_list_show(s);
+    }
     return 1;
 }
 
+static int design_sync(FeVinyl *v, GvScreen *s, float ms) {
+    const FeVinylDesign *d = fvt_selected(v);
+    int capacity = v->view.nslots, first = v->cat_sel > 4 ? v->cat_sel - 4 : 0;
+    if (first + capacity > v->ncat) first = v->ncat > capacity ? v->ncat - capacity : 0;
+    int visible = v->ncat - first < capacity ? v->ncat - first : capacity;
+    for (int i = 0; i < visible; i++) {
+        int cat = v->cats[first + i];
+        v->entry[i] = (GvEntry){gv_texture(s->assets, cat_icon(cat)), gv_text(s->assets, cat_key(cat), "")};
+    }
+    for (int i = visible; i < capacity; i++) s->scene.nodes[v->view.slot[i]].app_hidden = 1;
+    gc_set_entries(&v->carousel, visible, NULL);
+    gc_snap_to(&v->carousel, v->cat_sel - first);
+    gc_update(&v->carousel, ms / 1000);
+    snprintf(v->caption, sizeof v->caption, "%s", v->msg == FVT_MSG_SAVE ? "Could not save vinyl purchase"
+             : gv_text(s->assets, KEY_APPLY_VINYL, "Apply Vinyl"));
+    gv_carousel_apply(&v->view, &v->carousel, v->entry, visible, v->caption, 0, 0);
+    snprintf(v->label, sizeof v->label, "%s", d ? d->name_key ? gv_text(s->assets, d->name_key, d->name) : d->name : "");
+    snprintf(v->total, sizeof v->total, "$%d", pending_price(v));
+    text(s, 0xeb406fecu, NULL);
+    text(s, 0xeb3a688au, NULL);
+    text(s, 0xd28b9316u, d ? v->label : NULL);
+    text(s, 0x0380b632u, d ? v->total : NULL);
+    gv_side_list(s, v->sel, v->nrows);
+    int lock = node(s, 0xa2f11b13u), locked = d && !d->open;
+    if (lock >= 0 && s->scene.nodes[lock].app_hidden == locked) {
+        s->scene.nodes[lock].app_hidden = !locked;
+        ug_scene_start_script(&s->scene, lock, ug_hash_upper(locked ? "SHOW" : "HIDE"));
+    }
+    ug_scene_relayout(&s->scene);
+    return 1;
+}
+
+/* One icon per colour of the design; the swatches below, as in the paint shop. */
+static int colour_sync(FeVinyl *v, GvScreen *s) {
+    char name[24];
+    snprintf(name, sizeof name, "PAINT_ICON_%d", v->channel + 1);
+    int plate = node(s, 0xb04669e3u);
+    if (plate >= 0) {
+        s->scene.nodes[plate].tex_override = ug_assets_texture_by_name(s->assets, name) + 1;
+        s->scene.nodes[plate].app_hidden = s->scene.nodes[plate].tex_override <= 0;
+    }
+    const FeVinylDesign *d = fvt_selected(v);
+    int at = d && v->channel < d->colors ? v->colour_sel[v->channel] : -1, count = palette_count(v);
+    snprintf(v->mark, sizeof v->mark, "%d / %d", v->channel + 1, d ? d->colors : 0);
+    text(s, 0xef653affu, d && d->colors > 1 ? v->mark : gv_text(s->assets, KEY_CHOOSE_COLORS, ""));
+    text(s, 0x0013c45eu, v->total);
+    hide(s, 0xa2f11b13u, 1);
+    hide(s, 0x23a43844u, at < 0 || v->shop.color[at].open);
+    FePaintSwatch swatch[60];
+    for (int i = 0; i < count; i++) {
+        memcpy(swatch[i].rgb, v->shop.color[i].paint.rgb, sizeof swatch[i].rgb);
+        swatch[i].open = v->shop.color[i].open != 0;
+    }
+    return fpt_palette(s, swatch, count, at, v->status, sizeof v->status);
+}
+
 int fvt_sync(FeVinyl *v, GvScreen *s, float ms) {
-    (void)ms;
     if (!v || !s || !s->loaded) return 0;
+    if (strcmp(s->name, fvt_package(v))) return 1;   /* the page changed; the host binds it next */
+    if (v->page == FVT_PAGE_DESIGN) return design_sync(v, s, ms);
     const FeVinylDesign *d = fvt_selected(v);
     uint32_t cap = v->page == FVT_PAGE_LAYER ? KEY_CHOOSE_LAYER
                  : v->page == FVT_PAGE_COLOR ? KEY_CHOOSE_COLORS : KEY_APPLY_VINYL;
-    if (v->msg == FVT_MSG_CONFIRM) cap = v->page == FVT_PAGE_LAYER ? KEY_CHANGE_OR_REMOVE : KEY_ADD_TO_SETUP;
+    if (v->asked) ;
+    else if (fvt_question(v)) cap = fvt_question(v);
+    else if (v->msg == FVT_MSG_REFUSED) cap = fvt_notice(v);
     else if (v->msg == FVT_MSG_NO_FUNDS) cap = KEY_NO_FUNDS;
     else if (v->msg == FVT_MSG_LOCKED) cap = KEY_LOCKED;
     else if (v->msg == FVT_MSG_OWNED) cap = KEY_ALREADY;
@@ -431,10 +564,15 @@ int fvt_sync(FeVinyl *v, GvScreen *s, float ms) {
     snprintf(v->cash, sizeof v->cash, "%s $%lld", gv_text(s->assets, KEY_BANK, "Bank:"), v->shop.bank);
     snprintf(v->total, sizeof v->total, "$%d", pending_price(v));
     /* The option title names the layer, the category, or the design being coloured. */
-    uint32_t lk = v->page == FVT_PAGE_LAYER ? layer_key(v->shop.layer)
-              : v->page == FVT_PAGE_DESIGN && v->ncat ? cat_key(v->cats[v->cat_sel])
-                                                      : cd_hash(d ? d->token : "");
-    snprintf(v->label, sizeof v->label, "%s", gv_text(s->assets, lk, ""));
+    uint32_t lk = v->page == FVT_PAGE_LAYER ? layer_key(v->shop.layer) : v->ncat ? cat_key(v->cats[v->cat_sel]) : 0;
+    const char *group = gv_text(s->assets, lk, "");
+    if (d) snprintf(v->label, sizeof v->label, "%.40s: %.50s", group, d->name_key ? gv_text(s->assets, d->name_key, d->name) : d->name);
+    else snprintf(v->label, sizeof v->label, "%s", group);
+    int several = d && v->page == FVT_PAGE_COLOR && d->colors > 1;
+    if (several) {
+        size_t n = strlen(v->label);
+        snprintf(v->label + n, sizeof v->label - n, " (%d/%d)", v->channel + 1, d->colors);
+    }
     snprintf(v->mark, sizeof v->mark, "%s",
              d && d->owned ? gv_text(s->assets, KEY_INSTALLED, "Installed") : "");
     text(s, 0x42adb44cu, v->caption);
@@ -446,14 +584,20 @@ int fvt_sync(FeVinyl *v, GvScreen *s, float ms) {
     text(s, 0xd999b6e7u, v->page == FVT_PAGE_LAYER ? gv_text(s->assets, KEY_REORDER, "Reorder Layers") : NULL);
     text(s, 0x00480e37u, NULL);   /* the trigger hint texts are authored, not ours to fill */
     text(s, 0x76bd10f1u, NULL);
-    show_layer(s, v->shop.layer);
-    show_icon(s, v->page == FVT_PAGE_LAYER ? "" : (d ? d->token : ""));
+    if (v->page == FVT_PAGE_COLOR) {
+        hide(s, 0xaba93d3fu, !several || v->msg == FVT_MSG_CONFIRM);
+        hide(s, 0xcf6f0439u, !several || v->msg == FVT_MSG_CONFIRM);
+        return colour_sync(v, s);
+    }
+    show_icon(s, v->page == FVT_PAGE_LAYER ? layer_key(v->shop.layer) : v->ncat ? cat_icon(v->cats[v->cat_sel]) : 0);
     int locked = v->page == FVT_PAGE_LAYER ? !v->ncat : d ? !d->open : 0;
     hide(s, 0xa2f11b13u, !locked);
-    /* [inferred] The icon plate and its highlight belong to the pages that list something;
-     * the layer row already shows its own thumbnail art. */
-    hide(s, 0x687fda31u, v->page == FVT_PAGE_LAYER);
-    hide(s, 0xdf422345u, v->page == FVT_PAGE_LAYER);
+    hide(s, 0x687fda31u, 0);
+    hide(s, 0xdf422345u, 0);
+    /* The arrows beside the title: not where they do nothing, nor over the question. */
+    int arrows = v->msg != FVT_MSG_CONFIRM && several;
+    hide(s, 0xaba93d3fu, !arrows);
+    hide(s, 0xcf6f0439u, !arrows);
     ug_scene_relayout(&s->scene);
     return 1;
 }

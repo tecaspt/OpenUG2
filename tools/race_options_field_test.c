@@ -44,6 +44,27 @@ int main(void) {
         for(int k=0;k<got;k++)assert(drivers[k].entrant_id==k+1&&!drivers[k].eliminated&&cars[k].ride.contact_mask==15);
         free(path.xy);
     }
+    /* A downhill split field contains the two local players even though the
+       downhill options report no AI opponents. */
+    for(int opponents=0;opponents<=1;opponents++) {
+        RrOptions o=rr_options_default();o.opponents=opponents;
+        AiTrafficWorld world={.scene=&scene,.race_options=&o,.race_split=1};
+        WEvent event=e;event.info.kind=N2_RACE_DRIFT;event.info.downhill=1;
+        WRace race={.active=1,.kind=N2_RACE_DRIFT,.maxlaps=1,.ngate=3,.ngrid=8,.grid_named=1};
+        for(int k=0;k<3;k++)race.gate[k]=(WGate){.x=k*100,.dx=1,.half=22};
+        for(int k=0;k<8;k++){race.grid[k][0]=20-(k/2)*6;race.grid[k][1]=k%2?3:-3;}
+        AiCar player={.pos={20,0,0},.half_length=2,.half_width=.85f,.height=1.5f};
+        AiCar cars[N_RACE_AI];AiRace drivers[N_RACE_AI];N2Path path={0};
+        for(int k=0;k<N_RACE_AI;k++)cars[k]=(AiCar){.half_length=2,.half_width=.85f,.height=1.5f};
+        assert(ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL)==1);
+        assert(path.n>=2 && drivers[0].entrant_id==1 && drivers[0].progress.kind==N2_RACE_DRIFT);
+        assert(player.ride.contact_mask==15 && cars[0].ride.contact_mask==15);
+        assert(!phys_ai_overlap(&player,&cars[0]));
+        free(path.xy);path=(N2Path){0};
+        race.ngrid=1;
+        assert(!ai_race_prepare(root,&event,&race,&world,&path,cars,drivers,&player,NULL));
+        free(path.xy);
+    }
     /* Each network owner must derive the same physical four-person URL field.
        Slot zero is local; remote slots retain player-number order. */
     for(int downhill=0;downhill<2;downhill++)
@@ -90,5 +111,5 @@ int main(void) {
     const char *names[]={"Paths1.bin","Routes1F.bin","Routes1B.bin"};
     for(int k=0;k<3;k++){snprintf(file,sizeof file,"%s/%s",dir,names[k]);assert(!unlink(file));}
     assert(!rmdir(dir)&&!rmdir(root));world_ground_grid_activate(NULL);world_ground_grid_free(&grid);
-    puts("race_options_field_test: PASS (0..5 opponents, source F/B orientation, supported grids, four human URL/downhill fields, solo downhill unchanged, short grid and missing/corrupt B rejection)");return 0;
+    puts("race_options_field_test: PASS (0..5 opponents, source F/B orientation, supported grids, four human URL/downhill fields, solo and split downhill, short grid and missing/corrupt B rejection)");return 0;
 }

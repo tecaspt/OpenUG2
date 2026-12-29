@@ -17,7 +17,7 @@ enum { REPLAY_FX_MARKS = 1, REPLAY_FX_LEGACY = 2, REPLAY_FX_DRIFT = 4 };
 typedef struct ReplayFx {
     ReplayWheelFx wheel[4];
     int16_t origin[3], velocity[3], throttle;
-    uint16_t skid, scrape;
+    uint16_t skid, scrape, tyre[3];   /* tyre: spin, limit and side sounds, mean of both sides */
     uint8_t flags, pop;
     uint32_t purge;
     float flame, impact;

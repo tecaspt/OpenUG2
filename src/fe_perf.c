@@ -27,13 +27,18 @@ static const uint32_t k_cat_icon[FEP_CATS] = { 0xea57d2c4u, 0x01a29ffau, 0x9701b
 static const uint32_t k_pkg_label[FEP_LEVELS + 1] = { 0xdf3fd1d6u, 0xb75ba92cu, 0xb75ba92du, 0xb75ba92eu };
 static const uint32_t k_pkg_icon[FEP_LEVELS + 1] = { 0xc7d3f6a7u, 0xb8c8c0d4u, 0xb8c8c0d5u, 0xb8c8c0d6u };
 #define K_SHOP_TITLE     0xb938cb4bu   /* "Performance Shop" (the category header's own label) */
-#define K_CONFIRM_PKG    0x94f4c140u   /* "Would you like to purchase and install this performance package?" */
-#define K_CONFIRM_PART   0x44b7167fu   /* "Would you like to purchase this part?" */
 #define K_OWNED_PKG      0xb84a37fau   /* "This performance package is already installed!" */
 #define K_OWNED_PART     0xda15d7e5u   /* "The part you are trying to apply is already installed!" */
 #define K_NO_MONEY       0xd1ac60beu   /* CUSTOMIZE_NOT_ENOUGH_MONEY */
 #define K_LOCKED         0xc9f7f7e5u   /* "LOCKED" */
-#define K_PURCHASED      0x1e6178feu   /* PURCHASED */
+#define K_INSTALLED      0xed56be1fu   /* "Installed" */
+#define K_NONE           0xa4c02484u   /* "n/a" */
+#define K_BOUGHT         0x0371711cu   /* "Owned": paid for, another part is on the car */
+#define K_DISCOUNT_10    0x6da17a25u   /* "10%% Discount:" */
+#define K_DISCOUNT_20    0x66559034u   /* "20%% Discount:" */
+/* The four questions of a package and of a part (0x55a02f, 0x55a2fe): [paid for already][replaces a better part] */
+static const uint32_t k_ask_pkg[2][2] = { { 0x94f4c140u, 0xfddd0c23u }, { 0xf2d7ffabu, 0x0217453fu } };
+static const uint32_t k_ask_part[2][2] = { { 0x44b7167fu, 0x3949abeeu }, { 0xf5ac2b2au, 0xf1bd1a8au } };
 #define K_BANK           0x3298ccdbu   /* HUD_BANK "Bank:" */
 
 /* ---- state machine ---- */
@@ -67,7 +72,10 @@ static void build_rows(FePerf *p) {
     if (cat < 0) return;
     for (int l = 1; l <= FEP_LEVELS; l++) {
         const FePerfLevel *L = level(p, cat, l);
-        for (int i = 0; i < L->n && i < FEP_PARTS; i++) { p->row_lvl[p->nrows] = l; p->row_part[p->nrows] = i; p->nrows++; }
+        for (int i = 0; i < L->n && i < FEP_PARTS; i++) {
+            if (!L->open && !L->part[i].bought) continue;   /* 0x562826: only parts unlocked or paid for */
+            p->row_lvl[p->nrows] = l; p->row_part[p->nrows] = i; p->nrows++;
+        }
     }
 }
 
@@ -101,7 +109,7 @@ void fpr_refresh(FePerf *p, const FePerfShop *shop, FepMsg msg) {
 static FepMsg refusal(const FePerf *p, int cat, int lvl, int part) {
     const FePerfLevel *L = level(p, cat, lvl);
     if (!L || !L->n) return FEP_MSG_LOCKED;
-    if (!L->open) return FEP_MSG_LOCKED;
+    if (!L->open && !(part < 0 ? L->bought_all : L->part[part].bought)) return FEP_MSG_LOCKED;
     if (part < 0 ? L->owned_all : L->part[part].owned) return FEP_MSG_OWNED;
     if ((long long)(part < 0 ? L->price : L->part[part].price) > p->shop.bank) return FEP_MSG_NO_FUNDS;
     return FEP_MSG_NONE;
@@ -129,6 +137,21 @@ static int first_wanted_row(const FePerf *p) {
         if (L->open && !L->part[p->row_part[i]].owned) return i;
     }
     return 0;
+}
+
+uint32_t fpr_question(const FePerf *p) {
+    int cat = fpr_cat(p);
+    if (p->page == FEP_PAGE_PARTS && p->row_sel < p->nrows) {
+        const FePerfPart *part = &level(p, cat, p->row_lvl[p->row_sel])->part[p->row_part[p->row_sel]];
+        return k_ask_part[part->bought != 0][part->worse != 0];
+    }
+    const FePerfLevel *L = level(p, cat, fpr_level(p));
+    return k_ask_pkg[L && L->bought_all][L && L->worse];
+}
+
+uint32_t fpr_notice(const FePerf *p) {
+    return p->msg == FEP_MSG_NO_FUNDS ? K_NO_MONEY :
+           p->msg == FEP_MSG_OWNED ? p->page == FEP_PAGE_PARTS ? K_OWNED_PART : K_OWNED_PKG : 0;
 }
 
 FepEvent fpr_input(FePerf *p, int in) {
@@ -240,14 +263,53 @@ static void fit_header(FePerf *p, GvScreen *s, int node) {
 }
 
 static void money(char *out, size_t cap, long long v) { snprintf(out, cap, "$%lld", v); }
+/* 0x53b7b0, 0x53b870 */
+static void part_state(char *out, size_t cap, const UgAssets *a, const FePerfPart *part) {
+    if (part->owned) snprintf(out, cap, "%s", gv_text(a, K_INSTALLED, "Installed"));
+    else if (part->bought) snprintf(out, cap, "%s", gv_text(a, K_BOUGHT, "Owned"));
+    else money(out, cap, part->price);
+}
+/* 0x562408: the language text is a printf format ("%%"). */
+static const char *discount_label(FePerf *p, const UgAssets *a) {
+    const char *text = p->shop.discount == 20 ? gv_text(a, K_DISCOUNT_20, "20% Discount:") : gv_text(a, K_DISCOUNT_10, "10% Discount:");
+    size_t n = 0;
+    for (; *text && n + 1 < sizeof p->off; text++) { p->off[n++] = *text; if (text[0] == '%' && text[1] == '%') text++; }
+    p->off[n] = 0;
+    return p->off;
+}
+
+/* Torque and power of the car with the focused part (0x562530): the difference as text, both cars on the bar. */
+static void sync_peaks(FePerf *p, GvScreen *s) {
+    static const uint32_t bars[2][4] = {   /* backing, no handle, fill, change */
+        { 0x0aed16edu, 0, 0x44c7c775u, 0xe433adb4u },
+        { 0x2b95a91bu, 0, 0xcea9c0a3u, 0x6e15a6e2u } };
+    static const uint32_t value[2] = { 0xe06bau, 0xe06b9u };
+    static const uint32_t unit[2][2] = { { 0xacb8dff3u, 0x5b81d613u }, { 0xcbbc6512u, 0x5b81d5bau } };
+    static const char *const fallback[2][2] = { { "ft-lbs", "Nm" }, { "bhp", "kW" } };
+    static const double imperial[2] = { 0.73756212, 1.34102209 };
+    const FePerfPeaks *now = &p->shop.peaks, *with = now;
+    int cat = fpr_cat(p), metric = p->shop.metric != 0;
+    if (cat >= 0 && p->row_sel >= 0 && p->row_sel < p->nrows) {
+        const FePerfPart *part = &level(p, cat, p->row_lvl[p->row_sel])->part[p->row_part[p->row_sel]];
+        if (!part->owned && part->with.ok) with = &part->with;
+    }
+    for (int k = 0; k < 2; k++) {
+        double change = (double)with->peak[k] - now->peak[k];
+        if (!metric) change *= imperial[k];
+        snprintf(p->gain[k], sizeof p->gain[k], "%.2f %s", change, gv_text(s->assets, unit[k][metric], fallback[k][metric]));
+        text_at(s, value[k], now->ok ? p->gain[k] : NULL);
+    }
+    fe_preview_bars(s, bars, 2, now->bar, with->bar);
+}
 
 int fpr_sync(FePerf *p, GvScreen *s, float ms) {
     if (!p || !s || !s->loaded) return 0;
     const UgAssets *a = s->assets;
     int cat = fpr_cat(p);
     int parts = p->page == FEP_PAGE_PARTS;
-    switch (p->msg) {
-    case FEP_MSG_CONFIRM: snprintf(p->caption, sizeof p->caption, "%s", gv_text(a, parts ? K_CONFIRM_PART : K_CONFIRM_PKG, "")); break;
+    FepMsg msg = p->asked ? FEP_MSG_NONE : p->msg;
+    switch (msg) {
+    case FEP_MSG_CONFIRM: snprintf(p->caption, sizeof p->caption, "%s", gv_text(a, fpr_question(p), "")); break;
     case FEP_MSG_OWNED: snprintf(p->caption, sizeof p->caption, "%s", gv_text(a, parts ? K_OWNED_PART : K_OWNED_PKG, "")); break;
     case FEP_MSG_NO_FUNDS: snprintf(p->caption, sizeof p->caption, "%s", gv_text(a, K_NO_MONEY, "")); break;
     case FEP_MSG_LOCKED: snprintf(p->caption, sizeof p->caption, "%s", gv_text(a, K_LOCKED, "")); break;
@@ -262,25 +324,19 @@ int fpr_sync(FePerf *p, GvScreen *s, float ms) {
     if (parts) {
         GvListRow rows[FEP_MAX_ROWS];
         for (int i = 0; i < p->nrows; i++) {
-            const FePerfLevel *L = level(p, cat, p->row_lvl[i]);
-            const FePerfPart *pt = &L->part[p->row_part[i]];
-            if (pt->owned) snprintf(p->data[i], sizeof p->data[i], "%s", gv_text(a, K_PURCHASED, "Purchased"));
-            else if (!L->open) snprintf(p->data[i], sizeof p->data[i], "%s", gv_text(a, K_LOCKED, "LOCKED"));
-            else money(p->data[i], sizeof p->data[i], pt->price);
-            rows[i] = (GvListRow){ gv_text(a, pt->name_key, ""), p->data[i], 1 };
+            const FePerfPart *pt = &level(p, cat, p->row_lvl[i])->part[p->row_part[i]];
+            part_state(p->data[i], sizeof p->data[i], a, pt);
+            rows[i] = (GvListRow){ gv_text(a, pt->name_key, ""), p->data[i], 1, pt->owned || pt->bought };
         }
         /* [inferred] The authored list box (backing and scroll arrows) holds 4 rows, the shared list view windows 8:
          * pass a 4-row window that follows the focus. */
         int top = p->row_sel >= FEP_LIST_ROWS ? p->row_sel - FEP_LIST_ROWS + 1 : 0;
         int shown = p->nrows - top < FEP_LIST_ROWS ? p->nrows - top : FEP_LIST_ROWS;
         gv_list_sync_rows(&p->list, rows + top, shown, p->row_sel - top, ms);
-        /* [inferred] Platform adaptation: the stats panel (no stats implemented) carries the caption and the bank. */
+        /* A message without a dialog (LOCKED, or no dialog art) takes the title's place. */
         text_at(s, 0xe0676u, p->caption);
-        text_at(s, 0xe06a7u, gv_text(a, K_BANK, "Bank:"));
-        money(p->total, sizeof p->total, p->shop.bank);
-        text_at(s, 0xe06bau, p->total);
-        static const uint32_t unused[] = { 0xe06a6u, 0xe06b9u, 0xe0661u, 0xe0acbu, 0xe0ac9u, 0xe0acau, 0xe0accu, 0xe0ad8u, 0xe0ad7u, 0xe0adau, 0xe0ad9u };
-        for (unsigned k = 0; k < sizeof unused / sizeof unused[0]; k++) hide_at(s, unused[k], 1);
+        if (msg == FEP_MSG_NONE) { int title = node_of(s, 0xe0676u); if (title >= 0) s->scene.nodes[title].text_override = NULL; }
+        sync_peaks(p, s);
         ug_scene_relayout(&s->scene);
         return 1;
     }
@@ -330,18 +386,20 @@ int fpr_sync(FePerf *p, GvScreen *s, float ms) {
             if (!L || i >= L->n) { hide_at(s, name_g[i], 1); hide_at(s, price_g[i], 1); hide_at(s, back_g[i], 1); continue; }
             hide_at(s, back_g[i], 0);
             text_at(s, name_g[i], gv_text(a, L->part[i].name_key, ""));
-            if (L->part[i].owned) snprintf(p->prices[i], sizeof p->prices[i], "%s", gv_text(a, K_PURCHASED, "Purchased"));
-            else money(p->prices[i], sizeof p->prices[i], L->part[i].price);
+            part_state(p->prices[i], sizeof p->prices[i], a, &L->part[i]);
             text_at(s, price_g[i], p->prices[i]);
+            gv_owned_style(&s->scene, node_of(s, price_g[i]), L->part[i].owned || L->part[i].bought, ug_hash_upper("Init"));   /* 0x53b7b0 */
         }
         if (L) {
-            if (L->owned_all) snprintf(p->total, sizeof p->total, "%s", gv_text(a, K_PURCHASED, "Purchased"));
+            /* 0x5623d8-0x5624aa: "n/a" where nothing is left to pay or to save */
+            if (L->owned_all || L->bought_all || L->price <= 0) snprintf(p->total, sizeof p->total, "%s", gv_text(a, K_NONE, "n/a"));
             else money(p->total, sizeof p->total, L->price);
             text_at(s, 0xe5ccbu, p->total);
             long long saved = (long long)L->full - L->price;
-            money(p->discount, sizeof p->discount, saved > 0 ? saved : 0);
-            text_at(s, 0xe0befu, saved > 0 && !L->owned_all ? p->discount : NULL);
-            hide_at(s, 0xe06a7u, !(saved > 0 && !L->owned_all));   /* "10% Discount" label */
+            if (L->owned_all || L->bought_all || saved <= 0) snprintf(p->discount, sizeof p->discount, "%s", gv_text(a, K_NONE, "n/a"));
+            else money(p->discount, sizeof p->discount, saved);
+            text_at(s, 0xe0befu, p->discount);
+            text_at(s, 0xe06a7u, discount_label(p, a));
         }
     }
     ug_scene_relayout(&s->scene);

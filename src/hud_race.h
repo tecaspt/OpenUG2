@@ -10,7 +10,9 @@ enum { HR_POSITION, HR_ORDINAL, HR_CARS, HR_LAP_LABEL, HR_LAP, HR_LAPS,
        HR_DRIFT_TOTAL_LABEL, HR_DRIFT_ANGLE,
        HR_SHIFT_GRADE,      /* M9: HUD_Drag "Perfect Shift!" slot, host caption while feedback runs */
        HR_DRIFT_MULTIPLIER, /* M9: HUD_Drift "X5" slot beside the chain score */
+       HR_COUNT,            /* 3, 2, 1, GO! of a race without a start scene */
        HR_FIELD_COUNT };
+#define HUD_COUNT_SECONDS 0.9   /* each of 3, 2, 1 and GO! */
 typedef struct { int event, phase, active; double elapsed; } HudRaceClock;
 const char *hud_race_package(int kind);
 int hud_race_package_read(const unsigned char *data, size_t len,
@@ -19,8 +21,11 @@ typedef void (*HudPackageVisitor)(const unsigned char *, size_t, void *);
 int hud_race_package_visit(const unsigned char *data, size_t len, const char *name,
                            HaPackage *out, HudPackageVisitor visit, void *context);
 void hud_race_clock_step(HudRaceClock *clock, int event, int phase, double dt);
+/* 3, 2, 1, 4 = GO!, 0 = nothing to show; phase runs 0..1 within each. */
+int hud_race_count(const HudState *state, float *phase);
 int hud_race_time(double seconds, char out[64]);
 int hud_race_leaderboard_names(double seconds);
+void hud_race_drift_gap(const HudState *s,int player,char out[64]);
 void hud_race_leaderboard_order(const HudState *state, int order[6]);
 uint32_t hud_race_leaderboard_script(int player);
 /* Host fallback: recent course-position samples, at 10 Hz plus the live sample.

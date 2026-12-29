@@ -11,6 +11,7 @@
 #define OPENUG2_RENDER_H
 
 #include <SDL.h>
+#include "horizon_glow.h"
 #include "rhi.h"
 #include "render_params.h"
 
@@ -360,6 +361,9 @@ typedef struct { RhiTexture texture; int first, count, additive; } RenderSpriteB
 enum { RENDER_SPRITES_MAX = 1536 };
 int render_sprites(const RProg *r,const RenderSprite *sprites,const RenderSpriteBatch *batches,int count,
                    const float mvp[16]);
+/* The horizon fog (docs/parity/HORIZON-FOG.md) over the finished world. aspect: picture width / height. */
+int render_horizon_glow(const RProg *r, const HorizonGlow *glow, int count, const float eye[3], const float look[3],
+                        const float mvp[16], const float projection[16], float aspect);
 int render_street_flares(const RProg *r, GpuMesh *quad, RhiTexture texture,
                          const N2StreetFlare *flares, int nflares,
                          const float cam[3], const float look[3],

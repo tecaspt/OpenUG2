@@ -24,6 +24,59 @@ static const OpsMix *scene_mix(const char *root) {
 #undef audio_opponents_select
 #undef audio_opponent_mix
 
+static void write_knots(unsigned char *dst, const NisEngineKnot *knots, size_t count) {
+    for (size_t i = 0; i < count; i++, dst += 4) {
+        dst[0] = (unsigned char)knots[i].rpm;
+        dst[1] = (unsigned char)(knots[i].rpm >> 8);
+        dst[2] = knots[i].throttle_pct;
+    }
+}
+
+static void extra_curves(void) {
+    unsigned char image[2048] = {0};
+    size_t pos8 = 128, pos9 = pos8 + sizeof nis_engine_8 / sizeof *nis_engine_8 * 4;
+    size_t pos10 = pos9 + (sizeof nis_engine_9 / sizeof *nis_engine_9 * 4 + 7) / 8 * 8;
+    size_t pos12 = 900, pos13 = pos12 + sizeof nis_engine_12 / sizeof *nis_engine_12 * 4;
+    size_t pos14 = pos13 + sizeof nis_engine_13 / sizeof *nis_engine_13 * 4;
+    size_t pos15 = pos14 + sizeof nis_engine_14 / sizeof *nis_engine_14 * 4;
+    float rpm, load, generic_rpm, generic_load;
+
+    image[0] = 'M'; image[1] = 'Z'; image[60] = 64;
+    memcpy(image + 64, "PE\0\0", 4);
+    write_knots(image + pos8, nis_engine_8, sizeof nis_engine_8 / sizeof *nis_engine_8);
+    write_knots(image + pos10, nis_engine_10, sizeof nis_engine_10 / sizeof *nis_engine_10);
+    write_knots(image + pos12, nis_engine_12, sizeof nis_engine_12 / sizeof *nis_engine_12);
+    const size_t starts[] = {pos9, pos13, pos14, pos15};
+    const unsigned counts[] = {57, 48, 28, 25};
+    const unsigned patterns[] = {9, 13, 14, 15};
+    for (unsigned j = 0; j < 4; j++) {
+        for (unsigned i = 0; i < counts[j]; i++) {
+            unsigned value = 2000 + j * 500 + i * 40;
+            unsigned char *p = image + starts[j] + i * 4;
+            p[0] = (unsigned char)value;
+            p[1] = (unsigned char)(value >> 8);
+            p[2] = (unsigned char)(20 + j * 10);
+        }
+    }
+    assert(nis_engine_load_image(image, sizeof image));
+    for (unsigned j = 0; j < 4; j++) {
+        assert(race_scene_engine_pattern(patterns[j]) == patterns[j]);
+        assert(race_scene_engine_sample(patterns[j], 0, &rpm, &load));
+        assert(rpm == (float)(2010 + j * 500));
+        assert(fabsf(load - (0.2f + j * 0.1f)) < 1e-6f);
+    }
+    image[pos13 + 2] = 101;
+    assert(!nis_engine_load_image(image, sizeof image));
+    assert(!audio_nis_engine_available(9));
+    assert(race_scene_engine_pattern(9) == 5);
+    assert(race_scene_engine_sample(9, 0, &rpm, &load));
+    assert(audio_nis_engine_sample(5, 0, &generic_rpm, &generic_load));
+    assert(rpm == generic_rpm && load == generic_load);
+    assert(!nis_engine_load_image(image, 64));
+    size_t size = 0;
+    assert(!read_exe_path("build/scratch/no-such-executable", &size));
+}
+
 static void voices(void) {
     static int16_t pcm[2] = {12000,12000};
     static const char track[] =
@@ -151,15 +204,29 @@ static void installed(const char *root) {
         }
     }
     closedir(dir);
-    assert(files==30 && audio==143 && supported==138 && inferred==5);
+    int extra=audio_nis_engine_available(9)?5:0;
+    assert(files==30 && audio==143 && supported==138+extra && inferred==5-extra);
     printf("scene audio: %d tracks, %d cues (%d known, %d inferred responses)\n",files,audio,supported,inferred);
 }
 int main(int argc,char **argv) {
     float rpm=-1,load=-1;
     assert(!race_scene_engine_sample(99,0,&rpm,&load));
     assert(rpm==-1 && load==-1);
+    extra_curves();
     voices();
     if(argc>1 && argv[1][0])installed(argv[1]);
+    if (getenv("OPENUG2_NIS_EXE")) {
+        const unsigned patterns[] = {9, 13, 14, 15};
+        const float expected_rpm[] = {1577.5f, 6239.75f, 2026.75f, 5615.75f};
+        const float expected_load[] = {0.1225f, 0.435f, 0.83f, 1.0f};
+        assert(audio_nis_engine_load(argc > 1 ? argv[1] : "."));
+        for (unsigned i = 0; i < 4; i++) {
+            assert(race_scene_engine_sample(patterns[i], 0, &rpm, &load));
+            assert(fabsf(rpm - expected_rpm[i]) < 0.01f);
+            assert(fabsf(load - expected_load[i]) < 1e-5f);
+        }
+        if(argc>1 && argv[1][0])installed(argv[1]);
+    }
     puts("race_scene_audio_test: PASS");
     return 0;
 }

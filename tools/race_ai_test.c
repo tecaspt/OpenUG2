@@ -1756,7 +1756,7 @@ static void recovery_test(void) {
     /* A lost rival may return early only when both local players are distant
        and neither view can see the rejoin. The six-second fallback still
        respects physical occupancy; finishing and elimination never revive. */
-    for(int test=0;test<7;test++) {
+    for(int test=0;test<8;test++) {
         AiCar cars[N_RACE_AI]={{.pos={40,40,0},.half_length=2,.half_width=.85f,.height=1.5f}};
         AiCar players[2]={{.pos={200,80,0}},{.pos={200,80,0}}};
         AiCar ambient={.pos={40,0,0}};
@@ -1776,9 +1776,10 @@ static void recovery_test(void) {
         }
         if(test==4)drivers[0].progress.finished=1;
         if(test==5)drivers[0].eliminated=1;
-        if(test==6)drivers[0].progress.kind=N2_RACE_DRAG;
+        if(test>=6)drivers[0].progress.kind=N2_RACE_DRAG;
+        if(test==6)drivers[0].gearbox.failed=1;   /* a wreck stays out; a drag car that is only lost returns */
         ai_race_step(cars,drivers,0,1,0,&check,players);
-        assert((test==0)==!drivers[0].drive.failed);
+        assert((test==0 || test==7)==!drivers[0].drive.failed);
         if(test==0)assert(drivers[0].progress.lap==1 && drivers[0].progress.next==1);
         if(test>=1 && test<=3) {
             drivers[0].lost_ticks=6*PHYS_TICKRATE-1;
@@ -1831,6 +1832,17 @@ static void recovery_test(void) {
         /* Resume actual driving through the interior of the gate. */
         assert(world_race_progress_update(race,lap,line_x+(reverse?-1:1),line_y));
         if(next==1)assert(race->next==2);else assert(race->finished);
+    }
+    /* Fallen out of the world: back on the road it came from at once, at the height of that road, not of the fall.
+       Still near the road's height, or with ground below, it is only in the air. */
+    for(int test=0;test<3;test++) {
+        AiCar cars[N_RACE_AI]={{.pos={60,0,test==2?40:-30},.half_length=2,.half_width=.85f,.height=1.5f,.ride_ready=1}};
+        AiRace drivers[N_RACE_AI]={{.road_z=test==1?-25:test==2?60:0,.progress={.active=1,.lap=1,.maxlaps=1,.ngate=2,.next=1,
+            .havep=1,.px=60,.gate={{.x=0,.dx=1,.half=25},{.x=180,.dx=1,.half=25}}}}};
+        assert(ai_drive_join(&drivers->drive,&path,(float[3]){60,0,0},0,14));
+        ai_race_step(cars,drivers,0,1,0,&world,NULL);
+        assert(drivers->returns==(test==0));
+        if(test==0)assert(!drivers->drive.failed && fabsf(cars->pos[2])<1 && drivers->progress.next==1 && !drivers->progress.finished);
     }
     /* A previously stalled end-of-route target must not keep the recovered
        car stopped. Drive forward normally to earn the finish. */
@@ -2445,6 +2457,49 @@ static void ramp_drop_test(void) {
 }
 
 
+/* A drag car at speed takes the same ramp without braking for its lip; a missing landing still stops it.
+   Stuck, not wrecked, it is put back on the course; wrecked it stays out. */
+static void ramp_jump_test(void) {
+    for(int hole=0;hole<2;hole++) {
+        float floor[]={-150,-15,0,0,0,400,-15,0,0,0,400,15,0,0,0,-150,15,0,0,0};
+        float ramp[]={20,-15,0,0,0,32,-15,1.7f,0,0,32,15,1.7f,0,0,20,15,0,0,0};
+        if(hole){floor[5]=32;floor[10]=32;}
+        uint16_t idx[]={0,1,2,0,2,3};
+        N2Mesh meshes[]={{.verts=floor,.cat=N2_TERRAIN},{.verts=ramp,.cat=N2_TERRAIN}};
+        for(int j=0;j<2;j++){meshes[j].nverts=4;meshes[j].idx=idx;meshes[j].nidx=6;}
+        N2Scene scene={meshes,2,2};WGroundGrid grid={0};float bounds[][4]={{-150,-15,400,15},{20,-15,32,15}};
+        assert(world_ground_grid_build(&grid,&scene,bounds));world_ground_grid_activate(&grid);phys_wall_index_build(NULL,NULL,0);
+        AiTrafficWorld world={.scene=&scene,.race_pace=110};
+        float xy[]={-100,0,-50,0,0,0,50,0,100,0,200,0,300,0};
+        N2Path path={.xy=xy,.n=7};AiCar cars[N_RACE_AI]={0};AiRace drivers[N_RACE_AI]={0};
+        cars[0]=(AiCar){.pos={-90,0,0},.spd=100/3.6f/PHYS_TICKRATE,.vel={100/3.6f/PHYS_TICKRATE,0},.half_length=2,.half_width=.85f,.height=1.5f};
+        drivers[0]=(AiRace){.progress={.active=1,.kind=N2_RACE_DRAG,.ngate=2,.maxlaps=1,
+            .gate={{.x=-95,.dx=1,.half=15},{.x=250,.dx=1,.half=15}}}};
+        assert(ai_drive_init(&drivers[0].drive,&path,cars[0].pos,cars[0].head));
+        float slowest=1e9f;int air=0;
+        for(int tick=0;tick<1500 && !drivers[0].progress.finished;tick++) {
+            ai_race_step(cars,drivers,0,1,0,&world,NULL);
+            if(!hole && cars[0].pos[0]<100)slowest=fminf(slowest,PHYS_KMH(cars[0].spd));
+            air|=cars[0].ride.contact_mask==0;
+            if(hole)assert(!drivers[0].progress.finished);
+        }
+        fprintf(stderr,"ramp jump hole%d finished%d airborne%d slowest %.0f km/h\n",hole,drivers[0].progress.finished,air,hole?0:slowest);
+        if(!hole) {
+            assert(drivers[0].progress.finished && air && slowest>85);
+            for(int wrecked=0;wrecked<2;wrecked++) {
+                cars[0].pos[0]=100;cars[0].pos[1]=0;cars[0].pos[2]=0;cars[0].head=0;cars[0].spd=0;cars[0].vel[0]=cars[0].vel[1]=0;
+                drivers[0]=(AiRace){.progress={.active=1,.kind=N2_RACE_DRAG,.ngate=2,.maxlaps=1,.lap=1,.next=1,
+                    .gate={{.x=-95,.dx=1,.half=15},{.x=250,.dx=1,.half=15}}}};
+                assert(ai_drive_init(&drivers[0].drive,&path,cars[0].pos,cars[0].head));
+                drivers[0].drive.failed=1;drivers[0].gearbox.failed=wrecked;drivers[0].lost_ticks=6*PHYS_TICKRATE-1;
+                ai_race_step(cars,drivers,0,1,0,&world,NULL);
+                assert(drivers[0].drive.failed==wrecked);
+            }
+        }
+        world_ground_grid_activate(NULL);world_ground_grid_free(&grid);
+    }
+}
+
 /* A convex ramp ends where an otherwise drivable bend begins. */
 static void crest_course_test(void) {
     enum{N=81,P=N-10};uint16_t ix[(N-1)*6];float vertices[N*10],xy[P*2];
@@ -2526,8 +2581,8 @@ int main(void) {
     assert(phys_manual_step(&manual,&motor,0,0,.3f,.3f,1,1,1/60.0f)==0 && manual.gear==2 && manual.rpm<rpm);
     for(int k=0;k<12;k++)phys_manual_step(&manual,&motor,0,0,.3f,.3f,1,0,1/60.0f);
     assert(phys_manual_step(&manual,&motor,0,0,.3f,.3f,1,0,1/60.0f)<first);
-    for(int k=0;k<100;k++)phys_manual_step(&manual,&motor,0,0,.3f,1,1,0,1/60.0f);
-    assert(manual.failed && manual.heat==1);
+    for(int k=0;k<170;k++)phys_manual_step(&manual,&motor,0,0,.3f,1,1,0,1/60.0f);
+    assert(manual.failed && manual.heat==RR_DRAG_BLOWN_HEAT);
     assert(phys_manual_step(&manual,&motor,0,0,.3f,0,1,0,1/60.0f)==0);
     WRace seed={.active=1,.maxlaps=1,.ngate=3,.ngrid=4,
         .gate={{.x=0,.dx=1,.half=10},{.x=80,.dx=1,.half=10},{.x=180,.dx=1,.half=10}},
@@ -3109,7 +3164,7 @@ int main(void) {
     snprintf(dir,sizeof dir,"%s/ROUTESTEST/Routes1F.bin",root);assert(!unlink(dir));
     snprintf(dir,sizeof dir,"%s/ROUTESTEST",root);assert(!rmdir(dir));assert(!rmdir(root));
     world_ground_grid_activate(NULL);world_ground_grid_free(&grid);
-    ramp_drop_test();
+    ramp_drop_test();ramp_jump_test();
     rising_overlap_test();
     corner_wall_test();
     wall_turn_recovery_test();

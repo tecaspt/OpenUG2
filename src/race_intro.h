@@ -62,6 +62,10 @@ void race_intro_start(RaceIntro *ri, int restart);
 void race_intro_skip(RaceIntro *ri);
 /* Advances one tick. GO is returned once, at tick 2*b. */
 int race_intro_step(RaceIntro *ri);
+/* Evaluate the live scene after GO. The caller supplies the current scene tick
+ * and running travel in metres. A negative result means the actors are gone. */
+int race_intro_tail_tick(const RaceIntro *ri, int tick, float speed_mps,
+                         float dt, float *travel);
 /* 1 while the scripted camera and car paths are in control (tick < 2*c). */
 int race_intro_cinematic(const RaceIntro *ri);
 /* The crowd may remain on screen after GO. Vehicle and screen cues stop at skip or GO. */

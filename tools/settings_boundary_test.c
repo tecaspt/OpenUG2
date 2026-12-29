@@ -106,6 +106,7 @@ static void test_default_path_bounds(void) {
     for(size_t i=1;i<sizeof home-1;i++) home[i]=i%9==0?'/':'a';
     home[sizeof home-1]=0;
     assert(setenv("HOME",home,1)==0);
+    unsetenv("XDG_CONFIG_HOME");unsetenv("XDG_DATA_HOME");   /* they would replace the home folder */
     assert(st_default_config_path(out,sizeof out)==ST_E_ARG);
     assert(st_default_profile_root(out,sizeof out)==ST_E_ARG);
     if(saved){assert(setenv("HOME",saved,1)==0);free(saved);}else assert(unsetenv("HOME")==0);

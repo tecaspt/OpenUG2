@@ -37,6 +37,8 @@ static int parse_group(NisFlyoverTrack *t,const unsigned char *p,size_t n,uint32
                 }
                 k->lens[0]=rdf(q+72); k->lens[1]=rdf(q+76);
                 k->near_clip[0]=rdf(q+80); k->near_clip[1]=rdf(q+84);
+                k->focus_distance[0]=rdf(q+104); k->focus_distance[1]=rdf(q+108);
+                k->aperture[0]=q[112]; k->aperture[1]=q[113];
                 if(!isfinite(k->time) || k->time<0 || k->time>1 ||
                    (i && k->time<=t->keys[i-1].time) || k->eye_space!=k->look_space ||
                    (k->eye_space!=1 && k->eye_space!=3) || k->eye_space!=t->keys[0].eye_space ||
@@ -121,9 +123,9 @@ static void sample_curve(const NisFlyoverKey *key,float u,int look,float out[3])
     }
 }
 static const NisFlyoverPose keys[] = {
-    {{1690,-1017,34}, {1720,-990,32},0.9f}, {{1740,-1000,37}, {1855,-965,40},0.9f},
-    {{1900,-895,42}, {1690,-870,36},0.9f}, {{1740,-896,45}, {1680,-903,29},0.9f},
-    {{1705,-893,38}, {1695.2f,-883.6f,33},0.9f},
+    {{1690,-1017,34}, {1720,-990,32},0.9f,{0,0}}, {{1740,-1000,37}, {1855,-965,40},0.9f,{0,0}},
+    {{1900,-895,42}, {1690,-870,36},0.9f,{0,0}}, {{1740,-896,45}, {1680,-903,29},0.9f,{0,0}},
+    {{1705,-893,38}, {1695.2f,-883.6f,33},0.9f,{0,0}},
 };
 static float cubic(float a,float b,float c,float d,float t) {
     return b+.5f*t*(c-a+t*(2*a-5*b+4*c-d+t*(3*(b-c)+d-a)));
@@ -133,10 +135,11 @@ void nis_flyover_sample(float tick,const NisFlyoverPose *end,NisFlyoverPose *out
     if(tick<0)tick=0;
     if(tick>NIS_FLYOVER_TICKS)tick=NIS_FLYOVER_TICKS;
     float u=tick*5.0f/NIS_FLYOVER_TICKS; int i=(int)u;
-    if(i>=5){*out=*end;return;}
+    if(i>=5){*out=*end;out->focus=(NisFocus){0};return;}
     float t=u-i; int a=i?i-1:i,d=i+2<6?i+2:5;
     for(int k=0;k<3;k++) {out->eye[k]=cubic(p[a].eye[k],p[i].eye[k],p[i+1].eye[k],p[d].eye[k],t); out->look[k]=cubic(p[a].look[k],p[i].look[k],p[i+1].look[k],p[d].look[k],t);}
     out->fov=0.9f;
+    out->focus=(NisFocus){0};
 }
 static const NisFlyoverKey *sample_key(const NisFlyoverTrack *t,float tick,float *u) {
     if(!t || t->count<1 || t->ticks<=0) return NULL;
@@ -154,6 +157,7 @@ void nis_flyover_sample_track(const NisFlyoverTrack *t,float tick,const NisFlyov
     if(!a) {nis_flyover_sample(tick,end,out);return;}
     sample_curve(a,u,0,out->eye); sample_curve(a,u,1,out->look);
     out->fov=2*atanf(15.96f/lerp(a->lens[0],a->lens[1],u));
+    out->focus=nis_key_focus(a,u,out->fov);
 }
 float nis_flyover_sample_near(const NisFlyoverTrack *t,float tick) {
     float u; const NisFlyoverKey *a=sample_key(t,tick,&u);
@@ -170,7 +174,7 @@ static void to_world(const NisAnchor *a,const float in[3],float out[3]) {
     out[0]=a->pos[0]+c*in[0]-s*in[1]; out[1]=a->pos[1]+s*in[0]+c*in[1]; out[2]=a->pos[2]+in[2];
 }
 void nis_scene_camera_sample(const NisFlyoverTrack *t,float tick,const NisAnchor *anchor,NisFlyoverPose *out) {
-    NisFlyoverPose end={{0,0,0},{0,1,0},0.9f};
+    NisFlyoverPose end={{0,0,0},{0,1,0},0.9f,{0,0}};
     nis_flyover_sample_track(t,tick,&end,out);
     if(t && t->local && anchor) {
         float e[3],l[3]; to_world(anchor,out->eye,e); to_world(anchor,out->look,l);

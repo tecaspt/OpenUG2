@@ -22,11 +22,15 @@ extern "C" {
 #define FEP_LEVELS 3
 #define FEP_PARTS  4      /* components per package */
 
-typedef struct FePerfPart { uint32_t name_key; int32_t price; int16_t comp; uint8_t owned; } FePerfPart;
+/* Engine peaks: 0 torque (Nm), 1 power (kW); bar = share of the slider. */
+typedef struct FePerfPeaks { uint8_t ok; float peak[2], bar[2]; } FePerfPeaks;
+typedef struct FePerfPart { uint32_t name_key; int32_t price; int16_t comp; uint8_t owned /* installed */, bought /* installed or in the garage: free to install */, worse /* replaces a better one */; FePerfPeaks with; /* car with this part */ } FePerfPart;
 typedef struct FePerfLevel {
     uint8_t n;            /* components; 0 = no such package in the data */
     uint8_t open;         /* cr_perf_level_open */
     uint8_t owned_all;    /* every component installed on the active car */
+    uint8_t bought_all;   /* every component paid for */
+    uint8_t worse;        /* a component replaces a better one */
     int32_t price;        /* package price (cr_perf_price comp -1) */
     int32_t full;         /* sum of the component prices not owned yet (the discount is full - price) */
     FePerfPart part[FEP_PARTS];
@@ -39,6 +43,9 @@ typedef struct FePerfShop {
     long long bank;
     uint8_t rated;
     float rating[3];     /* installed acceleration, top speed, handling */
+    FePerfPeaks peaks;   /* installed */
+    uint8_t discount;    /* percent off a package, 0 = 10 */
+    uint8_t metric;      /* Nm and kW, else ft-lbs and bhp */
 } FePerfShop;
 
 typedef enum { FEP_PAGE_CAT = 0, FEP_PAGE_PKG, FEP_PAGE_PARTS } FepPage;
@@ -57,11 +64,13 @@ typedef struct FePerf {
     int row_lvl[FEP_MAX_ROWS], row_part[FEP_MAX_ROWS], nrows, row_sel;   /* parts page */
     int confirm;                                  /* the first Accept asked; the next Accept buys */
     FepMsg msg;
+    int asked;                                    /* the host shows msg in a dialog: the header keeps its title */
     int buy_cat, buy_lvl, buy_comp;               /* FEP_EV_BUY: comp -1 = the whole package */
     /* view */
     GuiCarousel carousel; GvCarousel view; GvList list; GvEntry entry[GC_MAX];
     float header_scale;
     char caption[192], cash[48], total[24], discount[24], prices[FEP_PARTS][24], data[FEP_MAX_ROWS][24];
+    char gain[2][32], off[48];
     char status[160];
 } FePerf;
 
@@ -77,6 +86,8 @@ void fpr_refresh(FePerf *p, const FePerfShop *shop, FepMsg msg);
 FepEvent fpr_input(FePerf *p, int in);
 int fpr_cat(const FePerf *p);                     /* focused category, -1 none */
 int fpr_level(const FePerf *p);                   /* focused package level 1..3, FEP_SPECIFIC, or -1 */
+uint32_t fpr_question(const FePerf *p);           /* language key of the pending purchase question */
+uint32_t fpr_notice(const FePerf *p);             /* language key of a refusal the original shows in a dialog, 0 none */
 const char *fpr_package(const FePerf *p);         /* package of the current page */
 
 /* ---- package binding (gui_view.h) ---- */

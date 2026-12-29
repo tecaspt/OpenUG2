@@ -555,7 +555,7 @@ static void test_perf(void)
     pd.shop[2].hash = 0x9003; pd.shop[2].type = CD_SHOP_BODY; pd.shop[2].open_stage = 0;
     pd.nshop = 3;
     /* engine (cat 3): L1 = comps 15 ($500, 0.1) + 16 ($250, 0.2); L2 = comp 19 ($1000, 0.7) exclusive with 15 */
-    pd.perf_comp[15] = (CdPerfComp){ .valid = 1, .cat = 3, .lvl = 1, .price = 500,  .axis = { 0.1f, -1, -1, -1 }, .excl = { -1, -1, -1, -1, -1 } };
+    pd.perf_comp[15] = (CdPerfComp){ .valid = 1, .cat = 3, .lvl = 1, .price = 500,  .axis = { 0.1f, -1, -1, -1 }, .excl = { 19, -1, -1, -1, -1 } };
     pd.perf_comp[16] = (CdPerfComp){ .valid = 1, .cat = 3, .lvl = 1, .price = 250,  .axis = { 0.2f, -1, -1, -1 }, .excl = { -1, -1, -1, -1, -1 } };
     pd.perf_comp[19] = (CdPerfComp){ .valid = 1, .cat = 3, .lvl = 2, .price = 1000, .axis = { 0.9f, -1, -1, -1 }, .excl = { 15, -1, -1, -1, -1 } };
     pd.perf_pkg[3][0] = (CdPerfPkg){ 2, { 15, 16 } };
@@ -575,18 +575,18 @@ static void test_perf(void)
     CHECK(!cr_unlock_ok(&s, &pd, 1, 2));                 /* stage 3, 0 wins */
     CHECK(!cr_unlock_ok(&s, &pd, 1, 3));                 /* gated shop opens at stage 4 */
     CHECK(!cr_unlock_ok(&s, &pd, 77, 1) && !cr_unlock_ok(&s, &pd, 1, 0) && !cr_unlock_ok(&s, &pd, 1, 4));
-    CHECK(cr_perf_price(&s, &pd, 3, 1, -1) == 675);     /* (500 + 250) * 0.9 */
-    CHECK(cr_perf_price(&s, &pd, 3, 1, 16) == 250 && cr_perf_price(&s, &pd, 3, 1, 19) == -1);
+    CHECK(cr_perf_price(&s, &pd, 0, 3, 1, -1) == 675);     /* (500 + 250) * 0.9 */
+    CHECK(cr_perf_price(&s, &pd, 0, 3, 1, 16) == 250 && cr_perf_price(&s, &pd, 0, 3, 1, 19) == -1);
     s.bank = 600;
     CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, -1, &paid) == CR_PERF_E_FUNDS && paid == 0 && s.bank == 600);
     CHECK(cr_perf_buy(&s, &pd, 2, 3, 1, 16, &paid) == CR_PERF_E_ARG);    /* body shop does not sell engines */
     CHECK(cr_perf_buy(&s, &pd, 1, 3, 1, 16, &paid) == CR_PERF_E_ARG);    /* shop not open yet */
     CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, 16, &paid) == CR_PERF_OK && paid == 250 && s.bank == 350 && cr_perf_owned(&s, 16));
     CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, 16, &paid) == CR_PERF_E_OWNED);
-    CHECK(cr_perf_price(&s, &pd, 3, 1, -1) == 450);     /* only comp 15 left: 500 * 0.9 */
+    CHECK(cr_perf_price(&s, &pd, 0, 3, 1, -1) == 500);     /* one part left: no discount */
     CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, -1, &paid) == CR_PERF_E_FUNDS && s.bank == 350);
-    s.bank = 450;
-    CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, -1, &paid) == CR_PERF_OK && paid == 450 && s.bank == 0);
+    s.bank = 500;
+    CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, -1, &paid) == CR_PERF_OK && paid == 500 && s.bank == 0);
     CHECK(cr_perf_owned(&s, 15) && cr_perf_owned(&s, 16));
     CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, -1, &paid) == CR_PERF_E_OWNED);
     cr_perf_fraction(&s, &pd, u);
@@ -599,24 +599,45 @@ static void test_perf(void)
     CHECK(cr_perf_owned(&s, 19) && !cr_perf_owned(&s, 15) && cr_perf_owned(&s, 16));   /* 19 replaces 15 */
     cr_perf_fraction(&s, &pd, u);
     CHECK(u[3][0] == 1.0f && cr_perf_level_of(u[3][0]) == 3);   /* 0.2 + 0.9 clamped */
+    /* 15 is paid for: it goes back on for nothing, with a warning, and 19 then does too */
+    CHECK(cr_perf_bought(&s, 15) && !cr_perf_bought(&s, 14) && cr_perf_worse(&s, &pd, 15) && !cr_perf_worse(&s, &pd, 16));
+    CHECK(cr_perf_price(&s, &pd, 0, 3, 1, 15) == 0 && cr_perf_price(&s, &pd, 0, 3, 1, -1) == 0);
+    {
+        static uint8_t blob[65536]; static CareerState back;
+        size_t len = cr_serialize(&s, blob, sizeof blob);
+        CHECK(len && cr_parse(&back, blob, len) == ST_OK && !memcmp(back.perf_bought, s.perf_bought, sizeof s.perf_bought));
+    }
+    s.bank = 0;
+    CHECK(cr_perf_buy(&s, &pd, 0, 3, 1, 15, &paid) == CR_PERF_OK && paid == 0 && cr_perf_owned(&s, 15) && !cr_perf_owned(&s, 19));
+    CHECK(!cr_perf_worse(&s, &pd, 19) && cr_perf_buy(&s, &pd, 0, 3, 2, 19, &paid) == CR_PERF_OK && paid == 0 && cr_perf_owned(&s, 19));
+    /* Megalow: two levels, 20% off a package */
+    { uint32_t name = pd.shop[0].hash; CareerState fresh = s;
+      memset(fresh.perf, 0, sizeof fresh.perf); memset(fresh.perf_bought, 0, sizeof fresh.perf_bought);
+      pd.shop[0].hash = 0x7fc8d0d0u;
+      CHECK(cr_perf_shop_levels(&pd, 0) == 2 && cr_perf_price(&fresh, &pd, 0, 3, 1, -1) == 600);
+      pd.shop[0].hash = name;
+      CHECK(cr_perf_shop_levels(&pd, 0) == 3 && cr_perf_price(&fresh, &pd, 0, 3, 1, -1) == 675); }
+    s.bank = 4000;
     s.stage = 4;
     CHECK(cr_unlock_ok(&s, &pd, 1, 2) && cr_unlock_ok(&s, &pd, 1, 3));   /* past stage 3; gated shop open */
     CHECK(cr_perf_level_of(0.33f) == 1 && cr_perf_level_of(0.66f) == 2 && cr_perf_level_of(0.1f) == 0);
 
-    /* paint: two gloss colours (L1, open from start via id 76), one pearl (L3, gated on shop 0x9002) */
+    /* paint: two gloss colours (L1, open from start via id 37), one pearl (L3, id 39, gated on a shop) */
     pd.shop[3].hash = 0x9004; pd.shop[3].type = CD_SHOP_PAINT; pd.shop[3].open_stage = 0; pd.nshop = 4;
     pd.paint[0] = (CdPaint){ .key = 0xA1, .group = CD_PAINT_GLOSS, .level = 1, .rgb = { 10, 20, 30 } };
     pd.paint[1] = (CdPaint){ .key = 0xA2, .group = CD_PAINT_GLOSS, .level = 1, .rgb = { 40, 50, 60 } };
     pd.paint[2] = (CdPaint){ .key = 0xA3, .group = CD_PAINT_PEARL, .level = 3 };
     pd.paint[3] = (CdPaint){ .key = 0xA4, .group = CD_PAINT_RIM, .level = 1 };
     pd.npaint = 4;
-    pd.ulk[1].id = 76;
+    pd.ulk[1].id = 37;
     pd.ulk[1].l[0] = (CdUnlockLvl){ 0, 25, CD_ULK_START, 1, 0 };
     pd.ulk[1].l[1] = (CdUnlockLvl){ 0, 60, CD_ULK_START, 2, 0 };
-    pd.ulk[1].l[2] = (CdUnlockLvl){ 0, 100, CD_ULK_SHOP, 3, 0x9009 };   /* shop that does not exist: never */
-    pd.nulk = 2;
+    pd.ulk[2].id = 39;
+    pd.ulk[2].l[2] = (CdUnlockLvl){ 0, 100, CD_ULK_SHOP, 3, 0x9009 };   /* shop that does not exist: never */
+    pd.nulk = 3;
     CHECK(cr_paint_slot(CD_PAINT_METAL) == 0 && cr_paint_slot(CD_PAINT_RIM) == 1 && cr_paint_slot(99) == -1);
-    CHECK(cr_paint_unlock_id(CD_PAINT_CALIPER) == 79 && cr_paint_unlock_id(CD_PAINT_PEARL) == 76);
+    CHECK(cr_paint_unlock_id(CD_PAINT_CALIPER) == 79 && cr_paint_unlock_id(CD_PAINT_GLOSS) == 37 &&
+          cr_paint_unlock_id(CD_PAINT_METAL) == 38 && cr_paint_unlock_id(CD_PAINT_PEARL) == 39 && cr_paint_unlock_id(CD_PAINT_HOSE) == 40);
     CHECK(cr_paint_open(&s, &pd, 0) && !cr_paint_open(&s, &pd, 2) && !cr_paint_open(&s, &pd, 3));   /* id 77 missing */
     CHECK(cr_paint_price(&pd, 0) == 25 && cr_paint_price(&pd, 2) == 100 && cr_paint_price(&pd, 3) == 0);
     s.bank = 30;
@@ -1400,51 +1421,9 @@ static void test_vinyl(void)
     }
     size_t len;
 
-    /* name rules (no career data needed) */
-    CHECK(cr_vinyl_design_colors("FLAME_005") == 3 && cr_vinyl_design_colors("SKYLINE_ART_F_1") == 1 &&
-          cr_vinyl_design_colors("BENZ300SL_VINYL_HOOD_ART") == 3 && cr_vinyl_design_colors("HOOD_GOLF_001") == 3);
-    CHECK(cr_vinyl_design_colors("TEAR_012A") == 3 && cr_vinyl_design_colors("") == -1 &&
-          cr_vinyl_design_colors("FLAME.005") == -1 &&
-          cr_vinyl_design_colors("bad-name") == -1 && cr_vinyl_design_colors(NULL) == -1);
-    CHECK(cr_vinyl_color_channel("FLAME_005", 0) == 0 && cr_vinyl_color_channel("FLAME_005", 2) == 2);
-    CHECK(cr_vinyl_color_channel("SKYLINE_ART_F_1", 0) == 0 && cr_vinyl_color_channel("SKYLINE_ART_F_1", 1) == -1 &&
-          cr_vinyl_color_channel("SKYLINE_ART_F_1", 2) == -1 && cr_vinyl_color_channel("DEBUG_001", 0) == 0);
-    CHECK(cr_vinyl_category("FLAME_005", NULL) == CR_VINYL_CAT_FLAMES);
-    CHECK(cr_vinyl_category("STRIPE_MODERNS_001", NULL) == CR_VINYL_CAT_STRIPE);
-    CHECK(cr_vinyl_category("MODERN_TEARS_010", NULL) == CR_VINYL_CAT_MODERN);   /* head token decides */
-    CHECK(cr_vinyl_category("TEAR_LIGHTNG_LIQUIDS_002", NULL) == CR_VINYL_CAT_TEAR);
-    CHECK(cr_vinyl_category("SKYLINE_ART_F_1", NULL) == CR_VINYL_CAT_ARTFACTORY && cr_vinyl_category("arts_9", NULL) == CR_VINYL_CAT_ARTFACTORY);
-    CHECK(cr_vinyl_category("HOOD_GOLF_001", NULL) == CR_VINYL_CAT_HOODS);
-    CHECK(cr_vinyl_category("TOP_NOSESUCKER_001", NULL) == CR_VINYL_CAT_AFTERMARKET && cr_vinyl_category("TOP_001", NULL) == CR_VINYL_CAT_TOP);
-    CHECK(cr_vinyl_category("BODY_SKYLINE_002", NULL) == CR_VINYL_CAT_BODY);
-    CHECK(cr_vinyl_category("UNIQUE_POOLBALL", NULL) == CR_VINYL_CAT_UNIQUE);
-    CHECK(cr_vinyl_category("FLAG_CONTEST_003", NULL) == CR_VINYL_CAT_FLAG);
-    CHECK(cr_vinyl_category("CONTEST_001", NULL) == CR_VINYL_CAT_CONTEST);
-    CHECK(cr_vinyl_category("CHINGY_MEXIHAT", NULL) == CR_VINYL_CAT_MANUFACTURER &&
-          cr_vinyl_category("TOP_STANZA_STANZA", NULL) == CR_VINYL_CAT_MANUFACTURER &&
-          cr_vinyl_category("BENZ300SL_VINYL_HOOD_ART", NULL) == CR_VINYL_CAT_MANUFACTURER);
-    CHECK(cr_vinyl_category("DEBUG_001", NULL) == -1 && cr_vinyl_category("", NULL) == -1 && cr_vinyl_category(NULL, NULL) == -1 &&
-          cr_vinyl_category("bad-name", NULL) == -1);
-    /* Real VINYLS.BIN names carry the car folder first (every one of GOLF's 1783 slots does), so
-     * with no car argument the head token is "GOLF" and nothing categorises -- which silently sold
-     * 63 designs instead of the car's set. These are the spellings the shop actually feeds it. */
-    CHECK(cr_vinyl_category("GOLF_TEAR_002", "GOLF") == CR_VINYL_CAT_TEAR);
-    CHECK(cr_vinyl_category("GOLF_FLAME_014", "GOLF") == CR_VINYL_CAT_FLAMES);
-    CHECK(cr_vinyl_category("SKYLINE_WILD_059", "SKYLINE") == CR_VINYL_CAT_WILD);
-    CHECK(cr_vinyl_category("GOLF_TOP_NOSESUCKER_001", "GOLF") == CR_VINYL_CAT_AFTERMARKET);
-    CHECK(cr_vinyl_category("BENZ300SL_VINYL_HOOD_ART", "BENZ300SL") == CR_VINYL_CAT_MANUFACTURER);
-    CHECK(cr_vinyl_category("GOLF_ART_F_10", "GOLF") == CR_VINYL_CAT_ARTFACTORY);
-    /* The strip must be a whole leading segment, not a letter count: a car whose folder name is a
-     * prefix of the family token has to keep categorising from the family. */
-    CHECK(cr_vinyl_category("FLAME_005", "FL") == CR_VINYL_CAT_FLAMES);
-    CHECK(cr_vinyl_category("FLAME_005", "GOLF") == CR_VINYL_CAT_FLAMES);   /* wrong car: no strip, no harm */
-    CHECK(cr_vinyl_category("GOLF_TEAR_002", "") == -1);                    /* no car given: retail name cannot resolve */
-    CHECK(cr_vinyl_category("GOLF_AD_BESTBUY", "GOLF") == -1 &&              /* not a sellable family */
-          cr_vinyl_category("GOLF_NFSU2", "GOLF") == -1 &&
-          cr_vinyl_category("GOLF_DEBUG_MASK", "GOLF") == -1);
     CHECK(cr_vinyl_hash("flame_005") == cr_vinyl_hash("FLAME_005"));   /* case-insensitive like cd_hash */
 
-    /* shop data: one open paint shop, one perf shop, one closed paint shop; vinyl gates 80 (L1 start, $150) and
+    /* shop data: one open paint shop, one perf shop, one closed paint shop; vinyl categories 49 (L1 start, $150) and
      * 83 (L1 never, L2 shop-gated, $400); colours: two open VINYL colours (L1/L2), one locked (L3), one gloss. */
     memset(&vd, 0, sizeof vd);
     vd.shop[0] = (CdShop){ .hash = 0x9101, .type = CD_SHOP_PAINT, .known = 1, .open_stage = 0 };
@@ -1453,9 +1432,9 @@ static void test_vinyl(void)
     vd.nshop = 3;
     vd.ulk[0] = (CdUnlock){ .id = 76, .l = { { 0xFFFF, 25, CD_ULK_START, 1, 0 }, { 0xFFFF, 60, CD_ULK_START, 2, 0 },
                                              { 0xFFFF, 100, CD_ULK_NEVER, 3, 0 } } };
-    vd.ulk[1] = (CdUnlock){ .id = 80, .l = { { 0xFFFF, 150, CD_ULK_START, 1, 0 }, { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 2, 0 },
+    vd.ulk[1] = (CdUnlock){ .id = 49, .l = { { 0xFFFF, 150, CD_ULK_START, 1, 0 }, { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 2, 0 },
                                              { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 3, 0 } } };
-    vd.ulk[2] = (CdUnlock){ .id = 83, .l = { { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 1, 0 }, { 0xFFFF, 400, CD_ULK_SHOP, 2, 0x9103 },
+    vd.ulk[2] = (CdUnlock){ .id = 55, .l = { { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 1, 0 }, { 0xFFFF, 400, CD_ULK_SHOP, 2, 0x9103 },
                                              { 0xFFFF, 0xFFFF, CD_ULK_NEVER, 3, 0 } } };
     vd.nulk = 3;
     vd.paint[0] = (CdPaint){ .key = 0xC010, .group = CD_PAINT_VINYL, .level = 1, .name = "VINYL_A" };
@@ -1463,14 +1442,28 @@ static void test_vinyl(void)
     vd.paint[2] = (CdPaint){ .key = 0xC030, .group = CD_PAINT_VINYL, .level = 3, .name = "VINYL_C" };
     vd.paint[3] = (CdPaint){ .key = 0xC040, .group = CD_PAINT_GLOSS, .level = 1, .name = "GLOSS_A" };
     vd.npaint = 4;
+    {   /* the parts list names the designs: group, level and number of colours */
+        static const struct { const char *name; uint8_t group, level, colours; } v[] = {
+            { "FLAME_005", 8, 1, 3 }, { "STRIPE_002", 8, 1, 3 }, { "STRIPE_002A", 8, 1, 1 }, { "ART_F_1", 25, 2, 0 },
+            { "TOP_CIRCUIT_001", 25, 2, 2 }, { "HOOD_SKYLINE_001", 25, 2, 2 }, { "UNIQUE_1_OCTO", 24, 4, 0 }, { "DEBUG_001", 28, 1, 0 } };
+        for (int i = 0; i < 8; i++) {
+            CdVisualPart part = { .key = cd_hash(v[i].name), .slot = 50, .level = v[i].level, .variant = v[i].group,
+                                  .colours = v[i].colours, .texture_length = (uint8_t)strlen(v[i].name) };
+            int at = vd.nvisual_part++;
+            for (; at > 0 && vd.visual_part[at - 1].key > part.key; at--) vd.visual_part[at] = vd.visual_part[at - 1];
+            vd.visual_part[at] = part;
+        }
+    }
+    CHECK(cr_vinyl_part(&vd, "SKYLINE_STRIPE_002A", "SKYLINE") && cr_vinyl_part(&vd, "SKYLINE_STRIPE_002A", "SKYLINE")->colours == 1);
+    CHECK(!cr_vinyl_part(&vd, "SKYLINE_STRIPE_002_MASK", "SKYLINE") && !cr_vinyl_part(&vd, "DEBUG_001", NULL));
 
     memset(&s, 0, sizeof s);
     s.started = 1; s.stage = 1; s.nowned = 1; s.active = 0;
     strcpy(s.owned[0], "SKYLINE"); strcpy(s.car, "SKYLINE"); s.bank = 1000;
     CHECK(cr_vinyl_shop_open(&s, &vd, 0) && !cr_vinyl_shop_open(&s, &vd, 1) && !cr_vinyl_shop_open(&s, &vd, 2) &&
           !cr_vinyl_shop_open(&s, &vd, 9));
-    CHECK(cr_vinyl_open(&s, &vd, "FLAME_005", NULL) && !cr_vinyl_open(&s, &vd, "SKYLINE_ART_F_1", NULL) && !cr_vinyl_open(&s, &vd, "DEBUG_001", NULL));
-    CHECK(cr_vinyl_price(&s, &vd, "FLAME_005", NULL) == 150 && cr_vinyl_price(&s, &vd, "SKYLINE_ART_F_1", NULL) == -1);
+    CHECK(cr_vinyl_open(&s, &vd, "FLAME_005", NULL) && !cr_vinyl_open(&s, &vd, "SKYLINE_ART_F_1", "SKYLINE") && !cr_vinyl_open(&s, &vd, "UNIQUE_1_OCTO", NULL) && !cr_vinyl_open(&s, &vd, "DEBUG_001", NULL));
+    CHECK(cr_vinyl_price(&s, &vd, "FLAME_005", NULL) == 150 && cr_vinyl_price(&s, &vd, "SKYLINE_ART_F_1", "SKYLINE") == -1);
 
     /* validation errors first (no money moves) */
     c3[0] = 0xC010; c3[1] = 0; c3[2] = 0;
@@ -1478,8 +1471,8 @@ static void test_vinyl(void)
     CHECK(cr_vinyl_buy(&s, &vd, 2, 0, NULL, "FLAME_005", c3, &paid) == CR_PERF_E_ARG);                      /* closed */
     CHECK(cr_vinyl_buy(&s, &vd, 0, 4, NULL, "FLAME_005", c3, &paid) == CR_PERF_E_ARG);                      /* layer */
     CHECK(cr_vinyl_buy(&s, &vd, 0, 0, NULL, "DEBUG_001", c3, &paid) == CR_PERF_E_ARG);                      /* not a design */
-    CHECK(cr_vinyl_buy(&s, &vd, 0, 0, NULL, "SKYLINE_ART_F_1", c3, &paid) == CR_PERF_E_LOCKED);              /* tier 2 locked */
-    CHECK(cr_vinyl_buy(&s, &vd, 0, 0, NULL, "SKYLINE_ART_F_1", c3, &paid) == CR_PERF_E_LOCKED);              /* tier 2 locked even with a valid colour */
+    CHECK(cr_vinyl_buy(&s, &vd, 0, 0, "SKYLINE", "SKYLINE_ART_F_1", (uint32_t[CR_VINYL_COLORS]){0,0,0}, &paid) == CR_PERF_E_LOCKED);              /* tier 2 locked */
+    CHECK(cr_vinyl_buy(&s, &vd, 0, 0, "SKYLINE", "SKYLINE_ART_F_1", c3, &paid) == CR_PERF_E_ARG);                 /* own palette: no colours */
     c3[1] = 0xC040;
     CHECK(cr_vinyl_buy(&s, &vd, 0, 0, NULL, "FLAME_005", c3, &paid) == CR_PERF_E_ARG);                      /* gloss key */
     c3[1] = 0xC030;
@@ -1505,13 +1498,53 @@ static void test_vinyl(void)
     CHECK(cr_vinyl_buy(&s, &vd, 0, 0, NULL, "", c3, &paid) == CR_PERF_E_ARG);   /* remove must not carry colours */
 
     /* tier 2 opens when the gate's shop opens (0x9103: open_stage 2): save round trip incl. TLV 10 */
-    CHECK(cr_vinyl_buy(&s, &vd, 0, 1, NULL, "TOP_CIRCUIT_001", c3, &paid) == CR_PERF_E_LOCKED);
+    CHECK(cr_vinyl_buy(&s, &vd, 0, 1, NULL, "TOP_CIRCUIT_001", (uint32_t[CR_VINYL_COLORS]){0xC010,0,0}, &paid) == CR_PERF_E_LOCKED);
     s.stage = 5;   /* shop 0x9103 opens at stage 5 */
     CHECK(cr_vinyl_open(&s, &vd, "TOP_CIRCUIT_001", NULL) && cr_vinyl_open(&s, &vd, "HOOD_SKYLINE_001", NULL));
     c3[0] = 0xC010; c3[1] = 0xC020; c3[2] = 0;
     s.bank = 1100;
     CHECK(cr_vinyl_buy(&s, &vd, 0, 1, NULL, "TOP_CIRCUIT_001", c3, &paid) == CR_PERF_OK && paid == 400 && s.bank == 700);
     CHECK(cr_vinyl_buy(&s, &vd, 0, 3, NULL, "HOOD_SKYLINE_001", c3, &paid) == CR_PERF_OK && paid == 400 && s.bank == 300);
+    {   /* a design on all four layers: takes the others off, and any other design or a removal takes it off */
+        CareerState f = s; const uint32_t none[CR_VINYL_COLORS] = {0}; int layers;
+        for (int i = 0; i < vd.nvisual_part; i++)
+            if (vd.visual_part[i].slot == 50 && vd.visual_part[i].key == cd_hash("ART_F_1")) vd.visual_part[i].full = 1;
+        f.bank = 5000;
+        CHECK(cr_vinyl_full_layer(&f, &vd) == -1);
+        CHECK(cr_vinyl_buy(&f, &vd, 0, 2, NULL, "ART_F_1", none, &paid) == CR_PERF_OK && paid == 400 && cr_vinyl_full_layer(&f, &vd) == 2);
+        for (int i = layers = 0; i < CR_VINYL_LAYERS; i++) layers += f.vinyl[0][i].design != 0;
+        CHECK(layers == 1);
+        CHECK(cr_vinyl_buy(&f, &vd, 0, 0, NULL, "ART_F_1", none, &paid) == CR_PERF_E_OWNED && f.bank == 4600);
+        CareerState g = f;
+        CHECK(cr_vinyl_buy(&g, &vd, 0, 0, NULL, "", none, &paid) == CR_PERF_OK && !g.vinyl[0][2].design && g.bank == 4600);
+        CHECK(cr_vinyl_buy(&f, &vd, 0, 0, NULL, "TOP_CIRCUIT_001", c3, &paid) == CR_PERF_OK && f.vinyl[0][0].design && !f.vinyl[0][2].design);
+        for (int i = 0; i < vd.nvisual_part; i++) vd.visual_part[i].full = 0;
+    }
+    {   /* carbon parts against vinyls, and hood decals */
+        static const CdVisualPart add[] = {
+            { .key = 0xCF09, .slot = 9, .level = 1, .carbon = 1 }, { .key = 0xCF93, .slot = 51, .level = 1 } };
+        for (int k = 0; k < 2; k++) {
+            int at = vd.nvisual_part++;
+            for (; at > 0 && vd.visual_part[at - 1].key > add[k].key; at--) vd.visual_part[at] = vd.visual_part[at - 1];
+            vd.visual_part[at] = add[k];
+        }
+        for (int i = 0; i < vd.nvisual_part; i++)
+            if (vd.visual_part[i].key == cd_hash("HOOD_SKYLINE_001")) vd.visual_part[i].variant = 20;
+        CareerState f = s;   /* top layer design on layer 1, hood design on layer 3 */
+        CHECK(!cr_visual_warning(&f, &vd, 9, 0) && cr_visual_warning(&f, &vd, 9, 0xCF09) == 0xb3bbb11du);
+        f.extra_visual[0][97] = 5; f.decal_colour[0][0] = 6; f.extra_visual[0][105] = 7;
+        CHECK(cr_visual_warning(&f, &vd, 9, 0) == 0x903854f0u && cr_visual_warning(&f, &vd, 9, 0xCF09) == 0x9796dfb4u);
+        CHECK(cr_install_visual_part(&f, &vd, 9, 0xCF09) == ST_OK && f.vinyl[0][1].design && !f.vinyl[0][3].design);
+        CHECK(!f.extra_visual[0][97] && !f.decal_colour[0][0] && f.extra_visual[0][105] == 7);
+        CHECK(cr_vinyl_refusal(&f, &vd, "HOOD_SKYLINE_001", "SKYLINE") == 0x3706f93du && !cr_vinyl_refusal(&f, &vd, "FLAME_005", "SKYLINE"));
+        f = s;
+        CHECK(cr_visual_warning(&f, &vd, 93, 0xCF93) == (uint32_t)CR_WARN_CARBON_KIT);
+        CHECK(cr_install_visual_part(&f, &vd, 93, 0xCF93) == ST_OK && !f.vinyl[0][1].design && f.vinyl[0][3].design);
+        CHECK(cr_vinyl_refusal(&f, &vd, "TOP_CIRCUIT_001", "SKYLINE") == 0xeb587f14u && !cr_vinyl_refusal(&f, &vd, "FLAME_005", "SKYLINE"));
+        CHECK(cr_vinyl_buy(&f, &vd, 0, 0, "SKYLINE", "TOP_CIRCUIT_001", c3, &paid) == CR_PERF_E_ARG);
+        for (int i = 0; i < vd.nvisual_part; i++)
+            if (vd.visual_part[i].key == cd_hash("HOOD_SKYLINE_001")) vd.visual_part[i].variant = 25;
+    }
     len = cr_serialize(&s, buf, sizeof buf);
     CHECK(len > 0);
     memset(&t, 0, sizeof t);

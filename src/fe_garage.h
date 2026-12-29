@@ -21,6 +21,10 @@ int feg_current(FeGarage *,const char *car,const GarageConfig *);
 int feg_open(FeGarage *,GvScreen *,UgAssets *);
 /* 0 unchanged, 1 rebuild package, 2 return to Main. Inputs use FES_IN_* values. */
 int feg_input(FeGarage *,int input);
+/* Text key of the open question, or with *notice set of a warning or refusal; 0 = none. */
+uint32_t feg_question(const FeGarage *,int *notice);
+void feg_seen(FeGarage *);            /* the notice was read; a purchase question may follow */
+void feg_asked(FeGarage *,int on);    /* the host shows it in a dialog: the header keeps its title */
 int feg_advance(FeGarage *,float seconds);
 int feg_sync(FeGarage *,GvScreen *,float ms);
 int feg_visual_preview(const FeGarage *,unsigned *slot,uint32_t *key);
@@ -28,5 +32,11 @@ int feg_take(FeGarage *,GarageRequest *);
 void feg_ack(FeGarage *,uint32_t serial,int success,const char *error);
 const char *feg_status(const FeGarage *);
 int feg_panel_slot(const FeGarage *);
+/* The career's one-page browser: Left and Right change the kind of part, Up and Down the part. */
+int feg_browser(const FeGarage *);
+int feg_locked(const FeGarage *);   /* the last Accept met a locked part */
+/* Visual rating in stars, as fitted and with the part on show. 0 on pages without the rating bar. */
+int feg_rating(const FeGarage *,float *fitted,float *shown);
+int feg_open_slot(const FeGarage *);     /* the same for the panels it opens: carbon hoods stay shut, split hoods open */
 int feg_page(const FeGarage *);
 #endif

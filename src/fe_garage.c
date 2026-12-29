@@ -23,7 +23,8 @@ struct FeGarage {
  const CareerData *data;
  FegVisualBuyFn buy;
  void *buy_user;
- int group, depth, nvisual, noffers, confirm, direct;
+ int group, depth, nvisual, noffers, confirm, direct, asked, step;
+ uint32_t warning; /* text key of what the part would take off the car, or why it cannot be fitted */
  FegVisualPage trail[3];
  CrVisualMenu visual[CR_VIS_MAX_MENU], selected, parent_label;
  int lock_shown, career_order; /* lock icon state, -1 unknown; lists sorted for the career */
@@ -178,6 +179,12 @@ int feg_panel_slot(const FeGarage *g)
  return g->page==FEG_VIS_PARTS?g->selected.id:-1;
 }
 
+int feg_open_slot(const FeGarage *g)
+{
+ int slot=feg_panel_slot(g);
+ return slot==9 && g->group==CR_VIS_CARBON?-1:slot;
+}
+
 int feg_visual_target(FeGarage *g,int slot)
 {
  if(!g||g->page!=FEG_VIS_MENU)return 0;
@@ -218,6 +225,70 @@ static int decal_texture_page(FeGarage *g,int cursor)
  return g->noffers>0;
 }
 
+static uint32_t notice_key(const char *text)
+{
+ return !strcmp(text,"Installed")?0xda15d7e5u:
+  !strcmp(text,"Not enough cash")?0xd1ac60beu:0;
+}
+/* Accept on a locked part only sounds the refusal; the lock icon is there already (0x5664b1). */
+int feg_locked(const FeGarage *g){return g && !strcmp(g->notice,"Part locked");}
+uint32_t feg_question(const FeGarage *g,int *notice)
+{
+ *notice=0;
+ if(!g || !g->career)return 0;
+ if(g->warning && g->warning!=(uint32_t)CR_WARN_CARBON_KIT){*notice=1;return g->warning;}
+ uint32_t refusal=notice_key(g->notice);
+ if(refusal){*notice=1;return refusal;}
+ if(!g->confirm)return 0;
+ if(g->warning)return g->warning;
+ const CrVisualOffer *offer=g->page==FEG_VIS_PARTS && g->cursor<g->noffers?&g->offers[g->cursor]:NULL;
+ return offer && !offer->price?ug_hash_upper("CUSTOMIZE_CONFIRM_APPLY_PART"):0x44b7167fu;
+}
+void feg_seen(FeGarage *g){if(g){g->warning=0;g->notice[0]=0;}}
+void feg_asked(FeGarage *g,int on){if(g)g->asked=on;}
+
+/* Retail lists the kinds of part along the top and the parts at the side of one page (0x55e820, 0x566490).
+ * Decals, spinners and rims keep their own pages. */
+int feg_browser(const FeGarage *g)
+{
+ if(!g || !g->career || g->direct || g->slot_cursor<0 || g->slot_cursor>=g->nvisual)return 0;
+ if(g->page==FEG_PARTS)return 1;
+ return g->page==FEG_VIS_PARTS && g->selected.id!=31 && decal_group_zone(g->group)<0;
+}
+int feg_rating(const FeGarage *g,float *fitted,float *shown)
+{
+ if(!g || !g->career || !g->data || g->career->active>=g->career->nowned || g->career->active>=CR_MAX_OWNED)return 0;
+ int rims=g->page==FEG_BRANDS || g->page==FEG_RIMS;
+ if(g->group==CR_VIS_GAUGES || (!rims && g->page!=FEG_PARTS && !(g->page==FEG_VIS_PARTS && g->selected.id!=163)))return 0;
+ *fitted=*shown=(float)cr_visual_points(g->career,g->data)/CR_STAR_POINTS;
+ unsigned slot,car=g->career->active;uint32_t key;
+ int visual=feg_visual_preview(g,&slot,&key) && slot<CD_VISUAL_SLOTS;
+ if(!visual && g->page!=FEG_PARTS && g->page!=FEG_RIMS)return 1;
+ CareerState *with=malloc(sizeof *with);
+ if(!with)return 1;
+ *with=*g->career;
+ if(visual)with->extra_visual[car][slot]=key;
+ else with->config[car]=g->model.pending;
+ *shown=(float)cr_visual_points(with,g->data)/CR_STAR_POINTS;
+ free(with);return 1;
+}
+/* Opens the row of the shop's menu: its parts, or the menu itself on a row that leads to further pages. */
+static int browse_open(FeGarage *g,int row)
+{
+ int id=g->visual[row].id;
+ g->page=FEG_VIS_MENU;g->cursor=row;g->confirm=0;
+ if(id<CD_VISUAL_SLOTS ? id!=31 : id>=CR_VIS_LEGACY && id!=CR_VIS_LEGACY+GARAGE_RIM)feg_input(g,FES_IN_ACCEPT);
+ return 1;
+}
+static int browse_step(FeGarage *g,int dir)
+{
+ int row=g->slot_cursor+dir;
+ if(row<0 || row>=g->nvisual)return 0;
+ if(g->page==FEG_VIS_PARTS){g->selected=g->parent_label;return browse_open(g,row);}
+ g->confirm=0;g->step=dir;g->back_page=FEG_SLOTS;   /* the car gets its own parts back first */
+ garage_finish(&g->model,0);return 0;
+}
+
 static int visual_input(FeGarage *g,int in)
 {
  int zone=decal_group_zone(g->group);
@@ -246,6 +317,7 @@ static int visual_input(FeGarage *g,int in)
   g->group=parent->group;g->cursor=parent->cursor;g->selected=parent->selected;
   visual_menu_build(g);return 1;
  }
+ if(feg_browser(g) && (in==FES_IN_LEFT||in==FES_IN_RIGHT))return browse_step(g,in==FES_IN_LEFT?-1:1);
  int count=g->page==FEG_VIS_MENU?g->nvisual:g->noffers;
  if(in==FES_IN_LEFT||in==FES_IN_RIGHT||in==5||in==6) {
   int next=g->cursor+(in==FES_IN_LEFT||in==5?-1:1);
@@ -263,8 +335,8 @@ static int visual_input(FeGarage *g,int in)
   }
   if(!offer->open){snprintf(g->notice,sizeof g->notice,"Part locked");return 0;}
   if(offer->price>0 && offer->price>g->career->bank){snprintf(g->notice,sizeof g->notice,"Not enough cash");return 0;}
-  if(!g->confirm){g->confirm=1;return 0;}
   uint32_t key=offer->part?offer->part->key:0;
+  if(!g->confirm){g->confirm=1;g->warning=cr_visual_warning(g->career,g->data,(unsigned)g->selected.id,key);return 0;}
   int rc=g->buy(g->buy_user,g->group,(unsigned)g->selected.id,key);
   if(rc==CR_PERF_OK && zone>=0 && g->decal_stage==1) {
    g->confirm=0;g->decal_layout_cursor=g->cursor;decal_slot_page(g,0);return 1;
@@ -392,9 +464,23 @@ int feg_open(FeGarage *g,GvScreen *s,UgAssets *a) {
   if((!g->career&&!o->parent_guid&&o->type==UG_OBJ_GROUP&&o->name_hash==0x02ddf58cu)||o->guid==0xe50fe||(g->page==FEG_EMPTY&&(o->guid==0xe57d5||o->guid==0xe4f90))||((g->page==FEG_RIMS)&&o->guid==0xe26b6))s->scene.nodes[i].app_hidden=1;
  }
 
+ /* The side list of the parts page belongs to the browser alone; undimming after a dialog would show it. */
+ static const uint32_t slider[]={0x640f0f22u,0x640f0f23u,0x38e39ad7u,0xd82b4a08u,0xf31e8ed3u,0x4a1316e9u,0x884fba76u};
+ if((g->page==FEG_PARTS || (g->page==FEG_VIS_PARTS && !spinner)) && !feg_browser(g))
+  for(unsigned i=0;i<sizeof slider/sizeof slider[0];i++) {
+   int at=ug_scene_find_name(&s->scene,slider[i]);
+   if(at>=0)s->scene.nodes[at].app_hidden=1;
+  }
  gc_init(&g->carousel,GC_RAIL_PAUSE);
  if(!((g->page==FEG_PARTS||(g->page==FEG_VIS_PARTS&&!spinner))?gv_carousel_bind_parts(&g->view,s,&g->carousel):gv_carousel_bind(&g->view,s,&g->carousel)))return 0;
+ if(feg_browser(g))gv_side_list_show(s);
  g->status[0]=0;return 1;
+}
+/* Bumpers and skirts do not go on over a wide body. */
+static int wide_blocks(const FeGarage *g) {
+ int slot=g->model.slot;
+ return g->career && g->page==FEG_PARTS && (slot==N2_PART_FRONT || slot==N2_PART_REAR || slot==N2_PART_SKIRT) &&
+  g->career->extra_visual[g->career->active][CD_VISUAL_WIDEBODY];
 }
 /* Career body shop entry under the cursor of a part or rim list; 0 elsewhere. */
 static int body_offer(const FeGarage *g,int at,CrVisualOffer *offer) {
@@ -424,6 +510,7 @@ static void career_order(FeGarage *g,int slot) {
 int feg_input(FeGarage *g,int in) {
  if(!g||g->model.action>GAR_PREVIEW||(g->model.inflight&&g->model.flight.action>GAR_PREVIEW))return 0;
  if(in&&!g->recovery)g->notice[0]=0;
+ if(in)g->warning=0;
  if(g->page==FEG_VIS_MENU||g->page==FEG_VIS_PARTS)return visual_input(g,in);
  if(in==FES_IN_BACK) {
   if(g->page==FEG_HUB||g->page==FEG_EMPTY||(g->shop_type>=0&&g->page==FEG_SLOTS))return 2;
@@ -432,6 +519,7 @@ int feg_input(FeGarage *g,int in) {
   g->back_page=g->page==FEG_RIMS?FEG_BRANDS:FEG_SLOTS;garage_finish(&g->model,0);return 0;
  }
  int n=list_count(g);
+ if(feg_browser(g) && (in==FES_IN_LEFT||in==FES_IN_RIGHT))return browse_step(g,in==FES_IN_LEFT?-1:1);
  if(in==FES_IN_LEFT||in==FES_IN_RIGHT||in==5||in==6) {
   int next=g->cursor+(in==FES_IN_LEFT||in==5?-1:1);
   if(next<0||next>=n||g->page==FEG_HUB)return 0;
@@ -463,12 +551,20 @@ int feg_input(FeGarage *g,int in) {
   for(int i=g->brands[g->brand];i<brand_end(g);i++)if(!strcmp(g->rims.options[i].brand,g->current.rim_brand)&&g->rims.options[i].style==g->current.rim_style)g->cursor=i-g->brands[g->brand];
   garage_select_rim(&g->model,g->brands[g->brand]+g->cursor);return 1;
  }
- CrVisualOffer offer;
+ CrVisualOffer offer={0};
  if(body_offer(g,g->cursor,&offer) && !offer.installed) {
   if(!offer.open){snprintf(g->notice,sizeof g->notice,"Part locked");return 0;}
   if(offer.price>g->career->bank){snprintf(g->notice,sizeof g->notice,"Not enough cash");return 0;}
-  if(offer.price>0 && !g->confirm){g->confirm=1;return 0;}
+  if(!g->confirm) {
+   int slot=g->page==FEG_PARTS?g->model.slot:-1;
+   if(wide_blocks(g)) {   /* 0x566b70 */
+    g->warning=0x2efadf61u;return 0;
+   }
+   if(slot==N2_PART_HOOD)g->warning=cr_visual_warning(g->career,g->data,9,0);
+   if(offer.price>0 || g->warning){g->confirm=1;return 0;}
+  }
  }
+ if(g->career && offer.installed){snprintf(g->notice,sizeof g->notice,"Installed");return 0;}
  g->confirm=0;
  garage_finish(&g->model,1);return 0;
 }
@@ -476,10 +572,14 @@ int feg_advance(FeGarage *g,float seconds) {
  if(!g)return 0;
  garage_update(&g->model,seconds);
  if(g->model.event){
-  int event=g->model.event;g->current=g->model.applied;g->model.event=0;
+  int event=g->model.event,step=g->step,browser=feg_browser(g);
+  g->current=g->model.applied;g->model.event=0;g->step=0;
   if(!g->recovery&&event==GAR_RESTORE&&g->back_page==FEG_BRANDS){g->page=FEG_BRANDS;g->cursor=g->brand;garage_begin_rims(&g->model,&g->rims);}
   else {g->page=g->career?FEG_VIS_MENU:FEG_SLOTS;g->cursor=g->slot_cursor;}
   if(event==GAR_KEEP)g->notice[0]=0;
+  if(!g->recovery && browser && (step || event==GAR_KEEP)) {   /* the next kind, or the same list after a purchase */
+   g->recovery=0;return browse_open(g,g->slot_cursor+step);
+  }
   g->recovery=0;return 1;
  }
  return 0;
@@ -545,13 +645,70 @@ static const char *garage_notice(const FeGarage *g,const GvScreen *s)
 /* Heading of the browser while a part is chosen. */
 static const char *visual_heading(const FeGarage *g,const GvScreen *s,const CrVisualOffer *offer,const char *heading)
 {
- if(g->notice[0])return garage_notice(g,s);
+ if(g->notice[0] && !(g->career && (notice_key(g->notice) || feg_locked(g))))return garage_notice(g,s);
+ int notice;
+ if(g->asked)return heading;
+ if(feg_question(g,&notice) && g->warning)return gv_text(s->assets,g->warning,"This changes other parts");
  if(g->confirm)return offer && offer->price>0?
    gv_text(s->assets,0x44b7167fu,"Confirm purchase"):
    gv_text(s->assets,ug_hash_upper("CUSTOMIZE_CONFIRM_APPLY_PART"),"Apply this part?");
- if(offer && !offer->open && !offer->installed)return gv_text(s->assets,0xc9f7f7e5u,"Part locked");
- if(offer && offer->installed)return gv_text(s->assets,0xda15d7e5u,"Installed");
- return heading;
+ return heading;   /* the lock icon and the box say the rest */
+}
+
+static const char *shop_heading(const FeGarage *g,const GvScreen *s,const CrVisualMenu *parent)
+{
+ return parent?visual_label(s->assets,parent):
+   g->group==CR_VIS_BODY?gv_text(s->assets,0x0b9253e9u,"Body Shop"):
+   g->group==CR_VIS_SPECIALTY?gv_text(s->assets,0xa4e5ee6cu,"Car Specialties Shop"):
+   g->group==CR_VIS_DECALS?gv_text(s->assets,ug_hash_upper("DECAL_SHOP_TITLE"),"Decal Shop"):gv_text(s->assets,0x6a4c46a6u,"Paint");
+}
+
+
+static int browser_sync(FeGarage *g,GvScreen *s,float ms)
+{
+ int n=list_count(g),row=g->slot_cursor,capacity=g->view.nslots;
+ int first=row>4?row-4:0;
+ if(first+capacity>g->nvisual)first=g->nvisual>capacity?g->nvisual-capacity:0;
+ int visible=g->nvisual-first<capacity?g->nvisual-first:capacity;
+ for(int i=0;i<visible;i++) {
+  const CrVisualMenu *kind=&g->visual[first+i];
+  const char *label=visual_label(s->assets,kind);
+  if(g->group==CR_VIS_COMPONENTS) {
+   snprintf(g->labels[i],sizeof g->labels[i],"%s %d",label,first+i+1);
+   label=g->labels[i];
+  }
+  g->entry[i]=(GvEntry){gv_texture(s->assets,kind->icon?kind->icon:g->parent_label.icon),label};
+ }
+ for(int i=visible;i<capacity;i++)s->scene.nodes[g->view.slot[i]].app_hidden=1;
+ gc_set_entries(&g->carousel,visible,NULL);
+ gc_snap_to(&g->carousel,row-first);
+ gc_update(&g->carousel,ms/1000);
+
+ CrVisualOffer offer={0};
+ const char *name=NULL;
+ int have=n>0;
+ if(g->page==FEG_VIS_PARTS) {
+  if(have)offer=g->offers[g->cursor];
+ } else if(have) {
+  body_offer(g,g->cursor,&offer);
+  const N2PartOption *option=&g->catalog.menu[g->model.slot].options[g->cursor];
+  if(!offer.part && option->value>=2)name=option->label;
+ }
+ if(!name)name=offer.part?offer.part->name:
+  gv_text(s->assets,ug_hash_upper(g->page==FEG_VIS_PARTS && g->selected.id==153?"WINDOW_TINT_STOCK":
+                                  g->page==FEG_VIS_PARTS && g->selected.id==163?"CUSTOM_HUD_STOCK":"STOCK"),"Stock");
+ int failed=g->recovery || !strcmp(g->notice,"Save Failed") || !strcmp(g->notice,"Purchase could not be saved");
+ const char *title=failed?gv_text(s->assets,0xa959b6beu,"Save Failed"):
+  g->page==FEG_PARTS && g->model.status[0] && !wide_blocks(g)?g->model.status:
+  shop_heading(g,s,!g->depth?NULL:g->page==FEG_VIS_PARTS?&g->parent_label:&g->selected);
+ gv_carousel_apply(&g->view,&g->carousel,g->entry,visible,title,0,0);
+ visual_invoice(g,s,NULL);
+ snprintf(g->price,sizeof g->price,"$%d",offer.installed?0:offer.price);
+ visual_text(s,0xd28b9316u,have?name:NULL);
+ visual_text(s,0x0380b632u,have?g->price:NULL);
+ gv_side_list(s,g->cursor,n);
+ lock_sync(g,&s->scene,have && !offer.open && !offer.installed);
+ return 1;
 }
 
 static int visual_sync(FeGarage *g,GvScreen *s,float ms)
@@ -586,10 +743,7 @@ static int visual_sync(FeGarage *g,GvScreen *s,float ms)
  gc_set_entries(&g->carousel,visible,NULL);
  gc_snap_to(&g->carousel,g->cursor-first);
  gc_update(&g->carousel,ms/1000);
- const char *heading=g->depth||parts?visual_label(s->assets,&g->selected):
-   g->group==CR_VIS_BODY?gv_text(s->assets,0x0b9253e9u,"Body Shop"):
-   g->group==CR_VIS_SPECIALTY?gv_text(s->assets,0xa4e5ee6cu,"Car Specialties Shop"):
-   g->group==CR_VIS_DECALS?gv_text(s->assets,ug_hash_upper("DECAL_SHOP_TITLE"),"Decal Shop"):gv_text(s->assets,0x6a4c46a6u,"Paint");
+ const char *heading=shop_heading(g,s,g->depth||parts?&g->selected:NULL);
  const CrVisualOffer *offer=parts&&n?&g->offers[g->cursor]:NULL;
  heading=visual_heading(g,s,offer,heading);
  lock_sync(g,&s->scene,offer?!offer->open && !offer->installed:!parts && n && g->locked[g->cursor]);
@@ -604,6 +758,7 @@ static int visual_sync(FeGarage *g,GvScreen *s,float ms)
 
 int feg_sync(FeGarage *g,GvScreen *s,float ms) {
  if(!g||!s->loaded)return 0;
+ if(feg_browser(g))return browser_sync(g,s,ms);
  if(g->page==FEG_VIS_MENU||g->page==FEG_VIS_PARTS)return visual_sync(g,s,ms);
  int n=list_count(g);g->count=n;g->first=g->cursor>4?g->cursor-4:0;
  if(g->first+GC_MAX>n)g->first=n>GC_MAX?n-GC_MAX:0;
@@ -651,7 +806,7 @@ int feg_sync(FeGarage *g,GvScreen *s,float ms) {
  int priced=body_offer(g,g->cursor,&offer);
  if(priced)heading=visual_heading(g,s,&offer,heading);
  const char *title=g->recovery || (g->notice[0] && !strcmp(g->notice,"Save Failed")) ?
-  gv_text(s->assets,0xa959b6beu,"Save Failed") : g->model.status[0]?g->model.status:g->notice[0]?garage_notice(g,s):heading;
+  gv_text(s->assets,0xa959b6beu,"Save Failed") : g->model.status[0] && !wide_blocks(g)?g->model.status:g->notice[0] && !(g->career && (notice_key(g->notice) || feg_locked(g)))?garage_notice(g,s):heading;
  if(!title){snprintf(g->status,sizeof g->status,"Garage caption unavailable");return 0;}
  gv_carousel_apply(&g->view,&g->carousel,g->entry,visible,title,0,0);
  if(g->page==FEG_PARTS||g->page==FEG_RIMS) {

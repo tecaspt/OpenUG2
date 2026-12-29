@@ -75,6 +75,21 @@ void hud_race_clock_step(HudRaceClock *c,int event,int phase,double dt) {
     if(phase==1&&isfinite(dt)&&dt>0&&dt<=1)c->elapsed+=dt;
     c->phase=phase;
 }
+int hud_race_count(const HudState *s,float *phase) {
+    double at;int count;
+    if(!s||s->intro_scene)return 0;
+    if(s->race_phase==HUD_RACE_COUNTDOWN) {
+        if(!isfinite(s->countdown_seconds)||s->countdown_seconds<=0)return 0;
+        double left=s->countdown_seconds/HUD_COUNT_SECONDS;
+        if(left>3+1e-6)return 0;
+        count=(int)ceil(left-1e-6);if(count<1)count=1;
+        at=count-left;
+    } else if(s->race_phase==HUD_RACE_RUNNING&&s->have_race_time&&s->elapsed_seconds>=0&&s->elapsed_seconds<=HUD_COUNT_SECONDS) {
+        count=4;at=s->elapsed_seconds/HUD_COUNT_SECONDS;
+    } else return 0;
+    if(phase)*phase=(float)fmin(1,fmax(0,at));
+    return count;
+}
 int hud_race_time(double seconds,char out[64]) {
     out[0]=0;if(!isfinite(seconds)||seconds<0||seconds>=360000)return 0;
     unsigned cs=(unsigned)floor(seconds*100+1e-6);
@@ -172,7 +187,10 @@ void hud_race_leaderboard_order(const HudState *s,int order[6]) {
     }
 }
 void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,char out[64]) {
-    if(!car||(!s->network_outrun&&s->leaderboard_drift)||hud_race_leaderboard_names(s->elapsed_seconds)) {
+    if(s->leaderboard_downhill && !hud_race_leaderboard_names(s->elapsed_seconds)) {
+        float score=s->leaderboard_sort_value[car];
+        snprintf(out,64,"%d",(int)fminf(RR_SCORE_LIMIT,fmaxf(0,score)));
+    } else if(!car||(!s->network_outrun&&s->leaderboard_drift)||hud_race_leaderboard_names(s->elapsed_seconds)) {
         const char *name=s->leaderboard_name[car];
         snprintf(out,64,"%s",name&&name[0]?name:"--");
     } else if(s->network_outrun) {
@@ -184,6 +202,11 @@ void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,ch
         hud_race_gap(g,car,&seconds); /* Retail zero display until a host measurement exists. */
         hud_race_gap_format(seconds,out);
     }
+}
+void hud_race_drift_gap(const HudState *s,int player,char out[64]) {
+    int own=(int)fminf(RR_SCORE_LIMIT,fmaxf(0,s->leaderboard_sort_value[player]));
+    int other=(int)fminf(RR_SCORE_LIMIT,fmaxf(0,s->leaderboard_sort_value[1-player]));
+    snprintf(out,64,"%+d",own-other);
 }
 int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds) {
     if(!profile||!seconds||!isfinite(progress)||!isfinite(profile->lap_time)||profile->lap_time<0)return 0;
@@ -233,9 +256,6 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
            half's end-of-race text; 1P never sets it and the chain below is unchanged. */
         if(s->race_over_text && s->race_over_text[0])snprintf(out,64,"%s",s->race_over_text);
         else if(s->notice && s->notice[0])snprintf(out,64,"%s",s->notice);
-        else if(s->race_phase==HUD_RACE_COUNTDOWN&&!s->intro_scene&&isfinite(s->countdown_seconds)&&s->countdown_seconds>0&&s->countdown_seconds<=3)
-            snprintf(out,64,"%d",(int)ceil(s->countdown_seconds));
-        else if(s->race_phase==HUD_RACE_RUNNING&&!s->intro_scene&&s->have_race_time&&s->elapsed_seconds>=0&&s->elapsed_seconds<.4)snprintf(out,64,"GO!");
         else if(s->race_phase==HUD_RACE_FINISHED) {
             if(position && s->position==1 && s->have_race_time && s->race_kind!=N2_RACE_DRIFT) {
                 char time[64];
@@ -246,6 +266,11 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         }
         else if(s->race_phase==HUD_RACE_FAILED)snprintf(out,64,"%s",s->engine_failed?"ENGINE BLOWN":"RACE OVER");
         break;
+    case HR_COUNT: {
+        int count=hud_race_count(s,NULL);
+        if(count==4)snprintf(out,64,"GO!");else if(count)snprintf(out,64,"%d",count);
+        break;
+    }
     case HR_DRIFT_CHAIN:if(s->race_kind==N2_RACE_DRIFT&&isfinite(s->drift_chain)&&s->drift_chain>0)snprintf(out,64,"%.0f",fminf(1e9f,s->drift_chain));break;
     case HR_DRIFT_TOTAL:if(s->race_kind==N2_RACE_DRIFT&&isfinite(s->drift_score)&&s->drift_score>=0)snprintf(out,64,"%.0f",fminf(1e9f,s->drift_score));break;
     case HR_DRIFT_TOTAL_LABEL:if(s->race_kind==N2_RACE_DRIFT)snprintf(out,64,"Total:");break;
@@ -266,7 +291,7 @@ uint32_t hud_race_field_key(int kind,int field) {
     static const uint32_t keys[HR_FIELD_COUNT]={0x9c183bf8,0x44f24239,0x3bbd6268,
         0x8b7e6ea1,0x57f0e3a5,0xf2685238,0x05092833,0x30d9802e,0xa7806ddb,
         0x6a4beef0,0x39dfbebd,0x576e3eed,0xb5c6103b,
-        0x66842662,0xe5d37182};
+        0x66842662,0xe5d37182,0x2da220aa};
     if(field<0||field>=HR_FIELD_COUNT)return 0;
     if(kind==N2_RACE_DRAG && field==HR_TIME)return 0x657cb989;
     return keys[field];

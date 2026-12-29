@@ -183,8 +183,11 @@ static void test_visual_navigation(void)
  assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_VIS_MENU);
  assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_VIS_PARTS);
  assert(feg_visual_preview(g,&slot,&key) && slot==154 && key==0);
- feg_input(g,FES_IN_RIGHT);
+ float fitted=-1,shown=-1;
+ assert(feg_browser(g) && feg_rating(g,&fitted,&shown) && fitted==0 && shown==0);
+ feg_input(g,6);
  assert(feg_visual_preview(g,&slot,&key) && slot==154 && key==123);
+ assert(feg_rating(g,&fitted,&shown) && fitted==0 && !state.extra_visual[0][154]);
  feg_input(g,FES_IN_ACCEPT);
  feg_input(g,FES_IN_BACK);
  assert(purchase.calls==0 && state.bank==250);
@@ -193,7 +196,7 @@ static void test_visual_navigation(void)
  feg_input(g,FES_IN_ACCEPT);
  assert(purchase.calls==1 && state.bank==250 && !state.extra_visual[0][154]);
  purchase.fail=0;
- feg_input(g,FES_IN_RIGHT);
+ feg_input(g,6);
  feg_input(g,FES_IN_ACCEPT);
  feg_input(g,FES_IN_ACCEPT);
  assert(purchase.calls==2 && state.bank==50 && state.extra_visual[0][154]==123);

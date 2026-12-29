@@ -38,14 +38,14 @@ static inline void fe_rating_bar_segment(UgScene *scene, int node, float left, f
     ug_scene_app_write(scene, node, UG_P_POS, 2, pos);
 }
 
-static inline void fe_rating_bars_preview(GvScreen *s, const float current[3], const float preview[3]) {
+static inline void fe_preview_bars(GvScreen *s, const uint32_t (*nodes)[4], int n, const float *current, const float *preview) {
     UgScene *scene = &s->scene;
-    for (int k = 0; k < 3; k++) {
-        int bk = ug_scene_find_name(scene, fe_rating_nodes[k][0]);
-        int tab = ug_scene_find_name(scene, fe_rating_nodes[k][1]);
-        int cur = ug_scene_find_name(scene, fe_rating_nodes[k][2]);
-        int delta = ug_scene_find_name(scene, fe_rating_nodes[k][3]);
-        if (bk < 0 || tab < 0 || cur < 0 || delta < 0) continue;
+    for (int k = 0; k < n; k++) {
+        int bk = ug_scene_find_name(scene, nodes[k][0]);
+        int tab = ug_scene_find_name(scene, nodes[k][1]);
+        int cur = ug_scene_find_name(scene, nodes[k][2]);
+        int delta = ug_scene_find_name(scene, nodes[k][3]);
+        if (bk < 0 || cur < 0 || delta < 0) continue;
 
         const UgFngObject *back = scene->nodes[bk].obj;
         float track = back->size[0] - 2 * 46.f - 8.f;
@@ -64,11 +64,16 @@ static inline void fe_rating_bars_preview(GvScreen *s, const float current[3], c
             const UgScript *active = scene->nodes[delta].pl.cur;
             if (!active || active->id != script) ug_scene_start_script(scene, delta, script);
         }
+        if (tab < 0) continue;   /* no handle on the parts page */
         const UgFngObject *handle = scene->nodes[tab].obj;
         float pos[2] = { left + 8.f + solid + change - 9.f + handle->size[0] * .5f,
                          top + 7.f + handle->size[1] * .5f };
         ug_scene_app_write(scene, tab, UG_P_POS, 2, pos);
     }
+}
+
+static inline void fe_rating_bars_preview(GvScreen *s, const float current[3], const float preview[3]) {
+    fe_preview_bars(s, fe_rating_nodes, 3, current, preview);
 }
 
 #endif

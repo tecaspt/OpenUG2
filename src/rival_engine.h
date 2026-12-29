@@ -33,7 +33,7 @@ static inline void rival_engine_store(RivalFit *cache,int count,const char *mode
 
 /* Returns zero without changing *out when the supplied source cannot drive.
  * The caller should clear a previous model's curve before attempting a fit. */
-static inline int rival_engine_build_level(AiEngine *out,const DrvCar *car,const ResCar *resistance,int level) {
+static inline int rival_engine_build_to(AiEngine *out,const DrvCar *car,const ResCar *resistance,int level,int most) {
     if(!out || !car || !resistance)return 0;
     Stage1Drive drive;
     if(stage1_drive_init(&drive,car,resistance,0))return 0;
@@ -42,7 +42,7 @@ static inline int rival_engine_build_level(AiEngine *out,const DrvCar *car,const
     float reached[AI_ENGINE_BINS+1]={0};
     PhysRideState ride={0};ride.contact_mask=15;
     int bins=0,since=0;
-    for(int tick=0;tick<(int)(90*PHYS_TICKRATE) && bins<AI_ENGINE_BINS &&
+    for(int tick=0;tick<(int)(90*PHYS_TICKRATE) && bins<most &&
         since<(int)(6*PHYS_TICKRATE);tick++,since++) {
         /* A full normally fitted bottle burns at level one. The fit samples
          * sustained output without consuming the temporary bottle. */
@@ -52,7 +52,7 @@ static inline int rival_engine_build_level(AiEngine *out,const DrvCar *car,const
         if(!isfinite(mps) || !isfinite(heading) || !isfinite(position[0]) ||
            !isfinite(position[1]) || !isfinite(velocity[0]) || !isfinite(velocity[1]))return 0;
         result.top=fmaxf(result.top,mps);
-        while(bins<AI_ENGINE_BINS && mps>=(bins+1)*AI_ENGINE_STEP) {
+        while(bins<most && mps>=(bins+1)*AI_ENGINE_STEP) {
             reached[++bins]=(tick+1)/PHYS_TICKRATE;
             since=0;
         }
@@ -66,6 +66,16 @@ static inline int rival_engine_build_level(AiEngine *out,const DrvCar *car,const
     result.bins=bins;
     *out=result;
     return 1;
+}
+static inline int rival_engine_build_level(AiEngine *out,const DrvCar *car,const ResCar *resistance,int level) {
+    return rival_engine_build_to(out,car,resistance,level,AI_ENGINE_BINS);
+}
+/* A stock car's seconds from rest to about 100 km/h (11 steps); 0 for one that does not get there. */
+static inline float rival_engine_sprint(const DrvCar *car,const ResCar *resistance) {
+    AiEngine fit;float t=0;
+    if(!rival_engine_build_to(&fit,car,resistance,0,11) || fit.bins<11)return 0;
+    for(int k=0;k<11;k++)t+=AI_ENGINE_STEP/fit.accel[k];
+    return t;
 }
 static inline int rival_engine_build(AiEngine *out,const DrvCar *car,const ResCar *resistance) {
     return rival_engine_build_level(out,car,resistance,0);

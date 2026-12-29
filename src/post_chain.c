@@ -1,4 +1,7 @@
 #include "post_chain.h"
+#ifdef N2_GLES
+#include "rhi_gl.h"
+#endif
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -338,4 +341,193 @@ void post_chain_destroy(PostChain *p) {
     if(p->shader.id)rhi_shader_destroy(p->shader);
     for(int i=0;i<POST_PROGRAMS;i++) if(p->merged_shader[i].id)rhi_shader_destroy(p->merged_shader[i]);
     memset(p,0,sizeof(*p));
+}
+
+typedef struct DepthOfFieldParams {
+    float step[2], projection[2], focus[2], mode;
+    int blur, depth;
+} DepthOfFieldParams;
+
+static const RhiParamField dof_fields[] = {
+    {"uStep", RHI_PARAM_VEC2, offsetof(DepthOfFieldParams, step), 1},
+    {"uProjection", RHI_PARAM_VEC2, offsetof(DepthOfFieldParams, projection), 1},
+    {"uFocus", RHI_PARAM_VEC2, offsetof(DepthOfFieldParams, focus), 1},
+    {"uMode", RHI_PARAM_FLOAT, offsetof(DepthOfFieldParams, mode), 1},
+    {"uBlur", RHI_PARAM_INT, offsetof(DepthOfFieldParams, blur), 1},
+    {"uDepth", RHI_PARAM_INT, offsetof(DepthOfFieldParams, depth), 1}
+};
+static const RhiParamLayout dof_layout = {
+    dof_fields, 6, sizeof(DepthOfFieldParams), "depth of field"
+};
+static const RhiParamLayout *const dof_blocks[] = {&dof_layout};
+
+static const char dof_fragment[] =
+    "#ifdef GL_ES\nprecision highp float;\n#endif\n"
+    "uniform sampler2D uTex0,uBlur; uniform UVP sampler2D uDepth; varying UVP vec2 vUV;"
+    "uniform vec2 uStep,uProjection,uFocus; uniform float uMode;"
+    "void main(){"
+    "if(uMode<0.5){vec2 d=uStep;gl_FragColor=0.25*("
+    "texture2D(uTex0,vUV+d)+texture2D(uTex0,vUV-d)+"
+    "texture2D(uTex0,vUV+vec2(d.x,-d.y))+texture2D(uTex0,vUV+vec2(-d.x,d.y)));}"
+    "else if(uMode<1.5){vec2 d=uStep;gl_FragColor="
+    "(texture2D(uTex0,vUV+d)+texture2D(uTex0,vUV-d))/3.0+"
+    "(texture2D(uTex0,vUV+3.0*d)+texture2D(uTex0,vUV-3.0*d))/6.0;}"
+    "else{vec4 sharp=texture2D(uTex0,vUV);vec3 blurred=texture2D(uBlur,vUV).rgb;"
+    "float depth=texture2D(uDepth,vUV).r;"
+    "float z=uProjection.y/(2.0*depth-1.0+uProjection.x);"
+    "z=clamp(z,0.0,1024.0);"
+    "float scale=0.05/uFocus.y;"
+    "float weight=clamp((z-uFocus.x-0.5*uFocus.y)*scale,0.0,0.8)+"
+    "clamp((uFocus.x-0.5*uFocus.y-z)*scale,0.0,0.8);"
+    "gl_FragColor=vec4(mix(sharp.rgb,blurred,weight),sharp.a);}}";
+
+static void dof_free_textures(DepthOfField *dof) {
+    if (dof->scene.id) rhi_texture_destroy(dof->scene);
+    if (dof->depth.id) rhi_texture_destroy(dof->depth);
+    for (int i = 0; i < 2; i++) {
+        if (dof->half[i].id) rhi_texture_destroy(dof->half[i]);
+        dof->half[i].id = 0;
+    }
+    dof->scene.id = dof->depth.id = 0;
+    dof->width = dof->height = 0;
+}
+
+static int dof_prepare(DepthOfField *dof, int width, int height) {
+    static const float triangle[] = {-1,-1,0,0, 3,-1,2,0, -1,3,0,2};
+    RhiSamplerDesc linear = {RHI_FILTER_LINEAR, RHI_FILTER_LINEAR, RHI_MIP_NONE,
+                             RHI_WRAP_CLAMP, RHI_WRAP_CLAMP, 1.f};
+    RhiSamplerDesc nearest = {RHI_FILTER_NEAREST, RHI_FILTER_NEAREST, RHI_MIP_NONE,
+                              RHI_WRAP_CLAMP, RHI_WRAP_CLAMP, 1.f};
+    RhiBufferDesc vertices = {0};
+    RhiTextureDesc copy = {RHI_TEXTURE_2D, RHI_FORMAT_RGBA8, width, height,
+                           RHI_TEXTURE_SAMPLED | RHI_TEXTURE_COPY_DST};
+    RhiSampler sampler;
+    const RhiBackend backend = rhi_caps()->backend;
+    if (dof->failed_width == width && dof->failed_height == height) return 0;
+    if (dof->width == width && dof->height == height && dof->half[1].id) return 1;
+    dof_free_textures(dof);
+    if (!create_program(&dof->shader, &dof->pipeline, dof_fragment, dof_blocks,
+                        "depth of field", backend)) goto failed;
+    vertices.usage = RHI_BUFFER_VERTEX;
+    vertices.update = RHI_UPDATE_STATIC;
+    vertices.size = sizeof triangle;
+    vertices.data = triangle;
+    if (!dof->vertices.id) dof->vertices = rhi_buffer_create(&vertices);
+    sampler = rhi_sampler_create(&linear);
+    if (!dof->vertices.id || !sampler.id) goto failed;
+    dof->scene = rhi_texture_create(&copy);
+    if (!dof->scene.id || rhi_texture_set_sampler(dof->scene, sampler) != RHI_OK) goto failed;
+    if (backend == RHI_BACKEND_GL) {
+        RhiSampler depth_sampler = rhi_sampler_create(&nearest);
+        copy.format = RHI_FORMAT_DEPTH;
+        dof->depth = rhi_texture_create(&copy);
+        if (!dof->depth.id || !depth_sampler.id ||
+            rhi_texture_set_sampler(dof->depth, depth_sampler) != RHI_OK) goto failed;
+    }
+    for (int i = 0; i < 2; i++)
+        if (!create_tex(&dof->half[i], width / 2, height / 2, sampler)) goto failed;
+    dof->width = width;
+    dof->height = height;
+    dof->failed_width = dof->failed_height = 0;
+    return 1;
+failed:
+    dof_free_textures(dof);
+    dof->failed_width = width;
+    dof->failed_height = height;
+    return 0;
+}
+
+static int dof_pass(DepthOfField *dof, RhiTexture target, RhiTexture source,
+                    float mode, float dx, float dy) {
+    RhiPassDesc pass_desc = {.color = {target, 0}, .color_load = RHI_LOAD_DISCARD};
+    DepthOfFieldParams *params = rhi_shader_params(dof->shader, 0);
+    if (!params || rhi_cmd_begin_pass(&pass_desc) != RHI_OK) return 0;
+    params->mode = mode;
+    params->step[0] = dx;
+    params->step[1] = dy;
+    rhi_cmd_bind_pipeline(dof->pipeline);
+    rhi_cmd_bind_vertex_buffer(0, dof->vertices, 0);
+    rhi_cmd_bind_texture(0, source);
+    rhi_cmd_draw(3, 0);
+    rhi_cmd_end_pass();
+    return 1;
+}
+
+int depth_of_field_draw(DepthOfField *dof, int x, int y, int width, int height,
+                        float center, float extent, const float projection[16]) {
+    RhiStateSnapshot state;
+    DepthOfFieldParams *params;
+    int ok = 0, color_only_pass = 0;
+    const RhiBackend backend = rhi_caps()->backend;
+    RhiTexture depth = {0}, source = {0};
+    if (!dof || !projection || extent == 0.f ||
+        !isfinite(center) || !isfinite(extent) || !isfinite(projection[10]) ||
+        !isfinite(projection[14]) || x < 0 || y < 0 || width < 2 || height < 2 ||
+        (backend != RHI_BACKEND_GL && backend != RHI_BACKEND_GLES2)) return 0;
+#ifdef N2_GLES
+    if (x != 0 || y != 0) return 0;
+    depth = rhi_gl_scene_depth_read(width, height);
+    if (!depth.id) return 0;
+    color_only_pass = rhi_caps()->samples == 1;
+    if (!color_only_pass) source = rhi_scene_target_color(rhi_scene_target_selected());
+#endif
+    rhi_cmd_save_state(&state);
+    if (!dof_prepare(dof, width, height)) {
+        rhi_cmd_restore_state(&state);
+        return 0;
+    }
+    if (center <= 0.f) center = 0.f;
+    if (extent < 0.f) extent = 8.f;
+    if ((!source.id && rhi_cmd_copy_main_to_texture(dof->scene, x, y, width, height) != RHI_OK) ||
+        (backend == RHI_BACKEND_GL &&
+         rhi_cmd_copy_main_to_texture(dof->depth, x, y, width, height) != RHI_OK)) {
+        dof->failed_width = width;
+        dof->failed_height = height;
+        goto done;
+    }
+    if (!source.id) source = dof->scene;
+    if (!dof_pass(dof, dof->half[0], source, 0.f, 0.5f / width, 0.5f / height))
+        goto done;
+    for (int i = 0; i < 2; i++) {
+        if (!dof_pass(dof, dof->half[1], dof->half[0], 1.f, 1.f / (width / 2), 0.f) ||
+            !dof_pass(dof, dof->half[0], dof->half[1], 1.f, 0.f, 1.f / (height / 2)))
+            goto done;
+    }
+    params = rhi_shader_params(dof->shader, 0);
+    if (!params) goto done;
+    rhi_cmd_restore_state(&state);
+    if (color_only_pass) {
+        /* Sample scene depth while writing scene colour through a separate FBO.
+         * The original depth/stencil attachment stays intact for flare replay. */
+        RhiPassDesc pass = {.color = {rhi_scene_target_color(rhi_scene_target_selected()), 0},
+                            .color_load = RHI_LOAD_DISCARD};
+        if (rhi_cmd_begin_pass(&pass) != RHI_OK) goto done;
+    }
+    rhi_cmd_set_viewport(x, y, width, height);
+    params->mode = 2.f;
+    params->projection[0] = projection[10];
+    params->projection[1] = projection[14];
+    params->focus[0] = center;
+    params->focus[1] = extent;
+    params->blur = 1;
+    params->depth = 2;
+    rhi_cmd_bind_pipeline(dof->pipeline);
+    rhi_cmd_bind_vertex_buffer(0, dof->vertices, 0);
+    rhi_cmd_bind_texture(0, source);
+    rhi_cmd_bind_texture(1, dof->half[0]);
+    rhi_cmd_bind_texture(2, depth.id ? depth : dof->depth);
+    rhi_cmd_draw(3, 0);
+    if (color_only_pass) rhi_cmd_end_pass();
+    ok = 1;
+done:
+    rhi_cmd_restore_state(&state);
+    return ok;
+}
+
+void depth_of_field_destroy(DepthOfField *dof) {
+    if (!dof) return;
+    dof_free_textures(dof);
+    if (dof->vertices.id) rhi_buffer_destroy(dof->vertices);
+    if (dof->shader.id) rhi_shader_destroy(dof->shader);
+    memset(dof, 0, sizeof(*dof));
 }

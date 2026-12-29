@@ -255,6 +255,56 @@ int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
     return draws;
 }
 
+int render_horizon_glow(const RProg *r, const HorizonGlow *glow, int count, const float eye[3], const float look[3],
+                        const float mvp[16], const float projection[16], float aspect) {
+    enum { SIDE = HORIZON_GRID - 1, QUADS = SIDE * SIDE };
+    static RhiTexture white; static float vertex[QUADS*20]; static unsigned char colour[QUADS*16];
+    HorizonSpot spot[HORIZON_GLOWS];
+    const float width = HORIZON_LINES * aspect;
+    int spots = horizon_glow_spots(glow, count, eye, look, mvp, width, spot), quads = 0;
+    if (!spots) return 0;
+    unsigned char at[HORIZON_GRID][HORIZON_GRID][4];
+    for (int j = 0; j < HORIZON_GRID; j++) for (int i = 0; i < HORIZON_GRID; i++) {
+        float up = (float)j / SIDE;
+        horizon_glow_at(spot, spots, width * (float)i / SIDE, HORIZON_LINES * (1 - up), .1f * (float)j, at[j][i]);
+    }
+    /* the depth of a point 937 m away in the original's projection, 0.5 to 15000 m; never behind the far plane */
+    const float away = .5f / (1 - HORIZON_DEPTH * (1 - .5f/15000));
+    float z = fminf((projection[14] - projection[10] * away) / away, .99999f);
+    for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
+        static const int corner[4][2] = {{0,0}, {1,0}, {1,1}, {0,1}};
+        int seen = 0;
+        for (int k = 0; k < 4; k++) seen |= at[j+corner[k][1]][i+corner[k][0]][3];
+        if (!seen) continue;
+        for (int k = 0; k < 4; k++) {
+            int x = i + corner[k][0], y = j + corner[k][1]; float *p = vertex + (quads*4 + k) * 5;
+            p[0] = 2.0f * (float)x / SIDE - 1; p[1] = 2.0f * (float)y / SIDE - 1; p[2] = z; p[3] = p[4] = .5f;
+            memcpy(colour + (quads*4 + k) * 4, at[y][x], 4);
+        }
+        quads++;
+    }
+    if (!quads || !flare_mesh_reserve(quads)) return 0;
+    if (!white.id) { unsigned char one[3] = {255,255,255}; N2Tex t = {.w = 1, .h = 1, .rgb = one}; white = upload_tex(&t); }
+    if (!white.id) return 0;
+    rhi_buffer_replace(g_flares.vbo, (size_t)quads * 20 * sizeof(float), vertex);
+    rhi_buffer_replace(g_flares.cbo, (size_t)quads * 16, colour);
+    UG2Params saved = *r->p;
+    RhiStateSnapshot state; rhi_cmd_save_state(&state);
+    render_model(r, NULL);
+    static const float identity[16] = {1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1};
+    ug2_copy(r->p->uMVP, identity, 16);
+    r->p->uUnlit = 0; r->p->uUseTex = 1; r->p->uSoft = 0; r->p->uVista = 0; r->p->uAlphaTest = 0;
+    r->p->uEmissiveTex = 1; r->p->uVColor = 3; r->p->uAlpha = 1; r->p->uFogDensity = 0;
+    ug2_vec3(r->p->uColor, 1, 1, 1); ug2_vec3(r->p->uFogColor, 0, 0, 0);
+    rhi_cmd_bind_pipeline(pipelines_of(r)->car.halo);   /* additive, depth tested, no write */
+    rhi_cmd_bind_texture(0, white);
+    g_flares.nidx = quads * 6;
+    render_draw_gpumesh(&g_flares);
+    *r->p = saved;
+    rhi_cmd_restore_state(&state);
+    return 1;
+}
+
 /* One frame's deferred flares. The shared parameters are those of the first. */
 #define FLARE_MAX 2048
 static struct { float mvp[16], model[16], color[3], alpha; RhiTexture texture; } g_deferred[FLARE_MAX];

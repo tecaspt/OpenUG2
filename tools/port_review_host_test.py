@@ -54,7 +54,7 @@ split_end = source.index('            if (g_net.on && field_live)', split_start)
 split_places = source[split_start:split_end]
 assert 'racetimer+1>=p2_dev_finish[1]' in source
 assert 'g_p2.finish_tick=racetimer+1;' in source
-assert 'lp_recover(&g_p2,car,&scene)) {\n                driver->progress.px=car->pos[0];driver->progress.py=car->pos[1];\n                style_host_recover(&style_player[1]);hud_reset_style(hud2);' in source
+assert 'lp_recover(&g_p2,car,&scene)) {\n                driver->progress.px=car->pos[0];driver->progress.py=car->pos[1];\n                if(downhill_split)rr_drift_cancel(&driver->progress.drift);\n                style_host_recover(&style_player[1]);hud_reset_style(hud2);' in source
 assert source.index('if(second_finished)\n            printf("2p: player 2 finished') > split_end
 program = r'''
 #include "game_flow.h"

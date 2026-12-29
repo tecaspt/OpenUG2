@@ -458,6 +458,14 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     if (!nreg) { snprintf(regs[0], sizeof regs[0], "%s", trackname); nreg = 1; }
     w->neighborhood.nreg = nreg;
 
+    if (!strncmp(trackname, "STREAM", 6)) {   /* the horizon lights stand in the small file beside the bundle */
+        char glowp[1100]; long glowlen = 0;
+        snprintf(glowp, sizeof glowp, "%.1000s/%.60s.BUN", troot, trackname + 6);
+        unsigned char *glow = n2_read_file(glowp, &glowlen);
+        if (glow) w->neighborhood.nglow = horizon_glow_load(glow, glowlen, w->neighborhood.glow, HORIZON_GLOWS);
+        free(glow);
+    }
+
     char loc4p[1024]; snprintf(loc4p, sizeof loc4p, "%s/LOC4DYNTEX.BIN", troot);
     w->neighborhood.loc4 = n2_read_file(loc4p, &w->neighborhood.loc4len);
 
@@ -3076,6 +3084,12 @@ int world_ground_at(const N2Scene *s, float x, float y, float fallback, float *o
     return wg_at(s, x, y, fallback, outz, NULL, NULL);
 }
 
+int world_ground_below(const N2Scene *s, float x, float y, float z) {
+    /* the scan takes the surface nearest the height asked for, so ask from well under the car */
+    float ground;
+    return (wg_at(s, x, y, z, &ground, NULL, NULL) != WSURF_NONE && ground <= z + 1) ||
+           (wg_at(s, x, y, z - 20, &ground, NULL, NULL) != WSURF_NONE && ground <= z + 1);
+}
 int world_ground_pose(const N2Scene *s, float x, float y, float fallback,
                       float *outz, float outn[3]) {
     return wg_at(s, x, y, fallback, outz, outn, NULL);

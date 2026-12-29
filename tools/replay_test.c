@@ -5,7 +5,7 @@
 #include <string.h>
 int main(void) {
     Replay r; ReplayFrame f, out; double a,b;
-    assert(sizeof(ReplayWheelFx) == 32 && sizeof(ReplayFx) == 160 && sizeof(ReplayCar) == 216);
+    assert(sizeof(ReplayWheelFx) == 32 && sizeof(ReplayFx) == 168 && sizeof(ReplayCar) == 224);
     assert(replay_init_effects(&r, REPLAY_FIVE_MINUTES, REPLAY_MAX_CARS, 1u << 1));
     printf("car %zu bytes; full-field five-minute allocation %zu bytes\n", sizeof(ReplayCar), replay_bytes(&r));
     assert(replay_bytes(&r) <= 32u * 1024u * 1024u); replay_free(&r);
@@ -24,7 +24,7 @@ int main(void) {
         ReplayFx *fx = &f.cars[0].fx;
         memset(fx, 0, sizeof *fx);
         fx->purge = 0x12345678u; fx->flame = i*.25f; fx->impact = i*.01f;
-        fx->pop = (uint8_t)(i*30); fx->flags = REPLAY_FX_MARKS; fx->throttle = -4000+i; fx->skid = 3200; fx->scrape = 401;
+        fx->pop = (uint8_t)(i*30); fx->flags = REPLAY_FX_MARKS; fx->throttle = -4000+i; fx->skid = 3200; fx->tyre[1] = 9000; fx->scrape = 401;
         for (int w=0;w<4;w++) {
             fx->wheel[w]=(ReplayWheelFx){.point={100,-200,300},.centre={120,-210,320},.velocity={-3400,200,30},
                 .slip=(int16_t)(i+w),.lateral=-123,.load=350,.axis={0,127,-2},.surface=(uint8_t)(w+1),

@@ -3498,11 +3498,12 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
     if(humans && (humans<2 || humans>N_RACE_AI+1 || !world->race_options ||
        world->race_options->opponents!=humans-1 || world->race_options->traffic ||
        !race->grid_named || race->ngrid<humans)) {free(course.xy);return 0;}
+    int split_downhill=event->info.downhill && !humans && world->race_split;
     int source_supported=rawcourse;
     float widest=race_lane_width(root,event,world);
-    int wanted=event->info.downhill ? 0 : event->info.kind==N2_RACE_URL ? 5 :
+    int wanted=event->info.downhill ? split_downhill : event->info.kind==N2_RACE_URL ? 5 :
         event->info.kind==N2_RACE_UNKNOWN ? N_AI : 3;
-    if(world->race_options && world->race_options->opponents>=0) {
+    if(!split_downhill && world->race_options && world->race_options->opponents>=0) {
         if(event->info.downhill && !humans && world->race_options->opponents>0){free(course.xy);return 0;}
         wanted=rr_opponent_count_value(world->race_options,wanted,race->ngrid);
         if(wanted<0){free(course.xy);return 0;}
@@ -3522,7 +3523,7 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
             free(course.xy);course=supported;source_supported=1;
         }
     }
-    if((event->info.downhill && !humans) || wanted==0) {
+    if((event->info.downhill && !humans && !split_downhill) || wanted==0) {
         *path=course;
         race_course_to_finish(event,race,world->scene,path);
         if(!world_race_bind_course(race,path,fmaxf(22,widest+player->half_width)) ||
@@ -4095,14 +4096,31 @@ static int race_vehicle_step(AiCar *car,AiRace *driver,AiDriveInput input,
     return collision;
 }
 
+#define RACE_SHIFT_ACCEL 6.0f   /* m/s2 sideways a drag lane change is planned with; our choice */
+/* The sweeps to a new lane let the car turn on the spot. At drag speed it needs far longer to get across, and a
+   divider's nose can stand in that stretch: test the walls along a curve it can follow. */
+static int race_shift_clear(const AiTrafficWorld *world,const AiCar *car,const AiDrive *drive,float t,float from,float to) {
+    if(!world || !world->scene)return 1;
+    float length=fabsf(car->spd)*PHYS_TICKRATE*2*sqrtf(fabsf(to-from)/RACE_SHIFT_ACCEL),z=car->pos[2];
+    for(float ahead=1;ahead<length;ahead+=2) {
+        float u=ahead/length,shift=u*u*(3-2*u),slope=6*u*(1-u)*(to-from)/length,point[2],heading;
+        race_line_point(drive,t,ahead,from+(to-from)*shift,point,&heading);
+        if(race_ground_at(world->scene,point[0],point[1],z,&z)==WSURF_NONE ||
+           !traffic_body_clear(world,car,point[0],point[1],z,heading+drive->direction*atanf(slope)))return 0;
+    }
+    return 1;
+}
+
 /* A ramp lip can have a lower landing instead of four simultaneous contacts.
    Accept only a short, collision-free physical rollout in the held lane. */
+#define RACE_JUMP_MPS 10.0f   /* a drag car at speed takes a jump ramp in its lane instead of braking for its lip */
 static int race_drop_clear(const AiTrafficWorld *world,const AiCar *car,
         const AiRace *driver,float offset,float pace) {
     if(!world || !world->scene || !car->ride_ready || driver->drive.failed)return 0;
     float z=car->pos[2],normal[3];
     if(world_ground_pose(world->scene,car->pos[0],car->pos[1],z,&z,normal)==WSURF_NONE)return 0;
-    if(car->ride.contact_mask==15 &&
+    int jumping=driver->progress.kind==N2_RACE_DRAG && car->spd*PHYS_TICKRATE>RACE_JUMP_MPS;
+    if(!jumping && car->ride.contact_mask==15 &&
        -(normal[0]*cosf(car->head)+normal[1]*sinf(car->head))<.02f)return 0;
     AiCar probe=*car;AiRace forecast=*driver;
     AiDrive *drive=&forecast.drive;drive->stalled=0;
@@ -4254,11 +4272,18 @@ static int race_rejoin_missed(const AiDrive *drive,const WGate *gate,
     return race_rejoin_point(&from,t,-back,&reverse,unused,&heading,&turns)<0;
 }
 
+/* In the air with no ground left under it, below the road it came from: it will not land. */
+static int race_fallen(const AiTrafficWorld *world,const AiCar *car,float road_z) {
+    return world && world->scene && car->ride_ready && !car->ride.contact_mask && car->pos[2]<road_z-8 &&
+        !world_ground_below(world->scene,car->pos[0],car->pos[1],car->pos[2]);
+}
+
 /* -1 if a gate blocks this rejoin, 0 if no pose is clear, 1 if placed. */
 static int race_try_rejoin(AiCar *cars,AiRace *driver,int k,int count,const AiCar *player,
         const AiTrafficWorld *world,float t,float past) {
     AiDrive *drive=&driver->drive;AiCar *car=cars+k;
     int ticks=driver->lost_ticks,second=(int)PHYS_TICKRATE;
+    float from=race_fallen(world,car,driver->road_z)?driver->road_z:car->pos[2];   /* the height to look for the course at */
     static const float across[]={0,1.5f,-1.5f,3,-3,4.5f,-4.5f};
     const WRace *race=&driver->progress;
     const WGate *gate=race->active && race->next>=0 && race->next<race->ngate ? &race->gate[race->next] : NULL;
@@ -4272,8 +4297,8 @@ static int race_try_rejoin(AiCar *cars,AiRace *driver,int k,int count,const AiCa
         candidate.head=heading;
         if(race_rejoin_blocked(race,gate,car->pos,candidate.pos) ||
            (gate && race_rejoin_crosses(gate,point[0],point[1],candidate.pos[0],candidate.pos[1],1)))continue;
-        if(race_ground_at(world->scene,candidate.pos[0],candidate.pos[1],car->pos[2],&candidate.pos[2])==WSURF_NONE ||
-           fabsf(candidate.pos[2]-car->pos[2])>6 ||
+        if(race_ground_at(world->scene,candidate.pos[0],candidate.pos[1],from,&candidate.pos[2])==WSURF_NONE ||
+           fabsf(candidate.pos[2]-from)>6 ||
            !race_pose_clear(world,&candidate,candidate.pos[0],candidate.pos[1],candidate.pos[2],heading))continue;
         if(ticks<6*second) {
             int visible=player && hypotf(player->pos[0]-candidate.pos[0],player->pos[1]-candidate.pos[1])<RACE_LOST_NEAR;
@@ -4308,6 +4333,8 @@ static int race_try_rejoin(AiCar *cars,AiRace *driver,int k,int count,const AiCa
         float at=ai_projection(drive->path,segment,car->pos,&drive->error);
         drive->checkpoint=drive->progress=ai_route_distance(drive,segment,at);
         drive->failed=drive->stalled=0;
+        int again=driver->returns && fabsf(drive->progress-driver->returned_at)<60;
+        driver->returns=again?driver->returns+1:1;if(!again)driver->returned_at=drive->progress;
         driver->offset=across[q]*drive->direction;driver->pass_side=0;driver->blocked=0;driver->turn_speed=0;
         driver->drop_phase=driver->back_ticks=driver->back_tries=driver->lost_ticks=0;
         return 1;
@@ -4321,7 +4348,8 @@ static int race_try_rejoin(AiCar *cars,AiRace *driver,int k,int count,const AiCa
 static int race_return_to_course(AiCar *cars,AiRace *driver,int k,int count,const AiCar *player,
         const AiTrafficWorld *world) {
     AiDrive *drive=&driver->drive;AiCar *car=cars+k;
-    if(!drive->failed || drive->finished || !drive->path || driver->eliminated || driver->progress.finished || driver->progress.kind==N2_RACE_DRAG ||
+    if(!drive->failed || drive->finished || !drive->path || driver->eliminated || driver->progress.finished ||
+       driver->gearbox.failed || driver->progress.failed ||
        !world || !world->scene){driver->lost_ticks=0;return 0;}
     int ticks=++driver->lost_ticks,second=(int)PHYS_TICKRATE;
     if(ticks<3*second || ticks%(second/2))return 0;
@@ -4332,6 +4360,9 @@ static int race_return_to_course(AiCar *cars,AiRace *driver,int k,int count,cons
     }
     float error,t=ai_projection(drive->path,drive->segment,car->pos,&error);
     float past=ticks>12*second?fminf(RACE_REJOIN_LIMIT,(float)(ticks-12*second)/second*2):0;
+    /* Stuck there before: further on every time. */
+    if(driver->returns && fabsf(drive->progress-driver->returned_at)<60)
+        past=fmaxf(past,fminf(RACE_REJOIN_LIMIT,12.0f*driver->returns));
     int placed=race_try_rejoin(cars,driver,k,count,player,world,t,past);
     if(placed>=0)return placed;
     /* The next gate blocks the move. Try the projection, then earlier
@@ -4352,6 +4383,10 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
     AiCar *car=&cars[k];AiRace *driver=&drivers[k];
     if(driver->eliminated){car->nos.active=0;ai_race_eliminate(car,driver);return;}
     if(driver->progress.lap<1)world_race_begin(&driver->progress,car->pos[0],car->pos[1]);
+    if(car->ride_ready && car->ride.contact_mask==15 && !driver->drive.failed && driver->drive.error<4)driver->road_z=car->pos[2];
+    if(!driver->progress.finished && race_fallen(world,car,driver->road_z)) {   /* no wait for that: back at once */
+        driver->drive.failed=1;driver->lost_ticks=(int)fmaxf(driver->lost_ticks,6*PHYS_TICKRATE-1);
+    }
     if(driver->drive.failed)race_return_to_course(cars,driver,k,count,player,world);
     /* A passing lane need not converge on the centreline after the finish. */
     if(driver->progress.finished && !driver->drive.loop &&
@@ -4582,6 +4617,8 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
                         } else if(clear)clear=race_pose_clear(world,car,px,py,z,approach_heading);
                     }
                     if(clear)clear=race_pose_clear(world,car,x,y,z,approach==1?driver->drive.target_heading:heading);
+                    if(clear && driver->progress.kind==N2_RACE_DRAG && fabsf(offset-current_offset)>1)
+                        clear=race_shift_clear(world,car,&driver->drive,t,current_offset,offset);
                     /* This sweep restarts at the car, not at the approach's
                        downhill endpoint. Keep its layer reference local too. */
                     if(clear && !corridor_state[option+1]) {
@@ -4613,7 +4650,8 @@ void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int coun
             /* Only recover a stalled driver; moving racers keep their normal plan.
                At a lip, an unfinished lane change may need to continue
                straight from its actual offset instead of chasing that lane. */
-            for(int option=0;option<2 && !driver->back_ticks && !driver->progress.finished && !isfinite(best) && driver->drive.stalled>PHYS_TICKRATE/2;option++) {
+            for(int option=0;option<2 && !driver->back_ticks && !driver->progress.finished && !isfinite(best) &&
+                (driver->drive.stalled>PHYS_TICKRATE/2 || (driver->progress.kind==N2_RACE_DRAG && car->spd*PHYS_TICKRATE>RACE_JUMP_MPS));option++) {
                 float offset=option?current_offset:old_offset;
                 if(fabsf(current_offset-offset)>.3f)continue;
                 int occupied=0;

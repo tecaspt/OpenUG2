@@ -132,7 +132,7 @@ HDRS += src/game_catalog.h src/game_flow.h src/input_script.h src/touch_controls
 HDRS += src/fe_lot.h src/fe_perf.h src/fe_paint.h src/fe_vinyl.h src/car_region.h
 HDRS += src/local_player.h src/split_view.h src/tyre_fx.h src/tyre_fx_ai.h src/tyre_fx_draw.h
 HDRS += src/player_motion.h src/map_bake.h src/graphics_policy.h src/route_guide.h src/drift_route.h
-HDRS += src/rival_engine.h src/finish_roll.h
+HDRS += src/horizon_glow.h src/echo.h src/rival_engine.h src/finish_roll.h
 
 .PHONY: fe-showroom-stance-test
 fe-showroom-stance-test: tools/fe_showroom_stance_test.c src/fe_showroom_stance.h src/nfsu2.h
@@ -458,23 +458,9 @@ vinyl-census: tools/vinyl_census.c src/nfsu2.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/vinyl_census.c -o build/vinyl_census -lm
 
-# Serves the same cr_vinyl_category()/cr_vinyl_design_colors() the graphics shop calls, so the
-# census cannot drift from the shop it measures (see CAREER_CORE at career-test).
-vinyl-rows: tools/vinyl_rows.c src/nfsu2.h src/career.c src/career.h src/career_data.c src/career_data.h src/garage.h
+vinyl-catalog-check: tools/vinyl_catalog_check.c src/nfsu2.h src/fe_vinyl.h src/career.c src/career.h src/career_data.c src/career_data.h src/garage.h
 	@mkdir -p build
-	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -Isrc tools/vinyl_rows.c src/career.c src/career_data.c src/settings.c -o build/vinyl_rows $(SDL_LIBS) -lm
-
-# Same filters as vinyl-rows but at the array bounds the game uses (32-byte names, 4096 slots,
-# FEV_MAX), so a gap between the census and the shop's own count is attributable.
-vinyl-shopcensus: tools/vinyl_shopcensus.c src/nfsu2.h src/career.c src/career.h src/career_data.c src/career_data.h src/garage.h
-	@mkdir -p build
-	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -Isrc tools/vinyl_shopcensus.c src/career.c src/career_data.c src/settings.c -o build/vinyl_shopcensus $(SDL_LIBS) -lm
-
-# Checks the retail naming rules over EVERY installed car, not one. Skips when OPENUG2_DATA is
-# unset, like the other data checks.
-vinyl-catalog-check: tools/vinyl_catalog_check.c src/nfsu2.h src/career.c src/career.h src/career_data.c src/career_data.h src/garage.h
-	@mkdir -p build
-	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -Isrc tools/vinyl_catalog_check.c src/career.c src/career_data.c src/settings.c -o build/vinyl_catalog_check -lz -lm $(SDL_LIBS)
+	$(CC) -O2 -std=c99 -Wall -Wextra -Wno-unused-function -D_DEFAULT_SOURCE -Isrc -Isrc/ugui tools/vinyl_catalog_check.c src/career.c src/career_data.c src/settings.c -o build/vinyl_catalog_check -lz -lm $(SDL_LIBS)
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/vinyl_catalog_check "$$OPENUG2_DATA"
 
 texkey-probe: tools/texkey_probe.c src/nfsu2.h
@@ -1359,7 +1345,7 @@ render-target-gl-test:
 	@mkdir -p build
 	$(CC) -std=c99 -O2 -Wall -Wextra -Werror -Isrc $(SDL_CFLAGS) tools/render_target_gl_test.c src/render_target.c src/post_chain.c src/rhi_gl.c src/rhi_gl_state.c -o build/render_target_gl_test $(SDL_LIBS) -lGL -lm
 	SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy ./build/render_target_gl_test
-	$(CC) -std=c99 -O2 -Wall -Wextra -Werror -DN2_GLES -Isrc $(SDL_CFLAGS) tools/render_target_gl_test.c src/render_target.c src/post_chain.c src/rhi_gl.c src/rhi_gl_state.c -o build/render_target_gles_test $(SDL_LIBS) -lGLESv2 -lm
+	$(CC) -std=c99 -O2 -Wall -Wextra -Werror -DN2_GLES -DRHI_GL_DEPTH_TEST -Isrc $(SDL_CFLAGS) tools/render_target_gl_test.c src/render_target.c src/post_chain.c src/rhi_gl.c src/rhi_gl_state.c -o build/render_target_gles_test $(SDL_LIBS) -lGLESv2 -lm
 	SDL_VIDEODRIVER=offscreen SDL_AUDIODRIVER=dummy ./build/render_target_gles_test
 
 SPEED_BLUR_TEST_SRC := tools/speed_blur_test.c src/speed_blur.c src/render_target.c src/post_chain.c src/screen_tint.c src/rhi_gl.c src/rhi_gl_state.c
@@ -1640,7 +1626,12 @@ sfx-fe-capture: tools/sfx_fe_capture.c src/audio.c src/audio.h src/sfx_fe.h src/
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sfx_fe_capture.c src/sfx_play.c src/sfx_bank.c src/speech.c src/bigf.c src/mtalk.c -o build/sfx_fe_capture $(SDL_LIBS) -lm
 .PHONY: sfx-fe-test sfx-fe-test-noasan sfx-fe-capture
-.PHONY: sfx-play-test sfx-play-demo sfx-game-check
+# Tyre sound rules on the player's own banks; exit 77 = SKIP without OPENUG2_DATA.
+tyre-sound-test: tools/tyre_sound_test.c src/tyre_sound.h src/traffic_sound.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -fsanitize=undefined -fno-sanitize-recover=all -Isrc tools/tyre_sound_test.c src/sfx_game.c src/sfx_play.c src/sfx_bank.c -o build/tyre_sound_test -lm
+	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/tyre_sound_test "$$OPENUG2_DATA"
+.PHONY: sfx-play-test sfx-play-demo sfx-game-check tyre-sound-test
 
 # M6 career (data reader, rules/save, host glue). Data-dependent checks need OPENUG2_DATA (exit 77 = SKIP).
 CAREER_CORE := src/career_data.c src/career.c src/settings.c
@@ -2824,6 +2815,18 @@ display-runtime-test: tools/display_runtime_test.c src/display_runtime.c src/dis
 	./build/scratch/display_runtime_test
 
 tests: display-runtime-test
+.PHONY: horizon-glow-test
+horizon-glow-test: tools/horizon_glow_test.c src/horizon_glow.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/horizon_glow_test.c -o build/scratch/horizon_glow_test -lm
+	./build/scratch/horizon_glow_test $(wildcard $(OPENUG2_DATA)/TRACKS/L4RA.BUN)
+tests: horizon-glow-test
+.PHONY: echo-test
+echo-test: tools/echo_test.c src/echo.h src/asset_chunks.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/echo_test.c -o build/scratch/echo_test -lm
+	build/scratch/echo_test $(if $(DATA),"$(DATA)")
+tests: echo-test
 
 .PHONY: display-car-lod-test
 display-car-lod-test: tools/display_car_lod_test.c src/nfsu2.h src/car_config.h

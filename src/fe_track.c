@@ -144,6 +144,7 @@ int fet_build_events(FeChoice *c) {
         int match=outrun?(e->id>=4091 && e->id<=4094):
             c->kind>=1 && c->kind<=6 && (c->cat->retail_events ? !!(e->flags&flags[c->kind]) : e->kind==c->kind);
         int is_locked=!outrun && !event_unlocked(c,e->id);
+        if(match && c->split_session && !c->network && c->kind==N2_RACE_DRIFT && !e->downhill)match=0;
         if(match && is_locked==locked && (!c->network || (e->id!=4000 && e->id!=4801))) {
             int n=c->nevents++;c->event_indices[n]=i;c->event_locked[n]=(uint8_t)is_locked;
         }

@@ -47,6 +47,7 @@ typedef struct CareerState {
     struct { uint32_t hash; uint8_t read, deleted; } sms[CD_MAX_SMS];
     /* schema 4 (TLV 7): per owned car, installed performance components (bit i = CareerData.perf_comp[i]) and paint */
     uint32_t perf[CR_MAX_OWNED][3];
+    uint32_t perf_bought[CR_MAX_OWNED][3];   /* parts paid for, also when another one replaced them (0x590 of the car) */
     uint32_t paint[CR_MAX_OWNED][CR_PAINT_SLOTS];
     /* TLV 11: earned magazine bits in career order, earned DVD bits by star level,
      * and the current car rating. The migration flag is only used while loading. */
@@ -226,11 +227,18 @@ int  cr_perf_unlock_id(int cat);                                           /* ca
 int  cr_perf_level_open(const CareerState *s, const CareerData *cd, int cat, int lvl);
 int  cr_perf_owned(const CareerState *s, int comp);                        /* on the active car */
 /* comp >= 0: one component; comp < 0: the whole cat/lvl package (components not owned yet, 10% off [inferred]). */
-int32_t cr_perf_price(const CareerState *s, const CareerData *cd, int cat, int lvl, int comp);
+int32_t cr_perf_price(const CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp);
+int  cr_perf_bought(const CareerState *s, int comp);                       /* installed or in the garage */
+int  cr_perf_worse(const CareerState *s, const CareerData *cd, int comp);  /* it replaces a part of a higher level (0x521c10) */
+/* CC_MEGALOW sells Street and Pro at 20% off the package (0x541641, 0x5627c3), the others all three at 10%. */
+int  cr_perf_shop_levels(const CareerData *cd, int shop);
+int  cr_perf_shop_discount(const CareerData *cd, int shop);
 /* Projects the package onto the installed bits. Requires an active owned car and a valid category and level. */
 void cr_perf_preview_package(const CareerState *s, const CareerData *cd, int cat, int lvl, uint32_t out[3]);
 /* Projects a package onto the rebuilt installed mask, including visual aero. */
 void cr_perf_preview_effective_package(const CareerState *s, const CareerData *cd, int cat, int lvl, uint32_t out[3]);
+/* The same for one component. */
+void cr_perf_preview_effective_part(const CareerState *s, const CareerData *cd, int comp, uint32_t out[3]);
 /* Validates shop (an open performance shop), unlock, funds and ownership; installs (exclusive components are
  * replaced), debits the bank. Returns CR_PERF_*; *charged = amount paid. */
 int  cr_perf_buy(CareerState *s, const CareerData *cd, int shop, int cat, int lvl, int comp, int32_t *charged);
@@ -248,7 +256,7 @@ int  cr_paint_slot(int group);
  * 78 muffler, 79 calipers. Level = the paint's own level. */
 int  cr_paint_unlock_id(int group);
 int  cr_paint_open(const CareerState *s, const CareerData *cd, int paint);   /* paint = index into cd->paint[] */
-int32_t cr_paint_price(const CareerData *cd, int paint);   /* 0x34A1C level `b` field [inferred, low]; 0 when absent */
+int32_t cr_paint_price(const CareerData *cd, int paint);   /* 0x34A1C level `b` field (0x514280); 0 when absent */
 /* Shop must be an open paint shop; installs the colour in its slot on the active car and debits the bank.
  * Returns CR_PERF_* codes (OWNED = that colour is already in the slot). */
 int  cr_paint_buy(CareerState *s, const CareerData *cd, int shop, int paint, int32_t *charged);
@@ -307,7 +315,11 @@ void cr_visual_preview_config(const CareerState *,const CareerData *,unsigned pr
 void cr_visual_config(const CareerState *, const CareerData *, GarageConfig *);
 int cr_visual_buy(CareerState *, const CareerData *, int shop, int group, unsigned slot, uint32_t key);
 int cr_install_visual_part(CareerState *s, const CareerData *cd, unsigned slot, uint32_t key);
+enum { CR_STAR_POINTS = 500 };   /* one star of the visual rating, 0x7fa230 */
 int cr_visual_points(const CareerState *s, const CareerData *cd);
+/* The same with a paint, or a vinyl on a layer, tried on the active car. */
+int cr_visual_points_paint(const CareerState *s, const CareerData *cd, int slot, uint32_t key);
+int cr_visual_points_vinyl(const CareerState *s, const CareerData *cd, int layer, const char *design, int full);
 /* Whole stars from the installed retail visual part points, for DVD gates and status. */
 int  cr_star_rating(const CareerState *s, const CareerData *cd);
 /* Queues eligibility messages and refreshes the current rating. Returns the earned total.
@@ -350,27 +362,24 @@ int  cr_win_percent(const CareerState *s);
  * Designs have no global id table (the list lives per car, inside CARS/<CAR>/VINYLS.BIN, and the texture keys do
  * not overlap between cars), so career state stores cd_hash of the upper-cased design token. The four layer slots
  * are retail's VINYL_LAYER_1..4; colours are VINYL-group paint part keys of the design's A/B/C channels. */
-enum { CR_VINYL_CAT_FLAMES = 1, CR_VINYL_CAT_UNIQUE, CR_VINYL_CAT_TEAR, CR_VINYL_CAT_SPARK, CR_VINYL_CAT_EXOTIC,
-       CR_VINYL_CAT_SMEAR, CR_VINYL_CAT_ANIMAL, CR_VINYL_CAT_CIRCUIT, CR_VINYL_CAT_STRIPE, CR_VINYL_CAT_SPLASH,
-       CR_VINYL_CAT_MODERN, CR_VINYL_CAT_LIGHTNING, CR_VINYL_CAT_FLAG, CR_VINYL_CAT_TRIBAL, CR_VINYL_CAT_WILD,
-       CR_VINYL_CAT_MANUFACTURER, CR_VINYL_CAT_BODY, CR_VINYL_CAT_HOODS, CR_VINYL_CAT_TOP,
-       CR_VINYL_CAT_AFTERMARKET, CR_VINYL_CAT_CONTEST, CR_VINYL_CAT_ARTFACTORY, CR_VINYL_CAT_RACING };
+enum { CR_VINYL_GROUPS = 28 };   /* CdVisualPart.variant of a vinyl the shop knows */
+/* The parts-list entry of a design, by its full name with or without the car's; NULL = not a shop design. */
+const CdVisualPart *cr_vinyl_part(const CareerData *cd, const char *design, const char *car);
 uint32_t cr_vinyl_hash(const char *token);                       /* cd_hash of the upper-cased token */
 const CrVinyl *cr_vinyl_layer(const CareerState *s, int layer);  /* active car's layer, or NULL */
-/* Colour channels a design offers: 1 for artFactory styles, 3 (A/B/C) otherwise; -1 = not a design token. */
-int  cr_vinyl_design_colors(const char *design);
-/* Vinyl colour slot of a design channel: artFactory shares channel 0; others A -> 0, B -> 1, C -> 2. -1 = none. */
-int  cr_vinyl_color_channel(const char *design, int ch);
-/* Retail category of a design token (CR_VINYL_CAT_*), or -1 when no retail category admits the name.
- * `car` is the CARS/ folder the catalogue came from, used only to skip the leading "<CAR>_" segment
- * that retail names carry (GOLF_TEAR_002); pass NULL or "" for a bare family token (FLAME_005). */
-int  cr_vinyl_category(const char *design, const char *car);
-/* Unlock [inferred, docs/parity/VINYLS.md]: id 80 admits the buyable categories (tier 1), id 83 the exclusive
- * art (art factory, hoods/tops, unique, manufacturer; tier 2). */
+/* Unlocked for the shop: category of its group and level (docs/parity/VINYLS.md); rewards never are. */
 int  cr_vinyl_open(const CareerState *s, const CareerData *cd, const char *design, const char *car);
 /* Layer slots trade at a paint shop (the retail graphics shop sells paint and vinyls together). */
 int  cr_vinyl_shop_open(const CareerState *s, const CareerData *cd, int shop);
-/* Price of a design [inferred]: the `b` field of the gate that admits it (the paint price source). -1 = locked. */
+/* Layer that wears a design taking all four (CdVisualPart.full), -1 = none. */
+int  cr_vinyl_full_layer(const CareerState *s, const CareerData *cd);
+/* Language key of why this car cannot wear the design (carbon parts), 0 = it can. */
+uint32_t cr_vinyl_refusal(const CareerState *s, const CareerData *cd, const char *design, const char *car);
+/* Language key of what fitting this visual part would take off the car, 0 = nothing. Slot 9 with key 0 is any plain hood.
+ * CR_WARN_CARBON_KIT is itself the purchase question. */
+enum { CR_WARN_CARBON_KIT = (int)0xee2c85bbu };
+uint32_t cr_visual_warning(const CareerState *s, const CareerData *cd, unsigned slot, uint32_t key);
+/* Price of a design, -1 = locked. */
 int32_t cr_vinyl_price(const CareerState *s, const CareerData *cd, const char *design, const char *car);
 /* Validates shop, design, colour channels (open VINYL-group colours), funds and a real change; installs the layer
  * and debits the bank. design "" or NULL removes the layer (free). Returns CR_PERF_* (OWNED = no change). */

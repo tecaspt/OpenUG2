@@ -3,7 +3,7 @@
  * Player two drives one of the race's opponent slots: the slot's AiCar holds the pose, so drawing, vehicle contacts,
  * positions, the minimap and the results treat it like any other car. Only its driver differs: instead of
  * ai_race_step, lp_step runs the same full drivetrain as player one's car, with this player's own controls.
- * Circuit, Sprint and URL races only: drag and drift use other drive adapters. */
+ * Downhill drift uses a separate score state for each local driver. */
 #ifndef OPENUG2_LOCAL_PLAYER_H
 #define OPENUG2_LOCAL_PLAYER_H
 
@@ -72,10 +72,12 @@ static void lp_read_controls(LocalPlayer *p, const CxInput *cx, const Uint8 *key
 
 /* One simulation tick, in the order of player one's: controls, drivetrain and body, walls, ride pose. held: the car
  * stands on its brakes (countdown); racing: the race has started. */
-static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int racing, int held)
+static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int racing, int held,
+                    RrDrift *drift)
 {
     const N2Scene *scene = world->scene;
     float old[3] = {car->pos[0], car->pos[1], car->pos[2]}, z = car->pos[2];
+    float old_heading=car->head;
     float throttle = held ? fmaxf(0, p->throttle) : p->throttle, steer = held ? 0 : p->steer;
     const PhysSurface *want = world_ground_at(scene, old[0], old[1], old[2], &z) == WSURF_TERRAIN ? &PHYS_SURF_TERRAIN
                                                                                                  : &PHYS_SURF_ROAD;
@@ -95,11 +97,23 @@ static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int
     float before_wall[2]={car->vel[0],car->vel[1]};
     p->style_wall_impulse=0;
     if (racing) {
+        PhysWallContact contacts[8]={0};
+        WRailHit rail={0};
         float box[6] = {-car->half_length, -car->half_width, 0, car->half_length, car->half_width, car->height};
         float dz = car->ride_ready && !car->ride.contact_mask
                  ? (car->ride.vz - PHYS_RIDE_G/PHYS_TICKRATE)/PHYS_TICKRATE : 0;
         walls = world_body_walls_move(scene, old, car->pos, car->vel, car->head, box, car->pos[2] + .05f,
-            car->pos[2] + car->height, dz, world->obst, world->obstz, world->nobst, world->obstsrc, NULL, 0, NULL, &rails);
+            car->pos[2] + car->height, dz, world->obst, world->obstz, world->nobst, world->obstsrc,
+            drift?contacts:NULL, drift?8:0, drift?&rail:NULL, &rails);
+        if(drift) {
+            PhysWallContact hit=rail.contact;
+            for(int k=0;k<walls && k<8;k++)if(contacts[k].incoming_mps>hit.incoming_mps)hit=contacts[k];
+            if(hit.incoming_mps>0) {
+                const float normal[2]={hit.nx,hit.ny};
+                race_drift_wall_hit(drift,hit.incoming_mps,car->vel,p->drive.drivetrain.car.mass,
+                    car->half_length,car->half_width,car->head,remainderf(car->head-old_heading,6.2831853f),normal);
+            }
+        }
     }
     if (walls || rails) {
         float mass=p->drive.drivetrain.car.mass;

@@ -11,6 +11,17 @@
 extern "C" {
 #endif
 
+#ifdef N2_GLES
+/* Arm the selected target before its first clear. The sampled handle is owned
+ * by that target and readable only while it remains selected. */
+int rhi_gl_scene_depth_samples(int samples);   /* the sample count, up to samples, whose depth can be read; samples when none can */
+int rhi_gl_scene_depth_prepare(RhiSceneTarget target);
+RhiTexture rhi_gl_scene_depth_read(int width, int height);
+#ifdef RHI_GL_DEPTH_TEST
+void rhi_gl_scene_depth_test_fault(int fault);
+#endif
+#endif
+
 /* GL buffer object name behind a handle; 0 for {0} or a destroyed handle. */
 GLuint rhi_gl_buffer_name(RhiBuffer buf);
 

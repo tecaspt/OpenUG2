@@ -140,8 +140,33 @@ void n2_ios_apply_render_scale(SDL_Window *win) {
     ((void (*)(id, SEL))objc_msgSend)(view, sel_registerName("setNeedsLayout"));
     ((void (*)(id, SEL))objc_msgSend)(view, sel_registerName("layoutIfNeeded"));   /* SDL reallocates the GL buffers */
 }
+
+/* A window for messages shown before the game's own exists. Without one SDL opens a UIWindow of its own that belongs
+ * to no scene: iOS never shows it, and the app waits for ever behind a message nobody can see. */
+static SDL_Window *message_window_open(void) {
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO)) return NULL;
+    SDL_Window *win = SDL_CreateWindow("OpenUG2", 0, 0, 0, 0, SDL_WINDOW_FULLSCREEN_DESKTOP);
+    SDL_SysWMinfo info; SDL_VERSION(&info.version);
+    if (!win || !SDL_GetWindowWMInfo(win, &info) || info.subsystem != SDL_SYSWM_UIKIT) return win;
+    id uiwin = (id)info.info.uikit.window;
+    for (int i = 0; i < 100; i++) {   /* the scene may connect a moment after launch: at most five seconds */
+        n2_ios_attach_scene(uiwin);
+        if (!n2_responds(uiwin, "windowScene") ||
+            ((id (*)(id, SEL))objc_msgSend)(uiwin, sel_registerName("windowScene"))) break;
+        SDL_PumpEvents(); SDL_Delay(50);
+    }
+    SDL_PumpEvents();
+    return win;
+}
+static void message_window_close(SDL_Window *win) {
+    g_uiwindow = NULL;
+    if (win) SDL_DestroyWindow(win);
+    if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_QuitSubSystem(SDL_INIT_VIDEO);
+}
 #else
 void n2_ios_apply_render_scale(SDL_Window *win) { (void)win; }   /* ios-host check on Linux */
+static SDL_Window *message_window_open(void) { return NULL; }
+static void message_window_close(SDL_Window *win) { (void)win; }
 #endif
 
 void n2_ios_frame_gate(void) {
@@ -351,6 +376,9 @@ int n2_ios_startup(int *pargc, char ***pargv) {
         mb.numbuttons = 1;
         mb.buttons = &btn;
         int which = 0;
-        if (SDL_ShowMessageBox(&mb, &which) < 0) return 1;
+        mb.window = message_window_open();
+        int failed = SDL_ShowMessageBox(&mb, &which) < 0;
+        message_window_close(mb.window);
+        if (failed) return 1;
     }
 }

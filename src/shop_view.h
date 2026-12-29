@@ -63,14 +63,9 @@ static inline int shop_view_slot(int slot) {
     return slot > 0 && slot < CD_VISUAL_SLOTS ? slot : 0;
 }
 
-/* Row of the vinyl table for a design category, -1 for the common vinyl row. */
-static inline int shop_view_vinyl(int category) {
-    static const int row[SHOP_VIEW_VINYLS] = {
-        CR_VINYL_CAT_HOODS, CR_VINYL_CAT_MANUFACTURER, CR_VINYL_CAT_BODY, CR_VINYL_CAT_UNIQUE,
-        CR_VINYL_CAT_TOP, CR_VINYL_CAT_ARTFACTORY, CR_VINYL_CAT_CONTEST
-    };
-    for (int i = 0; i < SHOP_VIEW_VINYLS; i++) if (row[i] == category) return i;
-    return -1;
+/* Row of the vinyl table for a vinyl group, -1 for the common vinyl row (0x4a5567-0x4a5595). */
+static inline int shop_view_vinyl(int group) {
+    return group == 20 ? 0 : group >= 22 && group <= 27 ? group - 21 : -1;
 }
 
 static inline int shop_view_read(const unsigned char *p, ShopView *v) {

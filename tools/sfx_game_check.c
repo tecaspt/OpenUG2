@@ -43,7 +43,8 @@ int main(int argc, char **argv)
         in.road = sp * 0.35f;
         in.gear = t < 2 ? 1 : t < 6 ? 1 + (int)((t - 2) / 1.0) : t < 10 ? 4 : 1;
         if (b == (int)(6.0 * RATE / BLOCK)) in.hit = 0.45f;
-        if (t >= 7 && t < 9) in.skid = 0.30f;
+        in.tyre_sides = 2; in.tyre_mps[0] = in.speed; for (int i = 0; i < 3; i++) in.tyre_level[i] = 1;
+        if (t >= 7 && t < 9) { in.skid = 0.30f; in.tyre[0][0] = (TyreControls){0, .9f, .35f}; in.tyre[0][1] = (TyreControls){0, .45f, .35f}; }
         sfg_render(g, &in, buf + (size_t)b * BLOCK, BLOCK);
         if (t > 8.5 && t < 8.6) voices_slide = sfg_voices(g);
         if (t > 9.2 && voices_after < 0) voices_after = sfg_voices(g);
@@ -59,8 +60,8 @@ int main(int argc, char **argv)
     CHECK(cruise > 300.0, "road bed audible at speed (rms %.0f)", cruise);
     CHECK(crash > cruise * 1.2, "crash louder than the road bed (%.0f vs %.0f)", crash, cruise);
     CHECK(slide > ended * 1.3, "slide audible and gone after release (%.0f vs %.0f)", slide, ended);
-    CHECK(voices_slide == 2, "skid + road loops while sliding (%d)", voices_slide);
-    CHECK(voices_after == 1, "skid loop released after the slide (%d)", voices_after);
+    CHECK(voices_slide >= 5 && voices_slide <= 7, "limit and side loops of both sides + road while sliding (%d)", voices_slide);
+    CHECK(voices_after == 1, "tyre loops released after the slide (%d)", voices_after);
     long rail = 0;
     for (long i = 0; i < (long)nblk * BLOCK; i++) if (p[i] == 32767 || p[i] == -32768) rail++;
     printf("frames on a rail: %ld (%.3f%%)\n", rail, 100.0 * rail / ((double)nblk * BLOCK));

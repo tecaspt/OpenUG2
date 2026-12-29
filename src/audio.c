@@ -1,6 +1,7 @@
 #include "data_path.h"
 /* audio.c — OpenUG2 Audio module implementation. */
 #include "audio.h"
+#include "echo.h"
 #include "audio_pan.h"
 #include "pe_image.h"
 #include "sfx_game.h"
@@ -37,6 +38,12 @@ volatile int g_sfx_turbo_bank = -1;
 volatile float g_hit = 0.0f;
 volatile float g_skid = 0.0f;
 volatile float g_skid2 = 0.0f;
+volatile float g_tyre[2][2][3], g_tyre_mps[2];
+volatile int g_tyre_ground[2][2] = {{-1, -1}, {-1, -1}}, g_tyre_bank[2], g_tyre_sides = 2;
+void audio_tyres(int car, const TyreNoise *noise, float mps) {
+    for (int i = 0; i < 6; i++) g_tyre[car][i / 3][i % 3] = noise ? noise->control[i / 3][i % 3] : 0;
+    g_tyre_mps[car] = noise ? mps : 0;
+}
 volatile float g_scrape = 0.0f;
 SfxGame *volatile g_sfx_game = NULL;   /* M8: retail effects; NULL = synthesized effects only */
 volatile int g_sfx_gear = 0;
@@ -437,6 +444,72 @@ static const NisEngineKnot nis_engine_12[] = {
     {7795, 0}, {7079, 0}, {6360, 0}, {5649, 0}, {4927, 0}, {4210, 0},
 };
 
+/* Curves loaded once from a readable installed executable. */
+static NisEngineKnot nis_engine_9[57], nis_engine_13[48];
+static NisEngineKnot nis_engine_14[28], nis_engine_15[25];
+static int nis_engine_extra_loaded;
+
+static int nis_knots_match(const unsigned char *data, const NisEngineKnot *knots, size_t count) {
+    for (size_t i = 0; i < count; i++, data += 4) {
+        unsigned rpm = (unsigned)data[0] | (unsigned)data[1] << 8;
+        if (rpm != knots[i].rpm || data[2] != knots[i].throttle_pct || data[3]) return 0;
+    }
+    return 1;
+}
+
+static int nis_knots_read(const unsigned char *data, NisEngineKnot *knots, size_t count) {
+    for (size_t i = 0; i < count; i++, data += 4) {
+        unsigned rpm = (unsigned)data[0] | (unsigned)data[1] << 8;
+        if (!rpm || data[2] > 100 || data[3]) return 0;
+        knots[i].rpm = (uint16_t)rpm;
+        knots[i].throttle_pct = data[2];
+    }
+    return 1;
+}
+
+static int nis_engine_load_image(const unsigned char *data, size_t size) {
+    const size_t count8 = sizeof nis_engine_8 / sizeof *nis_engine_8;
+    const size_t count10 = sizeof nis_engine_10 / sizeof *nis_engine_10;
+    const size_t count12 = sizeof nis_engine_12 / sizeof *nis_engine_12;
+    const size_t count9 = sizeof nis_engine_9 / sizeof *nis_engine_9;
+    const size_t count13 = sizeof nis_engine_13 / sizeof *nis_engine_13;
+    const size_t count14 = sizeof nis_engine_14 / sizeof *nis_engine_14;
+    const size_t count15 = sizeof nis_engine_15 / sizeof *nis_engine_15;
+    size_t anchor8 = 0, anchor12 = 0;
+    unsigned matches8 = 0, matches12 = 0;
+
+    nis_engine_extra_loaded = 0;
+    if (size < 64 || data[0] != 'M' || data[1] != 'Z') return 0;
+    size_t pe = pe_u32(data + 60);
+    if (pe > size - 4 || memcmp(data + pe, "PE\0\0", 4)) return 0;
+    for (size_t i = 0; i + count8 * 4 <= size; i += 4) {
+        if (nis_knots_match(data + i, nis_engine_8, count8)) { anchor8 = i; matches8++; }
+    }
+    for (size_t i = 0; i + count12 * 4 <= size; i += 4) {
+        if (nis_knots_match(data + i, nis_engine_12, count12)) { anchor12 = i; matches12++; }
+    }
+    if (matches8 != 1 || matches12 != 1) return 0;
+
+    size_t offset9 = anchor8 + count8 * 4;
+    size_t offset10 = offset9 + ((count9 * 4 + 7) & ~(size_t)7);
+    size_t offset13 = anchor12 + count12 * 4;
+    size_t offset14 = offset13 + count13 * 4;
+    size_t offset15 = offset14 + count14 * 4;
+    if (offset10 > size || count10 * 4 > size - offset10 ||
+        offset15 > size || count15 * 4 > size - offset15 ||
+        !nis_knots_match(data + offset10, nis_engine_10, count10)) return 0;
+    if (!nis_knots_read(data + offset9, nis_engine_9, count9) ||
+        !nis_knots_read(data + offset13, nis_engine_13, count13) ||
+        !nis_knots_read(data + offset14, nis_engine_14, count14) ||
+        !nis_knots_read(data + offset15, nis_engine_15, count15)) return 0;
+    nis_engine_extra_loaded = 1;
+    return 1;
+}
+
+int audio_nis_engine_available(unsigned pattern) {
+    return nis_engine_extra_loaded && (pattern == 9 || (pattern >= 13 && pattern <= 15));
+}
+
 int audio_nis_engine_sample(unsigned pattern, unsigned update, float *out_rpm, float *out_load) {
     const NisEngineKnot *knots;
     unsigned spans;
@@ -465,6 +538,11 @@ int audio_nis_engine_sample(unsigned pattern, unsigned update, float *out_rpm, f
         knots = nis_engine_8;
         spans = sizeof nis_engine_8 / sizeof *nis_engine_8 - 1;
         break;
+    case 9:
+        if (!nis_engine_extra_loaded) return 0;
+        knots = nis_engine_9;
+        spans = sizeof nis_engine_9 / sizeof *nis_engine_9 - 1;
+        break;
     case 10:
         knots = nis_engine_10;
         spans = sizeof nis_engine_10 / sizeof *nis_engine_10 - 1;
@@ -476,6 +554,21 @@ int audio_nis_engine_sample(unsigned pattern, unsigned update, float *out_rpm, f
     case 12:
         knots = nis_engine_12;
         spans = sizeof nis_engine_12 / sizeof *nis_engine_12 - 1;
+        break;
+    case 13:
+        if (!nis_engine_extra_loaded) return 0;
+        knots = nis_engine_13;
+        spans = sizeof nis_engine_13 / sizeof *nis_engine_13 - 1;
+        break;
+    case 14:
+        if (!nis_engine_extra_loaded) return 0;
+        knots = nis_engine_14;
+        spans = sizeof nis_engine_14 / sizeof *nis_engine_14 - 1;
+        break;
+    case 15:
+        if (!nis_engine_extra_loaded) return 0;
+        knots = nis_engine_15;
+        spans = sizeof nis_engine_15 / sizeof *nis_engine_15 - 1;
         break;
     default:
         return 0;
@@ -907,6 +1000,10 @@ static int engine_car_row(const char *carname) {
         }
     return -1;
 }
+int audio_car_sound_class(const char *carname) {
+    int row = engine_car_row(carname);
+    return row < 0 ? 0 : ENG_CARS[row].sound_class;
+}
 int audio_engine_record_index(const char *carname, int level) {
     int row = engine_car_row(carname);
     if (level < 0) { level = 0; } if (level > 3) level = 3;
@@ -1072,10 +1169,7 @@ int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *o
     return 1;
 }
 
-/* The user's own speed2.exe, or NULL. The caller frees it. */
-static unsigned char *read_exe(const char *dataroot, size_t *size) {
-    char path[1024];
-    if (snprintf(path, sizeof path, "%s/speed2.exe", dataroot) >= (int)sizeof path) return NULL;
+static unsigned char *read_exe_path(const char *path, size_t *size) {
     FILE *f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
@@ -1084,6 +1178,79 @@ static unsigned char *read_exe(const char *dataroot, size_t *size) {
     fclose(f);
     *size = d ? (size_t)len : 0;
     return d;
+}
+
+/* The user's own speed2.exe, or NULL. The caller frees it. */
+static unsigned char *read_exe(const char *dataroot, size_t *size) {
+    char path[1024];
+    if (snprintf(path, sizeof path, "%s/speed2.exe", dataroot) >= (int)sizeof path) return NULL;
+    return read_exe_path(path, size);
+}
+
+int audio_nis_engine_load(const char *dataroot) {
+    const char *path = getenv("OPENUG2_NIS_EXE");
+    size_t size = 0;
+    unsigned char *data = path && *path ? read_exe_path(path, &size) : read_exe(dataroot, &size);
+    nis_engine_extra_loaded = 0;
+    if (!data) return 0;
+    int loaded = nis_engine_load_image(data, size);
+    free(data);
+    return loaded;
+}
+
+/* ---- echo of the surroundings (echo.h) ----
+ * The main thread owns map and fade and publishes place and strength; the callback owns the running graph. */
+static EchoGraph echo_graph[ECHO_PLACES];
+static EchoMemory echo_memory;
+static EchoMap echo_map;
+static EchoFade echo_fade = {.places = ECHO_PLACES_BUILTIN};
+static volatile int echo_place = -1;
+static volatile float echo_level;
+static int echo_running = -1;
+static float echo_send;
+
+static unsigned char *read_small(const char *path, long *size) {
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
+    unsigned char *d = len > 0 && len < 16*1024*1024 ? malloc((size_t)len) : NULL;
+    if (d && fread(d, 1, (size_t)len, f) != (size_t)len) { free(d); d = NULL; }
+    fclose(f);
+    *size = d ? len : 0;
+    return d;
+}
+void audio_echo_track(SDL_AudioDeviceID adev, const char *dataroot, const char *stem, const unsigned char *track, long size) {
+    static int tried;
+    char path[1200]; long len = 0;
+    if (!tried) {
+        EchoGraph graph[ECHO_PLACES]; int found = 0;
+        tried = 1;
+        for (int i = 0; i < ECHO_PLACES; i++) {
+            snprintf(path, sizeof path, "%.1000s/SOUND/FXEDIT/%s.fx", dataroot, ECHO_FILE[i]);
+            unsigned char *d = read_small(path, &len);
+            if (!d || !echo_graph_read(d, (size_t)len, ECHO_RATE, &graph[i])) { memset(&graph[i], 0, sizeof graph[i]); } else found++;
+            free(d);
+        }
+        size_t n = 0; unsigned char *exe = read_exe(dataroot, &n);
+        int own = exe && echo_places_read(pe_at(exe, n, 0x7f3778, 24 * ECHO_PLACES), echo_fade.places);
+        free(exe);
+        if (adev) SDL_LockAudioDevice(adev);
+        memcpy(echo_graph, graph, sizeof echo_graph);
+        if (adev) SDL_UnlockAudioDevice(adev);
+        printf("echo: %d of %d places, levels %s\n", found, ECHO_PLACES, own ? "from the player's game" : "built in");
+    }
+    snprintf(path, sizeof path, "%.1000s/TRACKS/ROUTES%.40s/PathsFreeRoam.bin", dataroot, stem);
+    unsigned char *paths = read_small(path, &len);
+    echo_map_free(&echo_map);
+    echo_map_load(&echo_map, track, size, paths, len);
+    free(paths);
+    echo_fade.started = 0; echo_level = 0;
+    printf("echo: %s has %d zones, %d map cells\n", stem, echo_map.zones, echo_map.rows);
+}
+void audio_echo(float x, float y, float z, float dt) {
+    if (!echo_map.rows && !echo_map.zones) return;
+    echo_fade_tick(&echo_fade, &echo_map, x, y, z, dt);
+    echo_place = echo_fade.place; echo_level = echo_fade.level;
 }
 
 static int engine_record_exact(const char *dataroot, int index, EngineRecord *out) {
@@ -1717,7 +1884,7 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
     static SfxGame *effects;
     static AuxAudio aux;
     static RoadAudio road;
-    static float saved[8];
+    static float saved[8], saved_tyre[2][2][3];
     static int saved_surface_valid, saved_surface[2], saved_turbo, saved_nos, saved_variant;
     if (!device) return;
     SDL_LockAudioDevice(device);
@@ -1731,6 +1898,7 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
         saved[0] = g_hit; saved[1] = g_skid; saved[2] = g_scrape;
         saved[3] = g_road_vol; saved[4] = g_road_mps; saved[5] = g_sfx_gear;
         saved[6]=contact_scrape_level;saved[7]=contact_scrape_gain;
+        for (int i = 0; i < 12; i++) saved_tyre[i/6][i/3%2][i%3] = g_tyre[i/6][i/3%2][i%3];
         saved_surface_valid=g_road_surface_valid; saved_surface[0]=g_road_surface[0]; saved_surface[1]=g_road_surface[1];
         saved_turbo=g_turbo_present; saved_nos=g_nitrous_active; saved_variant=g_nitrous_variant;
         effects=g_sfx_game;
@@ -1741,7 +1909,7 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
     if (active && mode) {
         sfg_replay(g_sfx_game, 2);
         memset(&g_aux, 0, sizeof g_aux); memset(&road_audio, 0, sizeof road_audio);
-        g_hit = g_skid = g_scrape = 0;
+        g_hit = g_skid = g_scrape = 0; audio_tyres(0, NULL, 0); audio_tyres(1, NULL, 0);
         contact_scrape_level=contact_scrape_gain=0;
         g_road_surface_valid=0; g_nitrous_active=0;
     }
@@ -1753,6 +1921,7 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
         g_hit = saved[0]; g_skid = saved[1]; g_scrape = saved[2];
         g_road_vol = saved[3]; g_road_mps = saved[4]; g_sfx_gear = (int)saved[5];
         contact_scrape_level=saved[6];contact_scrape_gain=saved[7];
+        for (int i = 0; i < 12; i++) g_tyre[i/6][i/3%2][i%3] = saved_tyre[i/6][i/3%2][i%3];
         g_road_surface_valid=saved_surface_valid; g_road_surface[0]=saved_surface[0]; g_road_surface[1]=saved_surface[1];
         g_turbo_present=saved_turbo; g_nitrous_active=saved_nos; g_nitrous_variant=saved_variant;
         active = 0;
@@ -1775,6 +1944,11 @@ static void audio_game_mix(int n) {
     if (sg) {
         unsigned gr = sfg_groups(sg);
         sfx_in.hit = g_hit; sfx_in.skid = skid; sfx_in.skid2 = g_skid2; sfx_in.road = road; sfx_in.gear = g_sfx_gear; sfx_in.master = g_sfx_master;
+        for (int i = 0; i < 4; i++) sfx_in.tyre[i / 2][i % 2] = (TyreControls){g_tyre[i / 2][i % 2][0], g_tyre[i / 2][i % 2][1], g_tyre[i / 2][i % 2][2]};
+        for (int i = 0; i < 2; i++) { sfx_in.tyre_mps[i] = g_tyre_mps[i]; sfx_in.tyre_bank[i] = g_tyre_bank[i]; }
+        for (int i = 0; i < 2; i++) { sfx_in.tyre_ground[0][i] = g_road_surface_valid ? g_road_surface[i] : -1; sfx_in.tyre_ground[1][i] = g_tyre_ground[1][i]; }
+        sfx_in.tyre_sides = g_tyre_sides;
+        for (int i = 0; i < 3; i++) sfx_in.tyre_level[i] = g_levels.tyre[i];
         sfx_in.shift_bank = g_sfx_shift_bank;
         sfx_in.turbo_present=g_turbo_present; sfx_in.turbo_bank=g_sfx_turbo_bank;
         sfx_in.turbo_rpm=e->current_rpm; sfx_in.turbo_load=e->load;
@@ -1794,6 +1968,9 @@ static void audio_game_mix(int n) {
     if (!sg || !(sfg_groups(sg) & SFG_HAS_SKID)) skid += g_skid2;
     road *= g_sfx_master * g_tire_gain; skid *= g_sfx_master * g_tire_gain;   /* the synthesized stand-ins */
     if (g_hit > hit) { hit = g_hit; } g_hit = 0.0f;   /* latch a new collision */
+    if (echo_place != echo_running) { echo_running = echo_place; echo_send = 0; memset(&echo_memory, 0, sizeof echo_memory); }
+    const EchoGraph *echo = echo_running >= 0 && echo_graph[echo_running].nodes ? &echo_graph[echo_running] : NULL;
+    float send_to = echo_level * g_levels.engine / 0.707f, send_step = (send_to - echo_send) / (float)n;   /* before the pan */
     for (int i = 0; i < n; i++) {
         /* engine inertia: revs chase the target (~110ms), load a bit faster */
         e->current_rpm  += (target - e->current_rpm)  * 0.0002f;
@@ -1899,8 +2076,10 @@ static void audio_game_mix(int n) {
         scrape+=(wall-scrape)*.0005f;scrape_lp+=(nz-scrape_lp)*.03f;
         /* only the engine sits on the full-scale level; aux and effects keep their scale */
         float sample = eng*32767.0f + (aux*0.66f + env + scr + (thud*.8f + scrape_lp*scrape)*g_sfx_master)*11000.0f;
-        if (output_channels == 2) g_mix[2*i] = g_mix[2*i+1] = sample;
-        else g_mix[i] = sample;
+        float left = 0, right = 0;
+        if (echo) { echo_send += send_step; echo_step(echo, &echo_memory, eng * echo_send * 32767.0f, &left, &right); }
+        if (output_channels == 2) { g_mix[2*i] = sample + left; g_mix[2*i+1] = sample + right; }
+        else g_mix[i] = sample + (left + right) * .5f;
     }
     road_audio = (RoadAudio){hit, lp, hit_lp, scrape, scrape_lp, hp, sq};
     opponents_render(g_mix, n, master);

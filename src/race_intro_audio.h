@@ -5,10 +5,10 @@
 #include "audio.h"
 #include "nis_anim.h"
 
-/* The installed scene IDs 9 and 13-15 have no recovered curve. Use the first
- * race-intro rev response for those IDs [inferred], preserving their timing. */
+/* Use the generic response if a readable executable was unavailable. */
 static inline unsigned race_scene_engine_pattern(unsigned pattern) {
-    if (pattern == 9 || pattern == 13 || pattern == 14 || pattern == 15) pattern = 5;
+    if ((pattern == 9 || (pattern >= 13 && pattern <= 15)) &&
+        !audio_nis_engine_available(pattern)) pattern = 5;
     return pattern;
 }
 static inline int race_scene_engine_sample(unsigned pattern, unsigned update, float *rpm, float *load) {

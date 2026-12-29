@@ -267,6 +267,7 @@ void fem_set_gauge_car(FeMenu *,float limiter,float redline,int imperial);
 int fem_visual_preview(const FeMenu *,unsigned *slot,uint32_t *key);
 int fem_garage_take(FeMenu *,GarageRequest *);
 void fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
+int fem_open_slot(const FeMenu *);   /* slot whose panels stand open */
 int fem_panel_slot(const FeMenu *);
 /* Slot whose parts or colours are open, for the part view; -1 on the category
  * pages. `vinyl` receives the design category of the vinyl pages, else -1. */
@@ -306,6 +307,7 @@ typedef struct FeChoice {
     int track_map_ids[GC_MAX_EVENTS], map_textures[GC_MAX_EVENTS];
     UgBuf map_buffers[GC_MAX_EVENTS]; int nmap_buffers;
     int split;                           /* split screen: whose car is being chosen (1 or 2), 0 = one player */
+    int split_session;                   /* split-screen event selection, independent of car selection */
     char split_title[96];
     int lan_create, password_on;
     uint8_t outrun_target, outrun_minutes;

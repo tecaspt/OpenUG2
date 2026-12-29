@@ -221,6 +221,13 @@ int race_intro_step(RaceIntro *ri) {
 }
 int race_intro_cinematic(const RaceIntro *ri) { return ri->ready && ri->running && ri->tick < 2*ri->c; }
 
+int race_intro_tail_tick(const RaceIntro *ri, int tick, float speed_mps,
+                         float dt, float *travel) {
+    if (tick < 0 || tick > 2*ri->a) return -1;
+    if (speed_mps >= 0.0f && speed_mps <= 1000.0f) *travel += dt * speed_mps;
+    return *travel > 40.0f ? -1 : tick;
+}
+
 int race_intro_car_pose(const RaceIntro *ri, int car, float pos[3], float *heading) {
     if (car < 0 || car >= ri->npath) return 0;
     float local[3], yaw, c = cosf(ri->anchor.yaw), s = sinf(ri->anchor.yaw);

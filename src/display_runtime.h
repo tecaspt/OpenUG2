@@ -8,6 +8,8 @@ typedef struct {
     int texture_filter; /* 0 bilinear, 1 trilinear, 2 anisotropic */
     int car_low, world_low; /* world_low awaits visual-only instance selection */
     int particles; /* Applied at startup before any menu needs to be built. */
+    int horizon;   /* coloured glow in the sky over far districts */
+    int depth_of_field;
 } DisplayRuntime;
 
 DisplayRuntime display_runtime(const StGraphics *graphics);

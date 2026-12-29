@@ -2,8 +2,70 @@
 #include "race.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 static int near(float a,float b){return fabsf(a-b)<.0002f;}
+static void put_word(unsigned char *p,uint32_t word) {
+    for(int k=0;k<4;k++)p[k]=(unsigned char)(word>>(8*k));
+}
+static void test_downhill(void) {
+    enum { ROW = 52, SIZE = RR_DOWNHILL_COURSES*ROW };
+    unsigned char fixture[2*SIZE]={0};
+    for(int k=0;k<RR_DOWNHILL_COURSES;k++) {
+        unsigned char *row=fixture+k*ROW;
+        put_word(row,RR_DOWNHILL_FIRST+k);
+        for(int i=0;i<12;i++) {
+            float value=1000.f+100*k+10*i;
+            uint32_t bits;
+            memcpy(&bits,&value,sizeof bits);
+            put_word(row+4+4*i,bits);
+        }
+    }
+    RrDownhillData data;
+    assert(!rr_downhill_parse(fixture,SIZE-1,&data) && !data.loaded);
+    assert(rr_downhill_parse(fixture,SIZE,&data));
+    memcpy(fixture+SIZE,fixture,SIZE);
+    RrDownhillData ambiguous;
+    assert(!rr_downhill_parse(fixture,sizeof fixture,&ambiguous) && !ambiguous.loaded);
+    char names[RR_RACER_NAME_COUNT][32];
+    for(int k=0;k<RR_RACER_NAME_COUNT;k++)snprintf(names[k],32,"Driver %d",k);
+    RrDownhillRivals rivals;
+    rr_downhill_init(&rivals,&data,4176,1,0,1,2,names,7);
+    assert(rivals.count==3 && rivals.score[0]==1250);
+    assert(near(rivals.score[1],1187.5f) && near(rivals.score[2],1125));
+    for(int k=0;k<rivals.count;k++)for(int j=0;j<k;j++)
+        assert(strcmp(rivals.name[k],rivals.name[j]));
+    assert(rr_downhill_place(&rivals,0)==4);
+    assert(rr_downhill_place(&rivals,1150)==3);
+    assert(rr_downhill_place(&rivals,1200)==2);
+    assert(rr_downhill_place(&rivals,1251)==1);
+    assert(rivals.score[0]==1250);
+    rr_downhill_init(&rivals,&data,4176,2,0,1,2,names,7);
+    assert(!rivals.count);
+    rr_downhill_init(&rivals,&data,4176,1,1,1,2,names,7);
+    assert(!rivals.count);
+    rr_downhill_init(&rivals,&data,4180,1,0,1,2,names,7);
+    assert(!rivals.count);
+    /* a folder without a readable program still gives everybody rivals, in rising difficulty */
+    assert(!rr_downhill_load("/nonexistent",&data) && data.loaded);
+    for(int course=0;course<RR_DOWNHILL_COURSES;course++)for(int car=0;car<4;car++) {
+        const float *row=data.score[course][car];
+        assert(row[0]>=10000 && row[0]<row[1] && row[1]<row[2] && row[2]<=RR_SCORE_LIMIT);
+        assert(!car || row[1]<data.score[course][car-1][1]);
+    }
+    rr_downhill_init(&rivals,&data,4174,1,0,0,1,names,7);assert(rivals.count==3 && rivals.score[0]==60000);
+    const char *exe=getenv("OPENUG2_DRIFT_EXE");
+    const char *root=getenv("OPENUG2_DATA");
+    if(exe && *exe && root && *root) {
+        assert(rr_downhill_load(root,&data) && rr_racer_names_load(root,names));
+        rr_downhill_init(&rivals,&data,4174,1,0,0,1,names,7);
+        assert(rivals.count==3 && rivals.score[0]==60000);
+        puts("race_drift_rules_test: original downhill executable rows and installed names PASS");
+    }
+}
 int main(void) {
+    assert(rr_drift_angle(0,-.001f,.001f)==0 && rr_drift_angle(5,5,7.07f)>.78f);   /* standing still is no slide */
+    test_downhill();
     /* A missing collision index and no traffic supply neutral inputs. Compare
        the actual scoring update with the legacy path over repeated ticks. */
     RrDrift legacy_neutral={0},supplied_neutral={0};

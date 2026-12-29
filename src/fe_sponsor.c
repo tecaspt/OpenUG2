@@ -259,17 +259,19 @@ int fsp_input(FeSponsor *p, int in)
         if (p->sel != old) p->detail_first = 0;
         return FSP_NONE;
     }
-    /* The reward screen forwards list input at 0x495c5f-0x495c66;
+    /* The reward and the choice screen forward list input at 0x495c5f-0x495c66 and 0x4c1365;
      * 0x544880-0x5448a6 clamps the first row to the available window. */
-    if (p->rewards && (in == 5 || in == 6)) {
+    if ((p->rewards || p->page) && (in == 5 || in == 6)) {
         int max = p->detail_count > 9 ? p->detail_count - 9 : 0;
         if (in == 5 && p->detail_first > 0) p->detail_first--;
         if (in == 6 && p->detail_first < max) p->detail_first++;
         return FSP_NONE;
     }
     if (p->page == 1 && p->n) {
-        if ((in == FES_IN_LEFT || in == 5) && p->sel > 0) p->sel--;
-        if ((in == FES_IN_RIGHT || in == 6) && p->sel + 1 < p->n) p->sel++;
+        int old = p->sel;
+        if (in == FES_IN_LEFT && p->sel > 0) p->sel--;
+        if (in == FES_IN_RIGHT && p->sel + 1 < p->n) p->sel++;
+        if (p->sel != old) p->detail_first = 0;
     }
     if (in != FES_IN_ACCEPT) return FSP_NONE;
     /* Empty/unresolved host lists have no safe retail analogue: refresh
@@ -418,14 +420,16 @@ int fsp_sync(FeSponsor *p, GvScreen *s)
     int first_row = ug_scene_find_name(&s->scene, 0xfcc58ddau);
     const UgFace *previous = ug_text_face();
     if (first_row >= 0) ug_text_set_face(s->scene.nodes[first_row].face);
-    SponsorMeasure measure = {.58f, a};
+    /* The list takes the row object's own line width less 16, in unscaled font units (0x5200a4, 0x49d2e7). */
+    float line = first_row >= 0 ? (float)s->scene.nodes[first_row].obj->max_width - 16 : 0;
+    SponsorMeasure measure = {1, a};
     char wrapped[2048];
-    fsp_wrap_text(wrapped, sizeof wrapped, p->body, 250, sponsor_measure, &measure);
+    fsp_wrap_text(wrapped, sizeof wrapped, p->body, line > 0 ? line : 346, sponsor_measure, &measure);
     ug_text_set_face(previous);
     p->detail_count = fsp_detail_row_count(p->body, wrapped);
     if (p->detail_first > p->detail_count - 9)
         p->detail_first = p->detail_count > 9 ? p->detail_count - 9 : 0;
-    if (p->rewards) fsp_scrollbar(&s->scene, p->detail_count, p->detail_first);
+    fsp_scrollbar(&s->scene, p->detail_count, p->detail_first);
     fsp_project_rows_at(p->detail_rows, wrapped, p->detail_first);
     for (int k = 0; k < 9; k++)
         set_text(s, 0xfcc58ddau + (uint32_t)k, p->detail_rows[k]);
