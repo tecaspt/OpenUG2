@@ -8691,7 +8691,9 @@ int main(int argc, char **argv) {
     char circlist[MAXCIRC][256]; int selcirc = 0;
     int ncirc = res_list_circuits(troot, trackname, circlist, MAXCIRC);
     GpsGraph gps_graph={0};
-    int gps_path[8192], gps_debug_path[8192];
+    /* These buffers belong to the single game loop. Keep them off the iPad
+       main stack, which also has to fit the world loader and the HUD. */
+    static int gps_path[8192], gps_debug_path[8192];
     if(world2)gps_graph_load(&gps_graph,troot);
     /* Retail route network for the free-roam city (docs/parity/GPS-CAPTURE-2.md): searched first,
        the merged RoutesFreeRoam graph stays as fallback. */
@@ -8705,7 +8707,7 @@ int main(int argc, char **argv) {
     AiRoadNet roam_roads={0}, race_traffic_roads={0};
     const AiRoadNet *race_traffic_net=&roam_roads;
     if(world2)ai_roads_load(&roam_roads,troot);
-    CarSwitchCandidate traffic[N_ROAM_VISUALS+N_RACE_AI]={0};
+    static CarSwitchCandidate traffic[N_ROAM_VISUALS+N_RACE_AI];
     GpuMesh traffic_wheelmesh[N_ROAM_VISUALS+N_RACE_AI]={0};
     int traffic_loaded=world2 && roam_roads.n;
     if(traffic_loaded) {
@@ -9980,7 +9982,8 @@ int main(int argc, char **argv) {
     if (!outrun_voice_rng) outrun_voice_rng = 1;
     /* Retail front end (M1 Phase 3): catalogue, menu, launch state machine, touch overlay. */
     FeMenu *fem = NULL;
-    StProfile mirror_session_profile;st_profile_defaults(&mirror_session_profile,0);
+    static StProfile mirror_session_profile;
+    st_profile_defaults(&mirror_session_profile,0);
     mirror_session_profile.player[0].transmission=dev_manual;
     GameFlow gflow;
     UiFlat *uflat = uf_create();
@@ -10316,7 +10319,7 @@ int main(int argc, char **argv) {
     RDASwapRecord rda_swaps[RDA_MAX_SWAPS];
     int rda_nswaps = 0, rda_failed = 0;
     long rda_frame = 0;
-    int rda_nav_path[4096]; int rda_nav_n = 0, rda_nav_at = 0;
+    static int rda_nav_path[4096]; int rda_nav_n = 0, rda_nav_at = 0;
     float rda_target[3] = {0}; /* current nav target XYZ */
     int rda_have_target = 0;
     float rda_visited_centers[8][2]; int rda_visited_n = 0;
@@ -13249,7 +13252,9 @@ int main(int argc, char **argv) {
                 const char *next_track = tracklist[requested];
                 WorldResident *next_resident = NULL;
                 float next_spawn[3], next_heading = 0.0f;
-                WorldCity next_city; memset(&next_city, 0, sizeof next_city);
+                /* Only this thread commits a map switch. The staging city
+                   owns its allocations until the load succeeds. */
+                static WorldCity next_city;
                 if (!world2) {
                     fprintf(stderr, "track switch requires the resident world; keeping %s\n",
                             trackname);
@@ -13276,16 +13281,16 @@ int main(int argc, char **argv) {
                     fprintf(stderr, "track switch failed for %s; keeping %s\n",
                             next_track, trackname);
                 } else {
-                    WorldCity old_city = world.city;
                     WorldResident *old_resident = NULL;
                     world_resident_activate(&active_resident, &next_resident);
                     style_reset = 1;
                     old_resident = next_resident;
                     world.neighborhood = active_resident->world;
+                    world_city_free(&world.city);
                     world.city = next_city;
+                    memset(&next_city, 0, sizeof next_city);
                     career_roads_changed=1;
                     career_traffic_closures(&traffic_world,&world);
-                    world_city_free(&old_city);
                     world_props_reset();
                     if (retired_resident) world_resident_free(retired_resident);
                     retired_resident = old_resident;
@@ -13326,7 +13331,7 @@ int main(int argc, char **argv) {
                     trackname = next_track; seltrack = requested;
                     resident_args.trackname = trackname;
                     /* The HUD borrows this city's nav graph for race-map bakes;
-                       the previous one was freed with old_city above. */
+                       the previous one was freed above. */
                     if (hud) city_map_apply(hud, &scene, &world.city, trackname, city_map_size);
                 if (career_airport_survey) {
                     /* Read-only census of the airport complex, in the world frame the renderer draws and the
