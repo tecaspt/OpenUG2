@@ -213,6 +213,8 @@ typedef struct Drivetrain {
     float omega_e;              /* engine speed */
     float throttle_mult;        /* mc */
     int   nos_level;            /* nitrous burn level 0..3, set by the host each frame (0 = off) */
+    int   drag_start;           /* neutral revving before the manual drag gearbox takes over */
+    float drag_start_heat;      /* carried to the running car at launch */
     int   limiter;              /* Lambda */
     float feedback;             /* Phi */
     float throttle;             /* shaped t */

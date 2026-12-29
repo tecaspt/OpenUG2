@@ -1141,15 +1141,19 @@ static const CrUniqueChoice *award_choice(const FeMenu *m)
     return &m->award_choices[m->award_choice];
 }
 
+/* These screens keep the assembled Main car as well as the room. Car Select supplies its own preview. */
+int fem_uses_main_preview(FemScreen screen) {
+    return screen == FEM_SCR_MAIN || screen == FEM_SCR_CAREER ||
+           screen == FEM_SCR_QR_MODE || screen == FEM_SCR_QR_TRACK || screen == FEM_SCR_QR_OPTIONS ||
+           screen == FEM_SCR_OPTIONS || screen == FEM_SCR_PROFILE;
+}
+
 int fem_uses_showroom(const FeMenu *m) {
     FemScreen screen = fem_screen(m);
     const CrUniqueChoice *choice = award_choice(m);
-    return screen == FEM_SCR_MAIN || screen == FEM_SCR_QR_CAR || screen == FEM_SCR_CAREER ||
+    return fem_uses_main_preview(screen) || screen == FEM_SCR_QR_CAR ||
            screen == FEM_SCR_CAREER_PAINT || screen == FEM_SCR_CAREER_VINYL ||
-           /* Retail keeps the main-menu scene up behind every front-end sub-menu (gate 0x630e40 -> 0x620ae0). */
-           screen == FEM_SCR_QR_MODE || screen == FEM_SCR_QR_TRACK || screen == FEM_SCR_QR_OPTIONS ||
-           screen == FEM_SCR_OPTIONS || screen == FEM_SCR_PROFILE || screen == FEM_SCR_LAN || screen == FEM_SCR_LAN_ROOM ||
-           (choice && choice->key);
+           screen == FEM_SCR_LAN || screen == FEM_SCR_LAN_ROOM || (choice && choice->key);
 }
 int fem_in_career_shop(const FeMenu *m) {
     FemScreen s = fem_screen(m);

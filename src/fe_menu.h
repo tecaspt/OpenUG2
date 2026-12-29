@@ -85,6 +85,7 @@ int fem_browse(const FeMenu *m);
 FemScreen fem_screen(const FeMenu *m);
 /* A career shop screen: its own retail room shows behind it. */
 int fem_in_career_shop(const FeMenu *m);
+int fem_uses_main_preview(FemScreen screen);
 int fem_uses_showroom(const FeMenu *m);
 int fem_wants_picture(const FeMenu *m);
 int fem_showroom_car_ready(const FeMenu *m, const char *car);

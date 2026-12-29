@@ -3,6 +3,7 @@
  * and docs/cleanroom-driving-physics/IMPL_DESIGN.md. Section tags "S1-x.y"
  * refer to that spec. Persistent state is binary32, intermediates are double. */
 #include "drivetrain.h"
+#include "race_rules.h"
 #include "tire_marks.h"
 
 #include <math.h>
@@ -155,8 +156,8 @@ double drv_nos_kappa(int level) {
     static const double k[3]={1.0,1.4,1.7};
     return level>=1&&level<=3?k[level-1]:1.0;
 }
-/* S1-3.3 (over-rev adjustment deferred, S1-9); nitrous term per docs/parity/PERF-PAINT.md */
-double drv_engine_torque_nos_at(const DrvCar *car, const DrvTune *tune, int gear, int limiter, double rpm, double u, int level) {
+/* S1-3.3; nitrous term per docs/parity/PERF-PAINT.md */
+static double engine_torque_at(const DrvCar *car, const DrvTune *tune, int gear, int limiter, double rpm, double u, int level, float power) {
     const double G = tune->torque_scale, B = tune->torque_bonus ? 1.05 : 1.0;
     if (limiter) u = 0.0;
     double ton = drv_curve(car->torque, DRV_TORQUE_SAMPLES, car->idle_rpm, car->max_rpm, rpm) * G * B * u;
@@ -164,11 +165,15 @@ double drv_engine_torque_nos_at(const DrvCar *car, const DrvTune *tune, int gear
         double shape = drv_curve(nos_curve, 9, car->idle_rpm, car->shift_rpm, rpm);
         ton += drv_nos_kappa(level) * (double)car->nos_torque * shape * u;
     }
+    ton *= power;   /* Heat reduces drive torque before engine braking */
     double toff = -(1.0 - u) * drv_curve(car->engine_brake, DRV_BRAKE_SAMPLES, car->idle_rpm, car->max_rpm, rpm);
     if (limiter) toff *= 2.0;
     double te = ton + toff;
     if (te < 0.0 && !limiter) te *= (gear == DRV_GEAR_N) ? 0.65 : 0.85;
     return te;
+}
+double drv_engine_torque_nos_at(const DrvCar *car, const DrvTune *tune, int gear, int limiter, double rpm, double u, int level) {
+    return engine_torque_at(car, tune, gear, limiter, rpm, u, level, 1);
 }
 double drv_engine_torque_at(const DrvCar *car, const DrvTune *tune, int gear, int limiter, double rpm, double u) {
     return drv_engine_torque_nos_at(car, tune, gear, limiter, rpm, u, 0);
@@ -311,7 +316,9 @@ double drv_wheel_side_speed(const Drivetrain *d) {
 
 double drv_engine_torque(const Drivetrain *d) {
     double rpm = (double)(float)(d->omega_e * DRV_KR);
-    return drv_engine_torque_nos_at(&d->car, &d->tune, d->gear, d->limiter, rpm, (double)(d->throttle_mult * d->throttle), d->nos_level);
+    float power = d->drag_start ? rr_drag_heat_power(d->drag_start_heat) : 1;
+    return engine_torque_at(&d->car, &d->tune, d->gear, d->limiter, rpm,
+                            (double)(d->throttle_mult * d->throttle), d->nos_level, power);
 }
 
 /* ===================================================================== */
@@ -531,6 +538,11 @@ void drv_integrate(Drivetrain *d, float h) {
     /* 0x5a0f30: once per substep, after the limiter update, clamped omega */
     turbo_tick(&d->turbo, h, (float)(d->omega_e * DRV_KR), d->throttle_mult * d->throttle,
                d->limiter, d->car.idle_rpm, d->car.max_rpm);
+    /* Update after the limiter and turbo, once per engine step. The
+       first-gear launch exemption does not apply to a car held in neutral. */
+    if (d->drag_start && d->drag_start_heat < RR_DRAG_BLOWN_HEAT)
+        d->drag_start_heat = rr_drag_heat_value(d->drag_start_heat, d->omega_e * DRV_KR,
+                                                d->car.shift_rpm, h);
 }
 
 void drv_post(Drivetrain *d) {

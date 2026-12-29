@@ -139,6 +139,7 @@
 #include "race_intro_hydraulics.h"
 #include "race_intro_audio.h"
 #include "race_intro.h"
+#include "race_intro_motion.h"
 #include "race_ending.h"
 #include "nis_render.h"
 #include "shop_door.h"
@@ -298,13 +299,16 @@ static float body_ride_height(float wheel_ride, float body_bottom, float drop) {
     return fmaxf(0.05f,base-fminf(fmaxf(drop,0.0f),available));
 }
 
-/* AI body origin above its contact plane, paired with ai_wheel_matrices. The
- * tyre mesh is modelled at the body origin, but the source mounts the hub
- * hub_body_z above it (as the Stage5 player body does), so the body sits that
- * far below the rest hub instead of riding on it. */
+/* The wheel mesh and the body use different hub origins. Put the shell
+ * under its authored mounts without moving the tyres or the collision box.
+ * Stage5 already includes the mount height in its dynamic body origin. */
+static float legacy_body_ride(float ride,const VehicleWheelConfig *wheel,int mount_body) {
+    return mount_body ? ride+wheel->ride_y-wheel->hub_body_z : ride;
+}
+
 static float ai_body_ride(const N2CarProfile *p,float floor,
                           const VehicleWheelConfig *wheel,float scale) {
-    return body_ride_height(p->ride*scale,floor,g_dbg.body_drop)+wheel->ride_y-wheel->hub_body_z;
+    return legacy_body_ride(body_ride_height(p->ride*scale,floor,g_dbg.body_drop),wheel,1);
 }
 
 /* The retail light records do not carry bulb wattage. Keep the visual response
@@ -370,14 +374,19 @@ static void wheel_side_turn(float side,float m[16]) {
     if(side<0)for(int i=0;i<3;i++)m[i]=-m[i];
 }
 
-static void ai_wheel_matrices(const VehicleWheelConfig *wheel,float scale,
+static void ai_wheel_matrices_motion(const VehicleWheelConfig *wheel,float scale,
                               float angle,float steer,const PhysRideState *ride,
+                              const RaceIntroMotion *motion,float alpha,
                               float out[4][16],float brake[4][16]) {
     float c=cosf(angle),sn=sinf(angle),sc=cosf(steer),ss=sinf(steer);
     float half[2]={wheel_lateral(wheel,0),wheel_lateral(wheel,1)};
     float axle[2]={wheel->front_axle,wheel->rear_axle};
     for(int k=0;k<4;k++) {
         int a=k/2;float side=(k&1)?-1.0f:1.0f,sy=scale*side;
+        if(motion) {
+            float phase=angle+race_intro_motion_sample(motion,k,alpha);
+            c=cosf(phase);sn=sinf(phase);
+        }
         float wz=wheel->ride_y+(ride?ride->compression[k]:0);
         float M[16]={scale*c,0,-scale*sn,0, 0,sy,0,0,
                      scale*sn,0,scale*c,0,
@@ -395,6 +404,12 @@ static void ai_wheel_matrices(const VehicleWheelConfig *wheel,float scale,
         wheel_visual_fit(wheel,k,M);
         memcpy(out[k],M,sizeof M);memcpy(brake[k],B,sizeof B);
     }
+}
+
+static void ai_wheel_matrices(const VehicleWheelConfig *wheel,float scale,
+                              float angle,float steer,const PhysRideState *ride,
+                              float out[4][16],float brake[4][16]) {
+    ai_wheel_matrices_motion(wheel,scale,angle,steer,ride,NULL,1,out,brake);
 }
 
 /* Read-only contact audit for the four wheels exactly where the renderer puts
@@ -3852,18 +3867,19 @@ static int career_car_vinyl_want(const char *root, const char *car, FeMenu *fem)
     int authored = 0;
     uint32_t col[CR_VINYL_COLORS] = {0, 0, 0};
     const char *pv = fem ? fem_vinyl_preview(fem) : NULL;
-    if (!selected_car_career(car) && !g_frontend_preset && !pv && !g_vinyl_want_token[0]) return -1;
+    const CareerState *st = selected_car_career(car);
+    /* A loan is a complete preset even before the career owns its first car.
+       A same-model reload clears the old token, so resolve the source first. */
+    const PresetCar *loan = car && g_frontend_preset && !strcmp(car, g_frontend_preset->car)
+                          ? g_frontend_preset : selected_car_loan(car);
+    g_showroom_vinyl = (FeShowroomVinyl){0};
+    if (!st && !loan && !pv && !g_vinyl_want_token[0]) return -1;
     const int preview_layer = pv ? fem_vinyl_preview_layer(fem) : -1;
     uint32_t preview_colors[CR_VINYL_COLORS] = {0};
     if (pv) fem_vinyl_preview_colours(fem, preview_colors);
-    g_showroom_vinyl = (FeShowroomVinyl){0};
     if (root && car) load_vinyl_catalog(root, car);   /* returns at once unless the car changed */
     if (g_vinyl_data) {
-        const CareerState *st = selected_car_career(car);
-        const PresetCar *loan = car && g_frontend_preset && !strcmp(car, g_frontend_preset->car)
-                              ? g_frontend_preset : car && fem_car_setup(g_car_menu) < 0 ? ch_loan_look(&g_career, car) : NULL;
-        int owned = st && car && st->active < st->nowned &&
-                    st->active < CR_MAX_OWNED && !strcmp(st->owned[st->active], car);
+        int owned = st != NULL;
         g_showroom_vinyl = showroom_vinyl_want(car, loan, owned, pv, preview_layer, preview_colors);
         const CrVinyl *v = loan ? &loan->vinyl[0] : owned ? cr_vinyl_layer(st, 0) : NULL;
         const CdVisualPart *award_vinyl = owned && v ? cd_visual_part(&g_career.cd, v->design) : NULL;
@@ -9895,6 +9911,7 @@ int main(int argc, char **argv) {
     /* Retail race intro (docs/parity/RACE-INTRO.md). intro_slot[0] is the player's grid slot, [k+1] opponent k's.
        intro_settle: the parked body keeps running from the cinematic's end to the first pedal. */
     static RaceIntro intro; int intro_slot[N_RACE_AI+1], intro_restart_event=0, intro_settle=0;
+    static RaceIntroMotion intro_motion[N_RACE_AI+1];
     int intro_cached_event=0, intro_cached_scene=0, intro_cached_track=0;
     static RaceEnding ending;
     NisAnchor ending_anchor={{0,0,0},0}; int ending_anchor_ready=0, ending_presenting=0, ending_audio_live=0;
@@ -11485,9 +11502,7 @@ int main(int argc, char **argv) {
             }
             FemScreen preview_screen = fem_screen(fem);
             if (!car_explicit && preview_screen != previous_preview_screen) {
-                int background = preview_screen == FEM_SCR_MAIN || preview_screen == FEM_SCR_QR_MODE ||
-                    preview_screen == FEM_SCR_QR_TRACK || preview_screen == FEM_SCR_QR_OPTIONS ||
-                    preview_screen == FEM_SCR_OPTIONS || preview_screen == FEM_SCR_PROFILE;
+                int background = fem_uses_main_preview(preview_screen);
                 if (preview_screen == FEM_SCR_QR_CAR && g_frontend_preset) {
                     g_frontend_preset = NULL;
                     pending_car = selcar; garage_reload_pending = 1;
@@ -12982,7 +12997,8 @@ int main(int argc, char **argv) {
                                 if (!peer || peer->quit) e->failure=PR_FAIL_DISCONNECTED;
                                 else if (peer->failed==LAN_FAIL_ENGINE) e->failure=RR_FAIL_ENGINE;
                                 else if (peer->failed==LAN_FAIL_CRASH) e->failure=RR_FAIL_CRASH;
-                            } else {
+                            } else if (e->status==PR_STAND_OUT) {
+                                /* A driver can fail after their result was already projected. */
                                 const AiRace *driver=&race_drivers[k-1];
                                 e->failure=driver->progress.failed;
                                 if (!e->failure && driver->gearbox.failed) e->failure=RR_FAIL_ENGINE;
@@ -14036,6 +14052,7 @@ int main(int argc, char **argv) {
             nos_prev_race_state=-1;
             sim_reset=1;style_reset=1;drag_shift=drag_change=0;race_prepare_pending=0;g_dbg.race_error[0]=0;
             intro.ready=intro.running=0;intro_settle=0;intro_scene_tick=-1;intro_travel=0;
+            memset(intro_motion,0,sizeof intro_motion);
             intro_events.n=0;intro_event_frame=intro_cue_frame=-1;intro_pattern=0;intro_engine_blend=0;
             intro_audio_skipped=0;
             memset(scene_voice_skipped,0,sizeof scene_voice_skipped);
@@ -14689,7 +14706,8 @@ int main(int argc, char **argv) {
         int player_placed=!g_ride_ready && speed==0 && vel[0]==0 && vel[1]==0;
         float sim_wheel_scale=g_dbg.wheel_scale>0.05f?g_dbg.wheel_scale:1.0f;
         float car_ride=carprof.ride*sim_wheel_scale;
-        float car_body_ride=body_ride_height(car_ride,car_floor,g_dbg.body_drop);
+        float collision_ride=body_ride_height(car_ride,car_floor,g_dbg.body_drop);
+        float car_body_ride=legacy_body_ride(collision_ride,&g_dbg.wheel,drag_active);
         g_cx.virt_held = tc_held(&g_touch);
         int beam_keys=!pause_frame,driving_keys=!g_dbg.freecam && !pause_frame && !flyover_active;
 #ifdef DEBUG_UI
@@ -15007,10 +15025,33 @@ int main(int argc, char **argv) {
         }
         /* Intro cinematic: every car follows its ZPM_Car path (car k+1 = grid slot k) up to StartCountdown and
            then stays at the path end. */
-        if(race_state==0 && intro.ready && intro.running && intro.tick<=2*intro.c) {
+        if(race_state==0 && intro.ready && intro.running) {
+            NisSceneCues cues;
+            if(intro.tick<=2*intro.c)nis_scene_cues_sample(&intro_events,intro.tick,&cues);
             for(int k=0;k<=nai && k<=N_RACE_AI;k++) {
                 float p[3],h;
-                if(!race_intro_car_pose(&intro,intro_slot[k],p,&h))continue;
+                if(intro.tick>2*intro.c || !race_intro_car_pose(&intro,intro_slot[k],p,&h)) {
+                    race_intro_motion_hold(&intro_motion[k]);
+                    continue;
+                }
+                /* The path moves the car with the drivetrain held still. Its
+                   wheel travel is visual only, indexed by entrant, not slot. */
+                const VehicleWheelConfig *wc=&g_dbg.wheel;
+                float radius[4],fallback=carprof.wheel_r;
+                float rear=g_stage1.ready?g_stage1.drivetrain.car.rear_share:
+                    g_vehicle_source_valid?g_vehicle_source.rear_drive:-1;
+                if(k) {
+                    const AiCar *a=&ais[k-1];
+                    int visual=race_actor_visual(k-1,ai_race,nai,world.city.race.active,quick_field);
+                    wc=traffic[visual].gpu?&traffic[visual].wheel:&opponent_wheel;
+                    fallback=a->tyre_radius>0?a->tyre_radius:opponent_profile.wheel_r;
+                    rear=a->has_powertrain?a->powertrain.rear_drive:-1;
+                }
+                for(int w=0;w<4;w++)
+                    radius[w]=!k && g_stage1.contact_ready?g_stage1.contacts.car.radius[w]:
+                        wc->fitted_valid?wc->fitted_radius[w]:fallback*sim_wheel_scale;
+                float burnout=intro_audio_skipped?0:cues.car[intro_slot[k]].burnout_additive;
+                race_intro_motion_step(&intro_motion[k],intro.tick,p,h,1/PHYS_TICKRATE,radius,rear,burnout);
                 float *pos=k?ais[k-1].pos:carpos;
                 const float old[3]={pos[0],pos[1],pos[2]};
                 pos[0]=p[0];pos[1]=p[1];
@@ -15072,14 +15113,23 @@ int main(int argc, char **argv) {
                 stage1_drive_reset(&g_stage1,vel,heading);
         }
         if(player_motion_allowed)intro_settle=0;
-        /* Drag and drift drive on their own adapters; before GO the full drivetrain only turns their engine,
-           on a copy of the pose, so staging and launch keep their state. */
+        /* Rev on a copy of the pose. Drag keeps the engine heat earned in
+           neutral when the manual gearbox takes over at GO. */
         int start_rev=!stage1_active && !player_motion_allowed && race_state==0 && !race_prepare_pending &&
             g_stage1_requested && g_stage1.ready && g_vehicle_source_valid && !sstatic && !capture_policy.freeze_motion;
         if(start_rev) {
             float p[3]={carpos[0],carpos[1],carpos[2]},v[2]={0,0},h=heading,s=0;
+            Drivetrain *engine=&g_stage1.drivetrain;
+            engine->drag_start=drag_active && !race_intro_cinematic(&intro);
+            if(engine->drag_start)engine->drag_start_heat=drag_gear.heat;
             g_stage1.start_hold=1;throttle=start_pedal;
             stage1_drive_step(&g_stage1,p,v,&h,&s,throttle,0,1,&surf_now,&g_vehicle,g_ride_ready?&g_ride:NULL);
+            if(engine->drag_start) {
+                drag_gear.rpm=stage1_drive_rpm(&g_stage1);
+                drag_gear.heat=engine->drag_start_heat;
+                if(drag_gear.heat>=RR_DRAG_BLOWN_HEAT)drag_gear.failed=1;
+                engine->drag_start=0;
+            }
             if(verbose && racetimer%20==0)
                 printf("start hold: tick %d throttle %.2f rpm %.0f gear %d (engine only)\n",racetimer,throttle,
                     stage1_drive_rpm(&g_stage1),g_stage1.drivetrain.gear);
@@ -15130,7 +15180,7 @@ int main(int argc, char **argv) {
                         &surf_now,&g_vehicle,&g_ride);
                     if(isfinite(slip) && isfinite(s) && isfinite(v[0]) && isfinite(v[1]) &&
                        s>0 && !probe.reverse && probe.dynamic_initialized && probe.contacts.exported_mask==15 &&
-                       finish_roll_clear(&traffic_world,&g_dbg.wheel,carbb,car_body_ride,&g_ride,
+                       finish_roll_clear(&traffic_world,&g_dbg.wheel,carbb,collision_ride,&g_ride,
                            carpos,heading,next,h,&(FinishRollField){ais,ai_pose_present,pose_nai})) {
                         g_stage1=probe;
                         memcpy(carpos,next,sizeof next);memcpy(vel,v,sizeof v);
@@ -15252,9 +15302,9 @@ int main(int argc, char **argv) {
         /* Body collision envelope at the exact gameplay contact. The renderer
            uses the same contact and body ride; wheels use car_ride unchanged so
            a per-car body drop never moves the tyre off the road. */
-        float car_body_drop = car_ride-car_body_ride;
-        float car_z0 = carpos[2] + car_body_ride + carbb[2];
-        float car_z1 = carpos[2] + car_body_ride + carbb[5];
+        float car_body_drop = car_ride-collision_ride;
+        float car_z0 = carpos[2] + collision_ride + carbb[2];
+        float car_z1 = carpos[2] + collision_ride + carbb[5];
         if (car_z1 - car_z0 < 0.5f) car_z1 = car_z0 + 1.5f;   /* no car body loaded */
         m94_prex = carpos[0]; m94_prey = carpos[1]; m94_prez = carpos[2];
         PhysWallContact wc[8]; int nwc = 0;
@@ -15467,7 +15517,7 @@ int main(int argc, char **argv) {
                 printf("RA ENVELOPE contact_z %.4f  body_ride %.4f "
                        "(wheel ride %.4f, stock drop %.4f)  body local Z [%.4f %.4f]"
                        "  ->  world collision Z [%.4f %.4f]  (= contact + ride + local)\n",
-                       carpos[2], car_body_ride, car_ride, car_body_drop,
+                       carpos[2], collision_ride, car_ride, car_body_drop,
                        carbb[2], carbb[5], car_z0, car_z1);
             float check_z=carpos[2], check_n[3];
             int check_cat=world_ground_pose(&scene,carpos[0],carpos[1],carpos[2],
@@ -15955,7 +16005,12 @@ int main(int argc, char **argv) {
         pf_mark(PF_AI_FOLLOW);
         int p2_racing_on=race_state==2 && p2_still_racing(ai_race && world.city.race.active,nai,race_drivers);
         const int net_racing_on=g_net.on && race_state==2 && ai_race && world.city.race.active && ng_others_racing(&g_net,race_drivers);
-        int finish_field = race_state == 2 && (p2_racing_on || net_racing_on || (url_live && !url_round.ready) ||
+        /* A blown engine or crash ends only the local drive. Keep Quick Race
+           rivals moving through the results delay, with the finish tick frozen. */
+        const int drag_runout = race_state==2 && ai_race && drag_active && !g_net.on && g_p2.slot<0 &&
+            !(g_career.active && g_career.race>=0) &&
+            (world.city.race.failed==RR_FAIL_ENGINE || world.city.race.failed==RR_FAIL_CRASH);
+        int finish_field = race_state == 2 && (drag_runout || p2_racing_on || net_racing_on || (url_live && !url_round.ready) ||
             (g_career.active && g_career.race>=0 && field_live && !field_round.ready));
         int p2_drives=g_p2.slot>=0 && ai_race && world.city.race.active && g_p2.slot<nai &&
             !race_drivers[g_p2.slot].eliminated && !race_drivers[g_p2.slot].progress.finished;
@@ -16348,7 +16403,7 @@ int main(int argc, char **argv) {
             nf[0]=fwd[0]=cosf(heading);nf[1]=fwd[1]=sinf(heading);
             vel[0]=nf[0]*speed;vel[1]=nf[1]*speed;
         }
-        if(results_projection.route && race_state<=2 && world.city.race.active) {
+        if(results_projection.route && race_state<=2 && world.city.race.active && !drag_runout) {
             float xy[RR_MAX_CARS][2]={{0}};
             const float *project_player=finish_cross.recorded?finish_cross.pos:carpos;
             xy[0][0]=project_player[0];xy[0][1]=project_player[1];
@@ -16500,7 +16555,6 @@ int main(int argc, char **argv) {
         }
         if(intro_scene_tick>=0) {
             float now=intro_scene_tick*0.5f;
-            NisSceneCues intro_cues; nis_scene_cues_sample(&intro_events,intro_scene_tick,&intro_cues);
             for(int e=0;e<intro_events.n;e++) {
                 const NisEvent *ev=&intro_events.ev[e];
                 if(!(ev->frame>intro_event_frame && ev->frame<=now))continue;
@@ -16513,22 +16567,30 @@ int main(int argc, char **argv) {
             if(verbose && intro_scene_tick%40==0)   /* body height over the ground, all cars */
                 for(int k=0;k<=nai && k<=N_RACE_AI;k++) {
                     const float *p=k?ais[k-1].pos:carpos;
-                    printf("race intro: tick %d car %d z-ground %.3f",intro_scene_tick,k,
-                        p[2]-world_ground_z(&scene,p[0],p[1],p[2]));
+                    printf("race intro: tick %d car %d z-ground %.3f wheel %.3f %.3f",intro_scene_tick,k,
+                        p[2]-world_ground_z(&scene,p[0],p[1],p[2]),intro_motion[k].phase[0],intro_motion[k].phase[2]);
+                    if(!k && drag_active)printf(" shell %.3f mount %.3f",car_body_ride,g_dbg.wheel.hub_body_z);
                     if(!k)printf(" ride %.3f compression %.3f %.3f %.3f %.3f contacts %u dynamic %d",g_ride.z-p[2],
                         g_ride.compression[0],g_ride.compression[1],g_ride.compression[2],g_ride.compression[3],
                         (unsigned)g_ride.contact_mask,g_stage1.dynamic_initialized);
                     printf("\n");
                 }
-            for(int k=0;k<=nai && k<=N_RACE_AI;k++) {   /* burnout: the rear wheels spin on the spot */
+            for(int k=0;k<=nai && k<=N_RACE_AI;k++) {   /* smoke follows the slipping wheels */
                 int car=intro_slot[k];
                 if(car<0 || car>=RACE_INTRO_CARS)continue;
                 TyreFxWheel wheel[4]={{0}}; const float still[3]={0};
-                const VehicleWheelConfig *wc=&g_dbg.wheel;
-                if(k) { int visual=race_actor_visual(k-1,ai_race,nai,world.city.race.active,quick_field); if(traffic[visual].gpu)wc=&traffic[visual].wheel; }
-                if(race_state==0 && race_intro_cinematic(&intro) && !intro_audio_skipped &&
-                   intro_cues.car[car].burnout_additive>0)tyre_legacy_wheels(wheel,&scene,&world.neighborhood.track_collision,k?ais[k-1].pos:carpos,
-                    k?ais[k-1].head:heading,wc,15,12,40);       /* [assumed] full slip */
+                unsigned mask=0;
+                for(int w=0;w<4;w++)if(intro_motion[k].slip[w]!=0)mask|=1u<<w;
+                if(mask && race_state==0 && race_intro_cinematic(&intro) && !intro_audio_skipped) {
+                    const VehicleWheelConfig *wc=&g_dbg.wheel;
+                    if(k) {
+                        int visual=race_actor_visual(k-1,ai_race,nai,world.city.race.active,quick_field);
+                        wc=traffic[visual].gpu?&traffic[visual].wheel:&opponent_wheel;
+                    }
+                    tyre_legacy_wheels(wheel,&scene,&world.neighborhood.track_collision,k?ais[k-1].pos:carpos,
+                        k?ais[k-1].head:heading,wc,15,mask,0);
+                    for(int w=0;w<4;w++)wheel[w].slip=intro_motion[k].slip[w];
+                }
                 tyre_fx_tick(&tyre_intro[car],&tyre_assets,wheel,still,k?ais[k-1].head:heading,1.0f/PHYS_TICKRATE);
             }
             tyre_intro_tick=intro_scene_tick;
@@ -16539,7 +16601,7 @@ int main(int argc, char **argv) {
             world.city.race.failed=drag_failure;world.city.race.finished=1;
             race_state=2;finish_place=nai+1;
         }
-        if ((url_live || field_live) && (race_state == 1 || race_state == 2)) {   /* M7 P4: round collectors, once per tick */
+        if ((url_live || field_live) && (race_state == 1 || race_state == 2) && !drag_runout) {   /* M7 P4: round collectors, once per tick */
             int fin[RR_MAX_CARS] = {0}, fl[RR_MAX_CARS] = {0};
             float prog[RR_MAX_CARS] = {0};
             fin[0] = world.city.race.finished; fl[0] = world.city.race.failed != 0;
@@ -16993,6 +17055,10 @@ int main(int argc, char **argv) {
         }
         float render_alpha=pause_frame || pose_snap || deterministic_sim || sstatic || capture_policy.freeze_motion
             ?1:(float)(sim_clock.remainder*PHYS_TICKRATE);
+        /* At the countdown hold the last path angle, including through GO.
+           Never apply it to a replay, ending, roaming car or showroom. */
+        int show_intro_motion=intro.ready && race_state<=2 && ai_race && world.city.race.active &&
+            !ending_presenting && !follow_roam_ai && !rh_is_open(replay);
         AiCar render_player,render_ais[N_WORLD_AI];
         ai_render_pose(&render_player,&pose_before,&pose_now,render_alpha);
         for(int k=0;k<draw_nai;k++)ai_render_pose(&render_ais[k],&ai_pose_before[k],&ai_pose_now[k],render_alpha);
@@ -17843,7 +17909,7 @@ int main(int argc, char **argv) {
             /* Wheel contact ride is this car's own measured tyre radius. Body
                ride may sit slightly lower for a per-car stock suspension tune;
                both use the same interpolated contact and suspension snapshot. */
-            float ride = car_body_ride+(player_hyd?scene_lift[cue_player_path]:0);   /* body collision envelope uses this ride */
+            float ride = car_body_ride+(player_hyd?scene_lift[cue_player_path]:0);
             float bodypos[3] = { render_player.pos[0], render_player.pos[1], render_player.pos[2] };
             mat_car(bodypos, render_player.head, body_up, ride, Model);
             if(render_dynamic_body)drive_presentation_model(&dynamic_render,car_body_ride-car_ride,Model);
@@ -17909,8 +17975,15 @@ int main(int argc, char **argv) {
                   float wzk = wz + (render_player.ride_ready && !sstatic && !capture_policy.freeze_motion ? render_player.ride.compression[k] : 0.0f);
                   if(render_dynamic_body){wp[k][0]=dynamic_render.hub[k][0];wp[k][1]=wheel_lateral(&g_dbg.wheel,k/2)*(sy<0?-1:1);wzk=dynamic_render.hub[k][2];}
                   if(player_hyd)wzk+=scene_wheel_lift[cue_player_path][k];
-                  float c=cosf(wang),sn=sinf(wang);
-                  if(render_dynamic_body&&!g_dbg.wheel_demo){c=(float)cos(dynamic_render.phase[k]);sn=(float)sin(dynamic_render.phase[k]);}
+                  float offset=show_intro_motion && !g_dbg.wheel_demo?
+                      race_intro_motion_sample(&intro_motion[0],k,render_alpha):0;
+                  float c,sn;
+                  if(render_dynamic_body&&!g_dbg.wheel_demo) {
+                      double phase=dynamic_render.phase[k]+offset;
+                      c=(float)cos(phase);sn=(float)sin(phase);
+                  } else {
+                      c=cosf(wang+offset);sn=sinf(wang+offset);
+                  }
                   /* Disc + caliper are one authored part. Keep the assembly at
                      its axle, steering with the front hub without spinning the
                      caliper. Independent disc rotation needs a material/part split. */
@@ -18776,9 +18849,9 @@ int main(int argc, char **argv) {
                 float obodyride=ai_body_ride(&draw_profile,draw_floor,&draw_wheel,oscale);
                 if(!render_ais[k].render_visible)continue;   /* wheel spin kept current above */
                 float steer=render_ais[k].steer*.5f;
-                ai_wheel_matrices(&draw_wheel,oscale,render_ais[k].wheel_angle,steer,
-                                  render_ais[k].ride_ready?&render_ais[k].ride:NULL,
-                                  aiWheelT,aiBrakeT);
+                const RaceIntroMotion *motion=show_intro_motion && k<nai && k<N_RACE_AI?&intro_motion[k+1]:NULL;
+                ai_wheel_matrices_motion(&draw_wheel,oscale,render_ais[k].wheel_angle,steer,
+                    render_ais[k].ride_ready?&render_ais[k].ride:NULL,motion,render_alpha,aiWheelT,aiBrakeT);
                 if(render_ais[k].ride_ready)phys_ride_up(&render_ais[k].ride,render_ais[k].head,aup);
                 else world_ground_pose(&scene,render_ais[k].pos[0],render_ais[k].pos[1],render_ais[k].pos[2],&aiz,aup);
                 mat_car(render_ais[k].pos, render_ais[k].head, aup, owheelride, AIWheelModel);
