@@ -1879,22 +1879,30 @@ static int batch_mesh_vertices(const N2Mesh *m,BatchedVertex *out) {
     free(nor);return 1;
 }
 
-/* merge meshes [i0,i1) of the sort array into one uploaded batch */
-static int batch_emit(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
-                       RhiTexture tex, N2Batch *b, int bidx, const char *audit,
-                       const unsigned char *mtexmode) {
-    int nv = 0, ni = 0;
-    for (int k = i0; k < i1; k++) {
-        nv += s->meshes[ent[k].idx].nverts; ni += s->meshes[ent[k].idx].nidx;
+/* Compute the size of a source run before allocating or adding it to a page. */
+static int batch_counts(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
+                        int *nv, int *ni, int *has_props) {
+    int v=0, n=0, prop=0;
+    for (int k=i0;k<i1;k++) {
+        const N2Mesh *m=&s->meshes[ent[k].idx];
+        if (m->nverts<0 || m->nidx<0 || m->nverts>INT_MAX-v || m->nidx>INT_MAX-n)
+            return 0;
+        v+=m->nverts; n+=m->nidx; prop|=m->prop_id!=0;
     }
-    BatchedVertex *bv = (BatchedVertex *)malloc((size_t)nv * sizeof *bv);
-    uint16_t *bi = (uint16_t *)malloc((size_t)ni * sizeof *bi);
-    if (!bv || !bi) { free(bv); free(bi); return 0; }
+    *nv=v; *ni=n; if(has_props)*has_props=prop;
+    return 1;
+}
+
+/* Fill a single batch into caller-owned arrays. Indices remain local to it. */
+static int batch_fill(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
+                      RhiTexture tex, N2Batch *b, int bidx, const char *audit,
+                      const unsigned char *mtexmode, BatchedVertex *bv, uint16_t *bi,
+                      int ni) {
     float mn[3] = {1e30f,1e30f,1e30f}, mx[3] = {-1e30f,-1e30f,-1e30f};
     int vo = 0, io = 0;
     for (int k = i0; k < i1; k++) {
         const N2Mesh *m = &s->meshes[ent[k].idx];
-        if(!batch_mesh_vertices(m,bv+vo)){free(bv);free(bi);return 0;}
+        if(!batch_mesh_vertices(m,bv+vo))return 0;
         for(int v=0;v<m->nverts;v++)for(int c=0;c<3;c++) {
             float p=m->verts[v*5+c];
             mn[c]=fminf(mn[c],p);mx[c]=fmaxf(mx[c],p);
@@ -1904,18 +1912,11 @@ static int batch_emit(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
     }
     if (audit && audit[0] != '#') batch_audit_report(s, ent, i0, i1, bv, bi, bidx, audit);
     memset(b, 0, sizeof *b);
-    b->vbo = rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX, RHI_UPDATE_STATIC, (size_t)nv * sizeof *bv, bv});
-    b->ibo = rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX, RHI_UPDATE_STATIC, (size_t)ni * 2, bi});
-    if (!b->vbo.id || !b->ibo.id) {
-        rhi_buffer_destroy(b->vbo); rhi_buffer_destroy(b->ibo);
-        memset(b, 0, sizeof *b); free(bv); free(bi); return 0;
-    }
     for(int k=i0;k<i1;k++)b->nprops+=s->meshes[ent[k].idx].prop_id!=0;
     if(b->nprops) {
         b->props=calloc((size_t)b->nprops,sizeof *b->props);
         if(!b->props) {
-            rhi_buffer_destroy(b->vbo);rhi_buffer_destroy(b->ibo);
-            memset(b,0,sizeof *b);free(bv);free(bi);return 0;
+            memset(b,0,sizeof *b);return 0;
         }
         int vertex=0,prop=0;
         for(int k=i0;k<i1;k++) {
@@ -1941,7 +1942,30 @@ static int batch_emit(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
        sort first, which is what `texkey` reported. */
     b->unresolved = (unsigned char)(!tex.id && named == i1 - i0);
     for (int c = 0; c < 3; c++) { b->bbox_min[c] = mn[c]; b->bbox_max[c] = mx[c]; }
-    free(bv); free(bi);
+    return 1;
+}
+
+/* Merge meshes [i0,i1) into a dedicated uploaded batch. */
+static int batch_emit(const N2Scene *s, const BSortEnt *ent, int i0, int i1,
+                      RhiTexture tex, N2Batch *b, int bidx, const char *audit,
+                      const unsigned char *mtexmode) {
+    int nv,ni;
+    if(!batch_counts(s,ent,i0,i1,&nv,&ni,NULL) ||
+       (size_t)nv>SIZE_MAX/sizeof(BatchedVertex) || (size_t)ni>SIZE_MAX/sizeof(uint16_t))
+        return 0;
+    BatchedVertex *bv=malloc((size_t)nv*sizeof *bv);
+    uint16_t *bi=malloc((size_t)ni*sizeof *bi);
+    if(!bv || !bi){free(bv);free(bi);return 0;}
+    if(!batch_fill(s,ent,i0,i1,tex,b,bidx,audit,mtexmode,bv,bi,ni)) {
+        free(bv);free(bi);return 0;
+    }
+    b->vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,(size_t)nv*sizeof *bv,bv});
+    b->ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,(size_t)ni*sizeof *bi,bi});
+    free(bv);free(bi);
+    if(!b->vbo.id || !b->ibo.id) {
+        render_batch_release(b);
+        return 0;
+    }
     return 1;
 }
 
@@ -2015,31 +2039,28 @@ WorldBatchUpload *upload_world_batches_begin(const N2Scene *s,
     return j;
 }
 
-int upload_world_batches_step(WorldBatchUpload **slot, int max_batches,
-                             N2Batch **out, int *count, int *meshbatch) {
-    if (!slot || !*slot || !out || !count) return -1;
-    if (max_batches <= 0) return 0;
-    WorldBatchUpload *j = *slot;
-    const N2Scene *s = j->scene;
-    BSortEnt *ent = j->ent;
-    N2Batch *bat = j->batches;
-    int *run0 = j->run0, *run1 = j->run1;
-    const char *audit = j->audit;
-    while (j->next < j->meshes && max_batches-- > 0) {
-        int i0 = j->next, i = i0 + 1;
-        int verts = s->meshes[ent[i0].idx].nverts;
-        while (i < j->meshes && ent[i].key == ent[i0].key &&
-               ent[i].group == ent[i0].group &&
-               verts + s->meshes[ent[i].idx].nverts <= BATCH_MAXVERTS)
-            verts += s->meshes[ent[i++].idx].nverts;
-        if (!batch_emit(s, ent, i0, i, ent[i0].tex,
-                        &bat[j->count], j->count, audit, j->modes)) {
-            upload_world_batches_cancel(slot); return -1;
-        }
-        run0[j->count] = i0; run1[j->count] = i;
-        j->count++; j->next = i;
-    }
-    if (j->next < j->meshes) return 0;
+/* Keep the partition identical for dedicated and packed uploads. */
+static int batch_run_end(const WorldBatchUpload *j, int begin) {
+    const N2Scene *s=j->scene;
+    const BSortEnt *ent=j->ent;
+    int end=begin+1, verts=s->meshes[ent[begin].idx].nverts;
+    if(verts<0)return -1;
+    while(end<j->meshes && ent[end].key==ent[begin].key &&
+          ent[end].group==ent[begin].group && verts<=BATCH_MAXVERTS &&
+          s->meshes[ent[end].idx].nverts>=0 &&
+          s->meshes[ent[end].idx].nverts<=BATCH_MAXVERTS-verts)
+        verts+=s->meshes[ent[end++].idx].nverts;
+    return end;
+}
+
+static int batch_finish(WorldBatchUpload **slot, N2Batch **out,
+                        int *count, int *meshbatch) {
+    WorldBatchUpload *j=*slot;
+    const N2Scene *s=j->scene;
+    BSortEnt *ent=j->ent;
+    N2Batch *bat=j->batches;
+    int *run0=j->run0, *run1=j->run1;
+    const char *audit=j->audit;
     int nb = j->count;
     qsort(bat, (size_t)nb, sizeof *bat, btex_cmp);   /* minimise texture binds */
     /* mesh -> final batch, replayed from each batch's own emission run so it is
@@ -2064,6 +2085,140 @@ int upload_world_batches_step(WorldBatchUpload **slot, int max_batches,
     j->batches = NULL; j->count = 0;
     upload_world_batches_cancel(slot);
     return 1;
+}
+
+int upload_world_batches_step(WorldBatchUpload **slot, int max_batches,
+                             N2Batch **out, int *count, int *meshbatch) {
+    if (!slot || !*slot || !out || !count) return -1;
+    if (max_batches <= 0) return 0;
+    WorldBatchUpload *j = *slot;
+    const N2Scene *s = j->scene;
+    BSortEnt *ent = j->ent;
+    N2Batch *bat = j->batches;
+    int *run0 = j->run0, *run1 = j->run1;
+    const char *audit = j->audit;
+    while (j->next < j->meshes && max_batches-- > 0) {
+        int i0 = j->next, i = batch_run_end(j,i0);
+        if(i<0) { upload_world_batches_cancel(slot); return -1; }
+        if (!batch_emit(s, ent, i0, i, ent[i0].tex,
+                        &bat[j->count], j->count, audit, j->modes)) {
+            upload_world_batches_cancel(slot); return -1;
+        }
+        run0[j->count] = i0; run1[j->count] = i;
+        j->count++; j->next = i;
+    }
+    if (j->next < j->meshes) return 0;
+    return batch_finish(slot,out,count,meshbatch);
+}
+
+/* Keep each staging allocation within the previous maximum size of one
+ * vertex array. The budget includes both vertex and index data. */
+static int batch_fits_page(uint64_t vertices, uint64_t indices) {
+    return vertices*sizeof(BatchedVertex) + indices*sizeof(uint16_t)
+        <= (uint64_t)BATCH_MAXVERTS*sizeof(BatchedVertex);
+}
+
+/* No run in a shared page has mutable props. Until both uploads succeed
+ * the caller owns no new buffers and can cancel the earlier pages.
+ * Return 0 for staging pressure, -1 for a failed fill or driver error. */
+static int batch_upload_page(WorldBatchUpload *j, int first, int group,
+                             size_t tv, size_t ti) {
+    const N2Scene *s = j->scene;
+    const BSortEnt *ent = j->ent;
+    BatchedVertex *bv = malloc(tv*sizeof *bv);
+    uint16_t *bi = malloc(ti*sizeof *bi);
+    unsigned *refs = malloc(sizeof *refs);
+    size_t vo = 0, io = 0;
+    RhiBuffer vbo = {0}, ibo = {0};
+    if (!bv || !bi || !refs) {
+        free(bv); free(bi); free(refs);
+        return 0;
+    }
+    for (int q = 0; q < group; q++) {
+        int k = first+q, v, n;
+        int lo = j->run0[k], hi = j->run1[k];
+        N2Batch *b = &j->batches[k];
+        if (!batch_counts(s, ent, lo, hi, &v, &n, NULL) ||
+            !batch_fill(s, ent, lo, hi, ent[lo].tex, b, k, j->audit,
+                        j->modes, bv+vo, bi+io, n)) goto fail;
+        b->vertex_offset = (uint32_t)(vo*sizeof *bv);
+        b->first_index = (uint32_t)io;
+        vo += (size_t)v;
+        io += (size_t)n;
+    }
+    vbo = rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX, RHI_UPDATE_STATIC, tv*sizeof *bv, bv});
+    if (!vbo.id) goto fail;
+    ibo = rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX, RHI_UPDATE_STATIC, ti*sizeof *bi, bi});
+    if (!ibo.id) goto fail;
+    *refs = (unsigned)group;
+    for (int q = 0; q < group; q++) {
+        N2Batch *b = &j->batches[first+q];
+        b->vbo = vbo;
+        b->ibo = ibo;
+        b->buffer_refs = refs;
+    }
+    free(bv); free(bi);
+    return 1;
+fail:
+    rhi_buffer_destroy(vbo);
+    rhi_buffer_destroy(ibo);
+    free(bv); free(bi); free(refs);
+    return -1;
+}
+
+/* Pack only consecutive static batches. Indices stay local to each draw. */
+int upload_world_batches_packed_step(WorldBatchUpload **slot, int max_batches,
+                                    N2Batch **out, int *count, int *meshbatch) {
+    if (!slot || !*slot || !out || !count) return -1;
+    if (max_batches <= 0) return 0;
+    WorldBatchUpload *j = *slot;
+    const N2Scene *s = j->scene;
+    BSortEnt *ent = j->ent;
+    int pos = j->next, limit = j->count;
+    while (pos < j->meshes && limit - j->count < max_batches) {
+        int end = batch_run_end(j, pos);
+        if (end < 0) goto fail;
+        j->run0[limit] = pos;
+        j->run1[limit++] = end;
+        pos = end;
+    }
+    while (j->count < limit) {
+        int first = j->count, nv, ni, has_props;
+        int a = j->run0[first], z = j->run1[first];
+        if (!batch_counts(s, ent, a, z, &nv, &ni, &has_props)) goto fail;
+        int end = first + 1;
+        size_t tv = (size_t)nv, ti = (size_t)ni;
+        if (!has_props && nv > 0 && ni > 0 && batch_fits_page(tv, ti)) {
+            while (end < limit) {
+                int v, n, prop;
+                if (!batch_counts(s, ent, j->run0[end], j->run1[end], &v, &n, &prop))
+                    goto fail;
+                if (prop || v <= 0 || n <= 0 || !batch_fits_page(tv+(uint64_t)v, ti+(uint64_t)n))
+                    break;
+                tv += (size_t)v;
+                ti += (size_t)n;
+                end++;
+            }
+        }
+        int packed = end > first+1 ? batch_upload_page(j, first, end-first, tv, ti) : 0;
+        if (packed < 0) goto fail;
+        if (packed) j->count = end;
+        /* A contiguous staging allocation can fail where the original
+         * per-draw arrays still fit. Keep checked driver failures fatal. */
+        while (j->count < end) {
+            int k = j->count;
+            int lo = j->run0[k], hi = j->run1[k];
+            if (!batch_emit(s, ent, lo, hi, ent[lo].tex, &j->batches[k],
+                            k, j->audit, j->modes)) goto fail;
+            j->count++;
+        }
+        j->next = j->run1[end-1];
+    }
+    if (j->next < j->meshes) return 0;
+    return batch_finish(slot, out, count, meshbatch);
+fail:
+    upload_world_batches_cancel(slot);
+    return -1;
 }
 
 int upload_world_batches(const N2Scene *s, const float (*mbb)[4],
@@ -2132,15 +2287,22 @@ fail:
     free(ent); render_batch_array_free(&bat, &nb); return -1;
 }
 
+void render_batch_release(N2Batch *b) {
+    if (!b) return;
+    if (!b->buffer_refs || --*b->buffer_refs == 0) {
+        rhi_buffer_destroy(b->vbo);
+        rhi_buffer_destroy(b->ibo);
+        free(b->buffer_refs);
+    }
+    free(b->props);
+    memset(b,0,sizeof *b);
+}
+
 void render_batch_array_free(N2Batch **batches, int *count) {
     if (!batches) return;
     if (*batches) {
         int n = count && *count > 0 ? *count : 0;
-        for (int i = 0; i < n; i++) {
-            rhi_buffer_destroy((*batches)[i].vbo);
-            rhi_buffer_destroy((*batches)[i].ibo);
-            free((*batches)[i].props);
-        }
+        for (int i = 0; i < n; i++) render_batch_release(&(*batches)[i]);
         free(*batches);
     }
     *batches = NULL;
@@ -2363,21 +2525,21 @@ void render_draw_gpumesh(const GpuMesh *g) {
 
 /* A world batch through the bound world pipeline. */
 void render_draw_batch(const N2Batch *b) {
-    rhi_cmd_bind_vertex_buffer(0, b->vbo, 0);
+    rhi_cmd_bind_vertex_buffer(0, b->vbo, b->vertex_offset);
     rhi_cmd_bind_index_buffer(b->ibo);
-    rhi_cmd_draw_indexed((uint32_t)b->index_count, 0);
+    rhi_cmd_draw_indexed((uint32_t)b->index_count, b->first_index);
 }
 
 int render_draw_batch_view(const N2Batch *b, unsigned view) {
     if (!(b->scenery_partial & view)) { render_draw_batch(b); return 1; }
     int draws = 0;
-    rhi_cmd_bind_vertex_buffer(0, b->vbo, 0);
+    rhi_cmd_bind_vertex_buffer(0, b->vbo, b->vertex_offset);
     rhi_cmd_bind_index_buffer(b->ibo);
     for (int i = 0; i < b->nscenery;) {
         if (b->scenery[i].hidden & view) { i++; continue; }
         int first = b->scenery[i].first, end = first;
         for (; i < b->nscenery && !(b->scenery[i].hidden & view); i++) end = b->scenery[i].first + b->scenery[i].count;
-        rhi_cmd_draw_indexed((uint32_t)(end - first), (uint32_t)first); draws++;
+        rhi_cmd_draw_indexed((uint32_t)(end - first), b->first_index + (uint32_t)first); draws++;
     }
     return draws;
 }

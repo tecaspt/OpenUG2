@@ -172,24 +172,62 @@ static void compose(const float a[16], const float b[16], float out[16]) {
     }
 }
 
-int door_anim_load(DoorAnim *d, const unsigned char *l4ra, size_t size) {
-    const uint32_t group = 0xb8a18038, zone = 0xffcc6a4b;
-    const unsigned char *placement = NULL, *root = NULL;
+static int inverse_affine(const float a[16],float out[16]) {
+    for(int i=0;i<16;i++)if(!isfinite(a[i]))return 0;
+    if(a[3]!=0 || a[7]!=0 || a[11]!=0 || a[15]!=1)return 0;
+    double A=a[0],B=a[4],C=a[8],D=a[1],E=a[5],F=a[9],G=a[2],H=a[6],I=a[10];
+    double det=A*(E*I-F*H)-B*(D*I-F*G)+C*(D*H-E*G);
+    if(!isfinite(det) || det==0)return 0;
+    double v[9]={(E*I-F*H)/det,(F*G-D*I)/det,(D*H-E*G)/det,
+                 (C*H-B*I)/det,(A*I-C*G)/det,(B*G-A*H)/det,
+                 (B*F-C*E)/det,(C*D-A*F)/det,(A*E-B*D)/det};
+    float tmp[16]={0};tmp[15]=1;
+    for(int col=0;col<3;col++)for(int row=0;row<3;row++) {
+        tmp[col*4+row]=(float)v[col*3+row];if(!isfinite(tmp[col*4+row]))return 0;
+    }
+    for(int row=0;row<3;row++) {
+        tmp[12+row]=(float)(-((double)tmp[row]*a[12]+(double)tmp[4+row]*a[13]+(double)tmp[8+row]*a[14]));
+        if(!isfinite(tmp[12+row]))return 0;
+    }
+    memcpy(out,tmp,sizeof tmp);return 1;
+}
+
+/* The shop message names a zone. Several shops use the same clip, each
+ * with its own placement. Keep roots and tracks, never pointers to the BUN. */
+static int load_group(DoorAnim *d,const unsigned char *l4ra,size_t size,
+                      DoorAnimZone *zones,int capacity,uint32_t only) {
+    const uint32_t group=0xb8a18038, opening=0xffcc6a4b;
+    const unsigned char *root=NULL;
+    int count=0;
     const unsigned char *nodes[DOOR_ANIM_PANELS] = {0};
     unsigned banks = 0;
     int group_found = 0;
     if (!d) return 0;
     d->loaded = 0;
-    if (!l4ra) return 0;
+    memset(d->root,0,sizeof d->root);
+    if (!l4ra || !zones || capacity<1) return 0;
 
-    for (size_t at = 0; size - at >= 8;) {
+    for (size_t at=0; at<size;) {
+        if(size-at<8)return 0;
         uint32_t tag = r32(l4ra + at), len = r32(l4ra + at + 4);
         at += 8;
         if (len > size - at) return 0;
         const unsigned char *p = l4ra + at;
-        if (tag == 0x37090 && len >= 0x88 && r32(p + 0x0c) == group &&
-            r32(p + 0x28) == zone && r32(p + 0x2c) == zone) {
-            placement = p + 0x48;
+        if (tag == 0x37090 && len >= 0x88 && r32(p+0x0c) == group) {
+            uint32_t area[2]={r32(p+0x28),r32(p+0x2c)};
+            for(int j=0;j<2;j++) {
+                if(!area[j] || (j && area[1]==area[0]) || (only && only!=area[j]))continue;
+                int k=0;
+                while(k<count && zones[k].zone!=area[j])k++;
+                if(k<count) {
+                    /* Mark an ambiguous placement unusable, even on a third match. */
+                    memset(zones[k].root,0,sizeof zones[k].root);
+                    continue;
+                }
+                if(count>=capacity)return 0;
+                zones[count++].zone=area[j];
+                if(!read_matrix(p+0x48,zones[k].root))memset(zones[k].root,0,sizeof zones[k].root);
+            }
         } else if (tag == 0x37110 && len >= 12 && r32(p + 8) == group) {
             group_found = 1;
         } else if (tag == 0x37080 && len >= 0x78 && r32(p + 0x28) == group) {
@@ -220,19 +258,42 @@ int door_anim_load(DoorAnim *d, const unsigned char *l4ra, size_t size) {
         at += len;
     }
 
-    float placement_matrix[16], root_bind[16];
-    if (!group_found || !placement || !root || banks != 0xf ||
-        !read_matrix(placement, placement_matrix) || !read_matrix(root, root_bind))
-        return 0;
-    compose(placement_matrix, root_bind, d->root);
+    float root_bind[16];
+    if (!group_found || !root || banks != 0xf || !read_matrix(root,root_bind))return 0;
+    int used=0;
+    for(int k=0;k<count;k++) {
+        float combined[16],inv[16];
+        compose(zones[k].root,root_bind,combined);
+        if(!inverse_affine(combined,inv))continue;
+        if(!used || zones[k].zone==opening)memcpy(d->root,combined,sizeof combined);
+        zones[used].zone=zones[k].zone;
+        memcpy(zones[used++].root,combined,sizeof combined);
+    }
+    if(!used)return 0;
     for (int i = 0; i < DOOR_ANIM_PANELS; i++) {
         if (!nodes[i]) return 0;
         float x = rf(nodes[i] + 48);
         if (!isfinite(x)) return 0;
         for (int k = 0; k < DOOR_ANIM_KEYS; k++) d->panels[i].t[k][0] = x;
     }
-    d->loaded = 1;
-    return 1;
+    d->loaded=1;
+    return used;
+}
+
+int door_anim_load_zones(DoorAnim *d,const unsigned char *data,size_t size,DoorAnimZone *zones,int capacity) {
+    return load_group(d,data,size,zones,capacity,0);
+}
+
+int door_anim_select(DoorAnim *d,const DoorAnimZone *zones,int count,uint32_t zone) {
+    if(!d || !d->loaded || !zones || count<=0 || !zone)return 0;
+    const DoorAnimZone *found=NULL;
+    for(int i=0;i<count;i++)if(zones[i].zone==zone) {if(found)return 0;found=&zones[i];}
+    float inv[16];if(!found || !inverse_affine(found->root,inv))return 0;
+    memcpy(d->root,found->root,sizeof d->root);return 1;
+}
+int door_anim_load(DoorAnim *d,const unsigned char *data,size_t size) {
+    DoorAnimZone opening;
+    return load_group(d,data,size,&opening,1,0xffcc6a4b);
 }
 
 int door_anim_panel_count(const DoorAnim *d) {
@@ -260,6 +321,15 @@ static void local_pose(const DoorAnim *d, int panel, int k, float u, float m[16]
     memcpy(m, pose, sizeof pose);
 }
 
+int door_anim_closed(const DoorAnim *d, const DoorAnimZone *zone, int panel, float out[16]) {
+    if (!door_anim_panel_model(d, panel) || !zone || !out) return 0;
+    float local[16];
+    local_pose(d, panel, 0, 0, local);
+    compose(zone->root, local, out);
+    for (int c = 0; c < 16; c++) if (!isfinite(out[c])) return 0;
+    return 1;
+}
+
 void door_anim_pose(const DoorAnim *d, int i, float key, float m[16]) {
     const float identity[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     if (!door_anim_panel_model(d, i) || !(key > 0)) {
@@ -274,15 +344,7 @@ void door_anim_pose(const DoorAnim *d, int i, float key, float m[16]) {
     local_pose(d, i, k, key - k, local);
     compose(d->root, local, world);
 
-    /* Invert the closed rigid transform with R^T and -R^T t. */
-    memcpy(inverse, identity, sizeof inverse);
-    for (int row = 0; row < 3; row++) {
-        for (int col = 0; col < 3; col++)
-            inverse[col * 4 + row] = closed[row * 4 + col];
-        inverse[12 + row] = -(closed[row * 4] * closed[12] +
-                              closed[row * 4 + 1] * closed[13] +
-                              closed[row * 4 + 2] * closed[14]);
-    }
+    if (!inverse_affine(closed,inverse)) { memcpy(m,identity,sizeof identity); return; }
     compose(world, inverse, m);
 }
 

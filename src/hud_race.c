@@ -200,6 +200,10 @@ void hud_race_leaderboard_order(const HudState *s,int order[6]) {
             int after=aout!=bout?aout>bout:
                 ap && bp && ap!=bp?ap>bp:ap!=bp?bp>0:
                 (isfinite(bv)?bv:-INFINITY)>(isfinite(av)?av:-INFINITY);
+            if(!after && s->leaderboard_drift && !s->network_outrun &&
+               aout==bout && ap==bp && av==bv &&
+               s->leaderboard_slot[a] && s->leaderboard_slot[b])
+                after=s->leaderboard_slot[a]>s->leaderboard_slot[b];
             if(!after)break;
             order[j-1]=b;order[j]=a;j--;
         }

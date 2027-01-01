@@ -137,7 +137,7 @@ static void voices(void) {
         v->bands.sample_mode=1; v->rpm_min=1000; v->rpm_max=8000;
         v->detune=1; v->pitch=v->cur_pitch=1; v->cutoff=OPS_CUTOFF_OPEN;
         pose[k].pos[1]=(float)(k-1)*5;
-        cars[k]=(OpponentCar){"TEST",&pose[k],1,1,0,0,NULL};
+        cars[k]=(OpponentCar){"TEST",&pose[k],1,1,0,0,NULL,OPP_BOTTLE_OFF};
         assert(race_scene_audio_target(&cues,k,18,1,0,&cars[k].revs,&cars[k].load));
         float rpm,load;
         assert(audio_nis_engine_sample((unsigned)(5+k),(unsigned)(18-8*k),&rpm,&load));
@@ -149,6 +149,7 @@ static void voices(void) {
         assert(opp_voice[k].revs==cars[k].revs);
         assert(opp_voice[k].load==cars[k].load);
         assert(opp_voice[k].gain>0);
+        assert(!opp_voice[k].burning);
     }
     assert(opp_voice[0].pan_right>opp_voice[0].pan_left);
     assert(opp_voice[2].pan_left>opp_voice[2].pan_right);

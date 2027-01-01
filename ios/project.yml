@@ -22,6 +22,9 @@ targets:
       - path: platform_ios.c
       - path: Resources/Assets.xcassets
       - path: Resources/PrivacyInfo.xcprivacy
+      - path: build/deps/lan-notices
+        type: folder
+        buildPhase: resources
     # Written by ios/build-deps.sh (header/library paths and the SDL link line).
     configFiles:
       Debug: build/deps/deps.xcconfig

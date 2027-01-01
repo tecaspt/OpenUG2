@@ -196,7 +196,8 @@ struct FeMenu {
     char delete_message[256];
     char edit_name[LAN_CHAT],profile_title[192];
     int lan_text, lan_text_step; FemScreen lan_text_return;
-    char lan_secret[LAN_PASSWORD], lan_mask[LAN_CHAT], lan_notice_text[256];
+    char lan_mask[LAN_CHAT], lan_notice_text[256];
+    unsigned char lan_pin[32]; char lan_pin_text[256];
     char status[256];
     char res_status[256];        /* why the resources are unavailable (set at creation) */
 };
@@ -366,6 +367,7 @@ static void award_text(GvScreen *scr, uint32_t key, const char *text)
 static void lan_edit_event(FeMenu *m);
 static void lan_text_open(FeMenu *, int, FemScreen);
 static void lan_text_done(FeMenu *, int);
+static void lan_pin_sheet(FeMenu *, int);
 static int mode_entries(const FeMenu *m, FeEntry *e) {
     int n = m->lan_step ? fe_lan_mode_entries(e) : fe_mode_entries(e);
     if (m->split || m->lan_step) for (int i = 0; i < n; i++)
@@ -1669,6 +1671,15 @@ static FemRequest prof_del_poll(FeMenu *m) {
         if (ask == 4 && r == GD_RES_SECOND) lan_text_open(m,5,FEM_SCR_LAN_ROOM);
         if (ask == 4 && r == GD_RES_FIRST) lan_kick(m->lan.net, m->lan.kick_slot, m->lan.kick_id);
         if (ask == 5 && r == GD_RES_FIRST) lan_edit_event(m);
+        if (ask == FLN_ROOM_OPTIONS && r == GD_RES_FIRST) lan_edit_event(m);
+        if (ask == FLN_ROOM_OPTIONS && r == GD_RES_SECOND) lan_pin_sheet(m, 1);
+        if (ask == FLN_COMPARE_PIN) {
+            if (r != GD_RES_FIRST || lan_state(m->lan.net) != LAN_JOINING ||
+                lan_join_step(m->lan.net) != LAN_COMPARE || !lan_confirm_pin(m->lan.net,m->lan_pin)) {
+                lan_search(m->lan.net,LAN_PORT); fem_open(m,FEM_SCR_LAN);
+            }
+            memset(m->lan_pin,0,sizeof m->lan_pin);
+        }
         if (ask == 1 && r == GD_RES_FIRST) save_result(m, fep_save(m->profile) == ST_OK, 0);
         if (ask == 6 && r == GD_RES_FIRST) customize_delete(m);
         return req;
@@ -1992,6 +2003,9 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
     if (m->prof_del.open || m->prof_del.closing || m->prof_del_v.open ||   /* the question is modal, exit animation included */
         m->prof_del_wait) {                          /* and while a no-hook delete waits on the host */
         /* mouse: 1 = a left press, 2 = a left release. */
+        if ((m->save_ask == FLN_COMPARE_PIN || m->save_ask == FLN_SHOW_PIN || m->save_ask == FLN_ROOM_OPTIONS) &&
+            (e->type == SDL_MOUSEBUTTONDOWN || e->type == SDL_MOUSEBUTTONUP) &&
+            e->button.which == SDL_TOUCH_MOUSEID) return;
         int mouse = e->button.button == SDL_BUTTON_LEFT
                   ? (e->type == SDL_MOUSEBUTTONDOWN ? 1 : e->type == SDL_MOUSEBUTTONUP ? 2 : 0) : 0;
         /* Retail dialogs answer presses, keys and pad - never releases. A release
@@ -2046,6 +2060,15 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
                 pause_menu_to_virtual(pause_menu_transform(w,h),e->button.x,e->button.y,&x,&y);
                 if (x>=0 && x<640 && y>=0 && y<480 && menu_dialog_click(&m->prof_del,x-320,y-240)) in = 0;
                 else in = OM_IN_BACK;             /* a tap outside the sheet cancels, like retail Back */
+            }
+        } else if (win && e->type == SDL_FINGERDOWN &&
+                   (m->save_ask == FLN_COMPARE_PIN || m->save_ask == FLN_SHOW_PIN || m->save_ask == FLN_ROOM_OPTIONS)) {
+            int w,h; float x,y; SDL_GetWindowSize(win,&w,&h);
+            m->name_tap=1;
+            if(w>0 && h>0) {
+                pause_menu_to_virtual(pause_menu_transform(w,h),e->tfinger.x*w,e->tfinger.y*h,&x,&y);
+                if (!(x>=0 && x<640 && y>=0 && y<480 && menu_dialog_click(&m->prof_del,x-320,y-240)))
+                    in=OM_IN_BACK;
             }
         } else if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_RIGHT) in = OM_IN_BACK;
         if (in) menu_dialog_input(&m->prof_del, m->save_ask && in==OM_IN_LEFT?GD_IN_LEFT:m->save_ask && in==OM_IN_RIGHT?GD_IN_RIGHT:prof_del_input_of(in));
@@ -2167,11 +2190,20 @@ static const char *lan_own_name(const FeMenu *m) { return m->profile && m->profi
 /* ask 2: leave the room (OK, Cancel); ask 3: a message with OK; ask 4: Kick Player / Cancel. The sheet is the one of the save question. */
 static void lan_ask_sheet(FeMenu *m, int ask, uint32_t key, const char *message) {
     GdSpec spec;
-    fln_sheet(&spec, ask, key, message);
+    fln_sheet(&spec,ask,key,message);
     gd_open(&m->prof_del, &spec);
     m->save_ask = ask; m->prof_del_click = 0; m->locked = 1;
 }
 static void lan_say(FeMenu *m, uint32_t key, const char *message) { lan_ask_sheet(m, 3, key, message); }
+static void lan_pin_sheet(FeMenu *m, int host) {
+    if (!lan_room_pin(m->lan.net,m->lan_pin) ||
+        !fln_pin_text(m->lan_pin_text,sizeof m->lan_pin_text,m->lan_pin,host)) {
+        if (!host) { lan_search(m->lan.net,LAN_PORT); fem_open(m,FEM_SCR_LAN); }
+        lan_say(m,0,"The room fingerprint is unavailable.");
+        return;
+    }
+    lan_ask_sheet(m,host ? FLN_SHOW_PIN : FLN_COMPARE_PIN,0,m->lan_pin_text);
+}
 /* Reuse the profile's authored keyboard and input, with a separate bounded destination.
  * Device-independent entry avoids a second pad/touch keyboard implementation. */
 static void lan_text_open(FeMenu *m, int purpose, FemScreen back) {
@@ -2181,8 +2213,13 @@ static void lan_text_open(FeMenu *m, int purpose, FemScreen back) {
 }
 static void lan_text_done(FeMenu *m, int accept) {
     int purpose=m->lan_text,step=m->lan_text_step;FemScreen back=m->lan_text_return;
+    if(purpose==3 && accept && strlen(m->edit_name)<3 && lan_join_step(m->lan.net)==LAN_NEED_PASSWORD) {
+        lan_say(m,0,"Use 3 to 12 characters for the password.");return;
+    }
     if(accept && purpose<3)snprintf(purpose==1?m->choice.password:m->choice.confirmation,LAN_PASSWORD,"%.*s",LAN_PASSWORD-1,m->edit_name);
-    if(accept && purpose==3)snprintf(m->lan_secret,sizeof m->lan_secret,"%.*s",LAN_PASSWORD-1,m->edit_name);
+    if (purpose==3 && accept &&
+        (lan_state(m->lan.net)!=LAN_JOINING || lan_join_step(m->lan.net)!=LAN_NEED_PASSWORD ||
+         !lan_submit_password(m->lan.net,m->edit_name))) accept=0;
     if(accept && purpose>=4){
         int sent=purpose==5?lan_chat_private(m->lan.net,m->lan.private_slot,m->lan.private_roster,m->edit_name):lan_chat_send(m->lan.net,-1,m->edit_name);
         if(!sent){
@@ -2196,7 +2233,10 @@ static void lan_text_done(FeMenu *m, int accept) {
     }
     memset(m->edit_name,0,sizeof m->edit_name);memset(m->lan_mask,0,sizeof m->lan_mask);
     m->lan_text=0;m->editing=0;SDL_StopTextInput();m->lan_step=step;
-    if(purpose==3 && accept){fem_open(m,FEM_SCR_QR_CAR);return;}
+    if (purpose==3) {
+        if (!accept) lan_search(m->lan.net,LAN_PORT);
+        fem_open(m,FEM_SCR_LAN); return;
+    }
     fem_open(m,back);
 }
 static void lan_password_notice(FeMenu *m) {
@@ -2220,13 +2260,15 @@ static void lan_car_chosen(FeMenu *m) {
         memset(m->choice.password,0,sizeof m->choice.password);memset(m->choice.confirmation,0,sizeof m->choice.confirmation);
         lan_set_ready(net, 1);
         fem_open(m, FEM_SCR_LAN_ROOM);
+        lan_pin_sheet(m,1);
         return;
     }
-    int joining = m->lan_step == 2 && lan_join_password(net, &m->lan_wanted, lan_own_name(m), car, m->lan_secret);
-    memset(m->lan_secret,0,sizeof m->lan_secret);
+    int joining = m->lan_step == 2 && lan_join(net, &m->lan_wanted, lan_own_name(m), car);
+    int changed = !joining && lan_why(net)==LAN_WHY_ROOM;
     if (!joining) lan_search(net, LAN_PORT);
     fem_open(m, FEM_SCR_LAN);                /* the room opens when the host has answered */
-    if (!joining) lan_say(m, 0xa392d977u, "The network is not available.");
+    if (changed) lan_say(m,0,"This room changed or closed. Choose a room again.");
+    else if (!joining) lan_say(m, 0xa392d977u, "The network is not available.");
 }
 static void lan_edit_event(FeMenu *m) {
     int index = fln_event(&m->lan);
@@ -2268,7 +2310,8 @@ static void lan_pages(FeMenu *m, int in, FemRequest *req) {
         static const struct { int why; uint32_t key; const char *text; } say[] = {
             {LAN_WHY_PASSWORD, 0xb5eaa702u, "The password is incorrect."}, {LAN_WHY_FULL, 0xd155595au, "The game is full."}, {LAN_WHY_RACING, 0x1c098ddfu, "The game has already started."},
             {LAN_WHY_KICKED, 0x7d162708u, "The host has removed you from the game."},
-            {LAN_WHY_VERSION, 0, "The other player has a different version of this game."}, {LAN_WHY_NONE, 0x4b5c9721u, "This game session is no longer available."}};
+            {LAN_WHY_VERSION, 0, "The other player has a different version of this game."},
+            {LAN_WHY_ROOM, 0, "The room could not be verified."}, {LAN_WHY_NONE, 0x4b5c9721u, "This game session is no longer available."}};
         int why = lan_why(net), k = 0;
         while (say[k].why != why && say[k].why != LAN_WHY_NONE) k++;
         lan_search(net, LAN_PORT); fem_open(m, FEM_SCR_LAN); lan_say(m, fln_notice_key(why) ? fln_notice_key(why) : say[k].key, say[k].text);
@@ -2277,19 +2320,29 @@ static void lan_pages(FeMenu *m, int in, FemRequest *req) {
     if (state == LAN_RESULTS && lan_is_host(net)) { lan_lobby(net); lan_set_ready(net, 1); state = lan_state(net); }     /* the next round, same event */
     if (m->screen != FEM_SCR_LAN_ROOM && state >= LAN_LOBBY) { fem_open(m, FEM_SCR_LAN_ROOM); return; }
     if (m->screen == FEM_SCR_MAIN) { if (state == LAN_SEARCHING) fem_open(m, FEM_SCR_LAN); return; }     /* after a race that was left */
+    if (m->screen == FEM_SCR_LAN && state == LAN_JOINING) {
+        if (in == FLN_IN_BACK) { lan_search(net,LAN_PORT); fem_open(m,FEM_SCR_LAN); }
+        else if (lan_join_step(net)==LAN_COMPARE) lan_pin_sheet(m,0);
+        else if (lan_join_step(net)==LAN_NEED_PASSWORD) lan_text_open(m,3,FEM_SCR_LAN);
+        return;
+    }
     int action = in ? fln_input(&m->lan, in) : FLN_NONE;
     if (m->screen == FEM_SCR_LAN) {
         if(action==FLN_FILTER || action==FLN_FILTER_DONE){build_screen(m);return;}
-        if (state == LAN_JOINING) return;                          /* the answer comes within seconds, or none (LAN_LOST) */
         if (action == FLN_BACK) { lan_leave(net); fem_open(m, FEM_SCR_MAIN); }
         else if (action == FLN_CREATE) { m->lan_step = 1; m->choice.outrun_target=10;m->choice.outrun_minutes=0;m->choice.password_on=0;memset(m->choice.password,0,sizeof m->choice.password);memset(m->choice.confirmation,0,sizeof m->choice.confirmation); if (m->choice.laps < 2) m->choice.laps = 2; fem_open(m, FEM_SCR_QR_MODE); }
-        else if (action == FLN_JOIN) { m->lan_wanted = m->lan.game[m->lan.row]; m->lan_step = 2;memset(m->lan_secret,0,sizeof m->lan_secret);if(m->lan_wanted.locked)lan_text_open(m,3,FEM_SCR_LAN);else fem_open(m, FEM_SCR_QR_CAR); }
+        else if (action == FLN_JOIN) { m->lan_wanted = m->lan.game[m->lan.row]; m->lan_step = 2;fem_open(m, FEM_SCR_QR_CAR); }
         return;
     }
     if(lan_chat_failed(net)){lan_say(m,0x42e57a0du,"Not Available");return;}
-    if (lan_start_failed(net)) { lan_say(m, fln_notice_key(LAN_WHY_TOO_FEW), "There are not enough players to start the game."); return; }
+    int start_failure=lan_start_failed(net);
+    if (start_failure) {
+        lan_say(m, fln_notice_key(start_failure), start_failure==LAN_WHY_TIMEOUT ?
+            "The race took too long to load." : "There are not enough players to start the game.");
+        return;
+    }
     if(action==FLN_CHAT || action==FLN_PRIVATE){lan_text_open(m,action==FLN_PRIVATE?5:4,FEM_SCR_LAN_ROOM);return;}
-    if (action == FLN_EDIT) { lan_ask_sheet(m, 5, 0, "Change the room event?"); return; }
+    if (action == FLN_EDIT) { lan_ask_sheet(m, FLN_ROOM_OPTIONS, 0, "Room options"); return; }
     if (action == FLN_KICK) {
         const LanPlayer *p = lan_player(net, m->lan.kick_slot);
         if (p) lan_ask_sheet(m, 4, 0, m->lan.kick_name); /* Host Options subset, 0x4e5386–0x4e5446 */
@@ -2741,6 +2794,13 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     memset(&req, 0, sizeof req);
     if (!fem_is_open(m)) return req;
     if(m->lan_text>=4 && lan_state(m->lan.net)!=LAN_LOBBY)lan_text_done(m,0);
+    if(m->lan_text==3 && (lan_state(m->lan.net)!=LAN_JOINING ||
+       lan_join_step(m->lan.net)!=LAN_NEED_PASSWORD)) {
+        lan_text_done(m,0); lan_say(m,0,"The room is no longer available.");
+    }
+    if(m->save_ask==FLN_COMPARE_PIN && (lan_state(m->lan.net)!=LAN_JOINING ||
+       lan_join_step(m->lan.net)!=LAN_COMPARE) && m->prof_del.open && !m->prof_del.closing)
+        gd_input(&m->prof_del,GD_IN_BACK);
     float ms = seconds > 0 ? seconds * 1000.0f : 0.0f;
     if (m->screen == FEM_SCR_DYNO && m->dyno.page == 4 && seconds > 0) m->dyno.elapsed += seconds;
     m->ui_ms += ms;
@@ -3089,7 +3149,16 @@ FemRequest fem_update(FeMenu *m, float seconds) {
     if(m->screen==FEM_SCR_MAIN || m->screen==FEM_SCR_LAN || m->screen==FEM_SCR_LAN_ROOM)lan_pages(m,in,&req);
     if(m->screen==FEM_SCR_CAREER_LOT) {
         int was_open = m->lot.purchase.open, was_closing = m->lot.purchase.closing;
-        FelEvent ev = in && !m->locked ? fel_input(&m->lot, in) : FEL_EV_NONE;
+        FelEvent ev = FEL_EV_NONE;
+        if (in && !m->locked) {
+            /* Owned and unaffordable rows retain their own feedback. */
+            int eligible=m->lot.n>0 && !m->lot.car[m->lot.sel].owned &&
+                         m->lot.car[m->lot.sel].price<=m->lot.bank;
+            if (!was_open && in==FES_IN_ACCEPT && eligible &&
+                strcmp(m->cur_car,fel_selected(&m->lot)))
+                fel_preview_retry(&m->lot);
+            else ev=fel_input(&m->lot,in);
+        }
         if (in && !m->locked) {
             if (was_open && !was_closing && m->lot.purchase.closing && (in == FES_IN_ACCEPT || in == FES_IN_BACK))
                 gv_nav_notify(in == FES_IN_BACK ? GV_NAV_BACK : GV_NAV_ACCEPT);
@@ -3116,7 +3185,12 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             gv_dialog_close(&m->lot_purchase);
             gv_screen_dim(&m->scr, 0);
         }
-        if(ev==FEL_EV_BUY){req.kind=FEM_REQ_LOT_BUY;snprintf(req.car,sizeof req.car,"%s",fel_selected(&m->lot));m->locked=1;}
+        if(ev==FEL_EV_BUY){
+            const char *selected=fel_selected(&m->lot);
+            if(!selected[0] || strcmp(m->cur_car,selected))
+                fel_buy_failed(&m->lot,selected,0);
+            else {req.kind=FEM_REQ_LOT_BUY;snprintf(req.car,sizeof req.car,"%s",selected);m->locked=1;}
+        }
         else if(ev==FEL_EV_LEAVE){req.kind=FEM_REQ_CAREER_ROAM;m->locked=1;}
     }
     if(m->screen==FEM_SCR_CAREER_PAINT) {
@@ -3197,8 +3271,9 @@ FemRequest fem_update(FeMenu *m, float seconds) {
             if (m->screen == FEM_SCR_MAIN) {
                 m->main_focus = id;
                 if (id == FE_MAIN_LAN && m->lan.net) {
-                    if (lan_search(m->lan.net, LAN_PORT)) fem_open(m, FEM_SCR_LAN);
-                    else { fem_open(m, FEM_SCR_MAIN); lan_say(m, 0xa392d977u, "The network is not available."); }
+                    if (!lan_available()) { fem_open(m,FEM_SCR_MAIN); lan_say(m,0,"Private rooms are not available in this build."); }
+                    else if (lan_search(m->lan.net, LAN_PORT)) fem_open(m, FEM_SCR_LAN);
+                    else { fem_open(m,FEM_SCR_MAIN); lan_say(m,0,"The network is not available."); }
                 } else if (id == FE_MAIN_CAREER && (m->main_enabled & (1u << FE_MAIN_CAREER))) {
                     m->career_focus = m->career_save ? FE_CAREER_RESUME : FE_CAREER_NEW;
                     fem_open(m, FEM_SCR_CAREER);
@@ -3821,6 +3896,12 @@ void fem_lot_buy_failed(FeMenu *m, const char *model, int save_failed) {
     m->locked = 0;
     views_update(m, 0);
 }
+void fem_lot_exit_failed(FeMenu *m) {
+    if (!m || !m->open || m->screen != FEM_SCR_CAREER_LOT) return;
+    m->lot.msg = FEL_MSG_UNAVAILABLE;
+    m->locked = 0;
+    views_update(m, 0);
+}
 void fem_visual_context(FeMenu *m,const CareerState *s,const CareerData *cd,FegVisualBuyFn buy,void *user) {
     if(!m)return;
     m->visual_state=s;m->visual_data=cd;m->visual_buy=buy;m->visual_user=user;
@@ -4241,6 +4322,17 @@ const char *fem_profile_edit_name(const FeMenu *m) { return m && m->editing ? m-
 int fem_name_tap(const FeMenu *m) { return m && m->name_tap; }
 
 #ifdef LAN_TEST
+/* Drive the car chooser's normal completion path with an in-memory room. */
+void fem_test_lan_select(FeMenu *m,Lan *net,const GameCatalog *cat,const LanGame *game) {
+    m->cat=cat;m->choice.cat=cat;m->choice.car_index=0;
+    m->lan.net=net;m->lan.cat=cat;m->lan_step=2;m->lan_wanted=*game;
+    m->locked=0;lan_car_chosen(m);
+}
+int fem_test_lan_sheet(const FeMenu *m,GdSpec *sheet) {
+    if(!m->prof_del.open)return 0;
+    if(sheet)*sheet=m->prof_del.spec;
+    return m->save_ask;
+}
 /* Exercise the actual room edit refusal and launch request without sockets. */
 void fem_test_lan_change(FeMenu *m,Lan *net,const GameCatalog *cat,int index,GdSpec *notice) {
     const GameCatalog *saved=m->cat;

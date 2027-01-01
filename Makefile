@@ -51,6 +51,8 @@ SHOP_DOOR_SRC := src/shop_door.c src/door_anim.c
 SRC  := src/nitro_flame.c src/gps_graph.c src/gps_retail.c src/road_sectors.c src/main.c src/split_view.c src/render.c src/render_params.c src/physics.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/tire_marks.c src/ai.c src/audio.c src/resource.c src/world.c src/world_instance.c src/world_resident.c src/loader_task.c src/world_mesh.c src/hud.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/route_guide.c src/rhi_gl_state.c src/rhi_gl.c src/camera.c src/tex_override.c $(GAME_UI_SRC)
 HDRS := src/scenery_cull.h src/gps_graph.h src/race_ai_source.h src/world_collision_rules.h src/world_collision.h src/race_log.h src/race.h src/traffic_heatmap.h src/asset_chunks.h src/car_config.h src/car_mod.h src/nfsu2.h src/render.h src/physics.h src/ai.h src/audio.h src/resource.h src/debug.h src/world.h src/world_instance.h src/world_resident.h src/world_mesh.h src/world_capture_policy.h src/world_group_reader.h src/world_scenery.h src/ground_motion.h src/hud.h src/hud_asset.h src/hud_texture.h src/hud_baseline.h src/hud_host.h src/rhi_gl_state.h src/rhi.h src/rhi_gl.h src/render_params.h src/camera.h src/tex_override.h
 HDRS += src/career_opponents.h src/career_roads.h src/career_data.h src/career_closures.h src/career_heats.h src/inplace_sort.h src/car_region.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/shop_marker_draw.h src/event_markers.h src/event_marker_draw.h
+SRC += src/crash_camera.c src/road_speed_graph.c src/road_speed.c src/road_junction.c
+HDRS += src/crash_camera.h src/gps_retail.h src/road_sectors.h src/road_speed_graph.h src/road_speed.h src/road_junction.h
 SRC += src/drag_lanes.c
 HDRS += src/drag_lanes.h src/drag_lane_limits.h src/drag_path.h
 HDRS += src/audio_pan.h src/shift_sound.h src/turbo_sound.h src/drag_impact.h
@@ -63,7 +65,34 @@ HDRS += src/ios_scene_size.h src/options_menu.h src/settings.h src/controls_bind
 
 HDRS += src/loader_task.h src/outspeech.h
 SRC += src/outspeech.c
-HDRS += src/lan.h src/lan_race.h src/lan_event.h src/lan_outrun.h src/lan_outrun_game.h src/lan_outrun_world.h
+LAN_TIMING_HDR = src/lan_timing.h src/lan_drift.h src/lan_drift_replay.h src/lan_drift_host.h src/lan_standings.h src/lan_layout.h src/lan_course.h src/lan_crossing.h src/lan_progress.h
+HDRS += src/car_body_bounds.h $(LAN_TIMING_HDR)
+SRC += src/lan_session.c
+LAN_SESSION_HDR = src/lan_session.h src/lan_identity.h
+HDRS += $(LAN_SESSION_HDR)
+# A private CMake install prefix keeps the platform headers and archives
+# together. Only the explicit lan-tls preparation target can download it.
+LAN_TLS_PREFIX ?= $(if $(wildcard build/lan-tls/prefix/lib/libmbedtls.a),build/lan-tls/prefix)
+ifneq ($(strip $(LAN_TLS_PREFIX)),)
+LAN_TLS_FLAGS = -DOPENUG2_LAN_TLS=1 -I"$(LAN_TLS_PREFIX)/include"
+LAN_TLS_LIBS = "$(LAN_TLS_PREFIX)/lib/libmbedtls.a" "$(LAN_TLS_PREFIX)/lib/libmbedx509.a" "$(LAN_TLS_PREFIX)/lib/libtfpsacrypto.a"
+endif
+
+# A prefix change must invalidate cached binaries and objects, including when
+# LAN support is switched off. Replacing an archive also requires relinking.
+LAN_TLS_CONFIG := build/.lan-tls-config.stamp
+LAN_TEST_SUFFIX := $(if $(strip $(LAN_TLS_PREFIX)),$(if $(filter 0,$(TEST_NETWORK)),-no-sockets,),-no-sockets)
+.PHONY: lan-tls-config-force
+lan-tls-config-force:
+$(LAN_TLS_CONFIG): lan-tls-config-force
+	@mkdir -p build
+	@set -e; tmp=$$(mktemp "$@.XXXXXX"); \
+	  trap 'rm -f "$$tmp"' 0; trap 'exit 1' 1 2 15; \
+	  { printf '%s\n' "$(LAN_TLS_PREFIX)"; \
+	    $(if $(strip $(LAN_TLS_PREFIX)),cksum $(LAN_TLS_LIBS),:); \
+	  } > "$$tmp"; \
+	  if test ! -f "$@" || ! cmp -s "$$tmp" "$@"; then mv -f "$$tmp" "$@"; fi
+HDRS += src/lan.h src/lan_room.h src/lan_cli.h src/lan_race.h src/lan_event.h src/lan_outrun.h src/lan_outrun_game.h src/lan_outrun_world.h
 SRC += src/replay.c src/replay_screen.c src/replay_host.c src/replay_camera.c src/replay_director.c
 HDRS += src/replay.h src/replay_screen.h src/replay_host.h src/replay_fx.h src/replay_effects.h src/replay_camera.h src/replay_director.h
 
@@ -95,7 +124,7 @@ HDRS += src/fe_dyno_math.h src/fe_dyno_nos.h src/fe_dyno_nos_view.h src/fe_dyno_
 HDRS += src/fe_cover_capture.h src/fe_cover_compose.h src/fe_cover_fallback.h
 SRC += src/screen_tint.c src/display_runtime.c
 HDRS += src/screen_tint.h src/sky_morph.h src/display_runtime.h
-HDRS += src/car_lighting.h src/car_aux_paint.h
+HDRS += src/car_lighting.h src/car_aux_paint.h src/car_hull.h
 HDRS += src/decal_layout.h src/decal_shop.h src/car_decals.h
 HDRS += src/tune_range.h
 SRC += src/car_rating.c
@@ -118,7 +147,9 @@ HYDRAULIC_AUDIO_HDRS := src/hydraulic_audio.h src/hydraulic_triggers.h $(HYDRAUL
 HORN_AUDIO_HDRS := src/horn_audio.h src/horn_bank.h src/horn_envelope.h src/sfx_envelope.h src/horn_control.h src/traffic_listener.h src/mix_math.h src/traffic_sound.h $(SFX_SELECTOR_HDRS) $(HORN_VOICE_HDRS)
 TRAFFIC_MIX_HDRS := src/traffic_mix.h src/traffic_position.h src/wind_mix.h src/mix_math.h src/mix_levels.h src/opponent_sound.h
 RAIN_MIX_HDRS := src/rain_mix.h src/city_ambience_control.h src/city_ambience_mix.h $(TRAFFIC_MIX_HDRS)
-THUNDER_MIX_HDRS := src/thunder_mix.h src/city_ambience_control.h src/city_ambience_mix.h $(TRAFFIC_MIX_HDRS)
+SCENE_MIX_HDRS := src/scene_effect_mix.h src/city_ambience_control.h src/city_ambience_mix.h $(TRAFFIC_MIX_HDRS)
+SCENE_FX_HDRS := src/scene_draw.h src/thunder_clock.h src/sfx_random.h $(SCENE_MIX_HDRS)
+HDRS += $(SCENE_FX_HDRS)
 RAIN_HOST_HDRS := src/rain_host.h src/camera.h $(RAIN_MIX_HDRS) $(RAIN_AUDIO_HDRS)
 STITCH_EVENT_HDRS := src/stitch_events.h src/sfx_game.h src/sfx_random.h
 PASS_CONTROL_HDRS := src/pass_control.h src/traffic_listener.h $(STITCH_EVENT_HDRS)
@@ -129,7 +160,7 @@ PASS_AUDIO_HDRS := src/pass_audio.h src/traffic_sound.h $(PASS_DATA_HDRS) $(PASS
 HDRS += $(PASS_AUDIO_HDRS)
 HDRS += $(HYDRAULIC_AUDIO_HDRS) src/hydraulic_mix.h $(RAIN_HOST_HDRS)
 GAME_AUDIO_HDRS := $(WIND_AUDIO_HDRS) $(HORN_AUDIO_HDRS) $(TRAFFIC_EFFECTS_HDRS) $(PASS_AUDIO_HDRS) \
-                   $(HYDRAULIC_AUDIO_HDRS) src/hydraulic_mix.h $(RAIN_HOST_HDRS)
+                   $(HYDRAULIC_AUDIO_HDRS) src/hydraulic_mix.h $(RAIN_HOST_HDRS) $(SCENE_FX_HDRS)
 TRACK_PROPERTY_HDRS := src/track_property_map.h src/asset_chunks.h
 RAIN_WEATHER_HDRS := src/rain_weather.h src/rain_map.h src/retail_sin16.h $(TRACK_PROPERTY_HDRS)
 HDRS += $(RAIN_WEATHER_HDRS)
@@ -390,6 +421,11 @@ hud-split-test: tools/hud_split_test.c src/hud.c $(HUD_SCRIPT_SRC) src/hud_race.
 
 .DEFAULT_GOAL := $(GAME)   # keep `make` building the binary, not the generated header
 
+provenance-check:
+	python3 tools/provenance_check.py
+	python3 tools/provenance_check_test.py
+.PHONY: provenance-check
+
 # Renderer-boundary gate (issue #14, P10): fail if any src/ file outside the GL
 # backend names a GL header, a gl* entry point or a GL* type. The allowed GL
 # owners are listed in tools/check_gl.sh: the backend, Dear ImGui's GL2 backend
@@ -430,13 +466,13 @@ nfsu2: $(GAME)
 .PHONY: nfsu2
 endif
 
-$(GAME): $(SRC) $(HDRS) $(GEN)
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+$(GAME): $(SRC) $(HDRS) $(GEN) $(LAN_TLS_CONFIG)
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(LAN_TLS_LIBS) -lz -lm
 
 # Explicit build variants. Both write the same `nfsu2` executable; the last
 # target built is the one that is currently on disk.
-normal: $(SRC) $(HDRS) $(GEN)
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+normal: $(SRC) $(HDRS) $(GEN) $(LAN_TLS_CONFIG)
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(LAN_TLS_LIBS) -lz -lm
 
 menu: normal
 
@@ -460,10 +496,12 @@ build/debugui.o: src/debugui.cpp src/rhi_gl_state.h src/race_log.h src/race.h sr
 DBG_OBJ := $(SRC:src/%.c=build/%.dbg.o)
 build/%.dbg.o: src/%.c $(HDRS) $(GEN)
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DDEBUG_UI -c $< -o $@
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) $(SDL_CFLAGS) -DDEBUG_UI -c $< -o $@
+
+build/lan.dbg.o build/lan_session.dbg.o: $(LAN_TLS_CONFIG)
 
 debug: $(DBG_OBJ) $(IMGUI_OBJ)
-	$(CXX) -O2 $(DBG_OBJ) $(IMGUI_OBJ) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
+	$(CXX) -O2 $(DBG_OBJ) $(IMGUI_OBJ) -o $(GAME) $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(LAN_TLS_LIBS) -lz -lm
 
 # Gameplay camera vs docs/cleanroom-camera/test-vectors (docs/CAMERA.md). DATA may point
 # at an install to also check the real GLOBALB through the loader (structure only);
@@ -474,6 +512,42 @@ camera-test: tools/camera_test.c src/camera.c src/camera.h src/nfsu2.h
 	./build/scratch/camera_test docs/cleanroom-camera/test-vectors "$(DATA)" "$(FULL)"
 
 .PHONY: camera-test
+
+car-hull-test: tools/car_hull_test.c src/car_hull.h src/asset_chunks.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/car_hull_test.c -lm -o build/scratch/car_hull_test
+	build/scratch/car_hull_test $(if $(wildcard $(OPENUG2_DATA)/CARS/PEUGOT/GEOMETRY.BIN),"$(OPENUG2_DATA)")
+
+.PHONY: car-hull-test
+tests: car-hull-test
+
+crash-camera-test: tools/crash_camera_test.c src/crash_camera.c src/crash_camera.h src/camera.h src/gps_retail.c src/gps_retail.h src/road_sectors.c src/road_sectors.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/crash_camera_test.c src/crash_camera.c src/gps_retail.c src/road_sectors.c -lm -o build/scratch/crash_camera_test
+	build/scratch/crash_camera_test $(if $(wildcard $(OPENUG2_DATA)/TRACKS/ROUTESL4RA/Routes4014F.bin),"$(OPENUG2_DATA)/TRACKS/ROUTESL4RA/Routes4014F.bin")
+
+.PHONY: crash-camera-test
+tests: crash-camera-test
+
+ROAD_SPEED_SRC := src/road_speed.c src/road_speed_graph.c src/gps_retail.c src/road_sectors.c src/car_rating.c
+ROAD_SPEED_HDR := $(ROAD_SPEED_SRC:.c=.h)
+road-speed-graph-test: tools/road_speed_graph_test.c src/road_speed_graph.c src/road_speed_graph.h src/gps_retail.h src/road_sectors.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/road_speed_graph_test.c src/road_speed_graph.c -lm -o build/scratch/road_speed_graph_test
+	build/scratch/road_speed_graph_test
+
+road-speed-test: tools/road_speed_test.c $(ROAD_SPEED_SRC) $(ROAD_SPEED_HDR)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/road_speed_test.c $(ROAD_SPEED_SRC) -lm -o build/scratch/road_speed_test
+	build/scratch/road_speed_test $(if $(wildcard $(OPENUG2_DATA)/TRACKS/ROUTESL4RA/Routes4014F.bin),"$(OPENUG2_DATA)")
+
+road-junction-test: tools/road_junction_test.c src/road_junction.c src/road_junction.h $(ROAD_SPEED_SRC) $(ROAD_SPEED_HDR)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/road_junction_test.c src/road_junction.c $(ROAD_SPEED_SRC) -lm -o build/scratch/road_junction_test
+	build/scratch/road_junction_test $(if $(wildcard $(OPENUG2_DATA)/TRACKS/ROUTESL4RA/Routes4014F.bin),"$(OPENUG2_DATA)")
+
+.PHONY: road-speed-graph-test road-speed-test road-junction-test
+tests: road-speed-graph-test road-speed-test road-junction-test
 
 # Stage 1 drivetrain / acceleration vs docs/cleanroom-driving-physics/test-vectors
 # (docs/cleanroom-driving-physics/IMPL_DESIGN.md). Pure maths tests: no SDL/GL.
@@ -673,6 +747,16 @@ surface-index-test: tools/surface_index_test.c src/ug2_track_collision.h src/ass
 	./build/surface_index_test
 
 .PHONY: surface-index-test
+
+WORLD_LOAD_TEST_SRC := tools/world_load_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) \
+                       src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c
+
+.PHONY: world-load-test
+world-load-test: $(WORLD_LOAD_TEST_SRC) $(HDRS) src/generated_shaders.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DSDL_MAIN_HANDLED $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS)) -Isrc $(WORLD_LOAD_TEST_SRC) -o build/world_load_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	./build/world_load_test
+tests: world-load-test
 
 world-collision-test: tools/world_collision_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c $(HDRS) src/generated_shaders.h
 	@mkdir -p build
@@ -912,20 +996,20 @@ ai-drive-cli-test: nfsu2
 
 # OpenGL ES 2.0 (embedded/mobile). Cross-compile e.g.:
 #   CC=aarch64-linux-gnu-gcc make gles
-gles: $(SRC) $(HDRS) $(GEN)
-	$(CC) $(CFLAGS) -DN2_GLES $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) -lGLESv2 $(UGUI_IMAGE_LIBS) -lz -lm
+gles: $(SRC) $(HDRS) $(GEN) $(LAN_TLS_CONFIG)
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) -DN2_GLES $(SDL_CFLAGS) $(SRC) -o $(GAME) $(SDL_LIBS) -lGLESv2 $(UGUI_IMAGE_LIBS) $(LAN_TLS_LIBS) -lz -lm
 
 # iOS engine build checked on a Linux host (the app itself is built by ios/project.yml).
 # -Iios/include comes first so the SHA-256 shim wins over the system openssl/sha.h.
 IOS_HOST ?= build/nfsu2-ios-host
 ios-host: $(SRC) $(HDRS) $(GEN) ios/platform_ios.c
 	@mkdir -p build
-	$(CC) -Iios/include $(CFLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS) $(SRC) ios/platform_ios.c -o $(IOS_HOST) $(SDL_LIBS) -lGLESv2 $(shell pkg-config --libs libpng) -lz -lm
+	$(CC) -Iios/include $(CFLAGS) $(LAN_TLS_FLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS) $(SRC) ios/platform_ios.c -o $(IOS_HOST) $(SDL_LIBS) -lGLESv2 $(shell pkg-config --libs libpng) $(LAN_TLS_LIBS) -lz -lm
 
 # Opt-in compiler stack-frame regression check; does not run the game.
 .PHONY: check-ios-stack
 check-ios-stack: $(GEN)
-	python3 tools/ios_stack_check.py $(CC) -Iios/include $(CFLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS)
+	python3 tools/ios_stack_check.py $(CC) -Iios/include $(CFLAGS) $(LAN_TLS_FLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS)
 
 run: $(GAME)
 	./$(GAME) "$(DATA)"
@@ -1127,9 +1211,12 @@ pause-menu-gl-test: build/pause_menu_gl_test
 .PHONY: pause-menu-gl-test
 
 # Synthetic gameplay integration checks; no installation or GL required.
-drive-stage1-test: tools/drive_stage1_test.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/lateral.h src/drive_stage1.h src/contact.h src/body_response.h src/drivetrain.c src/braking.c src/resistance.c src/physics.c $(HDRS)
+DRIVE_TEST_SRC := src/drive_stage1.c src/drive_contact.c src/tune_range.c src/body_response.c src/contact.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/physics.c
+RIVAL_DRIVE_TEST_SRC := $(DRIVE_TEST_SRC) src/car_rating.c
+
+drive-stage1-test: tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) src/lateral.h src/drive_stage1.h src/contact.h src/body_response.h $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/drive_stage1_test.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/drivetrain.c src/braking.c src/resistance.c src/physics.c -o build/drive_stage1_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/drive_stage1_test -lm
 	./build/drive_stage1_test
 
 .PHONY: drive-stage1-test
@@ -1204,9 +1291,9 @@ lateral-test: tools/lateral_test.c tools/test_json.h src/lateral.c src/lateral.h
 	$(CC) $(CFLAGS) -Isrc tools/lateral_test.c src/lateral.c -o build/lateral_test -lm
 	./build/lateral_test docs/cleanroom-driving-physics/stage4/test-vectors
 .PHONY: lateral-test
-drive-stage4-test: tools/drive_stage4_test.c tools/drive_stage1_test.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/lateral.c src/drivetrain.c src/braking.c src/resistance.c src/physics.c $(HDRS)
+drive-stage4-test: tools/drive_stage4_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/drive_stage4_test.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/lateral.c src/drivetrain.c src/braking.c src/resistance.c src/physics.c -o build/drive_stage4_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/drive_stage4_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/drive_stage4_test -lm
 	./build/drive_stage4_test
 .PHONY: drive-stage4-test
 
@@ -1216,17 +1303,16 @@ contact-test: tools/contact_test.c tools/test_json.h src/contact.c src/contact.h
 	./build/contact_test
 .PHONY: contact-test
 
-drive-stage5-test: tools/drive_stage5_test.c tools/drive_stage4_test.c tools/drive_stage1_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c $(HDRS)
+drive-stage5-test: tools/drive_stage5_test.c tools/drive_stage4_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/drive_stage5_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c -o build/drive_stage5_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/drive_stage5_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/drive_stage5_test -lm
 	./build/drive_stage5_test
 .PHONY: drive-stage5-test
 tests: drive-stage5-test
 
-DRIVE_TEST_SRC := src/drive_stage1.c src/drive_contact.c src/tune_range.c src/body_response.c src/contact.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/physics.c
-contact-memory-test: tools/contact_memory_test.c tools/drive_stage5_test.c src/car_rating.c $(DRIVE_TEST_SRC) $(HDRS)
+contact-memory-test: tools/contact_memory_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/contact_memory_test.c src/car_rating.c $(DRIVE_TEST_SRC) -o build/contact_memory_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/contact_memory_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/contact_memory_test -lm
 	./build/contact_memory_test
 .PHONY: contact-memory-test
 tests: contact-memory-test
@@ -1242,9 +1328,9 @@ body-response-test: tools/body_response_test.c tools/test_json.h src/body_respon
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/body_response_test.c src/body_response.c src/contact.c src/resistance.c src/braking.c -o build/body_response_test -lm
 	./build/body_response_test "$(BODY_VECTORS)"
-body-feedback-test: tools/body_feedback_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c $(HDRS)
+body-feedback-test: tools/body_feedback_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/body_feedback_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c -o build/body_feedback_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/body_feedback_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/body_feedback_test -lm
 	./build/body_feedback_test
 tests: body-response-test
 .PHONY: body-response-test body-feedback-test
@@ -1291,9 +1377,9 @@ hydraulic-motion-test: tools/hydraulic_motion_test.c src/hydraulic_motion.h src/
 .PHONY: hydraulic-motion-test
 tests: hydraulic-motion-test
 
-hydraulic-drive-test: tools/hydraulic_drive_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/hydraulic_triggers.h src/hydraulic_input.c $(DRIVE_TEST_SRC) $(HDRS)
+hydraulic-drive-test: tools/hydraulic_drive_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/hydraulic_triggers.h src/hydraulic_input.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -Isrc tools/hydraulic_drive_test.c src/hydraulic_input.c $(DRIVE_TEST_SRC) -o build/scratch/hydraulic_drive_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_drive_test.c src/hydraulic_input.c $(RIVAL_DRIVE_TEST_SRC) -o build/scratch/hydraulic_drive_test -lm
 	build/scratch/hydraulic_drive_test
 .PHONY: hydraulic-drive-test
 tests: hydraulic-drive-test
@@ -1303,9 +1389,9 @@ body-coupling-test: tools/body_coupling_test.c tools/test_json.h src/drivetrain.
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/body_coupling_test.c src/drivetrain.c src/braking.c src/body_response.c src/resistance.c -o build/body_coupling_test -lm
 	./build/body_coupling_test docs/cleanroom-driving-physics/body-coupling/test-vectors
-body-coupling-host-test: tools/body_coupling_host_test.c tools/body_feedback_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c $(HDRS)
+body-coupling-host-test: tools/body_coupling_host_test.c tools/body_feedback_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/body_coupling_host_test.c src/body_response.c src/drive_contact.c src/tune_range.c src/contact.c src/drive_stage1.c src/drivetrain.c src/braking.c src/lateral.c src/resistance.c src/physics.c -o build/body_coupling_host_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/body_coupling_host_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/body_coupling_host_test -lm
 	./build/body_coupling_host_test
 .PHONY: body-coupling-test body-coupling-host-test
 
@@ -1316,21 +1402,21 @@ drive-presentation-test: tools/drive_presentation_test.c src/drive_presentation.
 	./build/drive_presentation_test
 .PHONY: drive-presentation-test
 
-tire-marks-drive-test: tools/tire_marks_drive_test.c tools/drive_stage5_test.c src/tire_marks.c src/tire_marks_drive.h $(DRIVE_TEST_SRC) $(HDRS)
+tire-marks-drive-test: tools/tire_marks_drive_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/tire_marks.c src/tire_marks_drive.h $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/tire_marks_drive_test.c src/tire_marks.c $(DRIVE_TEST_SRC) -o build/tire_marks_drive_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/tire_marks_drive_test.c src/tire_marks.c $(RIVAL_DRIVE_TEST_SRC) -o build/tire_marks_drive_test -lm
 	./build/tire_marks_drive_test
 .PHONY: tire-marks-drive-test
 
-render-sampling-test: tools/render_sampling_test.c tools/test_json.h tools/drive_stage5_test.c src/drive_presentation.h $(DRIVE_TEST_SRC) $(HDRS)
+render-sampling-test: tools/render_sampling_test.c tools/test_json.h tools/drive_stage5_test.c tools/drive_stage1_test.c src/drive_presentation.h $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/render_sampling_test.c $(DRIVE_TEST_SRC) -o build/render_sampling_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/render_sampling_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/render_sampling_test -lm
 	./build/render_sampling_test
 .PHONY: render-sampling-test
 
-ordinary-mode-test: tools/ordinary_mode_test.c tools/test_json.h tools/drive_stage5_test.c $(DRIVE_TEST_SRC) $(HDRS)
+ordinary-mode-test: tools/ordinary_mode_test.c tools/test_json.h tools/drive_stage5_test.c tools/drive_stage1_test.c $(RIVAL_DRIVE_TEST_SRC) $(HDRS)
 	@mkdir -p build
-	$(CC) $(CFLAGS) -Isrc tools/ordinary_mode_test.c $(DRIVE_TEST_SRC) -o build/ordinary_mode_test -lm
+	$(CC) $(CFLAGS) -Isrc tools/ordinary_mode_test.c $(RIVAL_DRIVE_TEST_SRC) -o build/ordinary_mode_test -lm
 	./build/ordinary_mode_test
 .PHONY: ordinary-mode-test
 
@@ -1405,14 +1491,15 @@ VK_GAME_SRC  := $(filter-out src/rhi_gl.c src/rhi_gl_state.c src/ugui/ugui_gl.c,
                 src/rhi_vk.c src/ugui/ugui_rhi.c
 # VK_CFLAGS already carries -DN2_VULKAN, the SDL2 includes and -Isrc; add the game's -O2 and the
 # nfsu2.h unused-static silence. The game also links libpng, libcrypto and zlib (system, or $(VK_SYSROOT)).
-VK_GAME_CFLAGS := $(VK_CFLAGS) $(if $(VK_SYSROOT),,$(UGUI_CFLAGS)) -O2 -Wno-unused-function
-VK_GAME_LIBS   := $(VK_LIBS) $(if $(VK_SYSROOT),-lpng16 -lcrypto,$(UGUI_IMAGE_LIBS)) -lz -lm
+VK_GAME_CFLAGS := $(VK_CFLAGS) $(if $(VK_SYSROOT),,$(UGUI_CFLAGS)) -O2 -Wno-unused-function $(LAN_TLS_FLAGS)
+VK_GAME_LIBS   := $(VK_LIBS) $(if $(VK_SYSROOT),-lpng16 -lcrypto,$(UGUI_IMAGE_LIBS)) $(LAN_TLS_LIBS) -lz -lm
 
 VK_GAME_OBJ := $(VK_GAME_SRC:src/%.c=build/vk/%.o) build/vk/debugui_rhi.o
 VK_IMGUI_OBJ := $(filter-out build/imgui_impl_opengl2.o build/debugui.o,$(IMGUI_OBJ)) build/vk/debugui.o
 build/vk/%.o: src/%.c $(HDRS) $(GEN) src/generated_shaders_vk.h
 	@mkdir -p $(dir $@)
 	$(CC) $(VK_GAME_CFLAGS) -DDEBUG_UI -c $< -o $@
+build/vk/lan.o build/vk/lan_session.o: $(LAN_TLS_CONFIG)
 build/vk/debugui.o: src/debugui.cpp src/debugui_rhi.h
 	@mkdir -p $(dir $@)
 	$(CXX) -O2 $(VK_INC) -Isrc -I$(IMGUI_DIR) -DN2_VULKAN -c $< -o $@
@@ -2486,6 +2573,20 @@ blown-engine-test: tools/blown_engine_test.c src/speech.c src/speech.h src/bigf.
 	$(CC) $(CFLAGS) -Werror -Isrc tools/blown_engine_test.c src/bigf.c src/mtalk.c src/sfx_play.c src/sfx_bank.c -o build/scratch/blown_engine_test -lm
 	./build/scratch/blown_engine_test $(if $(OPENUG2_DATA),"$(OPENUG2_DATA)")
 
+.PHONY: scene-audio-test
+tests: scene-audio-test
+scene-audio-test: tools/scene_audio_test.c src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h $(SFX_FE_TEST_SRC) src/speech.c src/speech.h src/bigf.c src/mtalk.c $(GAME_AUDIO_HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror $(SDL_CFLAGS) -Isrc tools/scene_audio_test.c $(SFX_FE_TEST_SRC) src/speech.c src/bigf.c src/mtalk.c -o build/scratch/scene_audio_test $(SDL_LIBS) -lm
+	./build/scratch/scene_audio_test $(if $(wildcard $(OPENUG2_DATA)/SDATA/sdat.viv),"$(OPENUG2_DATA)")
+
+.PHONY: scene-draw-test
+tests: scene-draw-test
+scene-draw-test: tools/scene_draw_test.c src/scene_draw.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Werror -Isrc tools/scene_draw_test.c -o build/scene_draw_test
+	./build/scene_draw_test
+
 .PHONY: thunder-clock-test
 tests: thunder-clock-test
 thunder-clock-test: tools/thunder_clock_test.c src/thunder_clock.h src/sfx_random.h
@@ -2495,7 +2596,7 @@ thunder-clock-test: tools/thunder_clock_test.c src/thunder_clock.h src/sfx_rando
 
 .PHONY: thunder-mix-test
 tests: thunder-mix-test
-thunder-mix-test: tools/thunder_mix_test.c $(THUNDER_MIX_HDRS)
+thunder-mix-test: tools/thunder_mix_test.c $(SCENE_MIX_HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) -Isrc tools/thunder_mix_test.c -o build/thunder_mix_test -lm
 	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/thunder_mix_test
@@ -2516,7 +2617,7 @@ drift-mix-test: tools/drift_mix_test.c src/audio.c src/audio.h src/mix_levels.h 
 
 .PHONY: blown-audio-test
 tests: blown-audio-test
-blown-audio-test: tools/blown_audio_test.c src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/sfx_fe_curve.h src/speech.c src/speech.h src/bigf.c src/mtalk.c
+blown-audio-test: tools/blown_audio_test.c src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/sfx_fe_curve.h src/speech.c src/speech.h src/bigf.c src/mtalk.c $(SCENE_FX_HDRS)
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Werror $(SDL_CFLAGS) -Isrc tools/blown_audio_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/scratch/blown_audio_test $(SDL_LIBS) -lm
 	./build/scratch/blown_audio_test $(if $(OPENUG2_DATA),"$(OPENUG2_DATA)")
@@ -2585,6 +2686,18 @@ nis-render-check: tools/nis_render_check.c $(NIS_RENDER_SRC) $(HDRS) src/generat
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/nis_render_check.c $(NIS_RENDER_SRC) -Wl,--gc-sections -o build/nis_render_check $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) -lz -lm
 	SDL_VIDEODRIVER=offscreen ./build/nis_render_check "$(OPENUG2_DATA)" "$(NIS_RENDER_OUT)"
+
+.PHONY: shop-door-binding-test shop-door-assets-test
+shop-door-binding-test: tools/shop_door_binding_test.c $(SHOP_DOOR_SRC) src/shop_door.h src/door_anim.h src/career_data.h src/nfsu2.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/shop_door_binding_test.c $(SHOP_DOOR_SRC) -o build/scratch/shop_door_binding_test -lm
+	build/scratch/shop_door_binding_test
+tests: shop-door-binding-test
+
+shop-door-assets-test: tools/shop_door_assets_test.c src/career_data.c src/world.c $(SHOP_DOOR_SRC) $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/shop_door_assets_test.c src/career_data.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c -Wl,--gc-sections -o build/scratch/shop_door_assets_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	build/scratch/shop_door_assets_test "$(OPENUG2_DATA)"
 
 .PHONY: door-anim-test
 door-anim-test: tools/door_anim_test.c src/door_anim.c src/door_anim.h
@@ -2893,10 +3006,10 @@ fe-lan-test: build/scratch/fe_lan_test
 .PHONY: fe-lan-test-no-sockets
 fe-lan-test-no-sockets: build/scratch/fe_lan_test
 	./build/scratch/fe_lan_test --no-sockets
-build/scratch/fe_lan_test: tools/fe_lan_test.c $(SCREENS_TEST_SRC) $(HDRS)
+build/scratch/fe_lan_test: tools/fe_lan_test.c tools/lan_timed_fixture.h src/world.c $(SCREENS_TEST_SRC) $(HDRS) src/lan_session.c $(LAN_SESSION_HDR) src/lan_room.h src/lan_cli.h $(LAN_TLS_CONFIG)
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -DLAN_TEST $(SDL_CFLAGS) -Isrc tools/fe_lan_test.c $(SCREENS_TEST_SRC) -o build/scratch/fe_lan_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
-tests: $(if $(filter 0,$(TEST_NETWORK)),fe-lan-test-no-sockets,fe-lan-test)
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) -DLAN_TEST $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/fe_lan_test.c $(SCREENS_TEST_SRC) src/world.c src/lan_session.c -Wl,--gc-sections -o build/scratch/fe_lan_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) $(LAN_TLS_LIBS) -lm
+tests: fe-lan-test$(LAN_TEST_SUFFIX)
 .PHONY: save-atomic-test
 save-atomic-test: tools/save_atomic_test.c src/save_atomic.h
 	@mkdir -p build
@@ -3082,9 +3195,44 @@ fng-shot: tools/fng_shot.c $(SCREENS_TEST_SRC) $(HDRS)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/fng_shot.c $(SCREENS_TEST_SRC) -o build/fng_shot $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) -lm
 .PHONY: lan-test
-lan-peer: tools/lan_peer.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan_outrun_game.h src/lan_outrun.h src/lan.c src/lan.h src/preset_car.c src/preset_car.h
+.PHONY: lan-tls lan-session-test lan-room-test lan-room-menu-test
+lan-tls: tools/lan_tls_source.sh
+	bash tools/lan_tls_source.sh build/lan-tls $(if $(LAN_TLS_ARCHIVE),"$(LAN_TLS_ARCHIVE)")
+	cmake -S build/lan-tls/mbedtls -B build/lan-tls/build -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_LIBDIR=lib
+	cmake --build build/lan-tls/build --parallel 3
+	cmake --install build/lan-tls/build --prefix "$(abspath build/lan-tls/prefix)"
+lan-session-test: tools/lan_session_test.c src/lan_session.c $(LAN_SESSION_HDR)
+	@test -n "$(strip $(LAN_TLS_PREFIX))" || { echo "Set LAN_TLS_PREFIX to the staged Mbed TLS 4.1.2 prefix" >&2; exit 1; }
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -Isrc tools/lan_peer.c src/lan.c src/preset_car.c -o build/scratch/lan_peer -lm
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) -Isrc tools/lan_session_test.c src/lan_session.c -o build/scratch/lan_session_test $(LAN_TLS_LIBS) -lm
+	build/scratch/lan_session_test
+lan-room-test: tools/lan_room_test.c tools/lan_room_drift.h tools/lan_timed_fixture.h src/world.c src/lan.c src/lan.h src/lan_room.h src/lan_session.c $(LAN_SESSION_HDR) $(LAN_TIMING_HDR)
+	@test -n "$(strip $(LAN_TLS_PREFIX))" || { echo "Set LAN_TLS_PREFIX to the staged Mbed TLS 4.1.2 prefix" >&2; exit 1; }
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) $(SDL_CFLAGS) -DLAN_TEST -Isrc -ffunction-sections -fdata-sections tools/lan_room_test.c src/lan.c src/lan_session.c src/world.c -Wl,--gc-sections -o build/scratch/lan_room_test $(LAN_TLS_LIBS) -lm
+	build/scratch/lan_room_test
+lan-room-menu-test: tools/lan_room_test.c tools/lan_room_drift.h tools/lan_room_menu.h tools/lan_timed_fixture.h $(SCREENS_TEST_SRC) src/world.c src/lan_session.c $(HDRS)
+	@test -n "$(strip $(LAN_TLS_PREFIX))" || { echo "Set LAN_TLS_PREFIX to the staged Mbed TLS 4.1.2 prefix" >&2; exit 1; }
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) -DLAN_TEST -DLAN_ROOM_MENU $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/lan_room_test.c $(SCREENS_TEST_SRC) src/world.c src/lan_session.c -Wl,--gc-sections -o build/scratch/lan_room_menu_test $(SDL_LIBS) $(GL_LIBS) $(UGUI_IMAGE_LIBS) $(SETTINGS_LIBS) $(LAN_TLS_LIBS) -lm
+	SDL_VIDEODRIVER=dummy build/scratch/lan_room_menu_test
+
+ifneq ($(strip $(LAN_TLS_PREFIX)),)
+tests: lan-session-test lan-room-test
+endif
+.PHONY: lan-peer
+LAN_PEER_COURSE_SRC = tools/lan_peer_course.c src/ai.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c
+LAN_PEER_COURSE_HDR = tools/lan_peer_course.h $(HDRS)
+LAN_PEER_COURSE_FLAGS = $(CFLAGS) $(SDL_CFLAGS) -DWORLD_INSTANCE_TESTING -ffunction-sections -fdata-sections -Isrc
+LAN_PEER_COURSE_LIBS = -Wl,--gc-sections $(SDL_LIBS) $(GL_LIBS) -lz -lm
+lan-peer: tools/lan_peer.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan.c src/lan_session.c src/preset_car.c src/preset_car.h $(LAN_PEER_COURSE_SRC) $(LAN_PEER_COURSE_HDR)
+	@mkdir -p build/scratch
+	$(CC) $(LAN_PEER_COURSE_FLAGS) $(LAN_TLS_FLAGS) tools/lan_peer.c src/lan.c src/lan_session.c src/preset_car.c $(LAN_PEER_COURSE_SRC) $(LAN_PEER_COURSE_LIBS) $(LAN_TLS_LIBS) -o build/scratch/lan_peer
+.PHONY: lan-peer-course-test
+lan-peer-course-test: tools/lan_peer_course_test.c $(LAN_PEER_COURSE_SRC) $(LAN_PEER_COURSE_HDR)
+	@mkdir -p build/scratch
+	$(CC) $(LAN_PEER_COURSE_FLAGS) tools/lan_peer_course_test.c $(LAN_PEER_COURSE_SRC) $(LAN_PEER_COURSE_LIBS) -o build/scratch/lan_peer_course_test
+	build/scratch/lan_peer_course_test "$(OPENUG2_DATA)"
 
 build/scratch/lan_visual_assets_test: tools/lan_visual_assets_test.c src/lan.c src/lan.h src/lan_visual.h src/car_mod.h src/preset_car.c src/career_data.c
 	@mkdir -p build/scratch
@@ -3098,6 +3246,64 @@ lan-fuzz-test: build/scratch/lan_fuzz_test
 build/scratch/lan_fuzz_test: tools/lan_fuzz_test.c src/lan.c src/lan.h src/lan_visual.h src/garage.h src/career_data.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -DLAN_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tools/lan_fuzz_test.c src/lan.c -o $@ -lm
+build/scratch/lan_race_test build/scratch/lan_test build/scratch/lan_outrun_game_test: $(LAN_TIMING_HDR)
+.PHONY: lan-grid-timing-test
+lan-grid-timing-test: tools/lan_grid_timing_test.c src/lan.c src/lan.h src/lan_race.h $(LAN_TIMING_HDR) src/world.c src/world.h src/debug.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_grid_timing_test.c src/lan.c src/world.c -Wl,--gc-sections -o build/scratch/lan_grid_timing_test -lm
+	build/scratch/lan_grid_timing_test
+tests: lan-grid-timing-test
+.PHONY: lan-timing-test
+lan-timing-test: tools/lan_timing_test.c src/lan.c src/lan.h $(LAN_TIMING_HDR) src/world.c src/world.h src/debug.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_timing_test.c src/lan.c src/world.c -Wl,--gc-sections -o build/scratch/lan_timing_test -lm
+	build/scratch/lan_timing_test
+tests: lan-timing-test
+.PHONY: lan-standings-test
+lan-standings-test: tools/lan_standings_test.c src/lan_standings.h src/lan.h src/race.h src/lan_outrun.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/lan_standings_test.c -o build/scratch/lan_standings_test -lm
+	build/scratch/lan_standings_test
+tests: lan-standings-test
+.PHONY: lan-layout-test
+lan-layout-test: tools/lan_layout_test.c src/lan_course.h src/lan_layout.h src/lan_crossing.h src/world.h src/debug.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/lan_layout_test.c -o build/scratch/lan_layout_test -lm
+	build/scratch/lan_layout_test
+tests: lan-layout-test
+.PHONY: lan-bound-course-test
+lan-bound-course-test: tools/lan_bound_course_test.c src/ai.c src/world.c src/car_hull.h src/lan_course.h src/lan_layout.h src/lan_crossing.h $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DWORLD_INSTANCE_TESTING -ffunction-sections -fdata-sections -Isrc tools/lan_bound_course_test.c src/ai.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c -Wl,--gc-sections -o build/scratch/lan_bound_course_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	build/scratch/lan_bound_course_test "$(OPENUG2_DATA)" $(LAN_EVENTS)
+
+.PHONY: lan-course-test
+lan-course-test: tools/lan_course_test.c src/lan_course.h src/lan_layout.h src/lan_crossing.h src/world.c src/world.h src/debug.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/lan_course_test.c src/world.c -Wl,--gc-sections -o build/scratch/lan_course_test -lm
+	build/scratch/lan_course_test
+.PHONY: lan-drift-test lan-drift-replay-test
+lan-drift-test: tools/lan_drift_test.c src/lan_drift.h src/lan_crossing.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/lan_drift_test.c -o build/scratch/lan_drift_test -lm
+	build/scratch/lan_drift_test
+lan-drift-replay-test: tools/lan_drift_replay_test.c src/lan_drift_replay.h src/lan_drift.h src/lan_course.h src/lan_layout.h src/lan_crossing.h src/world.c src/world.h src/race.h src/race_rules.h src/physics.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/lan_drift_replay_test.c src/world.c -Wl,--gc-sections -o build/scratch/lan_drift_replay_test -lm
+	build/scratch/lan_drift_replay_test
+tests: lan-drift-test lan-drift-replay-test
+.PHONY: lan-progress-test
+lan-progress-test: tools/lan_progress_test.c src/lan_progress.h src/lan_crossing.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/lan_progress_test.c -o build/scratch/lan_progress_test -lm
+	build/scratch/lan_progress_test
+tests: lan-course-test lan-progress-test
+.PHONY: lan-course-assets-test
+lan-course-assets-test: tools/lan_course_assets_test.c src/lan_drift_replay.h src/lan_drift.h src/lan_course.h src/lan_layout.h src/lan_crossing.h src/world.c $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -ffunction-sections -fdata-sections -Isrc tools/lan_course_assets_test.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c -Wl,--gc-sections -o build/scratch/lan_course_assets_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
+	build/scratch/lan_course_assets_test "$(OPENUG2_DATA)"
+
 .PHONY: lan-race-test
 lan-race-test: build/scratch/lan_race_test
 	build/scratch/lan_race_test
@@ -3105,13 +3311,13 @@ lan-race-test: build/scratch/lan_race_test
 lan-field-assets-test: tools/lan_field_assets_test.c tools/lan_peer_grid.h src/ai.c $(HDRS)
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DWORLD_INSTANCE_TESTING -ffunction-sections -fdata-sections -Isrc tools/lan_field_assets_test.c src/ai.c src/world.c src/resource.c src/world_instance.c $(SHOP_DOOR_SRC) src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/physics.c src/race_rules.c -Wl,--gc-sections -o build/scratch/lan_field_assets_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
-build/scratch/lan_race_test: tools/lan_race_test.c src/lan_race.h src/lan_event.h src/lan.c src/lan.h
+build/scratch/lan_race_test: src/world.c tools/lan_race_test.c src/lan_race.h src/lan_event.h src/lan.c src/lan.h
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_race_test.c src/lan.c -Wl,--gc-sections -o $@ -lm
-build/scratch/lan_test: tools/lan_test.c src/lan.c src/lan.h src/lan_visual.h src/garage.h src/career_data.h
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_race_test.c src/lan.c src/world.c -Wl,--gc-sections -o $@ -lm
+build/scratch/lan_test: tools/lan_test.c tools/lan_timed_fixture.h src/world.c src/lan.c src/lan.h src/lan_visual.h src/garage.h src/career_data.h src/lan_session.c $(LAN_SESSION_HDR) src/lan_room.h src/lan_cli.h $(LAN_TLS_CONFIG)
 	@mkdir -p build/scratch
-	$(CC) $(CFLAGS) -DLAN_TEST -Isrc tools/lan_test.c src/lan.c -o build/scratch/lan_test -lm
-tests: $(if $(filter 0,$(TEST_NETWORK)),lan-test-no-sockets,lan-test)
+	$(CC) $(CFLAGS) $(LAN_TLS_FLAGS) $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc tools/lan_test.c src/lan.c src/world.c src/lan_session.c -Wl,--gc-sections -o build/scratch/lan_test $(LAN_TLS_LIBS) -lm
+tests: lan-test$(LAN_TEST_SUFFIX)
 .PHONY: replay-test replay-screen-check
 replay-test: tools/replay_test.c src/replay.c src/replay.h replay-host-test replay-audio-test
 	@mkdir -p build/scratch
@@ -3585,4 +3791,4 @@ android-check:
 	bash android/tools/check_android.sh
 android-host: $(SRC) $(HDRS) src/generated_world_debug_shaders.h src/generated_shaders.h android/platform_android.c src/platform_android.h
 	@mkdir -p build
-	$(CC) -Iios/include $(CFLAGS) -DN2_GLES -DN2_ANDROID $(SDL_CFLAGS) $(SRC) android/platform_android.c -o build/nfsu2-android-host $(SDL_LIBS) -lGLESv2 $(UGUI_IMAGE_LIBS) -lz -lm -pthread
+	$(CC) -Iios/include $(CFLAGS) $(LAN_TLS_FLAGS) -DN2_GLES -DN2_ANDROID $(SDL_CFLAGS) $(SRC) android/platform_android.c -o build/nfsu2-android-host $(SDL_LIBS) -lGLESv2 $(UGUI_IMAGE_LIBS) $(LAN_TLS_LIBS) -lz -lm -pthread

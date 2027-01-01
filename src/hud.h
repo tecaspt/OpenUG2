@@ -80,6 +80,7 @@ typedef struct {
     float leaderboard_progress[6]; /* route progress used for gap sampling */
     float leaderboard_sort_value[6]; /* route progress or drift score */
     int leaderboard_place[6];
+    unsigned char leaderboard_slot[6]; /* room slot plus one, or zero when unavailable */
     unsigned char leaderboard_out[6], leaderboard_drift, leaderboard_downhill;
     unsigned char leaderboard_finished[6];
     const char *leaderboard_finished_text; /* localized retail status */

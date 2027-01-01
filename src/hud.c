@@ -17,6 +17,8 @@
 #include "map_bake.h"
 #include "tex_override.h"
 
+enum { HUD_TEXT_BATCH = 64 };
+
 /* One bake on the worker. event>0 is a race map, 0 the free-roam map. */
 typedef struct {
  SDL_Thread *thread; SDL_atomic_t done; Uint32 begin;
@@ -73,6 +75,9 @@ typedef struct {
 } HudAnimation;
 
 struct Hud {
+#ifdef HUD_TEST_HOOKS
+ unsigned test_single_glyph,test_draws;
+#endif
  HudBaseline *auxiliary;
  HaPackage package;
  UgFngPackage script_package;
@@ -546,7 +551,10 @@ static void init_shader(Hud*h){
     n-1 segments [0,1,1,2,...]: one index pair per segment over the streamed
     points, so the vertices need no duplicating. */
  h->vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STREAM,(size_t)(HA_LIMIT+1)*6*sizeof(float),NULL});
- static const uint16_t quad_idx[6]={0,1,2,0,2,3};
+ uint16_t quad_idx[HUD_TEXT_BATCH*6];
+ static const uint16_t quad_pattern[6]={0,1,2,0,2,3};
+ for(unsigned k=0;k<HUD_TEXT_BATCH;k++)
+  for(unsigned j=0;j<6;j++)quad_idx[k*6+j]=(uint16_t)(k*4+quad_pattern[j]);
  h->ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,sizeof quad_idx,quad_idx});
  uint16_t*strip=malloc((size_t)HA_LIMIT*2*sizeof *strip);
  if(strip){for(int i=0;i<HA_LIMIT;i++){strip[2*i]=(uint16_t)i;strip[2*i+1]=(uint16_t)(i+1);}
@@ -1173,7 +1181,7 @@ static int map_mask_uv(Hud *h,int width,int height,double heading,double px,doub
  return image_mask_uv(h,h->masknode,(float)-heading,px-fit_shift(h,h->masknode,width,height),py,uv);
 }
 
-static void quad(Hud*h,int i,const float rect[4],const float uv[4],Texture t,float angle,int width,int height,int recenter,int roads,const double mapuv[3],double heading){if(!t.id.id)return;h->resolved|=feature(h,i);HaNode*n=h->package.nodes+i;float v[24],scale=fminf(width/640.0f,height/480.0f);float center[3]={0},old[3]={0};if(recenter&&h->mapnode>=0){ha_point(&h->package,(size_t)h->mapnode,old,center,0);ha_point(&h->package,(size_t)i,old,old,0);}
+static void quad_vertices(Hud*h,int i,const float rect[4],const float uv[4],float angle,int width,int height,int recenter,int roads,const double mapuv[3],double heading,float v[24]){HaNode*n=h->package.nodes+i;float scale=fminf(width/640.0f,height/480.0f);float center[3]={0},old[3]={0};if(recenter&&h->mapnode>=0){ha_point(&h->package,(size_t)h->mapnode,old,center,0);ha_point(&h->package,(size_t)i,old,old,0);}
  /* wide policy: translation of this node's group; a recentred indicator follows the map's group */
  double sh=fit_shift(h,recenter&&h->mapnode>=0?h->mapnode:i,width,height);
  for(int j=0;j<4;j++){float local[3]={rect[(j==1||j==2)?2:0],rect[j>=2?3:1],0},p[3];ha_point(&h->package,(size_t)i,local,p,angle);if(recenter){p[0]+=center[0]-old[0];p[1]+=center[1]-old[1];}if(n->kind==HA_KIND_TEXT){p[0]+=h->text_offset[0];p[1]+=h->text_offset[1];}v[j*6]=(float)((p[0]+sh)*scale*2/width);v[j*6+1]=-p[1]*scale*2/height;float a=(j==1||j==2)?1:0,b=j>=2?1:0;v[j*6+2]=uv[0]+a*(uv[2]-uv[0]);v[j*6+3]=uv[1]+b*(uv[3]-uv[1]);v[j*6+4]=a;v[j*6+5]=b;if(roads){
@@ -1190,20 +1198,36 @@ static void quad(Hud*h,int i,const float rect[4],const float uv[4],Texture t,flo
   image_mask_uv(h,h->nos_mask,h->clip[2],p[0],p[1],mask_uv);
   v[j*6+4]=(float)mask_uv[0];v[j*6+5]=(float)mask_uv[1];
  }}
+}
+
+static void draw_quads(Hud*h,int i,Texture t,int roads,const void *vertices,unsigned count){
+#ifdef HUD_TEST_HOOKS
+ h->test_draws++;
+#endif
+ h->resolved|=feature(h,i);
+ HaNode*n=h->package.nodes+i;
  const unsigned char*c=h->tint_on?h->tint_rgba:n->color;
  h->hud_params->roads=h->clip[3]==3?3:(float)roads;
  h->hud_params->tint[0]=c[0]/255.0f;h->hud_params->tint[1]=c[1]/255.0f;h->hud_params->tint[2]=c[2]/255.0f;h->hud_params->tint[3]=c[3]/255.0f;
  h->hud_params->dialClip[0]=h->clip[0];h->hud_params->dialClip[1]=h->clip[1];h->hud_params->dialClip[2]=h->clip[2];h->hud_params->dialClip[3]=h->clip[3]==3?0:h->clip[3];
  /* STREAM contract: fresh storage per draw. Updating storage that earlier HUD
     draws still read made the GL driver wait for the GPU before every glyph. */
- rhi_buffer_replace(h->vbo,sizeof v,v);
+ rhi_buffer_replace(h->vbo,(size_t)count*24*sizeof(float),vertices);
  int masked=h->clip[3]==3;
  /* The mask supplies retail's destination alpha, so the fill's own alpha does not scale it. */
  if(masked)h->hud_params->tint[3]=1;
  rhi_cmd_bind_pipeline(ha_blend_pipe(t.blend,masked)==HA_PIPE_ADD?h->add_pipe:h->tri_pipe);rhi_cmd_bind_vertex_buffer(0,h->vbo,0);rhi_cmd_bind_index_buffer(h->ibo);
  rhi_cmd_bind_texture(0,t.id);
- rhi_cmd_draw_indexed(6,0);
- h->drawn|=feature(h,i);if(roads){h->resolved|=1u<<6;h->drawn|=1u<<6;}}
+ rhi_cmd_draw_indexed(6*count,0);
+ h->drawn|=feature(h,i);if(roads){h->resolved|=1u<<6;h->drawn|=1u<<6;}
+}
+
+static void quad(Hud*h,int i,const float rect[4],const float uv[4],Texture t,float angle,int width,int height,int recenter,int roads,const double mapuv[3],double heading){
+ if(!t.id.id)return;
+ float v[24];
+ quad_vertices(h,i,rect,uv,angle,width,height,recenter,roads,mapuv,heading,v);
+ draw_quads(h,i,t,roads,v,1);
+}
 static Font *font_for(Hud*h,HaNode*n){
  const char *name=resource_name(h,n);
  if(name&&h->korean){
@@ -1248,7 +1272,114 @@ int hud_test_font_layout(const unsigned char *data,size_t len,const char *s,floa
 }
 #endif
 static const char *hud_label(Hud*h,uint32_t key,const char *fallback){return h->localized?ug_strtab_or(&h->language,key,fallback):fallback;}
-static void text(Hud*h,int i,const char*s,int w,int height){if(i<0||!*s)return;HaNode*n=h->package.nodes+i;if(!n->valid||!n->appearance)return;if(n->resource>=h->package.resource_count||h->package.resources[n->resource].kind!=2||!resource_name(h,n)){diagnostic(h,"unresolved text resource; text omitted");return;}Font*f=font_for(h,n);if(!f)return;float advance=font_width(f,s);float x=ha_text_start(0,n->size[0],n->justification,advance);uint32_t previous=0;for(const char*q=s;*q;){int adjust;HaGlyph*g=font_step(f,ug_utf8_next(&q),&previous,&adjust);x+=adjust*n->size[0];if(g){HaGlyph cell=*g;int inside;if(f->cells){const HaGlyphCell*c=f->cells+(g-f->metrics.glyphs);inside=c->ok;cell.x=c->x;cell.y=c->y;}else inside=(unsigned)g->x+g->width<=(unsigned)f->atlas.w&&(unsigned)g->y+g->height<=(unsigned)f->atlas.h;if(!inside){diagnostic(h,"glyph outside resolved atlas");}else{/* G3: whole cell, unclipped, independent of the advance; drawn in string order (provisional overlap order). G6: edge to edge, no inset unless the compatibility setting is on. */HaGlyphQuad gq;if(ha_glyph_quad(&cell,f->inv_w,f->inv_h,x,ha_text_anchor_y(n->justification,f->metrics.line,n->size[1]),n->size[0],n->size[1],h->settings.glyph_half_texel_inset,&gq)){float rect[]={(float)gq.x0,(float)gq.y0,(float)gq.x1,(float)gq.y1},uv[]={(float)gq.u0,(float)gq.v0,(float)gq.u1,(float)gq.v1};quad(h,i,rect,uv,f->atlas,0,w,height,0,0,NULL,0);}}x+=g->advance*n->size[0];}else{x+=f->metrics.line*n->size[0];diagnostic(h,"missing font character; advance only");}}}
+/* A text run uses one atlas, blend mode and tint. Its triangles stay in
+ * string order, including cells that overlap the next glyph. */
+static void text(Hud*h,int i,const char*s,int w,int height){
+ if(i<0||!*s)return;
+ HaNode*n=h->package.nodes+i;
+ if(!n->valid||!n->appearance)return;
+ if(n->resource>=h->package.resource_count||h->package.resources[n->resource].kind!=2||!resource_name(h,n)){
+  diagnostic(h,"unresolved text resource; text omitted");return;
+ }
+ Font*f=font_for(h,n);if(!f)return;
+ float advance=font_width(f,s);
+ float x=ha_text_start(0,n->size[0],n->justification,advance);
+ uint32_t previous=0;
+ float vertices[HUD_TEXT_BATCH][24];
+ unsigned limit=HUD_TEXT_BATCH;
+#ifdef HUD_TEST_HOOKS
+ if(h->test_single_glyph)limit=1;
+#endif
+ unsigned count=0;
+ for(const char*q=s;*q;){
+  int adjust;
+  HaGlyph*g=font_step(f,ug_utf8_next(&q),&previous,&adjust);
+  x+=adjust*n->size[0];
+  if(!g){
+   x+=f->metrics.line*n->size[0];
+   diagnostic(h,"missing font character; advance only");
+   continue;
+  }
+  HaGlyph cell=*g;int inside;
+  if(f->cells){
+   const HaGlyphCell*c=f->cells+(g-f->metrics.glyphs);
+   inside=c->ok;cell.x=c->x;cell.y=c->y;
+  }else inside=(unsigned)g->x+g->width<=(unsigned)f->atlas.w && (unsigned)g->y+g->height<=(unsigned)f->atlas.h;
+  if(!inside)diagnostic(h,"glyph outside resolved atlas");
+  else{
+   /* The whole cell is independent of the advance. Only the compatibility
+    * setting insets its edges. */
+   HaGlyphQuad gq;
+   if(ha_glyph_quad(&cell,f->inv_w,f->inv_h,x,ha_text_anchor_y(n->justification,f->metrics.line,n->size[1]),
+                    n->size[0],n->size[1],h->settings.glyph_half_texel_inset,&gq) && f->atlas.id.id){
+    float rect[]={(float)gq.x0,(float)gq.y0,(float)gq.x1,(float)gq.y1};
+    float uv[]={(float)gq.u0,(float)gq.v0,(float)gq.u1,(float)gq.v1};
+    quad_vertices(h,i,rect,uv,0,w,height,0,0,NULL,0,vertices[count]);
+    if(++count==limit){draw_quads(h,i,f->atlas,0,vertices,count);count=0;}
+   }
+  }
+  x+=g->advance*n->size[0];
+ }
+ if(count)draw_quads(h,i,f->atlas,0,vertices,count);
+}
+#ifdef HUD_TEST_HOOKS
+/* Exercise an installed atlas with overlapping glyphs. The caller loads a
+ * regular HUD layout before invoking this helper. */
+int hud_test_text_pixels(Hud *h,const char *value,int tint,int missing,int single,
+                         int w,int height,unsigned *draws) {
+ if(!h || !h->hud_params || !value || !draws)return 0;
+ int chosen=-1;Font *font=NULL;
+ for(size_t i=0;i<h->package.count;i++) {
+  HaNode *n=&h->package.nodes[i];
+  if(n->kind!=HA_KIND_TEXT || !n->valid || !n->appearance ||
+     n->resource>=h->package.resource_count || h->package.resources[n->resource].kind!=2 || !resource_name(h,n))continue;
+  Font *candidate=font_for(h,n);if(!candidate || !candidate->atlas.id.id)continue;
+  for(size_t k=0;k<candidate->metrics.count;k++)
+   if(candidate->metrics.glyphs[k].code=='A' && candidate->metrics.glyphs[k].width) {
+    chosen=(int)i;font=candidate;break;
+   }
+  if(chosen>=0)break;
+ }
+ if(chosen<0)return 0;
+ HaNode *node=&h->package.nodes[chosen], saved=*node;
+ size_t count=font->metrics.count;
+ HaGlyph *original=malloc(count*sizeof *original);
+ if(!original)return 0;
+ memcpy(original,font->metrics.glyphs,count*sizeof *original);
+ for(size_t k=0;k<count;k++) {
+  font->metrics.glyphs[k].advance=2;
+  /* Prevent '?' fallback in the missing-glyph case. */
+  if(missing && font->metrics.glyphs[k].code=='?')font->metrics.glyphs[k].code=0xfffe;
+ }
+ node->size[0]=1;node->size[1]=1;node->justification=0;
+ float origin[3]={0},point[3];ha_point(&h->package,(size_t)chosen,origin,point,0);
+ float old_offset[2]={h->text_offset[0],h->text_offset[1]};
+ unsigned char old_tint[4];memcpy(old_tint,h->tint_rgba,4);
+ int old_tint_on=h->tint_on;float old_clip[4];memcpy(old_clip,h->clip,sizeof old_clip);
+ HudParams old_params=*h->hud_params;
+ unsigned old_resolved=h->resolved,old_drawn=h->drawn,old_reported=h->reported;
+ char old_missing[sizeof h->missing];memcpy(old_missing,h->missing,sizeof old_missing);
+ unsigned old_single=h->test_single_glyph,old_draws=h->test_draws;
+ h->text_offset[0]=-point[0]-250;h->text_offset[1]=-point[1];
+ h->tint_on=1;h->tint_rgba[0]=tint?75:255;h->tint_rgba[1]=tint?220:255;
+ h->tint_rgba[2]=255;h->tint_rgba[3]=tint?170:255;
+ memset(h->clip,0,sizeof h->clip);
+ RhiStateSnapshot state;rhi_cmd_save_state(&state);
+ h->hud_params->halfSize[0]=w*.5f;h->hud_params->halfSize[1]=height*.5f;
+ h->test_single_glyph=!!single;h->test_draws=0;
+ text(h,chosen,value,w,height);
+ *draws=h->test_draws;
+ h->test_single_glyph=old_single;h->test_draws=old_draws;
+ *h->hud_params=old_params;rhi_cmd_restore_state(&state);
+ h->text_offset[0]=old_offset[0];h->text_offset[1]=old_offset[1];
+ memcpy(h->tint_rgba,old_tint,4);h->tint_on=old_tint_on;memcpy(h->clip,old_clip,sizeof old_clip);
+ h->resolved=old_resolved;h->drawn=old_drawn;h->reported=old_reported;
+ memcpy(h->missing,old_missing,sizeof old_missing);
+ *node=saved;memcpy(font->metrics.glyphs,original,count*sizeof *original);free(original);
+ return 1;
+}
+#endif
+
 static void text_lines(Hud *h,int i,char *value,int w,int height) {
  if(i<0)return;
  HaNode *n=&h->package.nodes[i];int count=1;

@@ -45,6 +45,24 @@ int main(void){
     NEAR3("hud d0",ha_retail_boost_angle(0,1),127);
     NEAR3("hud d-",ha_retail_boost_angle(-0.131579,1),131.079);
     NEAR3("hud d+",ha_retail_boost_angle(0.526316,1),110.684);
+
+    /* No secondary torque, then the stock Lancer's installed 850–7500 rpm
+       range. The round dial's asset axis is rotated by 180 degrees. */
+    turbo_init(&t,0);
+    tick(&t,5000,1,0); tick(&t,5000,1,0);
+    EQ("no turbo state",t.state,0); NEAR("no turbo pressure",t.boost,0);
+    turbo_init(&t,.085f);
+    NEAR("Lancer zero",t.boost,0);
+    NEAR3("Lancer round zero",ha_retail_boost_angle(t.boost,0),104);
+    NEAR3("Lancer drag zero",ha_retail_boost_angle(t.boost,1),127);
+    turbo_tick(&t,DT,7500,0,0,850,7500);
+    NEAR("Lancer vacuum",t.boost,-0.1118421);
+    NEAR3("Lancer round vacuum",ha_retail_boost_angle(t.boost,0),90.80263);
+    NEAR3("Lancer drag vacuum",ha_retail_boost_angle(t.boost,1),130.4671);
+    for(int k=0;k<=60;k++)turbo_tick(&t,DT,7500,1,0,850,7500);
+    NEAR("Lancer max pressure",t.boost,0.4473684);
+    NEAR3("Lancer round full",ha_retail_boost_angle(t.boost,0),156.7895);
+    NEAR3("Lancer drag full",ha_retail_boost_angle(t.boost,1),113.1316);
     puts(fails?"turbo_boost_test FAILED":"turbo_boost_test ok");
     return fails!=0;
 }

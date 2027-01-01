@@ -18,6 +18,7 @@ typedef struct {
     uint32_t index_count;
     uint32_t chunk_id;
     char     section_name[64];
+    uint32_t vertex_offset, first_index;  /* bytes, index elements in borrowed buffers */
 } WorldMeshBatch;
 
 /* Upload one section's interleaved BatchedVertex array + u16 index array into a

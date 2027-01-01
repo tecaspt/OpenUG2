@@ -2,14 +2,23 @@
  * in its authored lane beside the host. With an event it hosts instead and starts whenever the other player is ready.
  * DRESSED=DDAY_PLAYER_CAR OPENUG2_DATA=/path/to/data sends an installed preset look.
  * Usage: lan_peer CAR [seconds to run] [race tick at which it finishes, 0 = with the other] [event to host] [laps, 1 for downhill, 2..10 for URL]
+ * In timed and Drift events the stand-in uses stock body geometry. A
+ * positive finish tick ends observation and withdraws its own row. With
+ * zero it withdraws after the real drivers finish. It never submits
+ * checkpoints on the strength of the other player's poses.
  * FAIL_TICK and FAIL_KIND=engine|crash request a terminal failure.
  * OPENUG2_DATA supplies numbered grid markers; missing markers refuse loading.
- * SCORE supplies banked Drift points in either Drift subtype.
  * Outrun: host event 4091..4094; OU_POINTS=10|20|30|40|50|100|0,
  * OU_MINUTES=0|2|5|8|10. PEER_NAME distinguishes multiple stand-ins.
  * EFFECTS=away drives ahead; behind parks on its grid; leave follows then
  * leaves at LEAVE_TICK (default 180). Other modes retain visual EFFECTS. */
 #include "lan.h"
+#include "lan_cli.h"
+#include "lan_course.h"
+#include "lan_drift_host.h"
+#include "lan_timing.h"
+#include "lan_peer_course.h"
+#include "physics.h"
 #include "preset_car.h"
 #include "lan_peer_grid.h"
 #include "lan_peer_outrun.h"
@@ -41,6 +50,47 @@ static int dressed(const char *name,PresetCar *pc,LanVisual *v) {
     }
     return lan_visual_valid(v);
 }
+static int peer_replay(void *ctx,int slot,const LanCrossing *event,double elapsed) {
+    LanCourse *course=ctx;
+    if(slot<0 || slot>=LAN_PLAYERS || !isfinite(elapsed) || elapsed<0)return -1;
+    return lan_course_cross(&course[slot],event,(uint32_t)fmin(UINT32_MAX,floor(elapsed*PHYS_TICKRATE)));
+}
+
+/* Keep prepared slots distinct from compact local grid indices. */
+static int course_grid(Lan *l,LanCourse courses[LAN_PLAYERS],LanDriftField *field,float grid[LAN_PLAYERS][3],float *heading) {
+    const char *names[LAN_PLAYERS]={0};
+    for(int k=0;k<LAN_PLAYERS;k++) {
+        const LanPlayer *p=lan_player(l,k);
+        if(p)names[k]=p->car;
+    }
+    WRace race={0};int circuit=0;
+    float positions[LAN_PLAYERS][3]={0};
+    if(!peer_prepare_course(getenv("OPENUG2_DATA"),lan_race(l),names,lan_slot(l),&race,&circuit,positions))return 0;
+    if(lan_is_host(l)) {
+        LanLayout layout;
+        if(!lan_course_export(&layout,&race,circuit))return 0;
+        for(int k=0;k<LAN_PLAYERS;k++)if(names[k] &&
+           !lan_course_begin(&courses[k],&race,circuit,positions[k][0],positions[k][1]))return 0;
+        if(race.kind==N2_RACE_DRIFT) {
+            if(!lan_drift_bind_host(l,&layout,field,courses))return 0;
+        } else if(!lan_host_course(l,&layout,peer_replay,courses))return 0;
+    } else if(!lan_course_apply(&race,circuit,lan_loading_course(l)))return 0;
+    int count=0;
+    for(int k=0;k<LAN_PLAYERS;k++)if(names[k]) {
+        memcpy(grid[count],positions[k],sizeof positions[k]);
+        count++;
+    }
+    *heading=race.grid_heading;
+    printf("peer: observing %d course gates with stock body geometry, no finish claim\n",race.ngate);
+    return (1<<count)-1;
+}
+static int other_drivers_done(const Lan *l) {
+    for(int k=0;k<LAN_PLAYERS;k++)if(k!=lan_slot(l)) {
+        const LanPlayer *p=lan_player(l,k);
+        if(p && !p->failed && !p->quit && !p->finished)return 0;
+    }
+    return 1;
+}
 static double seconds(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec * 1e-9; }
 int main(int n, char **v) {
     const char *car = n > 1 ? v[1] : "GOLF"; double end = seconds() + (n > 2 ? atof(v[2]) : 120), now; int state = -1, finish = n > 3 ? atoi(v[3]) : 0;
@@ -61,6 +111,8 @@ int main(int n, char **v) {
     int fail_tick=getenv("FAIL_TICK")?atoi(getenv("FAIL_TICK")):0;
     int fail_kind=getenv("FAIL_KIND") && !strcmp(getenv("FAIL_KIND"),"crash")?LAN_FAIL_CRASH:LAN_FAIL_ENGINE;
     static PeerRoads roads;
+    static LanCourse courses[LAN_PLAYERS];
+    static LanDriftField drift_field;
     uint32_t ou_tick=0;LanPose grid_pose={0};
     const char *peer_name=getenv("PEER_NAME")?getenv("PEER_NAME"):"Peer";
     double results = 0; LanRace race = {.event = (unsigned)event, .seed = 7, .laps = (uint8_t)laps};
@@ -80,20 +132,26 @@ int main(int n, char **v) {
             race.minutes=(uint8_t)(getenv("OU_MINUTES")?atoi(getenv("OU_MINUTES")):0);
         }
     }
-    if (!l || !(event ? lan_host(l, peer_name, car, LAN_PORT) : lan_search(l, LAN_PORT))) return 1;
-    if (event) lan_set_race(l, &race); else lan_ask(l, here);
+    if (!l || !(event ? lan_host(l, peer_name, car, LAN_PORT) : lan_search(l, LAN_PORT))) {
+        fputs("Room unavailable. Check the LAN library and local network.\n",stderr);
+        lan_destroy(l);return 1;
+    }
+    if (event) { lan_set_race(l,&race);lan_cli_show_host(l); } else lan_ask(l, here);
     while ((now = seconds()) < end) {
-        struct timespec nap = {0, 8000000}; LanGame g; const LanPlayer *host;
+        struct timespec nap = {0, 8000000}; const LanPlayer *host;
         if(have_visual)lan_set_visual(l,&visual);
         lan_set_paint(l, (float[]){.05f, .15f, .8f}); lan_update(l, now);
         if (lan_state(l) != state) { state = lan_state(l); printf("peer: state %d slot %d reason %d\n", state, lan_slot(l), lan_why(l)); fflush(stdout); results = now; }
         if (state == LAN_LOST) break;
-        if (state == LAN_SEARCHING && lan_games(l, &g, 1)) lan_join_password(l, &g, peer_name, car, getenv("PASSWORD") ? getenv("PASSWORD") : "");
+        if (!event && !lan_cli_join(l,NULL,peer_name,car,1)) { lan_destroy(l);return 1; }
         if (state == LAN_LOBBY) { lan_set_ready(l, !getenv("UNREADY")); if (event) lan_start(l, &race); }
         if (state == LAN_LOBBY && getenv("CHAT")) {
             static int said, seen; char line[64];
             if (said < 3) { snprintf(line, sizeof line, "%.40s %d", getenv("CHAT"), said + 1); said += lan_chat_send(l, -1, line); }
-            for (; seen < lan_chat_count(l) && seen < LAN_CHAT_HISTORY; seen++) { const LanChat *c = lan_chat_line(l, seen); printf("peer: chat %s%s> %s\n", c->target >= 0 ? "[private] " : "", c->name, c->text); fflush(stdout); }
+            if(seen!=lan_chat_count(l)) {
+                seen=lan_chat_count(l);
+                printf("peer: %d chat messages received\n",seen);
+            }
         }
         if (state == LAN_RESULTS && event && now > results + 3) lan_lobby(l);
         if (state == LAN_LOBBY){placed=0;broken=0;}
@@ -104,9 +162,14 @@ int main(int n, char **v) {
             for(int k=0;k<n;k++)printf("peer: Outrun round %u tick %u event %u participant %u%s\n",
                 events[k].round,events[k].tick,events[k].kind,events[k].participant,resync?" resync":"");
         }
+        int replayed=state>=LAN_LOADING && state<=LAN_RESULTS && lan_replay_mode(lan_race(l)->kind);
         if (state == LAN_LOADING && !placed) {
+            if(replayed && !lan_is_host(l) && !lan_loading_course(l)) {
+                nanosleep(&nap,NULL);continue;
+            }
             float grid[LAN_PLAYERS][3],heading=0;
-            int mask=peer_grid(getenv("OPENUG2_DATA"),lan_race(l),grid,&heading);
+            int mask=replayed?course_grid(l,courses,&drift_field,grid,&heading):
+                peer_grid(getenv("OPENUG2_DATA"),lan_race(l),grid,&heading);
             int own=-1,other=-1,number=0;reference=-1;
             for(int k=0;k<LAN_PLAYERS;k++)if(lan_player(l,k)) {
                 if(k==lan_slot(l))own=number;
@@ -147,10 +210,12 @@ int main(int n, char **v) {
             }
             if(broken){uint32_t tick=p.tick;p=stopped;p.tick=tick;}
             lan_pose(l, &p);
-            if (!ou && getenv("SCORE")) lan_set_score(l, (unsigned)atoi(getenv("SCORE")));
             if (fail_tick>0 && p.tick>=(unsigned)fail_tick)lan_failure(l,fail_kind);
-            else if (!ou && (finish ? p.tick >= (unsigned)finish : host->finished)) lan_finished(l, p.tick);
+            else if (!ou && !replayed && (finish ? p.tick >= (unsigned)finish : host->finished)) lan_finished(l, p.tick);
         }
+        if(replayed && state==LAN_RACE &&
+           (other_drivers_done(l) || (finish>0 && lan_race_time(l,now)*PHYS_TICKRATE>=finish)))
+            lan_withdraw(l);
         if(ou && state==LAN_RACE && lan_is_host(l)) {
             uint32_t due=(uint32_t)(lan_race_time(l,now)*60);
             for(unsigned steps=0;ou_tick<due && steps<20 && lan_state(l)==LAN_RACE;steps++,ou_tick++) {

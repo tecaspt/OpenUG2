@@ -5,6 +5,9 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "lan.h"
+#include "lan_timing.h"
+#include "lan_progress.h"
+#include "lan_room.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,13 +34,40 @@ typedef int socklen_t;
 #define TIMEOUT 5.0                 /* seconds without a word before a player is gone */
 #define LOADING_TIMEOUT 60      /* a machine that loads the track may be silent for a while; a player who leaves says so */
 #define COUNTDOWN 5.0
-enum { MSG_ASK = 1, MSG_GAME, MSG_ME, MSG_ALL, MSG_NO, MSG_BYE, MSG_KICK, MSG_JOIN, MSG_CHAT, MSG_CHAT_ACK, MSG_VISUAL, MSG_VISUAL_ACK };
+enum { MSG_ASK = 1, MSG_GAME, MSG_ME, MSG_ALL, MSG_NO, MSG_BYE, MSG_KICK, MSG_JOIN, MSG_CHAT, MSG_CHAT_ACK, MSG_VISUAL, MSG_VISUAL_ACK, MSG_CHECK, MSG_OFFER };
 #define CHAT_QUEUE 16
 /* Header 20, race 19, players 6*113, roster/sequence 8, presence 1,
  * canonical state 196, slots 4, journal floor/count 5, eight events 8*14. */
-typedef char lan_outrun_packet_fits[20+19+LAN_PLAYERS*113+8+1+LOR_STATE_BYTES+4+5+LAN_OUTRUN_EVENTS*14<=LAN_PACKET?1:-1];
+typedef char lan_outrun_packet_fits[20+19+LAN_PLAYERS*113+8+1+LOR_STATE_BYTES+4+5+LAN_OUTRUN_EVENTS*14<=LAN_SESSION_BODY?1:-1];
+/* Loading has no poses. A course snapshot never carries Outrun state. */
+typedef char lan_layout_packet_fits[20+19+LAN_PLAYERS*48+8+1+2+LAN_LAYOUT_GATES*20<=LAN_SESSION_BODY?1:-1];
+typedef char lan_results_packet_fits[20+19+LAN_PLAYERS*113+8+1+4+5+LAN_PLAYERS*9<=LAN_SESSION_BODY?1:-1];
+typedef char lan_drift_packet_fits[18+113+10+LAN_DRIFT_BATCH*(13+16)<=LAN_SESSION_BODY?1:-1];
+typedef struct {
+    uint32_t first,count;
+    LanDriftProfile profile;
+    LanDriftSample sample[LAN_DRIFT_BATCH];
+} DriftBatch;
+typedef struct {
+    LanReplayDrift replay;
+    LanDriftProfile profile;
+    LanDriftQueue local;
+    DriftBatch pending[LAN_PLAYERS];
+    int ending;
+    double end_at;
+} DriftReports;
+typedef struct {
+    LanLayout layout;
+    LanReplayCrossing replay;
+    DriftReports drift;
+    void *ctx;
+    LanProgress local;
+    LanCrossing pending[LAN_PLAYERS];
+    uint32_t ack[LAN_PLAYERS];
+} Timing;
 typedef struct { LanChat line[CHAT_QUEUE]; int head, count; uint32_t next; } ChatQueue;
-typedef struct { unsigned char addr[4]; uint16_t port; } Peer;
+typedef LanEndpoint Peer;
+typedef char lan_wire_budget[LAN_PACKET==LAN_SESSION_WIRE?1:-1];
 typedef struct {
     uint32_t revision, checksum;
     unsigned mask;
@@ -46,17 +76,22 @@ typedef struct {
 #define VISUAL_ALL ((1u << LAN_VISUAL_CHUNKS) - 1)
 struct Lan {
     int sock, state, why, slot, host;
+    LanRoom room;
+    LanConfirmation confirmed;  /* public information, kept across a reconnect */
 #ifdef LAN_TEST
     unsigned char sent[PACKET]; size_t sent_len; unsigned sent_count;
+    LanDatagram emit;
+    void *emit_ctx;
+    uint16_t test_port;
 #endif
     uint16_t port, ask_port;
     unsigned char ask[4];           /* an address given by the player; 0 = none */
     unsigned char near[NEAR][4]; int nears, near_at, local; double last_near;     /* networks to ask address by address */
-    uint32_t id, key[LAN_PLAYERS];  /* the game; each player's own secret, known to the host */
+    uint32_t id, key[LAN_PLAYERS];  /* room and occupant IDs within a protected connection */
     Peer peer[LAN_PLAYERS];
     double heard[LAN_PLAYERS], last_sent, last_ask, go_at, started, now;
     LanPlayer player[LAN_PLAYERS];
-    double room_at, blocked_until; int starting;
+    double room_at, load_until, blocked_until; int starting;
     struct { unsigned char addr[4]; double until; } banned[64]; /* IPv4, regardless of source port [port choice] */
     int chat_accepted[LAN_PLAYERS]; uint32_t chat_roster;
     uint32_t roster, chat_received[LAN_PLAYERS], chat_next, chat_seen;
@@ -72,10 +107,15 @@ struct Lan {
     int sequence_seen, outrun_active, outrun_imperial;
     lan_outrun outrun;
     uint8_t outrun_slot[4];
+    unsigned outrun_recipients;
+    uint32_t outrun_result_revision;
     LanOutrunEvent outrun_events[LAN_OUTRUN_EVENTS];
     unsigned outrun_count;
     uint32_t outrun_seen, outrun_loaded, outrun_floor;
     LanRace race;
+    Timing timing;
+    LanStandings standings;
+    unsigned result_peers;
     LanGame game[LAN_FOUND]; int games;
 };
 
@@ -122,7 +162,7 @@ static void get_pose(In *i, LanPose *p) {
     p->steer = getf(i, 10); p->lift = getf(i, 10); p->rpm = (uint16_t)get(i, 2); p->flags = (uint8_t)get(i, 1);
     p->revs = (uint8_t)get(i, 1); p->load = (uint8_t)get(i, 1); p->flame_count = get(i, 4);
     p->flame_strength = getf(i, 1); p->purge_key = get(i, 4);
-    if (p->flame_strength < 0 || (p->flags & ~(LAN_BRAKE | LAN_NITROUS | LAN_LIGHTS | LAN_SLIDING | LAN_PURGING | LAN_SMOKE_FRONT | LAN_SMOKE_REAR))) i->bad = 1;
+    if (p->flame_strength < 0 || ((p->flags & LAN_NITROUS_STRONG) && !(p->flags & LAN_NITROUS))) i->bad = 1;
 }
 static void put_player(Out *o, const LanPlayer *p) {
     put(o, (uint32_t)(p->present | p->ready << 1 | p->loaded << 2 | p->finished << 3 | p->quit << 4 | p->has_pose << 5 | (p->failed != 0) << 6 | (p->failed == LAN_FAIL_CRASH) << 7), 1);
@@ -158,7 +198,18 @@ static void get_player(In *i, LanPlayer *p) {
 static void begin(Out *o, unsigned char *buffer, int type, uint32_t id) { o->p = buffer; o->n = 0; o->cap = PACKET; put(o, MAGIC, 4); put(o, VERSION, 1); put(o, (uint32_t)type, 1); put(o, id, 4); }
 
 /* ---- socket ---- */
+int lan_available(void) {
+#ifdef OPENUG2_LAN_TLS
+    return 1;
+#else
+    return 0;
+#endif
+}
 static int open_socket(Lan *l, uint16_t port) {
+    if(!lan_available())return 0;
+#ifdef LAN_TEST
+    if(l->emit){l->port=port ? port : l->test_port;return 1;}
+#endif
     struct sockaddr_in a; socklen_t n = sizeof a; int on = 1;
 #ifdef _WIN32
     static int up; WSADATA w; if (!up) up = !WSAStartup(MAKEWORD(2, 2), &w);
@@ -182,43 +233,74 @@ static int home_address(const unsigned char a[4]) {
     return a[0] == 127 || a[0] == 10 || (a[0] == 192 && a[1] == 168) || (a[0] == 172 && (a[1] & 0xf0) == 16) ||
         (a[0] == 169 && a[1] == 254) || (a[0] == 100 && (a[1] & 0xc0) == 64);
 }
-static void send_to(Lan *l, const Out *o, const unsigned char addr[4], uint16_t port) {
+static void wire_send(void *ctx,const Peer *peer,const unsigned char *data,size_t n) {
+    Lan *l=ctx;
+    const unsigned char *addr=peer->addr;
+    if(!n || n>LAN_SESSION_WIRE || !peer->port ||
+       !(home_address(addr) || (addr[0]&addr[1]&addr[2]&addr[3])==255))return;
+#ifdef LAN_TEST
+    if(l->emit){l->emit(l->emit_ctx,peer,data,n);return;}
+#endif
+    if(l->sock<0)return;
     struct sockaddr_in a;
-    #ifdef LAN_TEST
-    memcpy(l->sent,o->p,o->n);l->sent_len=o->n;l->sent_count++;
-    #endif
-    if (l->sock < 0 || !(home_address(addr) || (addr[0] & addr[1] & addr[2] & addr[3]) == 255)) return;
-    memset(&a, 0, sizeof a); a.sin_family = AF_INET; memcpy(&a.sin_addr, addr, 4); a.sin_port = htons(port);
-    (void)!sendto(l->sock, (const char *)o->p, o->n, 0, (struct sockaddr *)&a, sizeof a);     /* a lost packet is replaced by the next */
+    memset(&a,0,sizeof a);a.sin_family=AF_INET;
+    memcpy(&a.sin_addr,addr,4);a.sin_port=htons(peer->port);
+    (void)!sendto(l->sock,(const char *)data,n,0,(struct sockaddr *)&a,sizeof a);
 }
-static uint32_t secret(const Lan *l) {
-    uint32_t v = 0; FILE *f = fopen("/dev/urandom", "rb");
-    if (f) { if (fread(&v, 1, 4, f) != 4) v = 0; fclose(f); }
-    if (!v) v = (uint32_t)(uintptr_t)l ^ (uint32_t)rand() * 2654435761u;
-    return v ? v : 1;
+static void send_to(Lan *l, const Out *o, const unsigned char addr[4], uint16_t port) {
+    if(o->n<10 || o->n>LAN_SESSION_BODY)return;
+#ifdef LAN_TEST
+    if(l->sock<0 && !l->emit) {
+        memcpy(l->sent,o->p,o->n);l->sent_len=o->n;l->sent_count++;
+        return;
+    }
+#endif
+    Peer peer=lan_endpoint(addr,port);
+    if(o->p[5]==MSG_ASK || o->p[5]==MSG_GAME) {
+        if(o->n==LAN_DISCOVERY_BYTES)wire_send(l,&peer,o->p,o->n);
+        return;
+    }
+#ifdef OPENUG2_LAN_TLS
+    lan_session_send(l->room.session,&peer,o->p,o->n);
+#endif
 }
 
 /* ---- game ---- */
 static void copy(char *to, const char *from, int size) { snprintf(to, (size_t)size, "%s", from ? from : ""); }
 static void outrun_event(Lan *, const lan_outrun_event *);
 static void stop(Lan *l, int state, int why) {
+#ifdef OPENUG2_LAN_TLS
+    lan_session_close(l->room.session);
+#endif
+    memset(&l->room,0,sizeof l->room);
+    memset(l->key,0,sizeof l->key);
     if (l->sock >= 0) close(l->sock);
     l->sock = -1; l->state = state; l->why = why; l->slot = -1; l->host = 0; l->games = 0;
     memset(l->visual,0,sizeof l->visual);memset(l->visual_ack,0,sizeof l->visual_ack);
     memset(l->player, 0, sizeof l->player); memset(l->password, 0, sizeof l->password);
+    memset(&l->timing,0,sizeof l->timing);
+    /* The final table and a host departure can arrive in the same frame.
+     * Preserve a completed result until the owner leaves or starts again. */
+    if(state!=LAN_LOST || !lan_standings_valid(&l->standings,1))
+        l->standings=(LanStandings){0};
+    l->result_peers=0;
     memset(l->chat_queue,0,sizeof l->chat_queue);memset(l->chat_received,0,sizeof l->chat_received);
     memset(l->chat_at,0,sizeof l->chat_at);memset(l->chat_history,0,sizeof l->chat_history);
     l->chat_waiting=l->chat_count=l->chat_head=l->chat_failed=0;l->chat_next=l->chat_seen=0;
     l->chat_local_at=-1e9;l->roster=0;
+    if(state!=LAN_LOST)l->outrun_recipients=0;
     if(state==LAN_LOST && l->outrun_active){
-        lan_outrun_event e;l->outrun.phase=LOR_ABORTED;
-        if(l->outrun.revision<UINT32_MAX){lor_emit(&l->outrun,&e,LOR_HOST_LEFT,l->outrun.host);outrun_event(l,&e);}
+        /* The host may leave on the same frame as the last result. */
+        if(l->outrun.phase<LOR_MATCH_OVER) {
+            lan_outrun_event e;l->outrun.phase=LOR_ABORTED;
+            if(l->outrun.revision<UINT32_MAX){lor_emit(&l->outrun,&e,LOR_HOST_LEFT,l->outrun.host);outrun_event(l,&e);}
+        }
     } else {
         l->outrun_active=0;l->outrun_count=0;l->outrun_imperial=0;
         l->outrun_seen=l->outrun_loaded=l->outrun_floor=0;
     }
     l->sequence_seen=0; l->sent_sequence=l->received_sequence=0;
-    l->starting = 0; l->blocked_until = 0; memset(l->banned, 0, sizeof l->banned);
+    l->starting = 0; l->load_until = 0; l->blocked_until = 0; memset(l->banned, 0, sizeof l->banned);
 }
 Lan *lan_create(void) { Lan *l = calloc(1, sizeof *l); if (l) { l->sock = -1; l->slot = -1; l->chat_local_at=-1e9; } return l; }
 void lan_destroy(Lan *l) { if (l) { lan_leave(l); free(l); } }
@@ -229,8 +311,14 @@ static void me(Lan *l, int slot, const char *name, const char *car) {
 int lan_host(Lan *l, const char *name, const char *car, uint16_t port) {
     if (!l) return 0;
     lan_leave(l);
-    if (!open_socket(l, port)) return 0;
-    l->host = 1; l->state = LAN_LOBBY; l->id = secret(l); l->last_sent = -1; memset(&l->race, 0, sizeof l->race);
+#ifdef OPENUG2_LAN_TLS
+    if(!lan_session_random(&l->id) || !open_socket(l,port))return 0;
+    l->room.session=lan_session_open(l->id,NULL,l->now,wire_send,l);
+    if(!l->room.session){stop(l,LAN_OFF,LAN_WHY_ROOM);return 0;}
+#else
+    (void)port;return 0;
+#endif
+    l->host = 1; l->state = LAN_LOBBY; l->last_sent = -1; memset(&l->race, 0, sizeof l->race);
     me(l, 0, name, car);
     return 1;
 }
@@ -271,12 +359,66 @@ int lan_games(const Lan *l, LanGame *out, int max) {
     return n;
 }
 int lan_join(Lan *l, const LanGame *g, const char *name, const char *car) {
-    if (!l || !g || l->state != LAN_SEARCHING) return 0;
-    LanGame wanted = *g;                    /* may point into our own list */
-    memset(l->player, 0, sizeof l->player);
-    l->id = wanted.id; memcpy(l->peer[0].addr, wanted.addr, 4); l->peer[0].port = wanted.port;
-    l->state = LAN_JOINING; l->started = l->heard[0] = l->now; l->last_sent = -1; l->key[0] = secret(l);
-    me(l, 1, name, car); l->slot = -1;      /* kept in 1 until the host gives the number */
+    if(!l || !g || l->state!=LAN_SEARCHING || !g->id || !g->port)return 0;
+    LanGame wanted=*g;
+    Peer host=lan_endpoint(wanted.addr,wanted.port);
+#ifdef LAN_TEST
+    if(l->sock<0 && !l->emit) {
+        /* Only the direct, in-memory game codec fixtures skip the transport. */
+        l->key[0]=42;l->room.step=LAN_ENTERING;
+    } else
+#endif
+    {
+#ifdef OPENUG2_LAN_TLS
+        int found=0;
+        for(int k=0;k<l->games;k++)
+            if(l->now-l->game[k].heard<=TIMEOUT && lan_same_event(&l->game[k],&wanted))found=1;
+        if(!found){l->why=LAN_WHY_ROOM;return 0;}
+        if(!lan_session_random(&l->key[0]))return 0;
+        l->room.session=lan_session_open(wanted.id,&host,l->now,wire_send,l);
+        if(!l->room.session)return 0;
+        l->room.step=LAN_WAIT;
+#else
+        return 0;
+#endif
+    }
+    memset(l->player,0,sizeof l->player);
+    l->room.wanted=wanted;l->race=wanted.race;
+    l->id=wanted.id;l->peer[0]=host;l->state=LAN_JOINING;
+    l->started=l->heard[0]=l->now;l->last_sent=-1;
+    me(l,1,name,car);l->slot=-1;
+    return 1;
+}
+int lan_join_step(const Lan *l) {
+    return l && l->state==LAN_JOINING ? l->room.step : LAN_WAIT;
+}
+int lan_room_pin(const Lan *l,unsigned char out[32]) {
+#ifdef OPENUG2_LAN_TLS
+    if(!l || !out || !(l->host ? l->state==LAN_LOBBY : lan_join_step(l)==LAN_COMPARE))return 0;
+    const unsigned char *pin=lan_session_pin(l->room.session);
+    if(!pin)return 0;
+    memcpy(out,pin,LAN_PIN_BYTES);
+    return 1;
+#else
+    (void)l;(void)out;return 0;
+#endif
+}
+int lan_confirm_pin(Lan *l,const unsigned char seen[32]) {
+#ifdef OPENUG2_LAN_TLS
+    if(!l || !seen || lan_join_step(l)!=LAN_COMPARE || !lan_session_confirm(l->room.session,seen))return 0;
+    l->confirmed.host=l->peer[0];l->confirmed.room=l->id;
+    memcpy(l->confirmed.pin,seen,LAN_PIN_BYTES);
+    l->room.step=LAN_WAIT;l->room.checking=1;l->room.check_at=l->now;l->last_sent=-1;
+    return 1;
+#else
+    (void)l;(void)seen;return 0;
+#endif
+}
+int lan_submit_password(Lan *l,const char *password) {
+    if(lan_join_step(l)!=LAN_NEED_PASSWORD || !lan_text_valid(password,LAN_PASSWORD-1) ||
+       strlen(password)<3)return 0;
+    copy(l->password,password,LAN_PASSWORD);
+    l->room.step=LAN_ENTERING;l->last_sent=-1;l->heard[0]=l->now;
     return 1;
 }
 int lan_set_password(Lan *l, const char *password) {
@@ -286,23 +428,148 @@ int lan_set_password(Lan *l, const char *password) {
     memset(l->password, 0, sizeof l->password); copy(l->password, password, LAN_PASSWORD);
     return 1;
 }
-int lan_join_password(Lan *l, const LanGame *g, const char *name, const char *car, const char *password) {
-    if (!lan_text_valid(password, LAN_PASSWORD - 1) || !lan_join(l, g, name, car)) return 0;
-    memset(l->password, 0, sizeof l->password); copy(l->password, password, LAN_PASSWORD);
-    return 1;
+static void departure_packet(const Lan *l,int recipient,Out *o,unsigned char *b) {
+    begin(o,b,MSG_BYE,l->id);put(o,l->key[recipient],4);
 }
 void lan_leave(Lan *l) {
     if (!l) return;
-    if (l->sock >= 0 && l->state >= LAN_JOINING && l->state != LAN_LOST) {
+    int active=l->sock>=0;
+#ifdef LAN_TEST
+    active|=l->emit!=NULL;
+#endif
+    if (active && l->state >= LAN_JOINING && l->state != LAN_LOST) {
         unsigned char b[PACKET]; Out o;
-        begin(&o, b, MSG_BYE, l->id); put(&o, l->key[0], 4);
-        if (l->host) { for (int k = 1; k < LAN_PLAYERS; k++) if (l->player[k].present) { o.n -= 4; put(&o, l->key[k], 4); send_to(l, &o, l->peer[k].addr, l->peer[k].port); } }
-        else send_to(l, &o, l->peer[0].addr, l->peer[0].port);
+        for(int k=l->host?1:0;k<(l->host?LAN_PLAYERS:1);k++) {
+            if(l->host && !l->player[k].present)continue;
+            departure_packet(l,k,&o,b);
+            send_to(l,&o,l->peer[k].addr,l->peer[k].port);
+        }
     }
     stop(l, LAN_OFF, LAN_WHY_NONE);
 }
 static LanPlayer *own(Lan *l) { return !l ? NULL : l->slot >= 0 ? &l->player[l->slot] : l->state == LAN_JOINING ? &l->player[1] : NULL; }
 static int players(const Lan *l) { int n = 0; for (int k = 0; k < LAN_PLAYERS; k++) n += l->player[k].present; return n; }
+
+int lan_host_course(Lan *l,const LanLayout *layout,LanReplayCrossing replay,void *ctx) {
+    if(!l || !l->host || l->state!=LAN_LOADING || !lan_timed_mode(l->race.kind) ||
+       l->timing.replay || !replay || !lan_layout_valid(layout))return 0;
+    l->timing.layout=*layout;l->timing.replay=replay;l->timing.ctx=ctx;
+    l->last_sent=-1;
+    return 1;
+}
+int lan_host_drift_course(Lan *l,const LanLayout *layout,LanReplayDrift replay,void *ctx) {
+    if(!l || !l->host || l->state!=LAN_LOADING || l->race.kind!=N2_RACE_DRIFT ||
+       l->timing.drift.replay || !replay || !lan_layout_valid(layout))return 0;
+    l->timing.layout=*layout;l->timing.drift.replay=replay;l->timing.ctx=ctx;
+    l->last_sent=-1;
+    return 1;
+}
+int lan_record_drift(Lan *l,uint32_t tick,const LanDriftProfile *profile,const LanDriftSample *sample) {
+    LanPlayer *p=own(l);
+    if(!p || l->state!=LAN_RACE || l->race.kind!=N2_RACE_DRIFT ||
+       !p->loaded || p->finished || p->failed || p->quit || !lan_drift_profile_valid(profile))return 0;
+    DriftReports *d=&l->timing.drift;
+    if(d->ending)return 0;
+    if(d->local.count && (d->profile.vehicle_class!=profile->vehicle_class ||
+                          d->profile.reference_speed!=profile->reference_speed))return 0;
+    if(!lan_drift_record(&d->local,tick,sample))return 0;
+    d->profile=*profile;
+    return 1;
+}
+const LanLayout *lan_loading_course(const Lan *l) {
+    return l && l->state==LAN_LOADING && l->timing.layout.count?&l->timing.layout:NULL;
+}
+int lan_record_crossing(Lan *l,uint32_t tick,float x0,float y0,float x1,float y1) {
+    LanPlayer *p=own(l);
+    if(!p || l->state!=LAN_RACE || !lan_timed_mode(l->race.kind) ||
+       !p->loaded || p->finished || p->failed || p->quit)return 0;
+    return lan_progress_record(&l->timing.local,tick,x0,y0,x1,y1);
+}
+const LanStandings *lan_timed_results(const Lan *l,uint32_t revision) {
+    return l && l->standings.revision==revision && lan_standings_valid(&l->standings,1)?
+           &l->standings:NULL;
+}
+
+static void timed_start(Lan *l) {
+    unsigned mask=0;
+    for(int k=0;k<LAN_PLAYERS;k++)if(l->player[k].present)mask|=1u<<k;
+    lan_standings_begin(&l->standings,l->race.revision,mask);
+    l->standings.by_score=l->race.kind==N2_RACE_DRIFT;
+    l->result_peers=mask;
+}
+static void timed_outcome(Lan *l,int slot) {
+    const LanPlayer *p=&l->player[slot];
+    int status=p->finished?LAN_ROW_FINISHED:p->failed==LAN_FAIL_ENGINE?LAN_ROW_ENGINE:
+               p->failed==LAN_FAIL_CRASH?LAN_ROW_CRASH:LAN_ROW_QUIT;
+    uint32_t tick=p->finished?p->finish_tick:0;
+    if(l->standings.by_score)
+        lan_standings_record_score(&l->standings,l->race.revision,slot,status,tick,p->score);
+    else lan_standings_record(&l->standings,l->race.revision,slot,status,tick);
+}
+
+/* Replay the oldest unconfirmed ticks against the host clock. A pose
+ * can be ahead of the observations, but cannot fill in missing ticks. */
+static void drift_update(Lan *l,int slot,double now) {
+    Timing *t=&l->timing;
+    DriftReports *d=&t->drift;
+    LanPlayer *p=&l->player[slot];
+    if(!d->replay || !p->has_pose)return;
+    const DriftBatch *b=&d->pending[slot];
+    const LanDriftProfile *profile=slot?&b->profile:&d->profile;
+    double elapsed=lan_race_time(l,now);
+    for(int k=0;k<LAN_DRIFT_BATCH && t->ack[slot]<p->pose.tick;k++) {
+        uint32_t tick=t->ack[slot]+1;
+        const LanDriftSample *s;
+        if(slot) {
+            if(tick<b->first || tick-b->first>=b->count)break;
+            s=&b->sample[tick-b->first];
+        } else {
+            s=lan_drift_pending(&d->local,tick);
+            if(!s)break;
+        }
+        uint32_t score=0;
+        int rc=d->replay(t->ctx,slot,profile,s,tick,elapsed,&score);
+        if(!rc)break;
+        if((rc!=1 && rc!=2) || score>LAN_SCORE_MAX || score<p->score) {
+            p->quit=1;timed_outcome(l,slot);
+            break;
+        }
+        t->ack[slot]=tick;
+        if(!slot)lan_drift_ack(&d->local,tick);
+        p->score=score;
+        if(rc==2) {
+            p->finished=1;p->finish_tick=tick;timed_outcome(l,slot);
+            break;
+        }
+    }
+}
+
+/* Process one timed crossing or a Drift batch after this frame's incoming
+ * state. A same-tick failure wins over an unconfirmed finish. */
+static void timed_update(Lan *l,double now) {
+    Timing *t=&l->timing;
+    for(int k=0;k<LAN_PLAYERS;k++) {
+        LanPlayer *p=&l->player[k];
+        if(!p->present || l->standings.row[k].status!=LAN_ROW_RACING)continue;
+        if(p->failed || p->quit) { timed_outcome(l,k);continue; }
+        if(l->race.kind==N2_RACE_DRIFT){drift_update(l,k,now);continue;}
+        const LanCrossing *event=k?&t->pending[k]:lan_progress_next(&t->local);
+        if(!event || event->number!=t->ack[k]+1 || !p->has_pose ||
+           event->tick>p->pose.tick || !t->replay)continue;
+        int rc=t->replay(t->ctx,k,event,lan_race_time(l,now));
+        if(rc==0)continue;
+        if(rc==1 || rc==2) {
+            t->ack[k]=event->number;
+            if(!k)lan_progress_ack(&t->local,event->number);
+            if(rc==2) { p->finished=1;p->finish_tick=event->tick;timed_outcome(l,k); }
+        } else {
+            /* A definitively incompatible course cannot award a finish.
+             * Withdraw this row so the rest of the field can settle. */
+            p->quit=1;timed_outcome(l,k);
+        }
+        if(k)t->pending[k]=(LanCrossing){0};
+    }
+}
 
 static void hear_pose(LanPlayer *p, const LanPose *pose, double now) {
     if (p->has_pose && (int32_t)(pose->tick - p->pose.tick) <= 0) return;      /* late or repeated */
@@ -320,6 +587,21 @@ static void answer_kick(Lan *l, uint32_t key, const unsigned char addr[4], uint1
 uint32_t lan_player_id(const Lan *l, int slot) {
     return l && l->host && slot > 0 && slot < LAN_PLAYERS && l->player[slot].present ? l->key[slot] : 0;
 }
+static void remove_guest(Lan *l, int slot) {
+#ifdef OPENUG2_LAN_TLS
+    lan_session_drop(l->room.session,&l->peer[slot]);
+#endif
+    if(l->state==LAN_RACE && lan_replay_mode(l->race.kind))timed_outcome(l,slot);
+    l->result_peers&=~(1u<<slot);
+    l->outrun_recipients&=~(1u<<slot);
+    memset(&l->player[slot], 0, sizeof l->player[slot]);
+    l->key[slot] = 0;
+    memset(&l->visual[slot], 0, sizeof l->visual[slot]);
+    memset(&l->chat_queue[slot], 0, sizeof l->chat_queue[slot]);
+    l->chat_received[slot] = 0; l->chat_at[slot] = -1e9;
+    l->roster++; memset(l->visual_ack, 0, sizeof l->visual_ack);
+    l->last_sent = -1;
+}
 int lan_kick(Lan *l, int slot, uint32_t identity) {
     if (!identity || lan_player_id(l, slot) != identity || l->state != LAN_LOBBY) return 0;
     int at = -1;
@@ -328,8 +610,7 @@ int lan_kick(Lan *l, int slot, uint32_t identity) {
     if (at >= 0) { memcpy(l->banned[at].addr, l->peer[slot].addr, 4); l->banned[at].until = l->now + 60; }
     if (at < 0) l->blocked_until = l->now + 60;
     answer_kick(l, identity, l->peer[slot].addr, l->peer[slot].port);
-    memset(&l->player[slot], 0, sizeof l->player[slot]); l->key[slot] = 0; memset(&l->visual[slot],0,sizeof l->visual[slot]); l->last_sent = -1;
-    memset(&l->chat_queue[slot],0,sizeof l->chat_queue[slot]);l->chat_received[slot]=0;l->chat_at[slot]=-1e9;l->roster++;memset(l->visual_ack,0,sizeof l->visual_ack);
+    remove_guest(l,slot);
     return 1;
 }
 static void visual_roster(Lan *l) {
@@ -337,17 +618,79 @@ static void visual_roster(Lan *l) {
     for(int k=0;k<LAN_PLAYERS;k++)
         if(!l->player[k].present || (!l->host && k!=l->slot)) memset(&l->visual[k],0,sizeof l->visual[k]);
 }
+/* Drift sends contiguous observations with a cumulative acknowledgement.
+ * Class and reference speed stay fixed for a race attempt. Only ticks
+ * crossing a gate need the two adjacent physics positions. */
+static void put_drift(Out *o,const Timing *t) {
+    const LanDriftQueue *q=&t->drift.local;
+    if(q->ack>=q->count)return;
+    uint32_t first=q->ack+1,count=q->count-q->ack;
+    if(count>LAN_DRIFT_BATCH)count=LAN_DRIFT_BATCH;
+    put(o,first,4);put(o,count,1);
+    put(o,(uint32_t)t->drift.profile.vehicle_class,1);
+    putf(o,t->drift.profile.reference_speed);
+    for(uint32_t k=0;k<count;k++) {
+        const LanDriftSample *s=lan_drift_pending(q,first+k);
+        if(!s){o->n=0;return;}
+        put(o,s->wheels | s->negative<<3 | s->recovery<<4 | s->crossed<<5,1);
+        putf(o,s->speed);putf(o,s->angle);putf(o,s->impulse);
+        if(s->crossed) {
+            for(int j=0;j<2;j++)putf(o,s->from[j]);
+            for(int j=0;j<2;j++)putf(o,s->to[j]);
+        }
+    }
+}
+
+static int get_drift(In *i,DriftBatch *b) {
+    b->first=get(i,4);b->count=get(i,1);
+    if(!b->first || !b->count || b->count>LAN_DRIFT_BATCH ||
+       b->count-1>UINT32_MAX-b->first)return 0;
+    b->profile.vehicle_class=(int)get(i,1);
+    b->profile.reference_speed=getf(i,FLT_MAX);
+    if(!lan_drift_profile_valid(&b->profile))return 0;
+    for(uint32_t k=0;k<b->count;k++) {
+        LanDriftSample *s=&b->sample[k];
+        unsigned flags=get(i,1);
+        if(flags&~63u)return 0;
+        s->wheels=(uint8_t)(flags&7);s->negative=(uint8_t)(flags>>3&1);
+        s->recovery=(uint8_t)(flags>>4&1);s->crossed=(uint8_t)(flags>>5&1);
+        s->speed=getf(i,FLT_MAX);s->angle=getf(i,FLT_MAX);s->impulse=getf(i,FLT_MAX);
+        if(s->crossed) {
+            for(int j=0;j<2;j++)s->from[j]=getf(i,1e5f);
+            for(int j=0;j<2;j++)s->to[j]=getf(i,1e5f);
+        }
+        if(i->bad || !lan_drift_sample_valid(s))return 0;
+    }
+    return 1;
+}
+
 static void host_hears(Lan *l, In *i, int joining, const unsigned char addr[4], uint16_t port, double now) {
     uint32_t key = get(i, 4), revision = get(i, 4); LanPlayer in; int slot = -1, spare = -1;
     char password[LAN_PASSWORD] = {0};
+    LanCrossing event={0};
+    DriftBatch batch={0};
     get_player(i, &in);
     if (joining) get_text(i, password, LAN_PASSWORD);
+    else if(i->at<i->n && l->race.kind==N2_RACE_DRIFT) {
+        if(!get_drift(i,&batch))return;
+    } else if(i->at<i->n && lan_timed_mode(l->race.kind)) {
+        event.number=get(i,4);event.tick=get(i,4);
+        for(int k=0;k<2;k++)event.from[k]=getf(i,1e5f);
+        for(int k=0;k<2;k++)event.to[k]=getf(i,1e5f);
+        if(!event.number || event.number>LAN_CROSSING_LIMIT || !event.tick)return;
+    }
     if (i->bad || i->at != i->n || !key || !in.present || !in.name[0]) return;
     for (int k = 1; k < LAN_PLAYERS; k++) {
-        if (l->player[k].present && l->key[k] == key && l->peer[k].port == port && !memcmp(l->peer[k].addr, addr, 4)) slot = k;
+        if(l->player[k].present && l->peer[k].port==port && !memcmp(l->peer[k].addr,addr,4)) {
+            if(l->key[k]!=key)return;
+            slot=k;
+        }
         else if (!l->player[k].present && spare < 0) spare = k;
     }
     if (slot < 0) {
+        /* A delayed state report from a departed player cannot rejoin
+         * the room. A new participant always starts with JOIN. */
+        if (!joining) return;
         int full = 1;
         for (int k = 0; k < 64; k++) {
             if (l->banned[k].until <= now) full = 0;
@@ -356,10 +699,16 @@ static void host_hears(Lan *l, In *i, int joining, const unsigned char addr[4], 
         if (full || l->blocked_until > now) { answer_kick(l, key, addr, port); return; }
         if (l->starting) { answer_no(l, LAN_WHY_RACING, l->id, key, addr, port); return; }
         if (l->state != LAN_LOBBY || spare < 0 || players(l) >= lan_capacity(l->race.event,l->race.kind)) { answer_no(l, l->state != LAN_LOBBY ? LAN_WHY_RACING : LAN_WHY_FULL, l->id, key, addr, port); return; }
+        if(l->room.session && revision!=l->race.revision) {
+            answer_no(l,LAN_WHY_ROOM,l->id,key,addr,port);return;
+        }
         if (strcmp(password, l->password)) { answer_no(l, LAN_WHY_PASSWORD, l->id, key, addr, port); return; }
         l->roster++;memset(l->visual_ack,0,sizeof l->visual_ack);memset(&l->chat_queue[spare],0,sizeof l->chat_queue[spare]);l->chat_received[spare]=0;l->chat_at[spare]=-1e9;
         slot = spare; memset(&l->player[slot], 0, sizeof l->player[slot]);
-        l->key[slot] = key; memcpy(l->peer[slot].addr, addr, 4); l->peer[slot].port = port;
+        l->key[slot]=key;l->peer[slot]=lan_endpoint(addr,port);
+#ifdef OPENUG2_LAN_TLS
+        lan_session_admit(l->room.session,&l->peer[slot]);
+#endif
     }
     LanPlayer *p = &l->player[slot];
     if(strcmp(p->car,in.car) && l->state==LAN_LOBBY) memset(&l->visual[slot],0,sizeof l->visual[slot]);
@@ -370,12 +719,24 @@ static void host_hears(Lan *l, In *i, int joining, const unsigned char addr[4], 
         if (revision == l->race.revision) p->ready = in.ready; }
     else if (l->state <= LAN_RACE) {
         if (revision != l->race.revision) return;
-        if (in.loaded) p->loaded = 1;
-        if (!p->finished && !p->failed && in.score > p->score) p->score = in.score;
+        int replayed=lan_replay_mode(l->race.kind);
+        if (in.loaded && (!replayed || l->timing.replay || l->timing.drift.replay)) p->loaded = 1;
+        if (l->race.kind!=N2_RACE_DRIFT && !p->finished && !p->failed && in.score>p->score) p->score=in.score;
         if (in.has_pose && l->state == LAN_RACE) hear_pose(p, &in.pose, now);
-        if (in.finished && !p->finished && !p->failed && l->state == LAN_RACE) { p->finished = 1; p->failed = 0; p->finish_tick = in.finish_tick; }
-        if (in.failed && !p->finished && !p->failed && l->state == LAN_RACE) p->failed = in.failed;
-        if (in.quit) p->quit = 1;
+        if (in.finished && !replayed && !p->finished && !p->failed && l->state == LAN_RACE) { p->finished = 1; p->failed = 0; p->finish_tick = in.finish_tick; }
+        if (in.failed && !p->finished && !p->failed && !p->quit && l->state == LAN_RACE) p->failed = in.failed;
+        if (in.quit && (!replayed || (!p->finished && !p->failed))) p->quit = 1;
+        if(replayed && l->state==LAN_RACE && !joining && p->loaded &&
+           !p->finished && !p->failed && !p->quit && in.has_pose &&
+           event.number==l->timing.ack[slot]+1 && event.tick<=in.pose.tick &&
+           !l->timing.pending[slot].number)l->timing.pending[slot]=event;
+        if(batch.count && l->state==LAN_RACE && p->loaded &&
+           !p->finished && !p->failed && !p->quit && in.has_pose) {
+            uint32_t ack=l->timing.ack[slot],last=batch.first+(batch.count-1);
+            DriftBatch *pending=&l->timing.drift.pending[slot];
+            if(ack<last && batch.first<=ack+1 && last<=in.pose.tick &&
+               (!pending->count || last>pending->first+(pending->count-1)))*pending=batch;
+        }
     }
 }
 static void outrun_event(Lan *l, const lan_outrun_event *e) {
@@ -387,13 +748,17 @@ static void outrun_event(Lan *l, const lan_outrun_event *e) {
     }
     l->outrun_events[l->outrun_count++]=(LanOutrunEvent){e->state.revision,e->state.round,e->race_tick,(uint8_t)e->kind,(uint8_t)e->participant};
 }
-static void put_outrun(Out *o, const Lan *l) {
+enum { OUTRUN_NONE, OUTRUN_LIVE, OUTRUN_RESULT };
+static void put_outrun(Out *o,const Lan *l,int recipient) {
     unsigned char bytes[LOR_STATE_BYTES];
-    put(o,l->outrun_active,1);
-    if(!l->outrun_active)return;
+    int retained=l->state==LAN_LOBBY && (l->outrun_recipients&(1u<<recipient));
+    put(o,retained?OUTRUN_RESULT:l->outrun_active?OUTRUN_LIVE:OUTRUN_NONE,1);
+    if(!retained && !l->outrun_active)return;
     if(!lan_outrun_write(&l->outrun,bytes,sizeof bytes))return;
     for(unsigned k=0;k<sizeof bytes;k++)put(o,bytes[k],1);
     for(int k=0;k<4;k++)put(o,l->outrun_slot[k],1);
+    /* A carried result has its old revision and no live notices. */
+    if(retained){put(o,l->outrun_result_revision,4);return;}
     put(o,l->outrun_floor,4);put(o,l->outrun_count,1);
     for(unsigned k=0;k<l->outrun_count;k++){
         const LanOutrunEvent *e=&l->outrun_events[k];
@@ -407,15 +772,34 @@ static void outrun_begin(Lan *l) {
     if(!lan_outrun_init(&l->outrun,n,0,l->race.seed,l->race.minutes,l->race.target,l->outrun_imperial))return;
     l->outrun_active=1;l->outrun_count=0;l->outrun_seen=l->outrun_loaded=l->outrun_floor=0;
     l->race.event=l->outrun.district;
-    l->race.revision++; /* reject loaded reports from the room configuration */
 }
-static void outrun_loading(Lan *l) {
-    l->race.event=l->outrun.district;l->race.seed=l->outrun.seed;l->race.revision++;
-    l->state=LAN_LOADING;l->last_sent=-1;
+/* One loading attempt per revision, independent of room readiness and
+ * of each player's last message. A new district gets a new budget. */
+static void begin_loading(Lan *l) {
+    memset(&l->timing,0,sizeof l->timing);
+    l->standings=(LanStandings){0};l->result_peers=0;
+    l->outrun_recipients=0;
+    outrun_begin(l);
+    l->race.revision++;
+    l->state=LAN_LOADING; l->last_sent=-1; l->load_until=l->now+LOADING_TIMEOUT;
     for(int k=0;k<LAN_PLAYERS;k++){
         LanPlayer *p=&l->player[k];
         p->loaded=p->finished=p->failed=p->quit=p->has_pose=0;p->finish_tick=0;
     }
+}
+static void outrun_loading(Lan *l) {
+    l->race.event=l->outrun.district; l->race.seed=l->outrun.seed;
+    begin_loading(l);
+}
+const lan_outrun *lan_outrun_result(const Lan *l,uint32_t revision,int slot,int *participant) {
+    if(!l || !participant || slot<0 || slot>=LAN_PLAYERS ||
+       !(l->outrun_recipients&(1u<<slot)) || l->outrun_result_revision!=revision ||
+       l->outrun.phase<LOR_MATCH_OVER)return NULL;
+    for(unsigned i=0;i<l->outrun.count;i++)if(l->outrun_slot[i]==slot) {
+        *participant=(int)i;
+        return &l->outrun;
+    }
+    return NULL;
 }
 const lan_outrun *lan_outrun_state(const Lan *l) { return l && l->outrun_active?&l->outrun:NULL; }
 int lan_outrun_slot(const Lan *l,unsigned id) { return l && l->outrun_active && id<l->outrun.count?l->outrun_slot[id]:-1; }
@@ -462,33 +846,91 @@ int lan_outrun_tick(Lan *l,const lan_outrun_sample samples[LAN_PLAYERS]) {
     for(unsigned k=0;k<l->outrun.count;k++)l->player[l->outrun_slot[k]].score=outrun_score(&l->outrun,k);
     return n;
 }
+typedef struct {
+    LanLayout layout;
+    LanStandings results;
+    uint32_t ack;
+    int final;
+} TimingSnapshot;
+
+/* The state and kind specify the timing payload. A room may repeat the
+ * last result for its original participants if they missed RESULTS. */
+static int get_timing(In *i,TimingSnapshot *t,unsigned state,const LanRace *race) {
+    int replayed=lan_replay_mode(race->kind);
+    if(replayed && state==LAN_LOADING) {
+        LanLayout *layout=&t->layout;
+        layout->count=(int)get(i,1);
+        if(layout->count>LAN_LAYOUT_GATES)return 0;
+        if(layout->count) {
+            layout->circuit=(int)get(i,1);
+            for(int k=0;k<layout->count;k++) {
+                LanGate *g=&layout->gate[k];
+                g->x=getf(i,1e5f);g->y=getf(i,1e5f);
+                g->dx=getf(i,1+2*FLT_EPSILON);g->dy=getf(i,1+2*FLT_EPSILON);g->half=getf(i,1e5f);
+            }
+            if(!lan_layout_valid(layout))return 0;
+        }
+    }
+    if(replayed && (state==LAN_RACE || state==LAN_RESULTS)) {
+        t->ack=get(i,4);
+        if(lan_timed_mode(race->kind) && t->ack>LAN_CROSSING_LIMIT)return 0;
+    }
+    if((replayed && state==LAN_RESULTS) || (state==LAN_LOBBY && i->at<i->n)) {
+        t->final=1;
+        t->results.revision=get(i,4);
+        t->results.by_score=(int)get(i,1);
+        if(state==LAN_RESULTS && (t->results.revision!=race->revision ||
+           t->results.by_score!=(race->kind==N2_RACE_DRIFT)))return 0;
+        for(int k=0;k<LAN_PLAYERS;k++) {
+            t->results.row[k].status=(uint8_t)get(i,1);
+            t->results.row[k].tick=get(i,4);
+            if(t->results.by_score)t->results.row[k].score=get(i,4);
+        }
+        if(!lan_standings_valid(&t->results,1))return 0;
+    }
+    return !i->bad;
+}
+
 static void client_hears(Lan *l, In *i, double now) {
     uint32_t key = get(i, 4), state = get(i, 1), slot = get(i, 1), go_ms = get(i, 4); LanRace race; LanPlayer all[LAN_PLAYERS];
     get_race(i, &race);
     for (int k = 0; k < LAN_PLAYERS; k++) get_player(i, &all[k]);
-    uint32_t roster=get(i,4),sequence=get(i,4),active=get(i,1);
+    uint32_t roster=get(i,4),sequence=get(i,4),section=get(i,1),result_revision=0;
+    int active=section==OUTRUN_LIVE,retained=section==OUTRUN_RESULT;
     lan_outrun outrun;uint8_t slots[4]={0};LanOutrunEvent events[LAN_OUTRUN_EVENTS];unsigned count=0;uint32_t floor=0;
-    if(active==1){
+    if(active || retained){
         if(i->n-i->at<LOR_STATE_BYTES || !lan_outrun_read(&outrun,i->p+i->at,LOR_STATE_BYTES))return;
         i->at+=LOR_STATE_BYTES;unsigned seen=0;
         for(int k=0;k<4;k++){
             slots[k]=(uint8_t)get(i,1);
             if((unsigned)k<outrun.count){if(slots[k]>=LAN_PLAYERS || (seen&(1u<<slots[k])))return;seen|=1u<<slots[k];}
         }
-        if(slots[outrun.host]!=0 || race.kind!=LAN_RACE_OUTRUN || race.event!=outrun.district ||
-           race.target!=outrun.target || race.minutes!=outrun.minutes)return;
-        floor=get(i,4);if(floor>outrun.revision)return;
-        count=get(i,1);if(count>LAN_OUTRUN_EVENTS)return;
-        for(unsigned k=0;k<count;k++){
-            LanOutrunEvent *e=&events[k];e->revision=get(i,4);e->round=get(i,4);e->tick=get(i,4);
-            e->kind=(uint8_t)get(i,1);e->participant=(uint8_t)get(i,1);
-            if(e->kind>LOR_HOST_LEFT || e->participant>=outrun.count || !e->round || e->round>outrun.round ||
-               e->tick>LOR_MAX_TICK || (e->round==outrun.round && e->tick>outrun.tick) ||
-               e->revision<=floor || e->revision>outrun.revision || (k && e->revision<=events[k-1].revision))return;
+        if(slots[outrun.host]!=0)return;
+        if(retained) {
+            if(state!=LAN_LOBBY || outrun.phase<LOR_MATCH_OVER || slot>=LAN_PLAYERS ||
+               !(seen&(1u<<slot)))return;
+            result_revision=get(i,4);
+        } else {
+            if(race.kind!=LAN_RACE_OUTRUN || race.event!=outrun.district ||
+               race.target!=outrun.target || race.minutes!=outrun.minutes)return;
+            floor=get(i,4);if(floor>outrun.revision)return;
+            count=get(i,1);if(count>LAN_OUTRUN_EVENTS)return;
+            for(unsigned k=0;k<count;k++){
+                LanOutrunEvent *e=&events[k];e->revision=get(i,4);e->round=get(i,4);e->tick=get(i,4);
+                e->kind=(uint8_t)get(i,1);e->participant=(uint8_t)get(i,1);
+                if(e->kind>LOR_HOST_LEFT || e->participant>=outrun.count || !e->round || e->round>outrun.round ||
+                   e->tick>LOR_MAX_TICK || (e->round==outrun.round && e->tick>outrun.tick) ||
+                   e->revision<=floor || e->revision>outrun.revision || (k && e->revision<=events[k-1].revision))return;
+            }
         }
-    } else if(active)return;
-    if (i->bad || i->at != i->n || key != l->key[0] || state < LAN_LOBBY || state > LAN_RESULTS || slot < 1 || slot >= LAN_PLAYERS || !all[slot].present || go_ms > 60000) return;
-    if((race.kind==LAN_RACE_OUTRUN || l->race.kind==LAN_RACE_OUTRUN) && l->sequence_seen && (int32_t)(sequence-l->received_sequence)<=0)return;
+    } else if(section!=OUTRUN_NONE)return;
+    TimingSnapshot timing={0};
+    if(!get_timing(i,&timing,state,&race) || (retained && timing.final))return;
+    if (i->bad || i->at != i->n || key != l->key[0] || state < LAN_LOBBY || state > LAN_RESULTS || slot < 1 || slot >= LAN_PLAYERS || !all[slot].present) return;
+    if(go_ms>60000 && !(state==LAN_RACE && lan_replay_mode(race.kind)))return;
+    if((race.kind==LAN_RACE_OUTRUN || l->race.kind==LAN_RACE_OUTRUN ||
+        lan_replay_mode(race.kind) || lan_replay_mode(l->race.kind) || timing.final || retained) &&
+       l->sequence_seen && (int32_t)(sequence-l->received_sequence)<=0)return;
     if(race.kind==LAN_RACE_OUTRUN && state>=LAN_LOADING && !active)return;
     if(active && l->outrun_active && outrun.revision<l->outrun.revision)return;
     if (l->state == LAN_JOINING) { l->player[slot] = l->player[1]; if (slot != 1) memset(&l->player[1], 0, sizeof l->player[1]); l->slot = (int)slot; }
@@ -498,7 +940,36 @@ static void client_hears(Lan *l, In *i, double now) {
     if (l->state != LAN_JOINING && (int32_t)(race.revision - l->race.revision) < 0) return;
     int changed = race.revision != l->race.revision;
     if (!changed && l->state >= LAN_LOADING && state < (unsigned)l->state) return;
+    if(!changed && state==LAN_LOADING && l->timing.layout.count &&
+       !lan_layout_matches(&l->timing.layout,&timing.layout))return;
+    if(timing.final && (l->state==LAN_RACE || l->state==LAN_RESULTS) &&
+       timing.results.revision==l->race.revision &&
+       timing.results.by_score==(l->race.kind==N2_RACE_DRIFT) &&
+       timing.results.row[slot].status!=LAN_ROW_EMPTY)
+        l->standings=timing.results;
+    if(changed || (state==LAN_LOBBY && l->state!=LAN_LOBBY)) {
+        memset(&l->timing,0,sizeof l->timing);
+        if(state==LAN_LOADING)l->standings=(LanStandings){0};
+    }
+    if(state==LAN_LOADING && timing.layout.count)l->timing.layout=timing.layout;
+    if(!changed && lan_replay_mode(race.kind) && (state==LAN_RACE || state==LAN_RESULTS)) {
+        LanPlayer *p=&l->player[slot];
+        if(race.kind==N2_RACE_DRIFT) {
+            if(timing.ack)lan_drift_ack(&l->timing.drift.local,timing.ack);
+            p->score=all[slot].score;
+        } else if(timing.ack)lan_progress_ack(&l->timing.local,timing.ack);
+        if(all[slot].finished || all[slot].failed || all[slot].quit) {
+            p->finished=all[slot].finished;p->finish_tick=all[slot].finish_tick;
+            p->failed=all[slot].failed;p->quit=all[slot].quit;
+        }
+    }
     l->sequence_seen=1;l->received_sequence=sequence;
+    if(retained && l->outrun_active && result_revision==l->race.revision &&
+       l->outrun.count==outrun.count && outrun.revision>=l->outrun.revision &&
+       !memcmp(slots,l->outrun_slot,outrun.count)) {
+        l->outrun=outrun;l->outrun_result_revision=result_revision;
+        l->outrun_recipients=1u<<slot;
+    } else if(state==LAN_LOADING || active)l->outrun_recipients=0;
     if(active){
         if(!l->outrun_active)l->outrun_seen=l->outrun_loaded=0;
         l->outrun_floor=floor;
@@ -512,7 +983,10 @@ static void client_hears(Lan *l, In *i, double now) {
     l->heard[0] = now; l->race = race;
     int roster_changed=roster!=l->roster;l->roster=roster;
     if (changed && state == LAN_LOBBY) { l->player[slot].ready = 0; l->last_sent = -1; }
-    if (state == LAN_LOBBY && l->state != LAN_LOBBY) {                  /* a new round */
+    if (state==LAN_LOBBY && l->state==LAN_LOADING) l->why=LAN_WHY_TIMEOUT;
+    if (state==LAN_LOADING) l->why=LAN_WHY_NONE;
+    if ((state == LAN_LOBBY && l->state != LAN_LOBBY) ||
+        (changed && state == LAN_LOADING)) {                            /* a new round */
         LanPlayer *p = &l->player[slot]; p->ready = p->loaded = p->finished = p->failed = p->quit = p->has_pose = 0; p->score = p->finish_tick = 0;
     }
     int starting = state == LAN_LOBBY && go_ms > 0;
@@ -521,6 +995,15 @@ static void client_hears(Lan *l, In *i, double now) {
     if (state == LAN_COUNTDOWN) {                                       /* the quickest packet is the truest clock */
         double go = now + go_ms / 1000.0;
         if (l->state != LAN_COUNTDOWN || go < l->go_at) l->go_at = go;
+    } else if(state==LAN_RACE && lan_replay_mode(race.kind) && l->state==LAN_LOADING) {
+        /* The countdown may have been lost in its entirety. */
+        l->go_at=now-go_ms/1000.0;
+    }
+    if(l->state==LAN_JOINING) {
+#ifdef OPENUG2_LAN_TLS
+        lan_session_admit(l->room.session,&l->peer[0]);
+#endif
+        memset(l->password,0,sizeof l->password);
     }
     l->state = (int)state;
     for (int k = 0; k < LAN_PLAYERS; k++) if (k != (int)slot) {
@@ -729,16 +1212,64 @@ static void visual_update(Lan *l, double now) {
         }
     }
 }
-void lan_receive(Lan *l, const unsigned char *data, size_t len, const unsigned char addr[4], uint16_t port, double now) {
+static void offer(Lan *l,int type,uint32_t query,const unsigned char addr[4],uint16_t port) {
+    unsigned char b[PACKET];Out o;
+    int count=players(l);
+    int open=l->state==LAN_LOBBY && !l->starting && count<lan_capacity(l->race.event,l->race.kind);
+    begin(&o,b,type,l->id);puts_(&o,l->player[0].name,LAN_NAME);put(&o,(uint32_t)count,1);
+    put(&o,open | (l->password[0]?2:0) | 4,1);
+    put_race(&o,&l->race);put(&o,query,4);
+    send_to(l,&o,addr,port);
+}
+
+static int read_offer(In *i,LanGame *g,uint32_t *query) {
+    gets_(i,g->name,LAN_NAME);g->players=(int)get(i,1);
+    unsigned flags=get(i,1);
+    g->open=!!(flags&1);g->locked=!!(flags&2);g->collision=!!(flags&4);
+    g->restrictions=!!(flags&8);g->breaker=!!(flags&16);
+    get_race(i,&g->race);*query=get(i,4);
+    return !i->bad && i->at==i->n && !(flags&~31u) && g->name[0] &&
+           g->players>=1 && g->players<=LAN_PLAYERS;
+}
+
+static void discovery_reply(Lan *l,LanGame *g,uint32_t query,double now) {
+    int elapsed=-1;
+    double issued=now;
+    for(int k=0;k<LAN_QUERY_HISTORY;k++) {
+        const LanQuery *q=&l->room.query[k];
+        double age=now-q->at;
+        if(query && query==q->id && age>=0 && age<=TIMEOUT) {
+            elapsed=(int)fmin(999.0,age*1000);
+            issued=q->at;
+            break;
+        }
+    }
+#ifdef LAN_TEST
+    if(l->sock<0 && !l->emit)elapsed=0;
+#endif
+    if(elapsed<0 || (l->ask_port && g->port!=l->ask_port))return;
+    g->ms=elapsed;g->heard=now;
+    int k=0;
+    while(k<l->games && !lan_same_room(&l->game[k],g))k++;
+    if(k==LAN_FOUND)return;
+    if(k<l->games && issued<l->room.listed[k])return;
+    if(k==l->games)l->games++;
+    l->room.listed[k]=issued;
+    l->game[k]=*g;
+}
+
+static void decode(Lan *l,const unsigned char *data,size_t len,const unsigned char addr[4],uint16_t port,double now) {
     In i = { data, len, 0, 0 };
-    if (!l || len > PACKET || l->state == LAN_OFF || get(&i, 4) != MAGIC || i.bad) return;
-    uint32_t version = get(&i, 1), type = get(&i, 1), id = get(&i, 4);
-    if (i.bad) return;
-    if (l->host) {
-        if (type == MSG_ASK && len == 14) {
-            unsigned char b[PACKET]; Out o;
-            begin(&o, b, MSG_GAME, l->id); puts_(&o, l->player[0].name, LAN_NAME); put(&o, (uint32_t)players(l), 1);
-            put(&o, (l->state == LAN_LOBBY && !l->starting && players(l) < lan_capacity(l->race.event,l->race.kind)) | (l->password[0] ? 2 : 0) | 4, 1); put_race(&o, &l->race); put(&o, get(&i, 4), 4); send_to(l, &o, addr, port);
+    if (!l || len>LAN_SESSION_BODY || l->state==LAN_OFF || get(&i,4)!=MAGIC || i.bad)return;
+    uint32_t version=get(&i,1),type=get(&i,1),id=get(&i,4);
+    if(i.bad)return;
+    if(l->host) {
+        if(type==MSG_ASK) {
+            if(version==VERSION && !id && len==LAN_DISCOVERY_BYTES)offer(l,MSG_GAME,get(&i,4),addr,port);
+            return;
+        }
+        if(type==MSG_CHECK) {
+            if(version==VERSION && id==l->id && len==14)offer(l,MSG_OFFER,get(&i,4),addr,port);
             return;
         }
         if (id != l->id) return;
@@ -753,22 +1284,34 @@ void lan_receive(Lan *l, const unsigned char *data, size_t len, const unsigned c
         else if (type == MSG_ME || type == MSG_JOIN) host_hears(l, &i, type == MSG_JOIN, addr, port, now);
         else if (type == MSG_BYE) {
             uint32_t key = get(&i, 4);
-            for (int k = 1; k < LAN_PLAYERS; k++) if (l->player[k].present && !i.bad && i.at == i.n && l->key[k] == key && l->peer[k].port == port && !memcmp(l->peer[k].addr, addr, 4)) l->heard[k] = -1e9;
+            for (int k = 1; k < LAN_PLAYERS; k++) if (l->player[k].present && !i.bad && i.at == i.n && l->key[k] == key && l->peer[k].port == port && !memcmp(l->peer[k].addr, addr, 4)) {
+                if(l->state==LAN_RACE && lan_replay_mode(l->race.kind)) {
+                    /* Retire before any later datagram from this seat. */
+                    remove_guest(l,k);
+                } else {
+                    l->heard[k] = -1e9;
+                    if(l->state==LAN_LOADING || l->state==LAN_COUNTDOWN)l->player[k].quit=1;
+                }
+            }
         }
         return;
     }
-    if (type == MSG_GAME && l->state == LAN_SEARCHING && version == VERSION) {
-        LanGame g; int k;
-        memset(&g, 0, sizeof g); gets_(&i, g.name, LAN_NAME); g.players = (int)get(&i, 1); g.open = (int)get(&i, 1); g.locked = (g.open >> 1) & 1; g.collision = !!(g.open & 4); g.restrictions = !!(g.open & 8); g.breaker = !!(g.open & 16); if (g.open & ~31) i.bad = 1; g.open &= 1; get_race(&i, &g.race);
-        uint32_t ms = (uint32_t)(uint64_t)(now * 1000) - get(&i, 4); g.ms = ms < 999 ? (int)ms : 999;
-        if (i.bad || i.at != i.n || g.players < 1 || g.players > LAN_PLAYERS) return;
-        g.id = id; memcpy(g.addr, addr, 4); g.port = port; g.heard = now;
-        for (k = 0; k < l->games && l->game[k].id != id; k++) {}
-        if (k == LAN_FOUND) return;
-        if (k == l->games) l->games++;
-        l->game[k] = g;
+    if(type==MSG_GAME || type==MSG_OFFER) {
+        LanGame g={.id=id,.port=port};
+        uint32_t query;
+        memcpy(g.addr,addr,4);
+        if(!id || version!=VERSION || !read_offer(&i,&g,&query))return;
+        if(type==MSG_GAME && l->state==LAN_SEARCHING)discovery_reply(l,&g,query,now);
+        if(type==MSG_OFFER && l->state==LAN_JOINING && l->room.checking && query==l->key[0]) {
+            if(!lan_same_event(&l->room.wanted,&g)){stop(l,LAN_LOST,LAN_WHY_ROOM);return;}
+            if(!g.open){stop(l,LAN_LOST,g.players>=lan_capacity(g.race.event,g.race.kind) ?
+                               LAN_WHY_FULL : LAN_WHY_RACING);return;}
+            l->room.step=g.locked ? LAN_NEED_PASSWORD : LAN_ENTERING;
+            l->room.checking=0;l->last_sent=-1;l->heard[0]=now;
+        }
         return;
     }
+    if(l->state==LAN_JOINING && l->room.step!=LAN_ENTERING)return;
     if (l->state < LAN_JOINING || l->state > LAN_RESULTS || id != l->id || memcmp(addr, l->peer[0].addr, 4) || port != l->peer[0].port) return;
     if((type==MSG_VISUAL || type==MSG_VISUAL_ACK) && version==VERSION && l->state>=LAN_LOBBY){visual_hear(l,&i,(int)type,0);return;}
     if((type==MSG_CHAT || type==MSG_CHAT_ACK) && version==VERSION && l->state>=LAN_LOBBY){chat_hear(l,&i,(int)type,0,now);return;}
@@ -778,29 +1321,226 @@ void lan_receive(Lan *l, const unsigned char *data, size_t len, const unsigned c
     } else if (type == MSG_ALL && version == VERSION) client_hears(l, &i, now);
     else if (type == MSG_NO || type == MSG_BYE) {
         uint32_t key = get(&i, 4), why = type == MSG_NO ? get(&i, 1) : LAN_WHY_HOST_LEFT;
-        if (!i.bad && i.at == i.n && key == l->key[0] && why <= LAN_WHY_PASSWORD && (version == VERSION || (type == MSG_NO && why == LAN_WHY_VERSION)) && (type == MSG_BYE || l->state == LAN_JOINING)) stop(l, LAN_LOST, (int)why);
+        if (!i.bad && i.at == i.n && key == l->key[0] && why <= LAN_WHY_ROOM && (version == VERSION || (type == MSG_NO && why == LAN_WHY_VERSION)) && (type == MSG_BYE || l->state == LAN_JOINING)) stop(l, LAN_LOST, (int)why);
     }
+}
+static void put_timing(Out *o,const Lan *l,int recipient) {
+    int replayed=lan_replay_mode(l->race.kind);
+    if(replayed && l->state==LAN_LOADING) {
+        const LanLayout *layout=&l->timing.layout;
+        put(o,(uint32_t)layout->count,1);
+        if(layout->count)put(o,(uint32_t)layout->circuit,1);
+        for(int k=0;k<layout->count;k++) {
+            const LanGate *g=&layout->gate[k];
+            putf(o,g->x);putf(o,g->y);putf(o,g->dx);putf(o,g->dy);putf(o,g->half);
+        }
+    }
+    if(replayed && (l->state==LAN_RACE || l->state==LAN_RESULTS))put(o,l->timing.ack[recipient],4);
+    if((replayed && l->state==LAN_RESULTS) ||
+       (l->state==LAN_LOBBY && (l->result_peers&(1u<<recipient)))) {
+        put(o,l->standings.revision,4);
+        put(o,(uint32_t)l->standings.by_score,1);
+        for(int k=0;k<LAN_PLAYERS;k++) {
+            put(o,l->standings.row[k].status,1);
+            put(o,l->standings.row[k].tick,4);
+            if(l->standings.by_score)put(o,l->standings.row[k].score,4);
+        }
+    }
+}
+static void player_packet(Lan *l,Out *o,unsigned char *b) {
+    int joining=l->state==LAN_JOINING;
+    begin(o,b,joining?MSG_JOIN:MSG_ME,l->id);
+    put(o,l->key[0],4);put(o,l->race.revision,4);put_player(o,own(l));
+    if(joining)puts_(o,l->password,LAN_PASSWORD);
+    else if(l->state==LAN_RACE && l->race.kind==N2_RACE_DRIFT) {
+        const LanPlayer *p=own(l);
+        if(!p->failed && !p->quit && !p->finished)put_drift(o,&l->timing);
+    } else if(l->state==LAN_RACE && lan_timed_mode(l->race.kind)) {
+        const LanCrossing *event=lan_progress_next(&l->timing.local);
+        const LanPlayer *p=own(l);
+        if(!event || p->failed || p->quit || p->finished)return;
+        put(o,event->number,4);put(o,event->tick,4);
+        for(int k=0;k<2;k++)putf(o,event->from[k]);
+        for(int k=0;k<2;k++)putf(o,event->to[k]);
+    }
+}
+static void field_packet(Lan *l,int slot,uint32_t go_ms,Out *o,unsigned char *b) {
+    if(l->state==LAN_COUNTDOWN && lan_replay_mode(l->race.kind))
+        go_ms=(uint32_t)fmax(0,(l->go_at-l->now)*1000.0);
+    if(l->state==LAN_RACE && lan_replay_mode(l->race.kind))
+        go_ms=(uint32_t)fmin(UINT32_MAX,lan_race_time(l,l->now)*1000.0);
+    begin(o,b,MSG_ALL,l->id);put(o,l->key[slot],4);
+    put(o,(uint32_t)l->state,1);put(o,(uint32_t)slot,1);put(o,go_ms,4);
+    put_race(o,&l->race);
+    for(int j=0;j<LAN_PLAYERS;j++)put_player(o,&l->player[j]);
+    put(o,l->roster,4);put(o,++l->sent_sequence,4);put_outrun(o,l,slot);
+    put_timing(o,l,slot);
 }
 static void send_state(Lan *l, double now) {
     unsigned char b[PACKET]; Out o;
     if (!l->host) {
-        begin(&o, b, l->state == LAN_JOINING ? MSG_JOIN : MSG_ME, l->id); put(&o, l->key[0], 4); put(&o, l->race.revision, 4); put_player(&o, own(l));
-        if (l->state == LAN_JOINING) puts_(&o, l->password, LAN_PASSWORD);
+        player_packet(l,&o,b);
         send_to(l, &o, l->peer[0].addr, l->peer[0].port);
         return;
     }
+    double go=l->starting?(l->room_at-now)*1000:l->state==LAN_COUNTDOWN?(l->go_at-now)*1000:0;
     for (int k = 1; k < LAN_PLAYERS; k++) if (l->player[k].present) {
-        double go = l->starting ? (l->room_at - now) * 1000 : l->state == LAN_COUNTDOWN ? (l->go_at - now) * 1000 : 0;
-        begin(&o, b, MSG_ALL, l->id); put(&o, l->key[k], 4); put(&o, (uint32_t)l->state, 1); put(&o, (uint32_t)k, 1); put(&o, (uint32_t)(go > 0 ? go : 0), 4);
-        put_race(&o, &l->race);
-        for (int j = 0; j < LAN_PLAYERS; j++) put_player(&o, &l->player[j]);
-        put(&o,l->roster,4);put(&o,++l->sent_sequence,4);put_outrun(&o,l);
+        field_packet(l,k,(uint32_t)(go>0?go:0),&o,b);
         send_to(l, &o, l->peer[k].addr, l->peer[k].port);
     }
 }
-/* The time in the question comes back in the answer. */
-static uint32_t stamp(double now) { return (uint32_t)(uint64_t)(now * 1000); }
-static void begin_ask(Out *o, unsigned char *b, double now) { begin(o, b, MSG_ASK, 0); put(o, stamp(now), 4); }
+/* Requests and replies are the same size. A query ID measures one send
+ * frame, even when a search spans many frames. Authentication is in DTLS. */
+static int begin_ask(Lan *l,Out *o,unsigned char *b,double now) {
+    LanRoom *r=&l->room;
+    LanQuery *q=&r->query[r->last_query];
+    if(!q->id || q->at!=now) {
+#ifdef OPENUG2_LAN_TLS
+        uint32_t id;
+        int used;
+        do {
+            if(!lan_session_random(&id))return 0;
+            used=0;
+            for(int k=0;k<LAN_QUERY_HISTORY;k++)if(r->query[k].id==id)used=1;
+        } while(used);
+        r->last_query=(r->last_query+1)%LAN_QUERY_HISTORY;
+        q=&r->query[r->last_query];
+        *q=(LanQuery){.id=id,.at=now};
+#else
+        return 0;
+#endif
+    }
+    begin(o,b,MSG_ASK,0);put(o,q->id,4);
+    while(o->n<LAN_DISCOVERY_BYTES)put(o,0,1);
+    return 1;
+}
+
+static void wire_receive(Lan *l,const unsigned char *data,size_t n,const Peer *peer,double now) {
+    if(n>LAN_SESSION_WIRE || !n || !peer->port || !home_address(peer->addr))return;
+    if(n>=6 && !memcmp(data,"OUG2",4)) {
+        if(n==LAN_DISCOVERY_BYTES && data[4]==VERSION &&
+           ((l->host && data[5]==MSG_ASK) || (l->state==LAN_SEARCHING && data[5]==MSG_GAME)))
+            decode(l,data,n,peer->addr,peer->port,now);
+        return;
+    }
+#ifdef OPENUG2_LAN_TLS
+    if(!l->room.session)return;
+    unsigned char body[LAN_SESSION_BODY];
+    size_t size=lan_session_receive(l->room.session,peer,data,n,now,body);
+    if(size>=10 && body[5]!=MSG_ASK && body[5]!=MSG_GAME)
+        decode(l,body,size,peer->addr,peer->port,now);
+#endif
+}
+
+#ifdef OPENUG2_LAN_TLS
+static void joining_update(Lan *l,double now) {
+    int state=lan_session_state(l->room.session,&l->peer[0]);
+    if(state==LAN_SESSION_CLOSED){stop(l,LAN_LOST,LAN_WHY_ROOM);return;}
+    if(state==LAN_SESSION_COMPARE && l->room.step==LAN_WAIT) {
+        l->room.step=LAN_COMPARE;
+        if(lan_confirmed_before(&l->confirmed,&l->room.wanted) &&
+           !lan_confirm_pin(l,l->confirmed.pin)){stop(l,LAN_LOST,LAN_WHY_ROOM);return;}
+    }
+    if(!l->room.checking)return;
+    if(now-l->room.check_at>TIMEOUT){stop(l,LAN_LOST,LAN_WHY_TIMEOUT);return;}
+    if(l->last_sent<0 || now-l->last_sent>=.1) {
+        unsigned char b[PACKET];Out o;
+        begin(&o,b,MSG_CHECK,l->id);put(&o,l->key[0],4);
+        send_to(l,&o,l->peer[0].addr,l->peer[0].port);
+        l->last_sent=now;
+    }
+}
+#endif
+
+static void return_to_room(Lan *l, int why) {
+    memset(&l->timing,0,sizeof l->timing);
+    if(l->state!=LAN_RESULTS || !lan_standings_valid(&l->standings,1)) {
+        l->standings=(LanStandings){0};l->result_peers=0;
+    }
+    for (int k=0;k<LAN_PLAYERS;k++) {
+        LanPlayer *p=&l->player[k];
+        p->ready=p->loaded=p->finished=p->failed=p->quit=p->has_pose=0;
+        p->finish_tick=p->score=0;
+    }
+    l->outrun_recipients=0;
+    if(l->state==LAN_RESULTS && l->outrun_active && l->outrun.phase>=LOR_MATCH_OVER) {
+        l->outrun_result_revision=l->race.revision;
+        for(unsigned i=0;i<l->outrun.count;i++) {
+            int slot=l->outrun_slot[i];
+            if(l->player[slot].present)l->outrun_recipients|=1u<<slot;
+        }
+    }
+    l->outrun_active=0; l->outrun_count=0;
+    l->outrun_seen=l->outrun_loaded=l->outrun_floor=0;
+    l->load_until=0; l->starting=0; l->go_at=0;
+    l->race.revision++; l->last_sent=-1;
+    l->state=LAN_LOBBY; l->why=why;
+}
+
+/* A departure between finishing the load and GO also changes the
+ * Outrun roster. Do this before advancing the race clock. */
+static int prestart_roster(Lan *l, int host_ready) {
+    int why=players(l)<2 ? LAN_WHY_TOO_FEW : !host_ready ? LAN_WHY_TIMEOUT : LAN_WHY_NONE;
+    if (l->outrun_active && (!why || l->outrun.round>1)) {
+        unsigned present=0;
+        for (unsigned i=0;i<l->outrun.count;i++) {
+            unsigned k=l->outrun_slot[i];
+            if (l->player[k].present && l->player[k].loaded) present|=1u<<i;
+        }
+        lan_outrun_event events[LOR_MAX_EVENTS];
+        int n=lan_outrun_prestart(&l->outrun,present,events);
+        if (n<0) { return_to_room(l,LAN_WHY_TIMEOUT); return 0; }
+        for (int k=0;k<n;k++) outrun_event(l,&events[k]);
+        /* Keep prior district points. Never score an unstarted district. */
+        if (l->outrun.phase==LOR_ABORTED) { l->state=LAN_RESULTS; return 0; }
+    }
+    if (why) { return_to_room(l,why); return 0; }
+    return 1;
+}
+
+/* Roster order determines the grid. Leave departed slots in place until
+ * everyone still racing has built that grid, then remove the empty cars.
+ * The host drains queued messages before testing the monotonic deadline. */
+static void loading_update(Lan *l) {
+    int waiting=!l->player[0].loaded, guests=0;
+    for (int k=1;k<LAN_PLAYERS;k++) {
+        LanPlayer *p=&l->player[k];
+        if (!p->present) continue;
+        if (l->now-l->heard[k]>LOADING_TIMEOUT) p->quit=1;
+        if (p->quit) continue;
+        guests++; waiting|=!p->loaded;
+    }
+    if (guests && waiting && l->now<l->load_until) return;
+    int host_ready=l->player[0].loaded;
+    for (int k=1;k<LAN_PLAYERS;k++) {
+        LanPlayer *p=&l->player[k];
+        if (!p->present) continue;
+        if (!p->quit && (!host_ready || (p->loaded && l->now-l->heard[k]<=TIMEOUT))) continue;
+        /* Missing the deadline removes the car without a room ban. */
+        if (!p->quit) answer_kick(l,l->key[k],l->peer[k].addr,l->peer[k].port);
+        remove_guest(l,k);
+    }
+    l->load_until=0; l->last_sent=-1;
+    if (!prestart_roster(l,host_ready)) return;
+    l->state=LAN_COUNTDOWN; l->go_at=l->now+COUNTDOWN;
+}
+/* Deliver earlier banked points before announcing a voluntary exit or
+ * failure. Repeated local calls cannot extend the wait. A lost connection
+ * leaves the host with the last score it actually replayed. */
+static void drift_end(Lan *l,int status) {
+    DriftReports *d=&l->timing.drift;
+    LanPlayer *p=own(l);
+    if(!p || p->finished || p->failed || p->quit) { d->ending=0;return; }
+    if(!d->ending) {
+        if(!status)return;
+        d->ending=status;d->end_at=l->now+TIMEOUT;
+    }
+    if(d->local.ack<d->local.count && l->now<d->end_at)return;
+    if(d->ending==LAN_ROW_QUIT)p->quit=1;
+    else p->failed=d->ending==LAN_ROW_ENGINE?LAN_FAIL_ENGINE:LAN_FAIL_CRASH;
+    d->ending=0;
+    l->last_sent=-1;
+}
 void lan_update(Lan *l, double now) {
     if (!l) return;
     double gap = now - l->now;                                      /* while this game itself stood still it heard nobody: not their silence */
@@ -818,13 +1558,22 @@ void lan_update(Lan *l, double now) {
         if (got < 0) break;
         if (got > PACKET || a.sin_family != AF_INET) continue;
         memcpy(addr, &a.sin_addr, 4); if (!home_address(addr)) continue;
-        lan_receive(l, b, (size_t)got, addr, ntohs(a.sin_port), now);
+        Peer peer=lan_endpoint(addr,ntohs(a.sin_port));
+        wire_receive(l,b,(size_t)got,&peer,now);
     }
+#ifdef OPENUG2_LAN_TLS
+    lan_session_tick(l->room.session,now);
+    if(l->state==LAN_JOINING && l->room.session && l->room.step!=LAN_ENTERING) {
+        joining_update(l,now);
+        return;
+    }
+#endif
     if (l->state == LAN_SEARCHING) {
         if (now - l->last_ask >= 1) {
             static const unsigned char everyone[4] = {255, 255, 255, 255}, here[4] = {127, 0, 0, 1};
             unsigned char b[PACKET]; Out o;
-            begin_ask(&o, b, now); send_to(l, &o, everyone, l->ask_port); send_to(l, &o, here, l->ask_port);
+            if(!begin_ask(l,&o,b,now))return;
+            send_to(l, &o, everyone, l->ask_port); send_to(l, &o, here, l->ask_port);
             if (l->ask[0]) send_to(l, &o, l->ask, l->ask_port);
             l->last_ask = now;
         }
@@ -832,21 +1581,32 @@ void lan_update(Lan *l, double now) {
             for (int k = 0; k < 32 && l->near_at < l->nears * 254; k++, l->near_at++) {
                 unsigned char b[PACKET], a[4]; Out o;
                 memcpy(a, l->near[l->near_at / 254], 4); a[3] = (unsigned char)(l->near_at % 254 + 1);
-                begin_ask(&o, b, now); send_to(l, &o, a, l->ask_port);
+                if(!begin_ask(l,&o,b,now))return;
+                send_to(l, &o, a, l->ask_port);
             }
             if (l->near_at >= l->nears * 254) { l->near_at = 0; l->last_near = now; }
         }
-        for (int k = 0; k < l->games; ) if (now - l->game[k].heard > TIMEOUT) l->game[k] = l->game[--l->games]; else k++;
+        for(int k=0;k<l->games;) {
+            if(now-l->game[k].heard<=TIMEOUT){k++;continue;}
+            l->game[k]=l->game[--l->games];
+            l->room.listed[k]=l->room.listed[l->games];
+        }
         return;
     }
     if (l->state < LAN_JOINING || l->state > LAN_RESULTS) return;
+    if(l->state==LAN_RACE && l->race.kind==N2_RACE_DRIFT && l->timing.drift.ending)
+        drift_end(l,0);
     if (l->host) {
-        int all_loaded = 1, all_done = 1;
+        int all_done = 1, departed = 0;
+        if(l->state==LAN_RACE && lan_replay_mode(l->race.kind))timed_update(l,now);
         for (int k = 0; k < LAN_PLAYERS; k++) {
             LanPlayer *p = &l->player[k];
             if (!p->present) continue;
-            if (k && now - l->heard[k] > (l->state == LAN_LOADING ? LOADING_TIMEOUT : TIMEOUT)) { memset(p, 0, sizeof *p); l->key[k] = 0;memset(&l->visual[k],0,sizeof l->visual[k]);l->roster++;memset(l->visual_ack,0,sizeof l->visual_ack);memset(&l->chat_queue[k],0,sizeof l->chat_queue[k]); continue; }
-            all_loaded &= p->loaded; all_done &= p->finished || p->failed || p->quit;
+            if (k && l->state != LAN_LOADING &&
+                (now-l->heard[k] > TIMEOUT || (l->state==LAN_COUNTDOWN && p->quit))) {
+                remove_guest(l,k); departed=1; continue;
+            }
+            all_done &= p->finished || p->failed || p->quit;
         }
         if (l->state == LAN_LOBBY && l->starting) {
             int ready = 1;
@@ -856,17 +1616,23 @@ void lan_update(Lan *l, double now) {
                 if (l->player[k].present && !l->player[k].ready) lan_kick(l, k, l->key[k]);
             if (ready || now >= l->room_at || players(l) < 2) {
                 l->starting = 0; l->last_sent = -1;
-                if (players(l) >= 2) l->state = LAN_LOADING;
+                if (players(l) >= 2) begin_loading(l);
                 else l->why = LAN_WHY_TOO_FEW; /* 0x4bb8b5; cancel 0x4bb8ad */
             }
         }
-        if(l->state==LAN_LOADING)outrun_begin(l);
-        if (l->state == LAN_LOADING && all_loaded) { l->state = LAN_COUNTDOWN; l->go_at = now + COUNTDOWN; }
-        if (l->state == LAN_RACE && all_done && l->race.kind!=LAN_RACE_OUTRUN) l->state = LAN_RESULTS;
+        if (l->state == LAN_LOADING) loading_update(l);
+        else if (l->state == LAN_COUNTDOWN && departed) prestart_roster(l,1);
+        if (l->state==LAN_RACE && all_done && l->race.kind!=LAN_RACE_OUTRUN &&
+            (!lan_replay_mode(l->race.kind) || lan_standings_valid(&l->standings,1))) {
+            l->state=LAN_RESULTS;l->last_sent=-1;
+        }
     } else if (now - l->heard[0] > (l->state == LAN_LOADING ? LOADING_TIMEOUT : TIMEOUT)) { stop(l, LAN_LOST, LAN_WHY_TIMEOUT); return; }
     visual_update(l,now);
     if(l->state==LAN_LOBBY && now-l->last_sent>=.1-1e-6)chat_update(l,now);
-    if (l->state == LAN_COUNTDOWN && now >= l->go_at) l->state = LAN_RACE;
+    if (l->state == LAN_COUNTDOWN && now >= l->go_at) {
+        l->state=LAN_RACE;
+        if(l->host && lan_replay_mode(l->race.kind))timed_start(l);
+    }
     if (now - l->last_sent >= (l->state == LAN_RACE || l->state == LAN_COUNTDOWN ? 1 / 30.0 : .1) - 1e-6 || l->last_sent < 0) { l->last_sent = now; send_state(l, now); }
 }
 
@@ -903,7 +1669,8 @@ int lan_set_race(Lan *l, const LanRace *race) {
 }
 void lan_set_score(Lan *l, uint32_t score) {
     LanPlayer *p = own(l);
-    if (p && l->state == LAN_RACE && !p->finished && !p->failed && score <= LAN_SCORE_MAX) p->score = score;
+    if (p && l->state==LAN_RACE && l->race.kind!=N2_RACE_DRIFT &&
+        !p->finished && !p->failed && score<=LAN_SCORE_MAX)p->score=score;
 }
 int lan_start(Lan *l, const LanRace *race) {
     if (!l || !l->host || !race || l->state != LAN_LOBBY || players(l) < 2) return 0;
@@ -913,27 +1680,50 @@ int lan_start(Lan *l, const LanRace *race) {
     for (int k = 1; k < LAN_PLAYERS; k++) if (l->player[k].present && !l->player[k].ready) {
         l->starting = 1; l->room_at = l->now + 10; return 1; /* 0x49f240 */
     }
-    l->state = LAN_LOADING;
-    outrun_begin(l);
+    begin_loading(l);
     return 1;
 }
 double lan_start_in(const Lan *l, double now) { return l && l->starting ? fmax(0, l->room_at - (now < 0 ? l->now : now)) : -1; }
-int lan_start_failed(Lan *l) { if (!l || l->why != LAN_WHY_TOO_FEW) return 0; l->why = LAN_WHY_NONE; return 1; }
-void lan_loaded(Lan *l) { LanPlayer *p = own(l); if (p && l->state == LAN_LOADING) p->loaded = 1; }
+int lan_start_failed(Lan *l) {
+    if (!l || l->state!=LAN_LOBBY || (l->why!=LAN_WHY_TOO_FEW && l->why!=LAN_WHY_TIMEOUT)) return 0;
+    int why=l->why; l->why=LAN_WHY_NONE; return why;
+}
+void lan_loaded(Lan *l) {
+    LanPlayer *p=own(l);
+    if(p && l->state==LAN_LOADING && (!lan_replay_mode(l->race.kind) || lan_loading_course(l)))
+        p->loaded=1;
+}
 void lan_pose(Lan *l, const LanPose *pose) { LanPlayer *p = own(l); if (p && pose && l->state == LAN_RACE) hear_pose(p, pose, l->now); }
-void lan_finished(Lan *l, uint32_t tick) { LanPlayer *p = own(l); if (p && l->state == LAN_RACE && !p->finished && !p->failed) { p->finished = 1; p->failed = 0; p->finish_tick = tick; } }
+void lan_finished(Lan *l, uint32_t tick) {
+    LanPlayer *p=own(l);
+    if(p && l->state==LAN_RACE && !lan_replay_mode(l->race.kind) && !p->finished && !p->failed) {
+        p->finished=1;p->finish_tick=tick;
+    }
+}
+void lan_withdraw(Lan *l) {
+    LanPlayer *p=own(l);
+    if(p && l->state==LAN_RACE && lan_replay_mode(l->race.kind) && !p->finished && !p->failed) {
+        if(l->race.kind==N2_RACE_DRIFT)drift_end(l,LAN_ROW_QUIT);
+        else p->quit=1;
+    }
+}
+int lan_drift_defer_quit(Lan *l) {
+    if(!l || l->host || l->state!=LAN_RACE || l->race.kind!=N2_RACE_DRIFT)return 0;
+    lan_withdraw(l);
+    return l->timing.drift.ending!=0;
+}
 void lan_failure(Lan *l, int reason) {
     LanPlayer *p = own(l);
-    if (p && l->state == LAN_RACE && !p->finished && !p->failed &&
-        (reason==LAN_FAIL_ENGINE || reason==LAN_FAIL_CRASH)) p->failed = reason;
+    if (p && l->state == LAN_RACE && !p->finished && !p->failed && !p->quit &&
+        (reason==LAN_FAIL_ENGINE || reason==LAN_FAIL_CRASH)) {
+        if(l->race.kind==N2_RACE_DRIFT)drift_end(l,reason==LAN_FAIL_ENGINE?LAN_ROW_ENGINE:LAN_ROW_CRASH);
+        else p->failed=reason;
+    }
 }
 void lan_failed(Lan *l) { lan_failure(l, LAN_FAIL_ENGINE); }
 void lan_lobby(Lan *l) {
     if (!l || !l->host || l->state != LAN_RESULTS) return;
-    for (int k = 0; k < LAN_PLAYERS; k++) { LanPlayer *p = &l->player[k]; p->ready = p->loaded = p->finished = p->failed = p->quit = p->has_pose = 0; p->finish_tick = p->score = 0; }
-    l->outrun_active=0;l->outrun_count=0;l->outrun_seen=l->outrun_loaded=l->outrun_floor=0;
-    l->race.revision++; l->last_sent = -1;
-    l->state = LAN_LOBBY;
+    return_to_room(l,LAN_WHY_NONE);
 }
 static float turn(float a, float b, float t) { return a + remainderf(b - a, 6.2831853f) * t; }
 int lan_sample(const LanPlayer *p, double tick, double hz, LanPose *out) {
@@ -942,7 +1732,7 @@ int lan_sample(const LanPlayer *p, double tick, double hz, LanPose *out) {
     *out = *b;
     if (ahead >= 0 || !(span > 0)) {
         if (ahead < 0) ahead = 0;
-        if (ahead > hz / 4) ahead = hz / 4;
+        if (ahead > lan_pose_horizon(hz)) ahead = lan_pose_horizon(hz);
         for (int k = 0; k < 3; k++) out->pos[k] += b->vel[k] * (float)(ahead / hz);
         if (span > 0) out->heading = turn(b->heading, b->heading + remainderf(b->heading - a->heading, 6.2831853f), (float)(ahead / span > 2 ? 2 : ahead / span));
         return 1;
@@ -961,9 +1751,23 @@ size_t lan_test_visual_packet(Lan *l,int peer,int owner,int chunk,unsigned char 
     return visual_packet(l,peer,owner,chunk,0,b);
 }
 unsigned lan_test_visual_ack(Lan *l,int peer,int owner) { return l->visual_ack[peer][owner]; }
+void lan_receive(Lan *l,const unsigned char *data,size_t len,const unsigned char addr[4],uint16_t port,double now) {
+    if(l && l->sock<0 && !l->emit)decode(l,data,len,addr,port,now);
+}
+void lan_test_datagrams(Lan *l,LanDatagram emit,void *ctx,uint16_t port) {
+    l->emit=emit;l->emit_ctx=ctx;l->test_port=port;
+}
+void lan_test_deliver(Lan *l,const Peer *from,const unsigned char *data,size_t n,double now) {
+    if(!l || !l->emit || l->sock>=0)return;
+    l->now=now;
+    wire_receive(l,data,n,from,now);
+}
 void lan_test_searcher(Lan *l) { l->state=LAN_SEARCHING; }
 void lan_test_fill(Lan *l) {
-    for(int k=1;k<LAN_PLAYERS;k++){l->player[k]=l->player[0];l->key[k]=(uint32_t)(100+k);}
+    for(int k=1;k<LAN_PLAYERS;k++) {
+        l->player[k]=l->player[0];l->key[k]=(uint32_t)(100+k);
+        l->peer[k]=(Peer){.addr={127,0,1,(unsigned char)k},.port=1234};
+    }
 }
 void lan_test_clock(Lan *l, double now) { l->now=now; }
 size_t lan_test_chat_packet(Lan *l, int slot, unsigned char *b) {
@@ -979,11 +1783,12 @@ void lan_test_guest(Lan *host, Lan *client, int slot) {
     host->roster++;
 }
 size_t lan_test_to(Lan *l, int slot, unsigned char *b) {
-    Out o;begin(&o,b,MSG_ALL,l->id);put(&o,l->key[slot],4);put(&o,(uint32_t)l->state,1);put(&o,(uint32_t)slot,1);put(&o,0,4);put_race(&o,&l->race);
-    for(int k=0;k<LAN_PLAYERS;k++)put_player(&o,&l->player[k]);
-    put(&o,l->roster,4);put(&o,++l->sent_sequence,4);put_outrun(&o,l);return o.n;
+    Out o;field_packet(l,slot,0,&o,b);return o.n;
 }
 size_t lan_test_sent(Lan *l, unsigned char *b) { memcpy(b,l->sent,l->sent_len);return l->sent_len; }
+size_t lan_test_departure(Lan *l,unsigned char *b) {
+    Out o;departure_packet(l,0,&o,b);return o.n;
+}
 void lan_test_key(const Lan *l, unsigned char out[4]) { for (int k = 0; k < 4; k++) out[k] = (unsigned char)(l->key[0] >> 8 * k); }
 /* In-memory peers and wire snapshots: exercise the real readers without opening sockets. */
 void lan_test_pair(Lan *host, Lan *client) {
@@ -1008,13 +1813,8 @@ void lan_test_lobby(Lan *host, Lan *client) {
 }
 size_t lan_test_packet(Lan *l, unsigned char *b) {
     Out o;
-    begin(&o, b, l->host ? MSG_ALL : l->state == LAN_JOINING ? MSG_JOIN : MSG_ME, l->id);
-    put(&o, l->host ? l->key[1] : l->key[0], 4);
-    if (l->host) {
-        put(&o, (uint32_t)l->state, 1); put(&o, 1, 1); put(&o, l->starting ? 10000 : 0, 4); put_race(&o, &l->race);
-        for (int k = 0; k < LAN_PLAYERS; k++) put_player(&o, &l->player[k]);
-        put(&o,l->roster,4);put(&o,++l->sent_sequence,4);put_outrun(&o,l);
-    } else { put(&o, l->race.revision, 4); put_player(&o, own(l)); if (l->state == LAN_JOINING) puts_(&o, l->password, LAN_PASSWORD); }
+    if(l->host)field_packet(l,1,l->starting?10000:0,&o,b);
+    else player_packet(l,&o,b);
     return o.n;
 }
 size_t lan_test_full_packet(Lan *l, unsigned char *b) {

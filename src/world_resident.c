@@ -1,6 +1,7 @@
 #include "split_view.h"
 #include "world_resident.h"
 #include "loader_task.h"
+#include "shop_door.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -365,7 +366,7 @@ static int resident_resources_step(WorldResidentResources *resources,
 
     if (!resources->ordinary) {
         Uint64 batch_begin = SDL_GetPerformanceCounter();
-        int uploaded = upload_world_batches_step(&resources->upload, max_batches,
+        int uploaded = upload_world_batches_packed_step(&resources->upload, max_batches,
                             &resources->ordinary, &resources->ordinary_count,
                             resources->mesh_batch);
         if (uploaded < 0) { why = __LINE__; goto fail; }
@@ -384,6 +385,8 @@ static int resident_resources_step(WorldResidentResources *resources,
         for (int i = 0; i < resources->ordinary_count; i++) {
             resources->debug_batches[i].vbo = resources->ordinary[i].vbo;
             resources->debug_batches[i].ibo = resources->ordinary[i].ibo;
+            resources->debug_batches[i].vertex_offset = resources->ordinary[i].vertex_offset;
+            resources->debug_batches[i].first_index = resources->ordinary[i].first_index;
             resources->debug_batches[i].index_count =
                 (uint32_t)resources->ordinary[i].index_count;
             resources->debug_batches[i].chunk_id = (uint32_t)i;
@@ -676,8 +679,7 @@ int world_resident_retire_step(WorldResident **slot, int max_items) {
         while (*counts[g] > 0) {
             if (!max_items) return 0;
             N2Batch *b = &batches[g][--*counts[g]];
-            rhi_buffer_destroy(b->vbo);
-            rhi_buffer_destroy(b->ibo);
+            render_batch_release(b);
             max_items--;
         }
     }
@@ -688,7 +690,9 @@ int world_resident_retire_step(WorldResident **slot, int max_items) {
         while (s->count > 0) {
             if (!max_items) return 0;
             N2Mesh *m = &s->meshes[--s->count];
+            if (g == 0 && m->prop_door) shop_door_forget(m, 1);
             free(m->verts); free(m->idx); free(m->vcol);
+            free(m->wall_verts); free(m->wall_idx);
             max_items--;
         }
     }

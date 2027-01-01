@@ -464,8 +464,11 @@ static int parse_body(Ctx *c, const uint8_t *body, const uint8_t *end, int depth
 }
 
 static int parse_stream(Ctx *c, const uint8_t *p, const uint8_t *end, int depth) {
-    uint32_t id, sz; const uint8_t *pl; int r;
-    while (!c->found && (r = next_chunk(&p, end, &id, &pl, &sz)) > 0) {
+    uint32_t id, sz; const uint8_t *pl;
+    while (!c->found) {
+        int r = next_chunk(&p, end, &id, &pl, &sz);
+        if (r < 0) return fail(c, "fng: chunk runs past its parent");
+        if (!r) break;
         if (id == C_ROOT) {
             if (!parse_root(c, pl, pl + sz)) return 0;
         } else if (id == C_BUNDLE_RAW && depth < 4) {
@@ -475,7 +478,6 @@ static int parse_stream(Ctx *c, const uint8_t *p, const uint8_t *end, int depth)
             if (!parse_body(c, pl + 4, pl + sz, depth)) return 0;
         }
     }
-    if (!c->found && r < 0) return fail(c, "fng: chunk runs past its parent");
     return 1;
 }
 

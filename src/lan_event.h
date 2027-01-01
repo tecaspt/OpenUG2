@@ -23,7 +23,7 @@ static inline int lan_event_index(const GameCatalog *cat,const LanRace *race) {
         if(race->kind==LAN_RACE_OUTRUN)
             return race->event>=4091 && race->event<=4094 && race->laps==1 && !race->reverse ? k : -1;
         /* 0x4987ed–0x498800 excludes these courses in LAN/online. */
-        if((race->kind && race->kind!=e->kind) || e->id==4000 || e->id==4801 || !lan_event_supported(e->kind,e->downhill) ||
+        if(race->kind!=e->kind || e->id==4000 || e->id==4801 || !lan_event_supported(e->kind,e->downhill) ||
            (race->reverse && !e->allows_reverse))return -1;
         if(e->circuit ? race->laps<lan_event_min_laps(e->kind) || race->laps>10 : race->laps!=1)return -1;
         return k;

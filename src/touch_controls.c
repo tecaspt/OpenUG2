@@ -46,15 +46,17 @@ void tc_layout(const TouchControls *t, int btn, float *cx, float *cy, float *r) 
 }
 
 static int tc_btn_enabled(const TouchControls *t, int b) {
+    if (t->ctx & TC_CTX_SHOP_SKIP) return b == TC_ENTER_RACE;
     if (b == TC_SHIFT_UP || b == TC_SHIFT_DOWN) return (t->ctx & (TC_CTX_DRAG | TC_CTX_MANUAL)) != 0;
     if (b == TC_ENTER_RACE) return (t->ctx & (TC_CTX_OUTRUN | TC_CTX_SHOP)) != 0;
     return 1;
 }
 
-int tc_visible(const TouchControls *t) { return t->enabled && (t->active || (t->ctx & TC_CTX_SHOP)) && !t->suppressed; }
+int tc_visible(const TouchControls *t) { return t->enabled && (t->active || ((t->ctx & TC_CTX_SHOP) && !(t->ctx & TC_CTX_SHOP_SKIP))) && !t->suppressed; }
 
 const char *tc_button_label(const TouchControls *t,int b) {
-    return t && b == TC_ENTER_RACE && (t->ctx & TC_CTX_SHOP) ? "ENTER" : NULL;
+    if (!t || b != TC_ENTER_RACE) return NULL;
+    return (t->ctx & TC_CTX_SHOP_SKIP) ? "SKIP" : (t->ctx & TC_CTX_SHOP) ? "ENTER" : NULL;
 }
 
 void tc_reset_input(TouchControls *t) {
@@ -76,6 +78,7 @@ void tc_set_frame(TouchControls *t, int suppressed, unsigned ctx, float aspect) 
     if (suppressed && !t->suppressed) tc_release_all(t);
     t->suppressed = suppressed ? 1 : 0;
     if (ctx != t->ctx) {
+        if ((ctx ^ t->ctx) & TC_CTX_SHOP_SKIP) tc_release_all(t);
         t->ctx = ctx;
         for (int i = 0; i < TC_MAX_TOUCHES; i++)
             if (t->touch[i].used && t->touch[i].btn >= 0 && !tc_btn_enabled(t, t->touch[i].btn)) t->touch[i].btn = -1;
@@ -171,7 +174,7 @@ static uint32_t tc_down(TouchControls *t, int64_t id, float nx, float ny, uint32
     if (!tt) {
         for (int i = 0; i < TC_MAX_TOUCHES; i++) if (!t->touch[i].used) { tt = &t->touch[i]; break; }
         if (!tt) return 0;
-        if (tc_touches(t) == 0) { t->tap_t0 = ms; t->tap_max = 0; t->tap_spoiled = 0; }
+        if (tc_touches(t) == 0) { t->tap_t0 = ms; t->tap_max = 0; t->tap_spoiled = (t->ctx & TC_CTX_SHOP_SKIP) != 0; }
         tt->used = 1; tt->id = id; tt->btn = -1;
         tt->sx = nx * t->aspect; tt->sy = ny;
     }

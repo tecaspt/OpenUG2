@@ -1,7 +1,68 @@
 #include "gps_retail.h"
 #include <stdio.h>
 
+static int road_slope_parse_test(void) {
+    enum { HEADER=8, SECTOR=0x8c, STRIDE=0x38, SIZE=HEADER+2*SECTOR+3*STRIDE };
+    unsigned char data[SIZE]={0};
+    const unsigned char slopes[3][2]={{0x80,0x7f},{0x00,0xff},{0x01,0x00}};
+    const int want[3][2]={{-128,127},{0,-1},{1,0}};
+    const unsigned char lines[3][2]={{0x80,0x7f},{0xf9,0x2a},{0x7f,0x80}};
+    const int want_lines[3][2]={{-128,127},{-7,42},{127,-128}};
+    const unsigned char speeds[3][2]={{0,255},{127,128},{100,1}};
+    const size_t second=HEADER+SECTOR+2*STRIDE;
+    const size_t segment[3]={HEADER+SECTOR,HEADER+SECTOR+STRIDE,second+SECTOR};
+    RoadSectors roads={0};
+    unsigned payload=SIZE-HEADER;
+    const uint32_t type[2]={0x12345678u,0x90abcdefu};
+    const uint32_t flags[2]={0x0badc0deu,0xfedcba98u};
+    data[0]=0x21; data[1]=0x41; data[2]=0x03;
+    for (int i=0;i<4;i++) data[4+i]=(unsigned char)(payload>>(8*i));
+    data[HEADER+0x34]=2;
+    data[second+0x34]=1;
+    for (int s=0;s<2;s++) {
+        size_t base=s?second:HEADER;
+        for (int i=0;i<4;i++) {
+            data[base+0x0c+i]=(unsigned char)(type[s]>>(8*i));
+            data[base+0x70+i]=(unsigned char)(flags[s]>>(8*i));
+        }
+    }
+    data[HEADER+0x8b]=1; /* Last byte in the lane range. */
+    data[second+0x83]=0x7f; /* The preceding byte must not count as a lane. */
+    for (int i=0;i<3;i++) {
+        data[segment[i]+0x20]=slopes[i][0];
+        data[segment[i]+0x21]=slopes[i][1];
+        data[segment[i]+0x22]=lines[i][0];
+        data[segment[i]+0x23]=lines[i][1];
+        data[segment[i]+0x2c]=speeds[i][0];
+        data[segment[i]+0x2d]=speeds[i][1];
+    }
+    if (!road_sectors_parse(&roads,data,sizeof data)) {
+        fprintf(stderr,"synthetic road record parse failed\n");
+        return 0;
+    }
+    int ok=roads.sector_count==2 && roads.segment_count==3 &&
+           roads.sectors[0].first_segment==0 && roads.sectors[0].segment_count==2 &&
+           roads.sectors[1].first_segment==2 && roads.sectors[1].segment_count==1 &&
+           roads.sectors[0].type==type[0] && roads.sectors[1].type==type[1] &&
+           roads.sectors[0].flags==flags[0] && roads.sectors[1].flags==flags[1] &&
+           roads.sectors[0].has_lanes && !roads.sectors[1].has_lanes;
+    if (ok) {
+        for (int i=0;i<3;i++)
+            if (roads.segments[i].slope_lateral!=want[i][0] ||
+                roads.segments[i].slope_longitudinal!=want[i][1] ||
+                roads.segments[i].line[0]!=want_lines[i][0] ||
+                roads.segments[i].line[1]!=want_lines[i][1] ||
+                roads.segments[i].speed[0]!=speeds[i][0] ||
+                roads.segments[i].speed[1]!=speeds[i][1]) ok=0;
+    }
+    road_sectors_free(&roads);
+    if (roads.sectors || roads.segments || roads.sector_count || roads.segment_count) ok=0;
+    if (!ok) fprintf(stderr,"synthetic road fields or ownership incorrect\n");
+    return ok;
+}
+
 int main(void) {
+    if (!road_slope_parse_test()) return 1;
     RoadSegment segments[2] = {
         {.x=0, .length=10, .left_width=2, .right_width=2, .dir_x=1,
          .flags=1u<<11, .connection={65535,65535}},

@@ -17,6 +17,37 @@ static void at(const NisCarPath *p, int frame, float x, float y, float yawdeg) {
     printf("  f%-3d (%.4f %.4f %.4f) yaw %.2f\n", frame, pos[0], pos[1], pos[2], yaw * 57.29578f);
     CHECK(fabsf(pos[0] - x) < 2e-3f && fabsf(pos[1] - y) < 2e-3f && fabsf(d) < 0.2f);
 }
+static void seek_track(const char *root,const char *name,int end_tick) {
+    char path[1024];size_t n=0;unsigned char *b;
+    snprintf(path,sizeof path,"%s/NIS/Scene_%s_EvtTrk.txt",root,name);
+    b=slurp(path,&n);
+    CHECK(b!=NULL);if(!b)return;
+    NisEventTrack events;
+    CHECK(nis_events_parse(&events,(const char *)b,n)>=2);
+    free(b);
+    if(events.n<2)return;
+    const int ticks[]={0,29,30,end_tick};
+    for(unsigned i=0;i<sizeof ticks/sizeof ticks[0];i++) {
+        NisDoor door={.pos=.25f,.target=.75f,.rate=.01f};float frame=7.5f;int tick=ticks[i];
+        NisDoor before=door;float old_frame=frame;int old_tick=tick;
+        CHECK(!nis_shop_seek(&door,&events,&frame,&tick,end_tick));
+        CHECK(!memcmp(&door,&before,sizeof door) && frame==old_frame && tick==old_tick);
+    }
+    NisDoor played={0};
+    for(int t=0;t<=end_tick;t++)nis_door_step(&played,&events,t?(t-1)*.5f:-1,t*.5f);
+    const int valid[]={31,end_tick/2,end_tick-1};
+    for(unsigned i=0;i<sizeof valid/sizeof valid[0];i++) {
+        NisDoor sought={0};
+        int tick=valid[i],presented=i?tick:tick-3;
+        float frame=presented*.5f;
+        for(int t=0;t<=presented;t++)nis_door_step(&sought,&events,t?(t-1)*.5f:-1,t*.5f);
+        CHECK(nis_shop_seek(&sought,&events,&frame,&tick,end_tick));
+        CHECK(fabsf(sought.pos-played.pos)<1e-5f && sought.target==played.target &&
+              sought.rate==played.rate && frame==end_tick*.5f && tick==end_tick);
+    }
+    printf("  %s seek ticks 31/%d/%d matched normal play through %d ticks\n",
+           name,end_tick/2,end_tick-1,end_tick);
+}
 static void intro_events(void) {
     static const char text[] = "EVENT: 210 CAR_AUDIO_PATTERN 3 5 1.9f\r\n"
         "EVENT: 0 CAR_TRIGGER_EFFECT 2 CARFX_NITRO 0.25f 3\n"
@@ -69,6 +100,8 @@ int main(int argc, char **argv) {
             free(b);
         }
     }
+    seek_track(root,"ShopEnter1",280);
+    seek_track(root,"ShopExit1",240);
     for (int scene = 1; scene <= 28; ++scene) {
         snprintf(path, sizeof path, "%s/NIS/Scene_IntroNis%02d_EvtTrk.txt", root, scene);
         b = slurp(path, &n); CHECK(b != NULL || scene == 28);

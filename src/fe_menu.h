@@ -184,6 +184,8 @@ void fem_set_lan(FeMenu *, struct Lan *);   /* borrowed; the host updates it eve
 void fem_open_lot(FeMenu *, const FeLotCar *cars, int n, int must_buy, long long bank);
 void fem_lot_full(FeMenu *);
 void fem_lot_buy_failed(FeMenu *, const char *model, int save_failed);
+/* Keep the lot selection available for an explicit Back retry. */
+void fem_lot_exit_failed(FeMenu *);
 /* Retail sponsor popup -> choice -> saved signing reward. */
 void fem_open_sponsor(FeMenu *, const CareerData *, const CareerState *);
 void fem_open_signed_sponsors(FeMenu *, const CareerData *, const CareerState *);

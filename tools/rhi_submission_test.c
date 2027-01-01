@@ -79,6 +79,42 @@ static void image_check(int world,int mode,int cutout) {
     printf("%s mode%d cutout%d: 4096 RGBA pixels identical (%d covered)\n",
            world?"world":"car",mode,cutout,colored);
 }
+/* A leading degenerate triangle and three zero vertices expose either
+   missing base offset. Hide the first real triangle in the partial view. */
+static void check_world_ranges(const BatchedVertex verts[9]) {
+    const uint16_t indices[]={0,0,0, 0,1,2, 3,4,5};
+    const SceneryRange ranges[]={{0,3,SCV_MAIN},{3,3,0}};
+    N2Batch packed={0};
+    packed.vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,
+        9*sizeof *verts,verts});
+    packed.ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,
+        sizeof indices,indices});
+    assert(packed.vbo.id && packed.ibo.id);
+    packed.vertex_offset=3*sizeof *verts;
+    packed.first_index=3;
+    packed.index_count=6;
+    packed.scenery=ranges;
+    packed.nscenery=2;
+    packed.scenery_partial=SCV_MAIN;
+    unsigned char images[2][64*64*4],actual[64*64*4];
+    program.p->uAlphaTest=0;
+    for(int partial=0;partial<2;partial++) {
+        begin(1,0);
+        for(int i=partial;i<2;i++)draw(0,1,i,0);
+        glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,images[partial]);
+        begin(1,0);
+        rhi_cmd_bind_texture(0,texture[0]);
+        assert(render_draw_batch_view(&packed,partial?SCV_MAIN:SCV_MIRROR)==1);
+        glReadPixels(0,0,64,64,GL_RGBA,GL_UNSIGNED_BYTE,actual);
+        assert(glGetError()==GL_NO_ERROR && !memcmp(images[partial],actual,sizeof actual));
+        int covered=0;
+        for(size_t p=0;p<sizeof actual;p+=4) if(actual[p]>30 || actual[p+1]>40) covered++;
+        assert(covered>200);
+    }
+    assert(memcmp(images[0],images[1],sizeof actual));
+    render_batch_release(&packed);
+    puts("world ranges: full and partial views match standalone draws");
+}
 static int bench(int world,int repeat) {
     enum { N=20000 };Calls before={0},after={0};double ms[3];
     program.p->uAlphaTest=0;no_raster=1;
@@ -154,12 +190,14 @@ int main(void) {
     N2Mesh meshes[2]={{.verts=v[0],.idx=indices,.vcol=color,.nverts=3,.nidx=3,.cat=N2_CAR_BODY},
                       {.verts=v[1],.idx=indices,.nverts=3,.nidx=3,.cat=N2_CAR_BODY}};
     N2Scene s={meshes,2,2};car=upload_scene(&s);assert(car);
+    BatchedVertex shared[9]={0};
     for(int i=0;i<2;i++) {
         BatchedVertex verts[3];memset(verts,0,sizeof verts);
         for(int k=0;k<3;k++) {
             memcpy(verts[k].pos,v[i]+5*k,3*sizeof(float));memcpy(verts[k].uv,v[i]+5*k+3,2*sizeof(float));
             verts[k].normal[2]=1;memcpy(verts[k].col,color+4*k,4);
         }
+        memcpy(shared+3+3*i,verts,sizeof verts);
         batch[i].vbo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_VERTEX,RHI_UPDATE_STATIC,sizeof verts,verts});
         batch[i].ibo=rhi_buffer_create(&(RhiBufferDesc){RHI_BUFFER_INDEX,RHI_UPDATE_STATIC,sizeof indices,indices});
         batch[i].index_count=3;assert(batch[i].vbo.id && batch[i].ibo.id);
@@ -173,6 +211,7 @@ int main(void) {
     for(int world=0;world<2;world++)for(int mode=0;mode<3;mode++)for(int cutout=0;cutout<2;cutout++)
         image_check(world,mode,cutout);
     if(image_output) { assert(fclose(image_output)==0);image_output=NULL; }
+    check_world_ranges(shared);
     int reduced=1;
     for(int world=0;world<2;world++)for(int repeat=0;repeat<2;repeat++)reduced&=bench(world,repeat);
     texture_registry_check();

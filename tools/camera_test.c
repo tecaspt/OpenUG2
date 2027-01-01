@@ -403,7 +403,7 @@ static JV *jparse(void) {
             if (*jp == ',') { jp++; continue; }
             if (v->c == cap) { cap = cap ? cap * 2 : 8; v->v = (JV **)realloc(v->v, (size_t)cap * sizeof *v->v); v->k = (char **)realloc(v->k, (size_t)cap * sizeof *v->k); }
             char *key = NULL;
-            if (obj) { JV *k = jparse(); key = k->s; jws(); jp++; /* ':' */ }
+            if (obj) { JV *k = jparse(); key = k->s; free(k); jws(); jp++; /* ':' */ }
             v->k[v->c] = key; v->v[v->c++] = jparse();
         }
     } else if (*jp == '"') {
@@ -413,6 +413,17 @@ static JV *jparse(void) {
         char *e; v->n = strtod(jp, &e); jp = e;
     } else { v->t = 4; v->n = (*jp == 't'); while (*jp && *jp != ',' && *jp != '}' && *jp != ']' && *jp != '\n') jp++; }
     return v;
+}
+static void jfree(JV *v) {
+    if (!v) return;
+    for (int i = 0; i < v->c; i++) {
+        free(v->k[i]);
+        jfree(v->v[i]);
+    }
+    free(v->k);
+    free(v->v);
+    free(v->s);
+    free(v);
 }
 static JV *jget(const JV *o, const char *key) {
     for (int i = 0; i < o->c; i++) if (o->k[i] && !strcmp(o->k[i], key)) return o->v[i];
@@ -428,9 +439,11 @@ static void settle(CamState *s, const CamCarFrame *car, float speed, int ticks, 
 
 static void test_static_pose(const char *dir) {
     char *txt = slurp(dir, "tv03_static_pose.json"); if (!txt) return;
-    jp = txt; JV *root = jparse(); JV *cases = jget(root, "cases");
+    jp = txt; JV *root = jparse(); jp = NULL;
+    free(txt);
+    JV *cases = jget(root, "cases");
     CHECK(cases && cases->c == 90, "tv03 case count %d", cases ? cases->c : -1);
-    if (!cases) return;
+    if (!cases) { jfree(root); return; }
     for (int i = 0; i < cases->c; i++) {
         JV *cs = cases->v[i];
         const char *view = jget(cs, "view")->s, *pose = jget(cs, "pose")->s;
@@ -459,6 +472,7 @@ static void test_static_pose(const char *dir) {
         CHECK(p.fov_bau == (int)jget(cs, "fov_units")->n, "tv03 #%d fov %d", i, p.fov_bau);
         CHECK(p.hide_car == (v == CAM_BUMPER || (v == CAM_HOOD && mirrored)), "tv03 #%d hide_car", i);
     }
+    jfree(root);
 }
 
 static void test_airborne(const char *dir) {
@@ -921,6 +935,8 @@ int main(int argc, char **argv) {
     test_render_pose();
     test_render_cadence();
     test_mouse_look();
+    free(g_tv01.r);
+    free(full.r);
     printf("camera_test: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;
 }

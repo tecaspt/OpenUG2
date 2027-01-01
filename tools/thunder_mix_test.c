@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include "../src/thunder_mix.h"
+#include "../src/scene_effect_mix.h"
 
 enum { CAP = 0x3000, MAP0 = 0x100, MAP1 = 0x1000 };
 static unsigned char data[CAP];
@@ -96,35 +96,37 @@ static void fixture(int reordered)
     speech_row(0x40000011, 0x2005, 0x2011);
 }
 
-static ThunderMix parsed(void)
+static SceneEffectMix parsed(void)
 {
-    ThunderMix mix;
-    assert(thunder_mix_parse(data, sizeof data, &mix));
+    SceneEffectMix mix;
+    assert(scene_effect_mix_parse(data, sizeof data, &mix));
     return mix;
 }
 
 static void success(void)
 {
-    ThunderMix mix;
+    SceneEffectMix mix;
     fixture(0);
     mix = parsed();
-    assert(mix.output == -350 && mix.trim == -300 && mix.master == -500);
+    assert(mix.output == -350 && mix.thunder_trim == -300 && mix.master == -500);
     assert(fabsf(mix.engine_gain - powf(10.0f, -3.0f / 20.0f)) < 0.00001f);
+    assert(mix.has_crash && mix.crash_trim == -400);
     assert(mix.speech.amount == -900);
     assert(mix.speech.attack == 5 && mix.speech.release == 17);
     assert(mix.speech.attack_kind == 2 && mix.speech.release_kind == 2);
 
     fixture(1);
     mix = parsed();
-    assert(mix.output == -350 && mix.trim == -300);
+    assert(mix.output == -350 && mix.thunder_trim == -300);
+    assert(mix.has_crash && mix.crash_trim == -400);
 }
 
 static void reject_unchanged(size_t n)
 {
-    ThunderMix result, before;
+    SceneEffectMix result, before;
     memset(&result, 0x5a, sizeof result);
     before = result;
-    assert(!thunder_mix_parse(data, n, &result));
+    assert(!scene_effect_mix_parse(data, n, &result));
     assert(!memcmp(&result, &before, sizeof result));
 }
 
@@ -156,12 +158,12 @@ static void rejected(void)
     reject_unchanged(sizeof data);
 
     fixture(0);
-    ThunderMix result = parsed(), before = result;
-    assert(!thunder_mix_parse(NULL, sizeof data, &result));
+    SceneEffectMix result = parsed(), before = result;
+    assert(!scene_effect_mix_parse(NULL, sizeof data, &result));
     assert(!memcmp(&result, &before, sizeof result));
 }
 
-static ThunderMix installed(const char *root, const char *suffix)
+static SceneEffectMix installed(const char *root, const char *suffix)
 {
     char path[1024];
     int k = snprintf(path, sizeof path, "%s/SOUND/MIXMAPS/MAPOUTPUT%s.mxb", root, suffix);
@@ -174,32 +176,83 @@ static ThunderMix installed(const char *root, const char *suffix)
     unsigned char *bytes = (unsigned char *)malloc((size_t)length);
     assert(bytes && fread(bytes, 1, (size_t)length, fp) == (size_t)length);
     fclose(fp);
-    ThunderMix mix;
-    assert(thunder_mix_parse(bytes, (size_t)length, &mix));
+    SceneEffectMix mix;
+    assert(scene_effect_mix_parse(bytes, (size_t)length, &mix));
     free(bytes);
     return mix;
 }
 
-static void controls(const ThunderMix *mix)
+static void silent(SceneEffectLevels level)
+{
+    assert(!level.thunder.slot && !level.thunder.volume && !level.thunder.gain);
+    assert(!level.crash.slot && !level.crash.volume && !level.crash.gain);
+}
+
+static void controls(const SceneEffectMix *mix)
 {
     CityEnvelope voice={0};
-    ThunderLevel full=thunder_mix_tick(mix,&voice,.02f,1,1,1,0);
-    assert(full.slot==15467 && full.volume==47);
-    assert(fabsf(full.gain-47.f/(127.f*mix->engine_gain))<1e-6f);
-    ThunderLevel reduced=thunder_mix_tick(mix,&voice,.02f,1,.5f,1,0);
-    assert(reduced.slot>0 && reduced.slot<full.slot);
-    assert(!thunder_mix_tick(mix,&voice,.02f,0,1,1,0).slot);
-    assert(!thunder_mix_tick(mix,&voice,.02f,1,0,1,0).gain);
-    assert(!thunder_mix_tick(mix,&voice,.02f,NAN,1,1,0).gain);
-    assert(!thunder_mix_tick(NULL,&voice,.02f,1,1,1,0).gain);
-    assert(!thunder_mix_tick(mix,NULL,.02f,1,1,1,0).gain);
-    ThunderLevel first=thunder_mix_tick(mix,&voice,1.f/60,1,1,1,1);
-    ThunderLevel last=thunder_mix_tick(mix,&voice,4.f/60,1,1,1,1);
-    assert(full.slot>first.slot && first.slot>last.slot && last.slot>0);
-    assert(thunder_mix_tick(mix,&voice,0,1,1,1,1).slot==last.slot);
-    assert(thunder_mix_tick(mix,&voice,.02f,1,1,0,1).slot==full.slot);
-    assert(thunder_mix_tick(mix,&voice,.02f,1,1,1,0).slot==last.slot);
-    assert(thunder_mix_tick(mix,&voice,.3f,1,1,1,0).slot==full.slot);
+    SceneEffectLevels full=scene_effect_mix_tick(mix,&voice,.02f,1,1,1,0);
+    assert(full.thunder.slot==15467 && full.thunder.volume==47);
+    assert(fabsf(full.thunder.gain-47.f/(127.f*mix->engine_gain))<1e-6f);
+    assert(mix->has_crash);
+    if (mix->crash_trim==-400) { /* Synthetic, moved below thunder. */
+        assert(full.crash.slot==13785 && full.crash.volume==42);
+    } else {
+        assert(mix->crash_trim==-150);
+        assert(full.crash.slot==18384 && full.crash.volume==56);
+    }
+    assert(fabsf(full.crash.gain-full.crash.volume/(127.f*mix->engine_gain))<1e-6f);
+    SceneEffectLevels reduced=scene_effect_mix_tick(mix,&voice,.02f,1,.5f,1,0);
+    assert(reduced.thunder.slot>0 && reduced.thunder.slot<full.thunder.slot);
+    assert(reduced.crash.slot>0 && reduced.crash.slot<full.crash.slot);
+    silent(scene_effect_mix_tick(mix,&voice,.02f,0,1,1,0));
+    silent(scene_effect_mix_tick(mix,&voice,.02f,1,0,1,0));
+    silent(scene_effect_mix_tick(mix,&voice,.02f,NAN,1,1,0));
+    silent(scene_effect_mix_tick(NULL,&voice,.02f,1,1,1,0));
+    silent(scene_effect_mix_tick(mix,NULL,.02f,1,1,1,0));
+    SceneEffectLevels first=scene_effect_mix_tick(mix,&voice,1.f/60,1,1,1,1);
+    assert(fabsf(voice.ticks-1.f)<1e-6f); /* One update, even with both destinations. */
+    SceneEffectLevels last=scene_effect_mix_tick(mix,&voice,4.f/60,1,1,1,1);
+    assert(full.thunder.slot>first.thunder.slot && first.thunder.slot>last.thunder.slot && last.thunder.slot>0);
+    assert(full.crash.slot>first.crash.slot && first.crash.slot>last.crash.slot && last.crash.slot>0);
+    SceneEffectLevels held=scene_effect_mix_tick(mix,&voice,0,1,1,1,1);
+    assert(held.thunder.slot==last.thunder.slot && held.crash.slot==last.crash.slot);
+    SceneEffectLevels off=scene_effect_mix_tick(mix,&voice,.02f,1,1,0,1);
+    assert(off.thunder.slot==full.thunder.slot && off.crash.slot==full.crash.slot);
+    held=scene_effect_mix_tick(mix,&voice,.02f,1,1,1,0);
+    assert(held.thunder.slot==last.thunder.slot && held.crash.slot==last.crash.slot);
+    SceneEffectLevels restored=scene_effect_mix_tick(mix,&voice,.3f,1,1,1,0);
+    assert(restored.thunder.slot==full.thunder.slot && restored.crash.slot==full.crash.slot);
+
+    /* A muted bus still advances the shared speech gate. */
+    voice=(CityEnvelope){0};
+    silent(scene_effect_mix_tick(mix,&voice,5.f/60,1,0,1,1));
+    held=scene_effect_mix_tick(mix,&voice,0,1,1,1,1);
+    assert(held.thunder.slot==last.thunder.slot && held.crash.slot==last.crash.slot);
+}
+
+static void destination_three(void)
+{
+    CityEnvelope voice={0};
+    fixture(0);
+    size_t entry=section(0,5)+12;
+    u32(entry,0xe5050000u); /* No tag 3. */
+    SceneEffectMix mix=parsed();
+    assert(!mix.has_crash);
+    SceneEffectLevels level=scene_effect_mix_tick(&mix,&voice,.02f,1,1,1,0);
+    assert(level.thunder.slot==15467 && !level.crash.slot && !level.crash.volume && !level.crash.gain);
+    u32(entry,0xe3030000u); /* A real tag at zero trim still plays. */
+    mix=parsed();
+    assert(mix.has_crash && !mix.crash_trim);
+    level=scene_effect_mix_tick(&mix,&voice,.02f,1,1,1,0);
+    assert(level.thunder.slot==15467 && level.crash.slot>level.thunder.slot);
+    u32(entry,0xe3030001u); /* Positive trim. */
+    reject_unchanged(sizeof data);
+    u32(entry,0xe1030000u); /* Mismatched destination fields. */
+    reject_unchanged(sizeof data);
+    u32(entry,0xe3030000u);
+    u32(section(0,5)+4,0xe3030000u);
+    reject_unchanged(sizeof data);
 }
 
 static void profiles(const char *root)
@@ -209,9 +262,10 @@ static void profiles(const char *root)
         {"DFT", -250, -300}, {"URL", -350, -300}
     };
     for (unsigned i = 0; i < sizeof expected / sizeof expected[0]; i++) {
-        ThunderMix mix = installed(root, expected[i].suffix);
+        SceneEffectMix mix = installed(root, expected[i].suffix);
+        assert(mix.has_crash && mix.crash_trim == -150);
         if (i==0 || i==3) controls(&mix);
-        assert(mix.output == expected[i].output && mix.trim == expected[i].trim);
+        assert(mix.output == expected[i].output && mix.thunder_trim == expected[i].trim);
         assert(mix.speech.amount == -900);
         assert(mix.speech.attack == 5 && mix.speech.release == 17);
         assert(mix.speech.attack_kind == 2 && mix.speech.release_kind == 2);
@@ -222,11 +276,12 @@ int main(void)
 {
     success();
     fixture(0);
-    ThunderMix synthetic = parsed();
+    SceneEffectMix synthetic = parsed();
     controls(&synthetic);
+    destination_three();
     rejected();
     const char *root = getenv("OPENUG2_DATA");
     if (root && *root) profiles(root);
-    puts("thunder mix checks passed");
+    puts("scene effect mix checks passed");
     return 0;
 }

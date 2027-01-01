@@ -143,8 +143,9 @@ static void visual_parts_build(FeGarage *g)
    const DecalLayout *layout=&g->decal_catalog.entries[i];
    if(layout->zone!=zone || layout->widebody!=kit)continue;
    int n=g->noffers++;
-   g->decal_offers[n]=(CdVisualPart){.key=layout->key};
-   snprintf(g->decal_offers[n].name,sizeof g->decal_offers[n].name,"%s",layout->name);
+   CdVisualPart offer={.key=layout->key};
+   snprintf(offer.name,sizeof offer.name,"%s",layout->name);
+   g->decal_offers[n]=offer;
    g->offers[n]=(CrVisualOffer){.part=&g->decal_offers[n],.open=1,
                                .installed=installed && installed->key==layout->key};
   }

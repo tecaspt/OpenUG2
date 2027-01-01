@@ -231,6 +231,33 @@ static inline void lor_handoff(lan_outrun *s, uint32_t id) {
     s->lead_ticks[s->leader]+=s->tick-s->lead_since;
     s->leader=id; s->lead_since=s->tick; s->pass_after=s->tick+120u;
 }
+/* Remove absent participants before a district's first race tick. */
+static inline int lan_outrun_prestart(lan_outrun *s, unsigned present_mask,
+                                     lan_outrun_event out[LOR_MAX_EVENTS]) {
+    if (!s || !out || !lor_valid(s) || s->phase!=LOR_RUNNING || s->tick ||
+        (present_mask & ~((1u<<s->count)-1u))) return -1;
+    lan_outrun t=*s;
+    uint32_t kinds[LOR_MAX_EVENTS], ids[LOR_MAX_EVENTS], n=0, live=0;
+    if (!(present_mask & (1u<<t.host))) {
+        t.phase=LOR_ABORTED;
+        kinds[n]=LOR_HOST_LEFT; ids[n++]=t.host;
+    } else {
+        for (uint32_t i=0;i<t.count;i++) if(t.live[i] && !(present_mask & (1u<<i))) {
+            t.live[i]=0; t.left[i]=1; t.eliminated[i]=0;
+            kinds[n]=LOR_LEFT; ids[n++]=i;
+        }
+        if(!t.live[t.leader]) {
+            uint32_t i;
+            for(i=0;i<t.count;i++) if(t.live[i] && t.eliminated[i]==LOR_NONE) break;
+            if(i<t.count) { lor_handoff(&t,i); kinds[n]=LOR_HANDOFF; ids[n++]=i; }
+        }
+        for(uint32_t i=0;i<t.count;i++) live+=t.live[i] && t.eliminated[i]==LOR_NONE;
+        if(live<2) t.phase=LOR_ABORTED;
+    }
+    if(n>UINT32_MAX-t.revision || !lor_valid(&t)) return -1;
+    for(uint32_t i=0;i<n;i++) lor_emit(&t,&out[i],kinds[i],ids[i]);
+    *s=t; return (int)n;
+}
 static inline int lor_ahead(const lan_outrun *s, uint32_t a, uint32_t b) {
     if (s->left[a]!=s->left[b]) return !s->left[a];
     if (!s->timed) {

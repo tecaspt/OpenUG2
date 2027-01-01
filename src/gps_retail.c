@@ -7,6 +7,7 @@
 
 static unsigned u16(const unsigned char *p) { return p[0] | (unsigned)p[1]<<8; }
 static uint32_t u32(const unsigned char *p) { return u16(p) | (uint32_t)u16(p+2)<<16; }
+static float f32(const unsigned char *p) { uint32_t u=u32(p); float f; memcpy(&f,&u,4); return f; }
 void gps_retail_free(GpsRetailNetwork *n) {
     if (!n) return;
     road_sectors_free(&n->roads); free(n->connections); free(n->seg_blocked); free(n->conn_blocked); memset(n,0,sizeof *n);
@@ -34,9 +35,14 @@ int gps_retail_load(GpsRetailNetwork *n, const char *path) {
             if (tmp.connection_count && !tmp.connections) goto fail;
             for (size_t i=0;i<tmp.connection_count;i++) {
                 const unsigned char *p=buf+pos+12+i*32; GpsRetailConnection *c=&tmp.connections[i];
+                c->race_distance=f32(p);
+                c->choice_sector[0]=(int16_t)u16(p+24); c->choice_sector[1]=(int16_t)u16(p+26);
+                c->choice_index[0]=(int16_t)u16(p+28); c->choice_index[1]=(int16_t)u16(p+30);
                 c->index[0]=(int16_t)u16(p+4); c->index[1]=(int16_t)u16(p+6);
                 c->sector[0]=(int16_t)u16(p+8); c->sector[1]=(int16_t)u16(p+10);
-                uint32_t flags=u32(p+12); c->flags=(flags & ~255u) | ((flags>>8)&255u);
+                uint32_t flags=u32(p+12);
+                c->raw_flags=flags;
+                c->flags=(flags & ~255u) | ((flags>>8)&255u);
             }
         }
         pos+=8+(size_t)size;

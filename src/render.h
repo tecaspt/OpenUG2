@@ -91,6 +91,10 @@ typedef struct {
     unsigned char scenery_partial; /* SCV_* views that draw only some of its ranges */
     const SceneryRange *scenery;   /* borrowed, nscenery of them */
     int nscenery;
+    /* Static draws may share a pair of buffers. Each range still has
+     * local u16 indices. Dedicated buffers use zero offsets and no count. */
+    uint32_t vertex_offset, first_index;   /* bytes, index elements */
+    unsigned *buffer_refs;
 } N2Batch;
 
 /* the one shader program + its parameter block (render_params.h) */
@@ -406,6 +410,10 @@ WorldBatchUpload *upload_world_batches_begin(const N2Scene *s,
                           const unsigned char *mtexmode);
 int upload_world_batches_step(WorldBatchUpload **job, int max_batches,
                           N2Batch **out, int *count, int *meshbatch);
+/* Same quota and ownership contract. Consecutive static batches within
+ * one step can share storage without merging their draw ranges. */
+int upload_world_batches_packed_step(WorldBatchUpload **job, int max_batches,
+                          N2Batch **out, int *count, int *meshbatch);
 void upload_world_batches_cancel(WorldBatchUpload **job);
 /* Same merge, but for one category (N2_SKY / N2_GLOW) pulled out of the main
  * batching pass above — grouped by texture only, no spatial cell/cull grid,
@@ -418,6 +426,8 @@ int  upload_cat_batches(const N2Scene *s, int cat, const RhiTexture *mtex, N2Bat
  * (one entry per scene mesh; other entries are left alone). */
 int  upload_cat_batches_map(const N2Scene *s, int cat, const RhiTexture *mtex, N2Batch **out,
                             const unsigned char *mtexmode, int *meshbatch);
+/* Release one member, including any last reference to shared buffers. */
+void render_batch_release(N2Batch *b);
 void render_batch_array_free(N2Batch **batches, int *count);
 /* Update only struck panels' existing VBO ranges; all passes share those buffers. */
 int render_world_prop_updates(const N2Scene *scene,N2Batch *batches,int count,

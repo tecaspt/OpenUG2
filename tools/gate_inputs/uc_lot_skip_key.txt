@@ -1,0 +1,30 @@
+# Resume a fresh career_shop_fixture for OPENUG2 UC_CAR_LOT 5 200000.
+# Run with --menu --career-place-shop UC_CAR_LOT --career-place-raw
+# and --input-script-verbose in an isolated profile directory.
+# Early Engage and Escape must leave the scene running. Then use F1 and Return.
+10:key=Left
+20:key=Return
+21:wait=CAREER
+61:key=Return
+230:shot=parked.png
+240:key=Return
+255:shot=ask.png
+280:key=Left
+310:key=Return
+330:key=Return
+347:shot=early.png
+376:key=Escape
+392:shot=eligible.png
+400:key=F1
+445:wait=CAREER_LOT
+505:shot=inside.png
+520:key=Right
+561:shot=second.png
+575:key=Escape
+595:key=Return
+608:shot=leaving.png
+635:key=Escape
+648:shot=eligibleExit.png
+669:key=Return
+706:shot=road.png
+740:quit

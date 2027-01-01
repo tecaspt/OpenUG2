@@ -52,6 +52,7 @@ typedef struct {
     float   *verts;   /* nverts*5 floats: pos.xyz, uv; when authored_normals is set,
                          followed by nverts*3 normal floats in the same allocation. */
     unsigned char authored_normals;
+    uint32_t door_zone; /* shop panel's animation instance, zero for ordinary meshes */
     unsigned char *vcol; /* 4 bytes/vertex: RGBA prelight from the source stream
                             (world meshes, 24B stride, colour @ off 12). NULL for
                             car meshes and any stream without it. */

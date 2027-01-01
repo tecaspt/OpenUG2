@@ -998,6 +998,10 @@ static int winst_build_visit(const WInstPlacement *placement,
     for(int lod=0;lod<3;lod++)if(placement->model_keys[lod]) {
         base_key=placement->model_keys[lod];break;
     }
+    uint32_t door_key=shop_door_model(proto->model_key)?proto->model_key:base_key;
+    float closed[16];
+    uint32_t zone=build->source && shop_door_model(door_key)
+        ?shop_door_place(&proto->scene,door_key,placement->matrix,closed):0;
     SceneryRecords *records = build->library->records;
     int record = -1;
     for (int i = 0; i < proto->scene.count; i++) {
@@ -1008,10 +1012,11 @@ static int winst_build_visit(const WInstPlacement *placement,
          * leaving it to the ground pass stranded every copy on one authored
          * origin, up to 855 m from where the record puts it. */
         if (ground && !proto->instanced) continue;
-        if (!winst_place_mesh(dst, mesh, placement->matrix, type_name,
+        if (!winst_place_mesh(dst, mesh, zone?closed:placement->matrix, type_name,
                              build->stats)) return 0;
         N2Mesh *placed=dst->meshes+dst->count-1;
         placed->world_base_model_key=base_key;
+        placed->door_zone=zone;
         if (records) {
             if (record < 0) {
                 if ((record = winst_record(build->library, placement)) < 0 ||
@@ -1025,7 +1030,7 @@ static int winst_build_visit(const WInstPlacement *placement,
             placed->sound_object=(unsigned char)object_sound_lookup(build->sound,placement->placement_id,
                                                                       &placed->sound_material_hash);
             if(placement->knockdown)placed->prop_id=placed->placement_id;
-            if(shop_door_model(placed->world_model_key)) {   /* dynamic door panel */
+            if(shop_door_model(placed->world_model_key) || shop_door_model(placed->world_base_model_key)) {
                 placed->prop_id=placed->placement_id;placed->prop_door=1;
             }
             /* The original draws doors and loose props outside the scenery rule. */
@@ -1432,6 +1437,7 @@ int world_instance_build_union(N2Scene *scene, N2Scene *vista,
     if (!keys) goto cleanup;
     N2Tpk tpk = n2_tpk_open(bundle_data, bundle_len);
     int nkeys = n2_tpk_keys(bundle_data, tpk, keys, 16384);
+    free(tpk.blk);
     if (shared && nkeys < 16384)
         nkeys += n2_car_tex_keys(shared, shared_len, keys + nkeys, 16384 - nkeys);
     /* Instance prototypes can reference shared gameplay textures that are

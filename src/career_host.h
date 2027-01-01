@@ -164,6 +164,10 @@ const char *ch_lot_line(const CrLotCar *c, int n, char *buf, int cap);
 int  ch_lot_buy(CareerHost *ch, const char *car, GfLaunch *out);
 /* Prepare the proposed purchase before it is saved; return nonzero on success. */
 typedef int (*ChLotPrepare)(void *ctx, const CareerState *proposed, int index);
+/* Back from a preview. Validate the owned model and prepare its saved
+ * configuration even on the same model. The caller owns any partial load. */
+int ch_lot_restore_for_load(const CareerHost *ch, char models[][64],
+                            int count, ChLotPrepare prepare, void *ctx);
 /* The callback is required and runs once for an eligible, uniquely resolved model.
  * A successful save replaces any pending showroom preview. */
 int  ch_lot_buy_for_load(CareerHost *ch, const char *car, char models[][64],

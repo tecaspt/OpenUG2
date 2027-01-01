@@ -737,7 +737,7 @@ static unsigned char *read_range(FILE *f, uint32_t off, size_t size)
     return p;
 }
 
-enum NisClip { NIS_SCENE, NIS_FAILURE, NIS_THUNDER };
+enum NisClip { NIS_SCENE, NIS_FAILURE, NIS_THUNDER, NIS_CRASH_CAMERA };
 
 /* This runs on the game thread. The archive is about 260 MB, so only the BIG4 directory
  * (bigf.h), the stream index and the one selected stream are read. */
@@ -780,6 +780,8 @@ static Speech *load_nis_clip(const char *root, const struct CueSelector *tuple, 
         if (kind == NIS_FAILURE) selected = blown_offset(index, idx_size, big_size, take, &offset, &stream_end);
         else if (kind == NIS_THUNDER)
             selected = soundfx_offset(index, idx_size, big_size, 2, 0, SPEECH_THUNDER_TAKES, take, &offset, &stream_end);
+        else if (kind == NIS_CRASH_CAMERA)
+            selected = soundfx_offset(index, idx_size, big_size, 1, 3, SPEECH_CRASH_TAKES, take, &offset, &stream_end);
         else if (status) selected = selector_offset_checked(tuple, unit, index, idx_size, &offset);
         else selected = selector_offset(tuple, unit, index, idx_size, &offset);
     }
@@ -820,6 +822,11 @@ Speech *speech_load_thunder(const char *root, unsigned variant, unsigned take)
 {
     if (variant != 0 || take >= SPEECH_THUNDER_TAKES) return NULL;
     return load_nis_clip(root, NULL, 0, NULL, NIS_THUNDER, take);
+}
+
+Speech *speech_load_crash_camera(const char *root, unsigned take)
+{
+    return take < SPEECH_CRASH_TAKES ? load_nis_clip(root, NULL, 0, NULL, NIS_CRASH_CAMERA, take) : NULL;
 }
 
 Speech *speech_load_nis(const char *root, uint16_t event, const unsigned char bits[3], unsigned unit)

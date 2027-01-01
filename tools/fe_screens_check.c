@@ -818,6 +818,7 @@ int main(int argc, char **argv) {
         FeLotCar lot[2]={{"MIATA",0,0,1,1,{.093f,.030f,.405f}},{"RX7",0,0,1,1,{.308f,.275f,.361f}}};
         fem_open_lot(m,lot,2,1,0);frames(m,60,"lot.png");report(m,"lot");assert(fem_visual_available(m));
         key(m,SDLK_RIGHT);frames(m,15,NULL);assert(!strcmp(fem_preview_car(m),"RX7"));
+        fem_set_current(m,"RX7",NULL);
         click(m,win,594,664);frames(m,30,"lot_must_buy.png") /* help-bar Back pill */;assert(fem_screen(m)==FEM_SCR_CAREER_LOT);
         click(m,win,480,360);frames(m,30,"lot_confirm.png");
         /* The purchase question receives native touches, never the duplicate

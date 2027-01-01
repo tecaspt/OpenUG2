@@ -121,6 +121,24 @@ static void motion(void) {
     CHECK(!m.valid && !m.delta[0] && !m.slip[0] && race_intro_motion_sample(&m,0,.25f)==old);
     p[0]+=100;race_intro_motion_step(&m,25,p,0,1,r,1,0);
     CHECK(m.delta[0]==0 && m.phase[0]==old);
+
+    /* A render may sample the same segment repeatedly, in any order. */
+    RaceIntroMotion roll={0};
+    float position[3]={0},radius[4]={2,.1f,0,NAN};
+    race_intro_motion_step(&roll,0,position,0,1.f/60,radius,0,0);
+    position[0]=1;
+    race_intro_motion_step(&roll,1,position,0,1.f/60,radius,0,0);
+    CHECK(fabsf(race_intro_motion_sample(&roll,0,1)-.5f)<1e-6f);
+    CHECK(fabsf(race_intro_motion_sample(&roll,1,1)-fmodf(10.f,tau))<1e-5f);
+    CHECK(!race_intro_motion_sample(&roll,2,1) && !race_intro_motion_sample(&roll,3,1));
+    CHECK(!race_intro_motion_sample(&roll,-1,1) && !race_intro_motion_sample(&roll,4,1));
+    CHECK(!race_intro_motion_sample(&roll,0,-.1f) && !race_intro_motion_sample(&roll,0,1.1f));
+    CHECK(!race_intro_motion_sample(&roll,0,NAN));
+    CHECK(fabsf(race_intro_motion_sample(&roll,0,.5f)-.25f)<1e-6f);
+    CHECK(fabsf(race_intro_motion_sample(&roll,0,1)-.5f)<1e-6f);
+    radius[0]=INFINITY;position[0]=2;
+    race_intro_motion_step(&roll,2,position,0,1.f/60,radius,0,0);
+    CHECK(!roll.delta[0] && fabsf(roll.phase[0]-.5f)<1e-6f);
 }
 static void anchors(const char *root) {
     static const struct { int ev; float x,y,z,yaw; } a[2]={

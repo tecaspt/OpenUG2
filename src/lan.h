@@ -8,7 +8,8 @@
 #include "lan_outrun.h"
 /* Network-only kind, beside the single-player N2_RACE_* values. */
 #define LAN_RACE_OUTRUN 8
-#define LAN_PROTOCOL 14
+#define LAN_PROTOCOL 18
+#define LAN_DISCOVERY_BYTES 51
 #define LAN_OUTRUN_EVENTS 8
 #define LAN_PLAYERS 6
 #define LAN_PACKET 1200
@@ -21,11 +22,16 @@
 #define LAN_CHAT_HISTORY 32
 #define LAN_SCORE_MAX 1000000000u
 enum { LAN_OFF, LAN_SEARCHING, LAN_JOINING, LAN_LOBBY, LAN_LOADING, LAN_COUNTDOWN, LAN_RACE, LAN_RESULTS, LAN_LOST };
-enum { LAN_WHY_NONE, LAN_WHY_FULL, LAN_WHY_VERSION, LAN_WHY_RACING, LAN_WHY_TIMEOUT, LAN_WHY_HOST_LEFT, LAN_WHY_KICKED, LAN_WHY_TOO_FEW, LAN_WHY_PASSWORD };
+enum { LAN_WHY_NONE, LAN_WHY_FULL, LAN_WHY_VERSION, LAN_WHY_RACING, LAN_WHY_TIMEOUT, LAN_WHY_HOST_LEFT, LAN_WHY_KICKED, LAN_WHY_TOO_FEW, LAN_WHY_PASSWORD, LAN_WHY_ROOM };
+enum { LAN_WAIT, LAN_COMPARE, LAN_NEED_PASSWORD, LAN_ENTERING };
 /* Lead's room capacity rule; independent of the receiver's course catalogue. */
 static inline int lan_capacity(uint32_t event, int kind) { return event==4402 ? 3 : kind==N2_RACE_URL ? 6 : 4; }
 enum { LAN_FAIL_ENGINE=1, LAN_FAIL_CRASH=2 };
-enum { LAN_BRAKE = 1, LAN_NITROUS = 2, LAN_LIGHTS = 4, LAN_SLIDING = 8, LAN_PURGING = 16, LAN_SMOKE_FRONT = 32, LAN_SMOKE_REAR = 64 };
+enum { LAN_BRAKE = 1, LAN_NITROUS = 2, LAN_LIGHTS = 4, LAN_SLIDING = 8, LAN_PURGING = 16,
+       LAN_SMOKE_FRONT = 32, LAN_SMOKE_REAR = 64, LAN_NITROUS_STRONG = 128 };
+static inline unsigned lan_bottle_flags(int burning,int strong) {
+    return burning ? LAN_NITROUS | (strong ? LAN_NITROUS_STRONG : 0) : 0;
+}
 /* Axle flags intentionally coarsen the sender's four wheel decisions. */
 static inline unsigned lan_tyre_flags(unsigned mask) {
     return (mask & 3u ? LAN_SMOKE_FRONT : 0) | (mask & 12u ? LAN_SMOKE_REAR : 0);
@@ -68,12 +74,23 @@ typedef struct {
     int has_pose; LanPose pose, before;      /* the last two poses heard */
     double heard;                            /* when the last pose came in */
 } LanPlayer;
+/* Keep a discrete burn on its own tick. A dropped release can last only
+ * as long as the position extrapolation for the same pose. */
+static inline double lan_pose_horizon(double hz) { return hz/4; }
+static inline unsigned lan_bottle_at(const LanPlayer *p,int tick,double hz) {
+    if(!p || !p->present || !p->has_pose || p->finished || p->failed || p->quit || tick<0 || !(hz>0))return 0;
+    const LanPose *s=(uint32_t)tick<p->pose.tick ? &p->before : &p->pose;
+    double age=(double)tick-s->tick;
+    if(age<0 || age>lan_pose_horizon(hz) || !(s->flags&LAN_NITROUS))return 0;
+    return s->flags & (LAN_NITROUS|LAN_NITROUS_STRONG);
+}
 typedef struct { uint32_t event, seed, revision; uint8_t laps, reverse, traffic, opponents, kind, target, minutes; } LanRace;
 typedef struct { char name[LAN_NAME]; int players, open, locked, restrictions, breaker, collision, ms; LanRace race; uint32_t id; unsigned char addr[4]; uint16_t port; double heard; } LanGame;   /* ms: time to its answer */
 typedef struct { uint32_t sequence; int sender, target; char name[LAN_NAME], text[LAN_CHAT]; } LanChat;
 typedef struct Lan Lan;
 
 Lan *lan_create(void);
+int lan_available(void);                 /* local play remains available without the room library */
 void lan_destroy(Lan *l);
 int lan_host(Lan *l, const char *name, const char *car, uint16_t port);   /* port 0 = any free one (tests) */
 int lan_search(Lan *l, uint16_t port);                                    /* asks the local network for games on this port */
@@ -84,9 +101,14 @@ void lan_ask(Lan *l, const unsigned char addr[4]);                        /* whi
 void lan_ask_near(Lan *l, const unsigned char addr[4]);
 void lan_ask_local(Lan *l, int on);
 int lan_games(const Lan *l, LanGame *out, int max);
+/* Begin a pending join. Compare the public fingerprint with the host's
+ * screen. Only a verified room can ask for or receive a password. */
 int lan_join(Lan *l, const LanGame *game, const char *name, const char *car);
+int lan_join_step(const Lan *);
+int lan_room_pin(const Lan *,unsigned char out[32]);
+int lan_confirm_pin(Lan *,const unsigned char seen[32]);
+int lan_submit_password(Lan *,const char *password);
 int lan_set_password(Lan *, const char *password); /* host, before any guest joins; empty = unlocked */
-int lan_join_password(Lan *, const LanGame *, const char *name, const char *car, const char *password);
 /* Bounded printable ASCII, no control or extended bytes. */
 static inline int lan_text_valid(const char *s, size_t max) {
     if (!s) return 0;
@@ -137,6 +159,9 @@ typedef struct { uint32_t revision, round, tick; uint8_t kind, participant; } La
 int lan_outrun_units(Lan *, int imperial);
 int lan_outrun_tick(Lan *, const lan_outrun_sample samples[LAN_PLAYERS]);
 const lan_outrun *lan_outrun_state(const Lan *);
+/* A completed district can arrive with the next lobby update. The
+ * revision and room slot identify the old race, even after room edits. */
+const lan_outrun *lan_outrun_result(const Lan *,uint32_t revision,int slot,int *participant);
 int lan_outrun_slot(const Lan *, unsigned participant);
 int lan_outrun_events(Lan *, LanOutrunEvent out[LAN_OUTRUN_EVENTS], int *resync);
 uint32_t lan_outrun_load(Lan *);
@@ -153,10 +178,10 @@ void lan_set_car(Lan *l, const char *car);
 void lan_set_paint(Lan *l, const float paint[3]);
 void lan_set_ready(Lan *l, int ready);
 int lan_set_race(Lan *l, const LanRace *race); /* host, idle lobby; changes clear guest readiness; 0 = refused */
-void lan_set_score(Lan *l, uint32_t score); /* own banked drift points, during the race */
+void lan_set_score(Lan *l, uint32_t score); /* Direct updates are ignored in Drift. Its bank comes from replay. */
 int lan_start(Lan *l, const LanRace *race);   /* host: ready -> loading, otherwise a ten second room countdown */
 double lan_start_in(const Lan *l, double now); /* room countdown; -1 when inactive; now < 0 uses last update */
-int lan_start_failed(Lan *l);                  /* consumes the host's insufficient-players notice */
+int lan_start_failed(Lan *l);                  /* consumes a room notice, LAN_WHY_TOO_FEW or LAN_WHY_TIMEOUT */
 uint32_t lan_player_id(const Lan *l, int slot); /* host: identity for a pending kick sheet */
 int lan_kick(Lan *l, int slot, uint32_t identity); /* host only, lobby; rejects a reused slot */
 void lan_loaded(Lan *l);                      /* the track is up; the host starts the countdown when all are */
@@ -177,6 +202,8 @@ static inline int lan_result_after(int a, double time_a, float progress_a, int b
 void lan_lobby(Lan *l);                       /* host: back from the results */
 /* Another player's car at the given race tick: between its last two poses, or up to a quarter second beyond them. */
 int lan_sample(const LanPlayer *p, double tick, double ticks_per_second, LanPose *out);
-/* Tests: hands a raw packet to the reader as if it came from this address. */
+#ifdef LAN_TEST
+/* Plaintext codec fixtures only. The runtime goes through the transport. */
 void lan_receive(Lan *l, const unsigned char *data, size_t len, const unsigned char addr[4], uint16_t port, double now);
+#endif
 #endif

@@ -14,12 +14,15 @@ static inline int opponent_spatial(int racing, int count, int second_slot, int r
     return !replay && !(racing && second_slot >= 0 && second_slot < count);
 }
 
+/* A remote driver's live bottle state, including the selected sound bank. */
+enum { OPP_BOTTLE_OFF=0, OPP_BOTTLE_NORMAL=1, OPP_BOTTLE_STRONG=2 };
 /* transmitted: real remote drivetrain targets, with the usual opponent spatial mix. */
 typedef struct {
     const char *name; const AiCar *car;
     int present, transmitted;
     float revs, load;
     const RivalTyrePose *tyres;
+    int remote_bottle;
 } OpponentCar;
 /* Split screen: cars[index] is player two's own car. It is heard as a player's engine: at the player's level, without
  * distance, and with the revs and load of its real drivetrain. NULL or index -1 = no second player. */
@@ -103,7 +106,12 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
         if (cars[k].transmitted) drive[k].started = 1;
         drive[k].last_m = camera_m;
         float near_ = ops_distance_gain(mix, from, fabsf(bearing));
-        audio_opponent_nitrous(k, c->nos.active && !cars[k].transmitted, c->nos.strong,
+        int remote_bottle = cars[k].remote_bottle;
+        int burning = cars[k].transmitted
+            ? mode >= 0 && !staged && (remote_bottle == OPP_BOTTLE_NORMAL || remote_bottle == OPP_BOTTLE_STRONG)
+            : c->nos.active;
+        int strong = cars[k].transmitted ? remote_bottle == OPP_BOTTLE_STRONG : c->nos.strong;
+        audio_opponent_nitrous(k, burning, strong,
                                ops_distance_gain(nos, nos->from_player ? player_m : camera_m, bearing));
         const RivalTyrePose *pose = mode >= 0 && !staged && !cars[k].transmitted ? cars[k].tyres : NULL;
         audio_opponent_tyre(k,pose,mode==RIVAL_DRIFT,

@@ -72,4 +72,11 @@ typedef struct { float pos, target, rate; } NisDoor;
 /* Applies every DOOR_POSITION event with prev_frame < frame <= now_frame (frame 0 fires when prev < 0)
  * and advances the door by now_frame - prev_frame frames. */
 void nis_door_step(NisDoor *d, const NisEventTrack *t, float prev_frame, float now_frame);
+static inline int nis_shop_skip_ready(int tick, int end_tick) {
+    return tick > 30 && tick < end_tick;
+}
+/* One new shop skip/engage press. On success the caller places the car at
+ * the returned tick and completes the scene without replaying audio cues. */
+int nis_shop_seek(NisDoor *door, const NisEventTrack *events, float *door_frame,
+                  int *tick, int end_tick);
 #endif

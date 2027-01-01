@@ -7,9 +7,15 @@ typedef struct {
     float x, y, z, length, left_width, right_width, dir_x, dir_y;
     uint32_t flags;
     uint16_t connection[2];
+    int8_t slope_lateral, slope_longitudinal; /* in 1/128 units */
+    int8_t line[2]; /* forward and reverse line 0 */
+    float race_distance;
+    uint8_t speed[2]; /* forward and reverse, unsigned m/s */
 } RoadSegment;
 typedef struct {
     uint16_t id;
+    uint32_t type, flags;
+    unsigned char has_lanes;
     float min_x, min_y, max_x, max_y;
     size_t first_segment, segment_count;
 } RoadSector;

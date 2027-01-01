@@ -5,7 +5,11 @@
 #ifndef OPENUG2_LAN_RACE_H
 #define OPENUG2_LAN_RACE_H
 #include "lan.h"
+#include "lan_cli.h"
 #include "lan_event.h"
+#include "lan_course.h"
+#include "lan_timing.h"
+#include "lan_drift_host.h"
 #include "lan_outrun_game.h"
 typedef struct NetRace {
     int on;                          /* asked for: 1 host, 2 join (command line); 3 = through the menus */
@@ -26,7 +30,111 @@ typedef struct NetRace {
     int outrun_lead; uint32_t outrun_lead_key; int outrun_lead_serial; /* 0 not seen yet, 1 behind, 2 ahead; the last lead message */
     lan_outrun outrun_end; int outrun_ended,outrun_end_own; /* the finished match: the host may reopen the room before the results are shown */
     int finish;                      /* race tick of this player's own finish, 0 before it */
+    int timed,drift,quit_pending;
+    uint32_t revision;
+    LanCourse course[LAN_PLAYERS];
+    LanDriftField drift_field;
+    LanStandings results;
 } NetRace;
+
+static int ng_replayed(const NetRace *g) { return g->timed || g->drift; }
+
+/* Every player uses the host's checkpoint planes. The game's own path
+ * indices, grid and player progress belong to the local course. */
+static int ng_replay_crossing(void *ctx,int slot,const LanCrossing *event,double elapsed) {
+    NetRace *g=ctx;
+    if(!g || slot<0 || slot>=LAN_PLAYERS || !isfinite(elapsed) || elapsed<0)return -1;
+    double tick=floor(elapsed*PHYS_TICKRATE);
+    return lan_course_cross(&g->course[slot],event,tick>=UINT32_MAX?UINT32_MAX:(uint32_t)tick);
+}
+static int ng_bind_course(NetRace *g,WRace *race,int circuit,AiRace *drivers) {
+    const LanRace *settings=lan_race(g->lan);
+    if(!settings || settings->revision!=g->revision || settings->kind!=race->kind ||
+       settings->laps!=race->maxlaps)return 0;
+    const LanPlayer *me=lan_player(g->lan,g->own);
+    if(!me)return 0;
+    if(me->loaded)return 1;
+    if(lan_is_host(g->lan) && !lan_loading_course(g->lan)) {
+        LanLayout layout;
+        if(!lan_course_export(&layout,race,circuit) ||
+           !lan_course_begin(&g->course[0],race,circuit,race->grid[0][0],race->grid[0][1]))return 0;
+        for(int k=1;k<LAN_PLAYERS;k++)g->course[k]=g->course[0];
+        if(g->drift) {
+            if(!lan_drift_bind_host(g->lan,&layout,&g->drift_field,g->course))return 0;
+        } else if(!lan_host_course(g->lan,&layout,ng_replay_crossing,g))return 0;
+    }
+    const LanLayout *layout=lan_loading_course(g->lan);
+    if(!layout || !lan_course_apply(race,circuit,layout))return 0;
+    for(int k=0;k<g->cars;k++)
+        if(!lan_course_apply(&drivers[k].progress,circuit,layout))return 0;
+    return 1;
+}
+static int ng_final(const NetRace *g) {
+    return ng_replayed(g) && g->results.revision==g->revision &&
+           g->results.by_score==g->drift && lan_standings_valid(&g->results,1);
+}
+static int ng_race_slot(const NetRace *g,int car) {
+    return car>0 && car<=g->cars?g->player[car-1]:car==0?g->own:-1;
+}
+/* The HUD ranks recorded times even while the last car is still running.
+ * The local actor index changes between machines. Room order does not. */
+static int ng_timed_place(const NetRace *g,const RrRound *r,int car) {
+    if(!r || r->count!=g->cars+1 || r->count>RR_MAX_CARS || car<0 || car>=r->count ||
+       !r->done[car] || r->failed[car])return 0;
+    int place=1,slot=ng_race_slot(g,car);
+    for(int k=0;k<r->count;k++)
+        if(r->done[k] && !r->failed[k] && (r->finish_time[k]<r->finish_time[car] ||
+           (r->finish_time[k]==r->finish_time[car] && ng_race_slot(g,k)<slot)))place++;
+    return place;
+}
+static void ng_results_poll(NetRace *g) {
+    if(!ng_replayed(g) || ng_final(g))return;
+    const LanStandings *s=lan_timed_results(g->lan,g->revision);
+    if(!s || s->by_score!=g->drift || g->own<0 || g->own>=LAN_PLAYERS || !s->row[g->own].status)return;
+    g->results=*s;
+    for(int i=0;i<g->cars;i++) {
+        const LanStanding *r=&s->row[g->player[i]];
+        LanPlayer *p=&g->last[i];
+        p->finished=r->status==LAN_ROW_FINISHED;p->finish_tick=r->tick;p->score=r->score;
+        p->failed=r->status==LAN_ROW_ENGINE?LAN_FAIL_ENGINE:r->status==LAN_ROW_CRASH?LAN_FAIL_CRASH:0;
+        p->quit=r->status==LAN_ROW_EMPTY || r->status==LAN_ROW_QUIT;
+    }
+}
+static int ng_final_after(const NetRace *g,int a,int b) {
+    int x=ng_race_slot(g,a),y=ng_race_slot(g,b);
+    /* A player can leave after grid preparation but before GO. */
+    if(x<0 || y<0)return x<0 && y>=0;
+    if(!g->results.row[x].status || !g->results.row[y].status)
+        return !g->results.row[x].status && (g->results.row[y].status || x>y);
+    return lan_standings_after(&g->results,x,y);
+}
+/* Publish the same results before game flow and when the round is displayed.
+ * Retain local lap history. Only the result rows come from the host. */
+static void ng_results_settle(NetRace *g,RrRound *round,WRace *race,int *state,int *place) {
+    if(!g->on || !ng_replayed(g) || !race->active || *state<1)return;
+    const LanPlayer *p=lan_player(g->lan,g->own);
+    if(!ng_final(g)) {
+        if(lan_state(g->lan)==LAN_LOST || (p && p->quit)) {
+            race->finished=1;race->failed=RR_FAIL_DNF;*place=0;*state=2;
+        }
+        return;
+    }
+    const LanStanding *own=&g->results.row[g->own];
+    int rank=lan_standings_place(&g->results,g->own);
+    if(g->drift)race->drift.bank=(float)own->score;
+    for(int k=0;k<=g->cars && k<RR_MAX_CARS;k++) {
+        const LanStanding *r=&g->results.row[ng_race_slot(g,k)];
+        if(!round || k>=round->count)continue;
+        round->done[k]=1;
+        round->failed[k]=r->status!=LAN_ROW_FINISHED;
+        round->finish_time[k]=(double)r->tick/PHYS_TICKRATE;
+    }
+    if(round && round->count==g->cars+1)round->ready=1;
+    race->finished=1;
+    race->failed=own->status==LAN_ROW_FINISHED?RR_FAIL_NONE:own->status==LAN_ROW_ENGINE?RR_FAIL_ENGINE:
+                 own->status==LAN_ROW_CRASH?RR_FAIL_CRASH:RR_FAIL_DNF;
+    *state=2;*place=race->failed?0:rank;
+}
 
 static inline const lan_outrun *ng_outrun(const NetRace *g) {
     return g->on?lan_outrun_state(g->lan):NULL;
@@ -39,7 +147,15 @@ static inline int ng_outrun_id(const NetRace *g,int slot) {
     return log_participant(ng_outrun(g),slots,slot);
 }
 static inline void ng_outrun_poll(NetRace *g) {
-    const lan_outrun *s=ng_outrun(g);if(!s)return;
+    const lan_outrun *s=ng_outrun(g);
+    if(!s) {
+        int participant;
+        if(g->on && !g->outrun_ended &&
+           (s=lan_outrun_result(g->lan,g->revision,g->own,&participant))) {
+            g->outrun_end=*s;g->outrun_end_own=participant;g->outrun_ended=1;
+        }
+        return;
+    }
     if(lan_slot(g->lan)>=0)g->own=lan_slot(g->lan);
     int own=ng_outrun_id(g,g->own),resync=0;
     for(unsigned i=0;i<s->count;i++) {
@@ -106,6 +222,7 @@ static void ng_update(NetRace *g, const char *car, const float paint[3], const W
             fprintf(stderr, "lan: the network is not available\n"); lan_destroy(g->lan); g->lan = NULL; g->on = 0; return;
         }
         if (g->on == 2) lan_ask(g->lan, g->address);
+        if (g->on == 1) lan_cli_show_host(g->lan);
     }
     if(!g->menus && course && lan_is_host(g->lan) && lan_state(g->lan)==LAN_LOBBY) {
         const LanRace *r=lan_race(g->lan);
@@ -119,8 +236,11 @@ static void ng_update(NetRace *g, const char *car, const float paint[3], const W
         const LanPlayer *p = lan_player(g->lan, g->player[k]);
         if (p && state != LAN_LOBBY) g->last[k] = *p; else if (!p && !g->last[k].finished && !g->last[k].failed) g->last[k].quit = 1;
     }
+    ng_results_poll(g);
     if (g->menus) g->on = state >= LAN_LOBBY ? 3 : 0;
-    if (state == LAN_SEARCHING && !g->menus) { LanGame game; if (lan_games(g->lan, &game, 1) && game.open) lan_join(g->lan, &game, g->name, car); }
+    if(!g->menus && g->on==2 && !lan_cli_join(g->lan,g->address,g->name,car,0)) {
+        lan_destroy(g->lan);g->lan=NULL;g->on=0;g->cars=0;return;
+    }
     lan_set_paint(g->lan, paint);
     if (state == LAN_LOBBY && !g->menus) {
         lan_set_ready(g->lan, 1);
@@ -134,15 +254,28 @@ static void ng_update(NetRace *g, const char *car, const float paint[3], const W
  * ("Quit to LAN Main Menu"). */
 static void ng_end(NetRace *g) {
     int state = lan_state(g->lan);
-    g->cars = 0;
+    g->cars = g->timed = g->drift = 0;
     if (state != LAN_RESULTS && state != LAN_LOBBY) { printf("lan: left the race\n"); lan_search(g->lan, LAN_PORT); g->on = 0; }
 }
-static void ng_leave(NetRace *g) { if (g->lan) lan_destroy(g->lan); g->lan = NULL; g->on = 0; g->cars = 0; }
-/* The field is known once the host has started. */
-static int ng_field_ready(const NetRace *g) { return !g->on || lan_state(g->lan) >= LAN_LOADING; }
+static void ng_leave(NetRace *g) { if (g->lan) lan_destroy(g->lan); g->lan = NULL; g->on = 0; g->cars = g->timed = g->drift = 0; }
+/* Losing the room before GO cancels the launch. During a live race the
+ * existing local finish policy still applies. */
+static int ng_start_cancelled(int previous, int state) {
+    return (previous==LAN_LOADING || previous==LAN_COUNTDOWN) &&
+           (state==LAN_LOBBY || state==LAN_LOST || state==LAN_OFF);
+}
+static int ng_field_ready(const NetRace *g) {
+    int state=lan_state(g->lan);
+    return !g->on || (state>=LAN_LOADING && state<=LAN_RACE);
+}
 /* Ordinary modes use player order; Outrun uses the shared shuffle/winner grid. */
 static int ng_field(NetRace *g, int grid[]) {
     int place = 1;
+    const LanRace *race=lan_race(g->lan);
+    g->timed=race && lan_timed_mode(race->kind);
+    g->drift=race && race->kind==N2_RACE_DRIFT;
+    g->revision=race?race->revision:0;
+    g->results=(LanStandings){0};
     const lan_outrun *ou=ng_outrun(g);
     g->outrun_ended=0;g->outrun_lead=0;g->outrun_loading=0;g->outrun_z_valid=0;g->outrun_vz=g->outrun_pitch=0;
     if(ou)(void)lan_outrun_load(g->lan); /* initial district already being armed */
@@ -163,6 +296,12 @@ static int ng_field(NetRace *g, int grid[]) {
 static const LanPlayer *ng_player(const NetRace *g, int slot) { return g->on && slot >= 0 && slot < g->cars ? &g->last[slot] : NULL; }
 /* Class of results row `car` (0: this player). A car nobody drives counts as quit. */
 static int ng_result_key(const NetRace *g, const RrRound *round, int car) {
+    if(ng_final(g)) {
+        int slot=ng_race_slot(g,car);
+        int status=slot>=0 && slot<LAN_PLAYERS?g->results.row[slot].status:LAN_ROW_EMPTY;
+        return lan_result_key(status==LAN_ROW_FINISHED,status==LAN_ROW_ENGINE || status==LAN_ROW_CRASH,
+                              status==LAN_ROW_QUIT || status==LAN_ROW_EMPTY);
+    }
     if (!car) return lan_result_key(round->done[0] && !round->failed[0], round->failed[0], 0);
     const LanPlayer *p = ng_player(g, car - 1);
     return p ? lan_result_key(p->finished, p->failed, p->quit) : lan_result_key(0, 0, 1);
@@ -170,11 +309,23 @@ static int ng_result_key(const NetRace *g, const RrRound *round, int car) {
 /* After this player's finish: somebody still drives, or their finish is not in the standings yet. */
 static int ng_others_racing(const NetRace *g, const AiRace *drivers) {
     if(ng_outrun(g))return !lan_outrun_done(g->lan);
+    if(ng_replayed(g))return lan_state(g->lan)==LAN_RACE && !ng_final(g);
     if (lan_state(g->lan) < LAN_RACE) return 0;
     for (int k = 0; k < g->cars; k++) if (!drivers[k].eliminated && !drivers[k].progress.finished && !drivers[k].progress.failed) return 1;
     return 0;
 }
+/* Terminal scores come from the retained table even after leaving the room. */
+static uint32_t ng_score_value(const NetRace *g,int car,uint32_t local) {
+    if(ng_final(g)) {
+        int slot=ng_race_slot(g,car);
+        return slot>=0 && slot<LAN_PLAYERS?g->results.row[slot].score:0;
+    }
+    const LanPlayer *peer=car?ng_player(g,car-1):NULL;
+    return car?(peer?peer->score:0):local;
+}
 static int ng_score_place(const NetRace *g, uint32_t score, int failed) {
+    if(ng_final(g))return lan_standings_place(&g->results,g->own);
+    if(failed)return 0;
     int place = 1, key = lan_result_key(!failed, failed, 0);
     for (int k = 0; k < g->cars; k++) {
         const LanPlayer *p = ng_player(g, k);
@@ -183,9 +334,20 @@ static int ng_score_place(const NetRace *g, uint32_t score, int failed) {
     return place;
 }
 /* On the grid: 1 = go. tick is the race clock, set so that the count on screen is everybody's. */
-static int ng_go(NetRace *g, int *tick, int countdown) {
+static int ng_go(NetRace *g, int *tick, int countdown, World *world, AiRace *drivers) {
     int state = lan_state(g->lan);
-    if (state >= LAN_RACE) return 1;                       /* also when the game was lost: race on alone */
+    if(state==LAN_LOADING && !ng_replayed(g) && lan_replay_mode(world->city.race.kind) && !ng_outrun(g)) {
+        *tick=0;return 0;
+    }
+    if (state == LAN_RACE) return 1;
+    if(state==LAN_LOADING && ng_replayed(g)) {
+        WRace *race=&world->city.race;
+        int n=race->ev;
+        if(n<0 || n>=world->city.nev || (uint32_t)world->city.ev[n].id!=lan_race(g->lan)->event ||
+           !ng_bind_course(g,race,world->city.ev[n].circuit,drivers)) {
+            *tick=0;return 0;
+        }
+    }
     if (state != LAN_COUNTDOWN) lan_loaded(g->lan);
     double left = state == LAN_COUNTDOWN ? lan_go_in(g->lan, g->now)*PHYS_TICKRATE : countdown;
     *tick = left >= countdown ? 0 : countdown - (int)left;
@@ -214,23 +376,25 @@ static void ng_send(NetRace *g, int tick, const float pos[3], const float vel[2]
         .revs = (uint8_t)lroundf(255*fmaxf(0,fminf(1,revs))), .load = (uint8_t)lroundf(255*fmaxf(0,fminf(1,load))),
         .flame_count = g->flame_count, .flame_strength = g->flame_strength, .purge_key = purge_key});
     if(ng_outrun(g))return; /* only rules settle Outrun; no checkpoint finish/score */
-    lan_set_score(g->lan, score);
-    if (finished && failed) lan_failure(g->lan, failed==RR_FAIL_CRASH ? LAN_FAIL_CRASH : LAN_FAIL_ENGINE);
-    else if (finished) lan_finished(g->lan, (uint32_t)(g->finish ? g->finish : tick));
+    if(!g->drift)lan_set_score(g->lan,score);
+    if (ng_replayed(g) && finished && failed && failed!=RR_FAIL_ENGINE && failed!=RR_FAIL_CRASH)
+        lan_withdraw(g->lan);
+    else if (finished && failed) lan_failure(g->lan, failed==RR_FAIL_CRASH ? LAN_FAIL_CRASH : LAN_FAIL_ENGINE);
+    else if (finished && !ng_replayed(g)) lan_finished(g->lan, (uint32_t)(g->finish ? g->finish : tick));
 }
 /* Times and places come from the race ticks at which the cars finished, not from when the news arrived; otherwise two machines
  * could both call their own player the winner. Equal ticks: the lower player number is ahead, on every machine. */
 static void ng_settle(NetRace *g, RrRound *round, int tick, int failed, int *place) {
+    if(ng_final(g))return;
     for (int k = 0; k < g->cars && k + 1 < RR_MAX_CARS; k++) {
         const LanPlayer *p = ng_player(g, k);
         if (p && p->finished && round->done[k + 1])
-            round->finish_time[k + 1] = p->finish_tick/PHYS_TICKRATE + g->player[k]*1e-5;
+            round->finish_time[k + 1] = (double)p->finish_tick/PHYS_TICKRATE;
     }
     if (!round->done[0] || failed) return;
     if (!g->finish) g->finish = tick;
     int ahead = 0;
-    /* the hundredth of a millisecond per player number only orders equal ticks in the results */
-    round->finish_time[0] = g->finish/PHYS_TICKRATE + g->own*1e-5;
+    round->finish_time[0] = (double)g->finish/PHYS_TICKRATE;
     for (int k = 0; k < g->cars && k + 1 < RR_MAX_CARS; k++) {
         const LanPlayer *p = ng_player(g, k);
         if (!p || !p->finished) continue;

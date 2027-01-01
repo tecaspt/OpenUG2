@@ -343,6 +343,18 @@ void nis_door_step(NisDoor *d, const NisEventTrack *t, float prev_frame, float n
     nis_door_advance(d, now_frame - at);
 }
 
+int nis_shop_seek(NisDoor *door, const NisEventTrack *events, float *door_frame,
+                  int *tick, int end_tick) {
+    /* 0x43bc30 uses a strict half-second delay on the scene clock. The
+     * camera loader reads the same endpoint as the StartCountdown marker. */
+    if (!door || !events || !door_frame || !tick || !nis_shop_skip_ready(*tick, end_tick)) return 0;
+    float frame = end_tick * 0.5f;
+    nis_door_step(door, events, *door_frame, frame);
+    *door_frame = frame;
+    *tick = end_tick;
+    return 1;
+}
+
 /* The raw ZAM track header is 32 bytes, or 40 for type 3. The
  * constant-zero translation tracks use type zero and have no sample array. */
 static int zam_track(const Bank *bank,uint32_t offset,int width,float *out,int capacity) {

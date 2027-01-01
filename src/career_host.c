@@ -796,17 +796,34 @@ static int lot_buy(CareerHost *ch, const char *car, GfLaunch *out,
     return 1;
 }
 
+static int lot_model_index(const char *car, char models[][64], int count)
+{
+    int index = -1;
+    if (!car || !car[0] || !models) return -1;
+    for (int i = 0; i < count; ++i) {
+        if (strcmp(models[i], car)) continue;
+        if (index >= 0) return -1;
+        index = i;
+    }
+    return index;
+}
+
+int ch_lot_restore_for_load(const CareerHost *ch, char models[][64],
+                            int count, ChLotPrepare prepare, void *ctx)
+{
+    if (!ch || !ch->loaded || !ch->active ||
+        !cr_car_config(&ch->st) || strcmp(ch->st.car, ch->st.owned[ch->st.active])) return 0;
+    int index = lot_model_index(ch->st.car, models, count);
+    if (index < 0) return 0;
+    return prepare && prepare(ctx, &ch->st, index);
+}
+
 int ch_lot_buy_for_load(CareerHost *ch, const char *car, char models[][64],
                         int count, ChLotPrepare prepare, void *ctx, GfLaunch *out, int *pending)
 {
     if (!ch) return 0;
-    int index = -1;
-    if (car && car[0] && models && count > 0 && prepare && pending && out && ch->loaded && ch->active) {
-        for (int i = 0; i < count; ++i) {
-            if (strcmp(models[i], car)) continue;
-            if (index >= 0) { index = -1; break; }
-            index = i;
-        }
+    if (prepare && pending && out && ch->loaded && ch->active) {
+        int index = lot_model_index(car, models, count);
         if (index >= 0) {
             if (!lot_buy(ch, car, out, prepare, ctx, index)) return 0;
             *pending = index;

@@ -56,6 +56,32 @@ static void fresh(TouchControls *t, unsigned ctx) {
 int main(void) {
     TouchControls t;
 
+    /* A shop cinematic exposes just the existing action button to touch. */
+    fresh(&t,TC_CTX_SHOP_SKIP | TC_CTX_SHOP);
+    CHECK(!tc_visible(&t));
+    CHECK(!strcmp(tc_button_label(&t,TC_ENTER_RACE),"SKIP"));
+    SDL_Event wake=finger(SDL_FINGERDOWN,90,.5f,.5f);
+    CHECK(tc_event(&t,&wake)==0 && tc_visible(&t));
+    wake.type=SDL_FINGERUP;CHECK(tc_event(&t,&wake)==0);
+    for(int b=0;b<TC_COUNT;b++)if(b!=TC_ENTER_RACE) {
+        CHECK(down(&t,100+b,b)==0);
+        CHECK(tc_held(&t)==0);
+        CHECK(up(&t,100+b,b,0)==0);
+    }
+    CHECK(down(&t,1,TC_ENTER_RACE)==BIT(CB_ACT_ENTER_RACE));
+    CHECK(tc_held(&t)&BIT(CB_ACT_ENTER_RACE));
+    tc_set_frame(&t,0,TC_CTX_SHOP,t.aspect);
+    CHECK(!tc_held(&t));
+    tc_set_frame(&t,0,TC_CTX_SHOP_SKIP,t.aspect);
+    CHECK(!tc_held(&t));
+    CHECK(up(&t,1,TC_ENTER_RACE,0)==0);
+    CHECK(down(&t,2,TC_ENTER_RACE)==BIT(CB_ACT_ENTER_RACE));
+    CHECK(up(&t,2,TC_ENTER_RACE,0)==0);
+    CHECK(tf(&t,SDL_FINGERDOWN,3,.4f,.4f,10)==0);
+    CHECK(tf(&t,SDL_FINGERDOWN,4,.5f,.4f,20)==0);
+    CHECK(tf(&t,SDL_FINGERUP,3,.4f,.4f,30)==0);
+    CHECK(tf(&t,SDL_FINGERUP,4,.5f,.4f,40)==0);
+
     /* A shop must advertise entry before the first touch and after pad/keyboard use. */
     fresh(&t,TC_CTX_SHOP);
     CHECK(tc_visible(&t)&&!t.active);

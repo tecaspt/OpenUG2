@@ -151,11 +151,84 @@ done:
     return ok;
 }
 
+static int road_profile_tests(const char *root) {
+    CratRoadProfile profile = {.cap_mps = 63};
+    for (int i = 0; i < 64; i++) profile.acceleration[i] = (float)i * 2;
+    if (crat_road_acceleration(&profile, -5) != 0 || crat_road_acceleration(&profile, 1.5f) != 3 ||
+        crat_road_acceleration(&profile, 100) != 126 || !isnan(crat_road_acceleration(NULL, 1)) ||
+        !isnan(crat_road_acceleration(&profile, NAN))) return 0;
+    profile.acceleration[5] = -1;
+    if (!isnan(crat_road_acceleration(&profile, 1))) return 0;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/GLOBAL/GLOBALB.BUN", root);
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return 0;
+    unsigned char *buf = NULL;
+    CratData *data = NULL;
+    int ok = 0;
+    if (fseek(f, 0, SEEK_END)) goto done;
+    long len = ftell(f);
+    if (len <= 0 || fseek(f, 0, SEEK_SET)) goto done;
+    buf = malloc((size_t)len);
+    if (!buf || fread(buf, 1, (size_t)len, f) != (size_t)len) goto done;
+    const unsigned char marker[] = {0x33, 0x4a, 0x03, 0x00, 0x30, 0x04, 0x00, 0x00};
+    size_t off;
+    for (off = 0; off + 8 + 1072 <= (size_t)len; off++)
+        if (!memcmp(buf + off, marker, sizeof marker)) break;
+    if (off + 8 + 1072 > (size_t)len) goto done;
+    for (int c = 0; c < 4; c++) {
+        unsigned char *row = buf + off + 8 + c * 268;
+        float cap = 63;
+        memcpy(row, &cap, 4);
+        for (int i = 0; i < 64; i++) {
+            float value = (float)(c * 100 + i * 2);
+            memcpy(row + 12 + i * 4, &value, 4);
+        }
+    }
+    if (!crat_parse(&data, buf, (size_t)len)) goto done;
+    for (int c = 0; c < 4; c++) {
+        const CratRoadProfile *p = crat_road_profile(data, c);
+        if (!p || crat_road_acceleration(p, 1.5f) != c * 100 + 3) goto done;
+    }
+    if (crat_road_profile(data, -1) || crat_road_profile(data, 4)) goto done;
+    crat_free(data); data = NULL;
+    float invalid = NAN;
+    memcpy(buf + off + 8 + 268 + 12, &invalid, 4);
+    if (!crat_parse(&data, buf, (size_t)len)) goto done;
+    float rating[3];
+    if (!crat_road_profile(data, 0) || crat_road_profile(data, 1) ||
+        !crat_road_profile(data, 2) || !crat_rating(data, "350Z", rating)) goto done;
+    crat_free(data); data = NULL;
+    /* A missing optional leaf must leave the existing selectors available. */
+    buf[off] = 0xfe;
+    if (!crat_parse(&data, buf, (size_t)len) || crat_road_profile(data, 0) ||
+        !crat_rating(data, "350Z", rating)) goto done;
+    crat_free(data); data = NULL;
+    buf[off] = marker[0];
+    buf[off + 4]--;
+    if (!crat_parse(&data, buf, (size_t)len) || crat_road_profile(data, 0) ||
+        !crat_rating(data, "350Z", rating)) goto done;
+    ok = 1;
+done:
+    crat_free(data);
+    free(buf);
+    fclose(f);
+    return ok;
+}
+
 int main(int argc, char **argv) {
     const char *root = argc > 1 ? argv[1] : (getenv("OPENUG2_DATA") ? getenv("OPENUG2_DATA") : "data");
     CratData *d;
     int bad = 0;
+    if (!road_profile_tests(root)) { printf("FAIL road profiles\n"); bad++; }
     if (!crat_load(&d, root)) { fprintf(stderr, "car_rating_test: crat_load failed\n"); return 1; }
+    for (int c = 0; c < 4; c++) {
+        const CratRoadProfile *p = crat_road_profile(d, c);
+        if (!p || !isfinite(crat_road_acceleration(p, p->cap_mps * .5f))) {
+            printf("FAIL installed road profile %d\n", c);
+            bad++;
+        }
+    }
     const CratParts stock = {0};
     for (size_t i = 0; i < sizeof K / sizeof *K; i++) {
         float r[3];

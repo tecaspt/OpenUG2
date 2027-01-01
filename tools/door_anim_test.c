@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int near(int panel, const char *what, float got, float want, float tolerance) {
     if (fabsf(got - want) <= tolerance) return 1;
@@ -70,6 +71,86 @@ static int check_panels(const DoorAnim *d) {
     return ok;
 }
 
+static void mul(const float a[16], const float b[16], float out[16]) {
+    float r[16];
+    for (int c = 0; c < 4; c++) for (int row = 0; row < 4; row++) {
+        r[c*4+row] = 0;
+        for (int k = 0; k < 4; k++) r[c*4+row] += a[k*4+row] * b[c*4+k];
+    }
+    for (int i = 0; i < 16; i++) out[i] = r[i];
+}
+
+/* Invert a column-major affine transform, including the two authored scale roots. */
+static int inverse(const float m[16], float out[16]) {
+    float a=m[0], b=m[4], c=m[8], d=m[1], e=m[5], f=m[9], g=m[2], h=m[6], i=m[10];
+    float det=a*(e*i-f*h)-b*(d*i-f*g)+c*(d*h-e*g);
+    if (!isfinite(det) || fabsf(det)<1e-8f) return 0;
+    float q=1/det;
+    float r[16]={ (e*i-f*h)*q, (f*g-d*i)*q, (d*h-e*g)*q, 0,
+                  (c*h-b*i)*q, (a*i-c*g)*q, (b*g-a*h)*q, 0,
+                  (b*f-c*e)*q, (c*d-a*f)*q, (a*e-b*d)*q, 0, 0,0,0,1 };
+    for(int row=0;row<3;row++)
+        r[12+row]=-(r[row]*m[12]+r[4+row]*m[13]+r[8+row]*m[14]);
+    for(int n=0;n<16;n++)out[n]=r[n];
+    return 1;
+}
+
+static int check_zones(DoorAnim *d,const unsigned char *bun,size_t size) {
+    float opening[16];memcpy(opening,d->root,sizeof opening);
+    DoorAnimZone zones[24];
+    int count=door_anim_load_zones(d,bun,size,zones,24);
+    if(count!=23)return 0;
+    int ok=1, rigid=0, scaled=0, initial=-1;
+    for(int n=0;n<count;n++) {
+        for(int j=0;j<n;j++) if(zones[n].zone==zones[j].zone) ok=0;
+        float sx=hypotf(hypotf(zones[n].root[0],zones[n].root[1]),zones[n].root[2]);
+        float sy=hypotf(hypotf(zones[n].root[4],zones[n].root[5]),zones[n].root[6]);
+        float sz=hypotf(hypotf(zones[n].root[8],zones[n].root[9]),zones[n].root[10]);
+        if(fabsf(sx-1)<1e-4f && fabsf(sy-1)<1e-4f && fabsf(sz-1)<1e-4f) rigid++;
+        else if(fabsf(sx-.75f)<1e-4f && fabsf(sy-1)<1e-4f && fabsf(sz-.75f)<1e-4f) scaled++;
+        else ok=0;
+        for(int k=0;k<16;k++)if(!isfinite(zones[n].root[k]))ok=0;
+        if(zones[n].zone==0xffcc6a4bu && !memcmp(zones[n].root,opening,sizeof opening))initial=n;
+    }
+    if(rigid!=21 || scaled!=2 || initial<0)return 0;
+
+    DoorAnim saved=*d;
+    DoorAnimZone small[22];
+    if(door_anim_load_zones(d,bun,size,small,22)!=0)return 0;
+    if(d->loaded || door_anim_load_zones(d,bun,size-1,zones,24)!=0 || d->loaded)return 0;
+    if(door_anim_load_zones(d,bun,size,zones,24)!=count)return 0;
+    *d=saved;
+    if(door_anim_select(d,zones,count,0xffffffffu) || memcmp(d->root,saved.root,sizeof d->root))ok=0;
+    DoorAnimZone dup[24];for(int n=0;n<count;n++)dup[n]=zones[n];dup[count-1]=dup[0];
+    if(door_anim_select(d,dup,count,zones[0].zone) || memcmp(d->root,saved.root,sizeof d->root))ok=0;
+    DoorAnimZone singular=zones[0];
+    memset(singular.root,0,3*sizeof(float));
+    if(door_anim_select(d,&singular,1,singular.zone) || memcmp(d->root,saved.root,sizeof d->root))ok=0;
+    singular=zones[0];singular.root[13]=NAN;
+    if(door_anim_select(d,&singular,1,singular.zone) || memcmp(d->root,saved.root,sizeof d->root))ok=0;
+    if(!door_anim_select(d,zones,count,zones[initial].zone))return 0;
+
+    float inv_initial[16];
+    if(!inverse(zones[initial].root,inv_initial))return 0;
+    const float keys[]={0,1,45,90};
+    for(int n=0;n<count;n++) {
+        float map[16];mul(zones[n].root,inv_initial,map);
+        if(!door_anim_select(d,zones,count,zones[n].zone))return 0;
+        for(int panel=0;panel<4;panel++)for(unsigned k=0;k<sizeof keys/sizeof keys[0];k++) {
+            float pi[16],pz[16],lhs[16],rhs[16];
+            /* Door pose must commute with the measured opening-lot-to-zone affine map. */
+            if(!door_anim_select(d,zones,count,zones[initial].zone))return 0;
+            door_anim_pose(d,panel,keys[k],pi);
+            if(!door_anim_select(d,zones,count,zones[n].zone))return 0;
+            door_anim_pose(d,panel,keys[k],pz);
+            mul(pz,map,lhs);mul(map,pi,rhs);
+            for(int j=0;j<16;j++)ok &= near(panel,"zone pose parity",lhs[j],rhs[j],0.01f);
+        }
+    }
+    printf("door zones: %d rigid, %d scaled, %d panels checked per zone\n",rigid,scaled,DOOR_ANIM_PANELS);
+    return ok;
+}
+
 int main(void) {
     const char *root = getenv("OPENUG2_DATA") ? getenv("OPENUG2_DATA") : "data";
     char path[1024];
@@ -89,9 +170,10 @@ int main(void) {
     DoorAnim d;
     int loaded = bun && fread(bun, 1, (size_t)len, f) == (size_t)len &&
                  door_anim_load(&d, bun, (size_t)len);
-    free(bun);
     fclose(f);
-    if (!loaded || !check_panels(&d)) {
+    int ok = loaded && check_panels(&d) && check_zones(&d,bun,(size_t)len);
+    free(bun);
+    if (!ok) {
         fputs("door-anim-test: FAIL\n", stderr);
         return 1;
     }

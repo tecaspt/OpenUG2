@@ -46,6 +46,8 @@ struct CratData {
     int have_packages;
     Package package[CATEGORY_COUNT][3];
     ScoreTable *score_table;
+    CratRoadProfile road[4];
+    unsigned road_valid;
 };
 
 static float rf(const unsigned char *a, int o) { float v; memcpy(&v, a + o, 4); return v; }
@@ -62,6 +64,50 @@ static int find_chunk(const unsigned char *d, size_t off, size_t end, unsigned i
         off += 8 + (size_t)s;
     }
     return 0;
+}
+
+static void read_road_profiles(CratData *d, const unsigned char *buf, size_t len) {
+    size_t off, size;
+    if (!find_chunk(buf, 0, len, 0x80034A30u, &off, &size)) return;
+    size_t end = off + size;
+    int seen = 0;
+    while (off < end) {
+        if (end - off < 8) { d->road_valid = 0; return; }
+        unsigned tag = rd32(buf + off), bytes = rd32(buf + off + 4);
+        off += 8;
+        if (bytes > end - off) { d->road_valid = 0; return; }
+        if (tag == 0x34A33u) {
+            if (seen++ || bytes != 1072) { d->road_valid = 0; return; }
+            for (int c = 0; c < 4; c++) {
+                const unsigned char *p = buf + off + c * 268;
+                CratRoadProfile *r = &d->road[c];
+                r->cap_mps = rf(p, 0);
+                int valid = isfinite(r->cap_mps) && r->cap_mps > 0;
+                for (int i = 0; i < 64; i++) {
+                    r->acceleration[i] = rf(p, 12 + i * 4);
+                    if (!isfinite(r->acceleration[i]) || r->acceleration[i] < 0) valid = 0;
+                }
+                if (valid) d->road_valid |= 1u << c;
+            }
+        }
+        off += bytes;
+    }
+}
+
+const CratRoadProfile *crat_road_profile(const CratData *d, int class_id) {
+    return d && class_id >= 0 && class_id < 4 && (d->road_valid & (1u << class_id)) ?
+           &d->road[class_id] : NULL;
+}
+
+float crat_road_acceleration(const CratRoadProfile *p, float speed_mps) {
+    if (!p || !isfinite(speed_mps) || !isfinite(p->cap_mps) || p->cap_mps <= 0) return NAN;
+    for (int i = 0; i < 64; i++)
+        if (!isfinite(p->acceleration[i]) || p->acceleration[i] < 0) return NAN;
+    if (speed_mps <= 0) return p->acceleration[0];
+    if (speed_mps >= p->cap_mps) return p->acceleration[63];
+    double x = 63.0 * speed_mps / p->cap_mps;
+    int i = (int)x;
+    return (float)(p->acceleration[i] + (x - i) * ((double)p->acceleration[i+1] - p->acceleration[i]));
 }
 
 static int read_packages(CratData *d, const unsigned char *buf, size_t len) {
@@ -282,6 +328,7 @@ int crat_parse(CratData **out, const unsigned char *buf, size_t len) {
     memcpy(d->range, buf + r, sizeof d->range);
     d->have_packages = read_packages(d, buf, len);
     read_score_tables(d, buf, len);
+    read_road_profiles(d, buf, len);
     *out = d;
     return 1;
 }

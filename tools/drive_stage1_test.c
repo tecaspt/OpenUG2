@@ -29,6 +29,33 @@ static int configured_init(Stage1Drive *s,const DrvCar *car,const ResCar *air,fl
     return result?result:stage3_drive_brakes(s,&brakes,0,0);
 }
 static const ResCar resistance={.drag=.0005f,.front=.12f,.rear=.18f,.limit_mph=0};
+static void rival_engine_retail_fit_test(const unsigned char *data,long len,const char *name) {
+    const int hold_ticks=162;
+    AiEngine fitted={0},repeat={0};
+    assert(rival_engine_fit(&fitted,data,len,name,hold_ticks));
+    assert(fitted.bins>=4 && fitted.bins<=AI_ENGINE_BINS && isfinite(fitted.top) && fitted.top>0);
+    for(int i=0;i<fitted.bins;i++)assert(isfinite(fitted.accel[i]) && fitted.accel[i]>0);
+    assert(rival_engine_fit(&repeat,data,len,name,hold_ticks));
+    assert(!memcmp(&fitted,&repeat,sizeof fitted));
+    /* A repeated plain fit would also be deterministic. Check that the
+     * 350Z pulls away sooner after revving through the countdown. */
+    DrvCar engine;ResCar air;AiEngine plain;
+    assert(stage1_car_read(data,len,name,&engine) && stage2_car_read(data,len,name,&air));
+    assert(rival_engine_build(&plain,&engine,&air));
+    assert(fitted.accel[0]>plain.accel[0]);
+    assert(rival_engine_fit(&repeat,data,len,"COROLLA",hold_ticks) && repeat.bins>=11);
+    AiEngine saved=fitted;
+    assert(!rival_engine_fit(&fitted,data,len,"NO_SUCH_CAR",hold_ticks));
+    assert(!memcmp(&fitted,&saved,sizeof fitted));
+    assert(!rival_engine_fit(&fitted,data,len,"",hold_ticks));
+    assert(!memcmp(&fitted,&saved,sizeof fitted));
+    assert(!rival_engine_fit(&fitted,data,len,NULL,hold_ticks));
+    assert(!memcmp(&fitted,&saved,sizeof fitted));
+    assert(!rival_engine_fit(&fitted,data,len,name,-1));
+    assert(!memcmp(&fitted,&saved,sizeof fitted));
+    assert(!rival_engine_fit(&fitted,data,len,name,35999));
+    assert(!memcmp(&fitted,&saved,sizeof fitted));
+}
 static void rival_engine_fit_test(void) {
     assert(!rival_nitrous_stage(0) && !rival_nitrous_stage(2));
     assert(rival_nitrous_stage(3)==1.0f/3 && rival_nitrous_stage(4)==2.0f/3);
@@ -45,29 +72,38 @@ static void rival_engine_fit_test(void) {
     AiEngine boosted={0};assert(rival_engine_build_level(&boosted,&nitrous,&resistance,1));
     assert(memcmp(&a,&boosted,sizeof a));
     RivalFit queue[2]={0};
-    rival_engine_store(queue,2,"A",&a);
-    rival_engine_store(queue,2,"AB",&b);
-    rival_engine_store(queue,2,"C",&a);
-    assert(!rival_engine_find(queue,2,"C") && !rival_engine_find(queue,2,""));
-    const AiEngine *read=rival_engine_find(queue,2,"AB");
+    const int hold_ticks=162;
+    rival_engine_store(queue,2,"A",hold_ticks,&a);
+    rival_engine_store(queue,2,"AB",hold_ticks,&b);
+    rival_engine_store(queue,2,"C",hold_ticks,&a);
+    assert(!rival_engine_find(queue,2,"C",hold_ticks) && !rival_engine_find(queue,2,"",hold_ticks));
+    assert(!rival_engine_find(queue,2,"A",hold_ticks+1));
+    const AiEngine *read=rival_engine_find(queue,2,"AB",hold_ticks);
     assert(read && !memcmp(read,&b,sizeof b));
-    read=rival_engine_find(queue,2,"A");
+    read=rival_engine_find(queue,2,"A",hold_ticks);
     assert(read && !memcmp(read,&a,sizeof a));
-    rival_engine_store(queue,2,"A",&b);
-    read=rival_engine_find(queue,2,"A");
-    assert(read && !memcmp(read,&b,sizeof b));
     queue[0].boosted=boosted;queue[0].fraction=.5f;queue[0].capacity=5;
     AiCar racer={0};racer.engine=a;
-    assert(rival_bottle_cached(queue,2,"A",.5f,&racer));
+    assert(rival_bottle_cached(queue,2,"A",hold_ticks,.5f,&racer));
     assert(racer.nos.capacity==5 && racer.nos.left==5 && !memcmp(&racer.engine,&a,sizeof a));
-    assert(!rival_bottle_cached(queue,2,"AB",.5f,&racer) && !racer.nos.capacity && !racer.boosted.bins);
-    assert(!rival_bottle_cached(queue,2,"A",NAN,&racer));
-    assert(!rival_bottle_fit(queue,2,"A",1,&racer,NULL,0) && !racer.boosted.bins);
-    assert(!rival_bottle_fit(queue,2,"",.5f,&racer,NULL,0) && !racer.nos.left);
-    assert(rival_bottle_cached(queue,2,"A",.5f,&racer));
+    assert(!rival_bottle_cached(queue,2,"A",hold_ticks+1,.5f,&racer) && !racer.nos.capacity && !racer.boosted.bins);
+    assert(rival_bottle_cached(queue,2,"A",hold_ticks,.5f,&racer));
+    assert(!rival_bottle_cached(queue,2,"AB",hold_ticks,.5f,&racer) && !racer.nos.capacity && !racer.boosted.bins);
+    assert(!rival_bottle_cached(queue,2,"A",hold_ticks,NAN,&racer));
+    assert(!rival_bottle_fit(queue,2,"A",hold_ticks,1,&racer,NULL,0) && !racer.boosted.bins);
+    assert(!rival_bottle_fit(queue,2,"",hold_ticks,.5f,&racer,NULL,0) && !racer.nos.left);
+    assert(rival_bottle_cached(queue,2,"A",hold_ticks,.5f,&racer));
     assert(!memcmp(&racer.engine,&a,sizeof a));
-    rival_engine_store(queue,2,"A",&a);
-    assert(!rival_bottle_cached(queue,2,"A",.5f,&racer));
+    rival_engine_store(queue,2,"A",hold_ticks+1,&b);
+    read=rival_engine_find(queue,2,"A",hold_ticks+1);
+    assert(read && !memcmp(read,&b,sizeof b));
+    assert(!rival_engine_find(queue,2,"A",hold_ticks));
+    read=rival_engine_find(queue,2,"AB",hold_ticks);
+    assert(read && !memcmp(read,&b,sizeof b));
+    assert(!rival_bottle_cached(queue,2,"A",hold_ticks+1,.5f,&racer));
+    assert(!racer.nos.capacity && !racer.boosted.bins);
+    rival_engine_store(queue,2,"A",hold_ticks,&a);
+    assert(!rival_bottle_cached(queue,2,"A",hold_ticks,.5f,&racer));
     AiEngine saved=a;
     light.mass=0;
     assert(!rival_engine_build(&a,&light,&resistance));
@@ -732,18 +768,19 @@ static void retail_car(long row,const char *name){
     unsigned char *rec=malloc(0x890);assert(rec);
     assert(stage1_car_read(g_data,g_len,name,&stock));
     { RivalFit cache[1]={0};AiCar trial={0};AiEngine marker={.bins=1};trial.engine=marker;
-      rival_engine_store(cache,1,name,&marker);
+      rival_engine_store(cache,1,name,162,&marker);
       DrvUpgrade kit={0};kit.nitrous=1;DrvCar fitted;
       if(stage1_car_read_upgraded(g_data,g_len,name,&kit,&fitted) && fitted.nos_capacity>0 && fitted.nos_torque>0) {
-        int ok=rival_bottle_fit(cache,1,name,1,&trial,g_data,g_len);
+        int ok=rival_bottle_fit(cache,1,name,162,1,&trial,g_data,g_len);
         if(strcmp(name,"TAXI"))assert(ok);
         if(ok) {
           assert(trial.nos.capacity==fitted.nos_capacity && trial.boosted.bins>=4);
-          assert(rival_bottle_cached(cache,1,name,1,&trial));
-          assert(!rival_bottle_cached(cache,1,name,.5f,&trial) && !trial.nos.capacity);
+          assert(rival_bottle_cached(cache,1,name,162,1,&trial));
+          assert(!rival_bottle_cached(cache,1,name,162,.5f,&trial) && !trial.nos.capacity);
         }
       } else assert(!strcmp(name,"TAXI"));
       assert(!memcmp(&trial.engine,&marker,sizeof marker)); }
+    if(!strcmp(name,"350Z"))rival_engine_retail_fit_test(g_data,g_len,name);
 
     assert(stage1_car_read_upgraded(g_data,g_len,name,NULL,&up)&&same_car(&up,&stock));
     DrvUpgrade z={0};

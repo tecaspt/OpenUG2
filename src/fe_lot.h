@@ -53,6 +53,8 @@ typedef struct FeLot {
 void fel_open(FeLot *l, const FeLotCar *cars, int n, int must_buy, long long bank);
 /* A must-buy visit cannot return to free roam without a purchase. */
 void fel_buy_failed(FeLot *l, const char *model, int save_failed);
+/* An explicit Accept can request one retry after a preview asset failure. */
+void fel_preview_retry(FeLot *l);
 /* Dispatch modal events in arrival order. A nonpositive window size disables pointer answers. */
 union SDL_Event;
 GdInput fel_dialog_event(FeLot *l, const union SDL_Event *e, int w, int h);

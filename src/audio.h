@@ -10,6 +10,9 @@
 #include "opponent_sound.h"
 #include "traffic_sound.h"
 #include "mix_levels.h"
+#include "scene_draw.h"
+#include "thunder_clock.h"
+#include "city_ambience_control.h"
 #include <SDL.h>
 #include <stdint.h>
 
@@ -312,18 +315,34 @@ int audio_nis_engine_sample(unsigned pattern, unsigned update, float *rpm, float
 struct Speech;
 void audio_intro_speech(SDL_AudioDeviceID device, struct Speech *s);
 
-/* Game-thread state. Only the single prepared take is decoded. Values in
- * recent[] are one-based so an empty history is all zeroes. */
-typedef struct AudioDragFailure {
-    Speech *clip;
-    uint32_t rng;
-    unsigned take, recent[2];
+/* Stop an intro at its tail without interrupting an effect that followed it. */
+void audio_end_intro(SDL_AudioDeviceID device);
+
+/* Game-thread state. The scene event history is shared by its effect users. */
+typedef struct AudioSceneEffects {
+    SceneDraw draw;
+    ThunderClock clock;
+    uint32_t delay_seed;
+    Speech *drag[4];
+    unsigned drag_ready, take;
     float gain;
-} AudioDragFailure;
-/* NULL root releases an unused take. Keep the two last plays across retries. */
-void audio_drag_prepare(AudioDragFailure *cue, const char *root);
-/* Transfers the prepared take only when the shared scene stream is free. */
-int audio_drag_failure(SDL_AudioDeviceID device, AudioDragFailure *cue);
+    CityEnvelope speech_gate;
+} AudioSceneEffects;
+
+/* NULL root releases the unused takes without clearing event history. */
+void audio_drag_prepare(AudioSceneEffects *cue, const char *root);
+/* Transfers a prepared take only when the shared scene stream is free. */
+int audio_drag_failure(SDL_AudioDeviceID device, AudioSceneEffects *cue);
+
+typedef enum AudioSceneStart {
+    AUDIO_SCENE_NONE, AUDIO_SCENE_LIGHT, AUDIO_SCENE_HEAVY, AUDIO_SCENE_CRASH
+} AudioSceneStart;
+/* Call once per active view update. Set crash_camera only on entry to
+ * the accepted shot. Leaving the camera lets the recording play out.
+ * A heavy thunder request is pending and silent. */
+AudioSceneStart audio_scene_frame(SDL_AudioDeviceID device, AudioSceneEffects *cue,
+                                  const char *root, float dt, float rain, int loading,
+                                  int crash_camera, float master, float effects, float speech_volume);
 
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 

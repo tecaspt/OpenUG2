@@ -2117,6 +2117,23 @@ int world_race_grid_ground(const N2Scene *scene,const WEvent *event,const float 
     return wg_marker_road(scene,grid[0],grid[1],grid[2],z);
 }
 
+int world_race_grid_seed(const N2Scene *scene,const WEvent *event,const WRace *race,float pos[3]) {
+    if(!race || !race->active || race->ngate<1 || race->ngrid>WORLD_MAXGRID || !pos)return -1;
+    int best=-1;
+    float bestd=INFINITY;
+    for(int k=0;k<race->ngrid;k++) {
+        const float *g=race->grid[k];
+        float z=g[2];
+        if(!world_race_grid_ground(scene,event,g,&z))continue;
+        float dx=g[0]-race->gate[0].x,dy=g[1]-race->gate[0].y,d=dx*dx+dy*dy;
+        if(d<bestd) {
+            bestd=d;best=k;
+            pos[0]=g[0];pos[1]=g[1];pos[2]=z;
+        }
+    }
+    return best;
+}
+
 int world_race_start_direction(World *w,const char *troot,int evidx,int maxlaps,int reverse,char *error,size_t cap) {
     if(error && cap)error[0]=0;
     if(!w)return 0;
@@ -3347,20 +3364,28 @@ int world_sound_contacts(const N2Scene *scene,const float old[3],const float pos
         const float velocity[2],float heading,const float bb[6],float z0,float z1,
         PhysWallContact *out,int capacity) {
     if (!scene || !old || !pos || !velocity || !bb || !out || capacity<=0 ||
-        scene->meshes!=g_grid.meshes || !g_grid.bounds || !isfinite(heading) ||
+        scene->meshes!=g_grid.meshes || scene->count<0 || scene->count>g_grid.mesh_count ||
+        !g_grid.bounds || !isfinite(heading) ||
         !isfinite(old[0]) || !isfinite(old[1]) || !isfinite(pos[0]) || !isfinite(pos[1])) return 0;
     float reach=hypotf(fmaxf(fabsf(bb[0]),fabsf(bb[3])),fmaxf(fabsf(bb[1]),fabsf(bb[4])))+.02f;
     float lo[2]={fminf(old[0],pos[0])-reach,fminf(old[1],pos[1])-reach};
     float hi[2]={fmaxf(old[0],pos[0])+reach,fmaxf(old[1],pos[1])+reach};
     float length=hypotf(pos[0]-old[0],pos[1]-old[1]);
     int steps=1+(int)fminf(128,ceilf(length/.25f)),count=0;
-    for (int mi=0;mi<scene->count && count<capacity;mi++) {
-        const N2Mesh *m=scene->meshes+mi;
-        if (m->prop_broken || m->prop_door || (m->wall_policy==1 && !m->sound_object) ||
-            (!m->sound_object && m->scen!=N2_SC_WALL && m->scen!=N2_SC_BUILDING &&
-             m->scen!=N2_SC_STRUCT && m->cat!=N2_COLLISION)) continue;
+    float q[4]={lo[0],lo[1],hi[0],hi[1]};
+    const int *meshes=NULL;int nmesh=-1;
+    if(g_grid.camera && scene->count==g_grid.mesh_count &&
+       isfinite(q[0]) && isfinite(q[1]) && isfinite(q[2]) && isfinite(q[3]))
+        nmesh=wci_candidates(&g_grid,q,&meshes);
+    /* Candidates retain source order. The first mesh actually touched
+     * wins for each placement, as in the full scan. */
+    for (int i=0,n=nmesh<0?scene->count:nmesh;i<n && count<capacity;i++) {
+        int mi=nmesh<0?i:meshes[i];
         const float *bounds=g_grid.bounds[mi];
         if (bounds[2]<lo[0] || bounds[0]>hi[0] || bounds[3]<lo[1] || bounds[1]>hi[1]) continue;
+        const N2Mesh *m=scene->meshes+mi;
+        if (m->prop_broken || m->prop_door || (m->wall_policy==1 && !m->sound_object) ||
+            !wci_audible(m)) continue;
         uint64_t id=n2_world_source_id(m);int duplicate=0;
         for (int j=0;j<count;j++) if (id && n2_world_source_id(scene->meshes+out[j].mesh)==id) duplicate=1;
         if (duplicate) continue;

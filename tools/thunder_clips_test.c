@@ -1,4 +1,4 @@
-/* Focused selector and installed thunder clip regression checks. */
+/* Scene bank selection and stereo playback for thunder and the crash camera. */
 #undef NDEBUG
 #include "../src/speech.c"
 #include <assert.h>
@@ -100,22 +100,53 @@ static int render_to_end(Speech *clip, int *different)
     return heard && !speech_voice(clip);
 }
 
-static void installed(const char *root)
+static void camera_selector_test(void)
+{
+    unsigned char d[0x100];
+    uint32_t off, end;
+    make_index(d, sizeof d);
+    /* Six distinct (1,3) entries, separate from the existing (2,0) set. */
+    const unsigned selected[] = {0, 1, 3, 4, 6, 7};
+    assert(sizeof selected / sizeof selected[0] == SPEECH_CRASH_TAKES);
+    for (unsigned i = 0; i < sizeof selected / sizeof selected[0]; i++) {
+        unsigned char *e = d + 0x8c + selected[i] * 4;
+        e[2] = 1; e[3] = 3;
+    }
+    /* The other entries mix the ordinary storm and Drag selectors. */
+    d[0x8c + 8 * 4 + 2] = 3;
+    d[0x8c + 8 * 4 + 3] = 4;
+    for (unsigned take = 0; take < SPEECH_CRASH_TAKES; take++) {
+        assert(soundfx_offset(d, sizeof d, 0x2000, 1, 3, 6, take, &off, &end));
+        assert(off == 0x100 + (selected[take] + 1) * 0x200 && end == off + 0x200);
+    }
+    assert(soundfx_offset(d, sizeof d, 0x2000, 3, 4, 1, 0, &off, &end));
+    assert(off == 0x1300 && end == 0x1500);
+    assert(!soundfx_offset(d, sizeof d, 0x2000, 1, 3, 6, 6, &off, &end));
+}
+
+static void installed(const char *root, int camera)
 {
     uint32_t lengths[SPEECH_THUNDER_TAKES];
-    assert(SPEECH_THUNDER_TAKES == 9);
-    for (unsigned take = 0; take < SPEECH_THUNDER_TAKES; take++) {
-        Speech *clip = speech_load_thunder(root, 0, take);
-        assert(clip);
+    assert(SPEECH_THUNDER_TAKES == 9 && SPEECH_CRASH_TAKES == 6);
+    unsigned count = camera ? SPEECH_CRASH_TAKES : SPEECH_THUNDER_TAKES;
+    for (unsigned take = 0; take < count; take++) {
+        Speech *clip = camera ? speech_load_crash_camera(root, take) : speech_load_thunder(root, 0, take);
+        assert(clip && speech_rate(clip) == 32000);
         uint32_t samples = speech_samples(clip);
-        assert(speech_rate(clip) == 32000);
-        assert(samples >= 190080 && samples <= 303680); /* 5.94..9.49 seconds */
+        if (camera) {
+            assert(samples >= 75227 && samples <= 150778);
+            /* Circuit selected the third matching take in the interleaved record. */
+            if (take == 2) assert(samples == 150778);
+        } else {
+            assert(samples >= 190080 && samples <= 303680); /* 5.94..9.49 seconds */
+        }
         for (unsigned j = 0; j < take; j++) assert(samples != lengths[j]);
         lengths[take] = samples;
         assert(speech_play(clip, 1.0f) > 0);
         int different = 0;
         assert(render_to_end(clip, &different));
-        if (!different) fprintf(stderr, "thunder take %u has identical rendered channels\n", take);
+        if (!different) fprintf(stderr, "%s take %u has identical rendered channels\n",
+                                camera ? "crash" : "thunder", take);
         assert(different);
 
         assert(speech_play(clip, 1.0f) > 0);
@@ -134,19 +165,26 @@ static void installed(const char *root)
         assert(different);
         speech_destroy(clip);
     }
-    assert(!speech_load_thunder(NULL, 0, 0));
-    assert(!speech_load_thunder(root, 0, 9));
-    assert(!speech_load_thunder(root, 1, 0));
-    assert(!speech_load_thunder(root, 1, 8));
 }
 
 int main(int argc, char **argv)
 {
     selector_test();
+    camera_selector_test();
+    assert(!speech_load_crash_camera(NULL, 0));
+    assert(!speech_load_crash_camera(".", SPEECH_CRASH_TAKES));
     assert(!speech_load_thunder(NULL, 0, 0));
     assert(!speech_load_thunder(".", 0, 9));
     assert(!speech_load_thunder(".", 1, 0));
-    if (argc > 1) installed(argv[1]);
-    puts("thunder clips: PASS");
+    if (argc > 1) {
+        const char *root = argv[1];
+        assert(!speech_load_crash_camera(root, SPEECH_CRASH_TAKES));
+        assert(!speech_load_thunder(root, 0, 9));
+        assert(!speech_load_thunder(root, 1, 0));
+        assert(!speech_load_thunder(root, 1, 8));
+        installed(root, 0);
+        installed(root, 1);
+    }
+    puts("thunder and crash-camera clips: PASS");
     return 0;
 }

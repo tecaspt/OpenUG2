@@ -28,6 +28,11 @@ fetch() { # name url tag sha
 
 fetch SDL2 https://github.com/libsdl-org/SDL.git "$SDL_TAG" "$SDL_SHA"
 fetch libpng https://github.com/pnggroup/libpng.git "$PNG_TAG" "$PNG_SHA"
+if [ -n "${LAN_TLS_ARCHIVE:-}" ]; then
+    bash "$HERE/../tools/lan_tls_source.sh" "$DEPS" "$LAN_TLS_ARCHIVE"
+else
+    bash "$HERE/../tools/lan_tls_source.sh" "$DEPS"
+fi
 
 COMMON=(-G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos
         -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0
@@ -44,11 +49,18 @@ cmake -S "$DEPS/src-libpng" -B "$DEPS/build-libpng" "${COMMON[@]}" \
 cmake --build "$DEPS/build-libpng"
 cmake --install "$DEPS/build-libpng"
 
+cmake -S "$DEPS/mbedtls" -B "$DEPS/build-mbedtls" "${COMMON[@]}" \
+    -DENABLE_PROGRAMS=OFF -DENABLE_TESTING=OFF \
+    -DUSE_STATIC_MBEDTLS_LIBRARY=ON -DUSE_SHARED_MBEDTLS_LIBRARY=OFF
+cmake --build "$DEPS/build-mbedtls"
+cmake --install "$DEPS/build-mbedtls"
+
 # The framework list comes from SDL's own build, so it tracks what SDL needs.
 SDL_LIBS="$(sh "$PREFIX/bin/sdl2-config" --static-libs)"
 cat > "$DEPS/deps.xcconfig" <<XC
 HEADER_SEARCH_PATHS = $PREFIX/include $PREFIX/include/SDL2
 LIBRARY_SEARCH_PATHS = $PREFIX/lib
-OTHER_LDFLAGS = -lSDL2main $SDL_LIBS -lpng16 -lz
+OTHER_CFLAGS = -DOPENUG2_LAN_TLS=1
+OTHER_LDFLAGS = -lSDL2main $SDL_LIBS -lpng16 -lmbedtls -lmbedx509 -ltfpsacrypto -lz
 XC
 echo "wrote $DEPS/deps.xcconfig"

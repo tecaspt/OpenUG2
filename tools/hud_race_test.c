@@ -61,6 +61,33 @@ static void timing(void) {
     assert(!hud_race_time(NAN,out)&&!out[0]);assert(!hud_race_time(-1,out));
     assert(!hud_race_time(1e30,out));
 }
+static void drift_slot_order(void) {
+    HudState s={.leaderboard_count=3,.leaderboard_drift=1,
+        .leaderboard_sort_value={100,100,100},.leaderboard_place={1,1,1},
+        .leaderboard_slot={3,1,2}};
+    int order[6];
+    hud_race_leaderboard_order(&s,order);assert(order[0]==1&&order[1]==2&&order[2]==0);
+    s.leaderboard_slot[0]=2;s.leaderboard_slot[1]=3;s.leaderboard_slot[2]=1;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==2&&order[1]==0&&order[2]==1);
+    s.leaderboard_count=2;s.leaderboard_slot[0]=2;s.leaderboard_slot[1]=1;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==1&&order[1]==0);
+    s.leaderboard_slot[1]=0;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1);
+    s.leaderboard_count=3;
+    s.leaderboard_slot[0]=0;s.leaderboard_slot[1]=0;s.leaderboard_slot[2]=0;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1&&order[2]==2);
+    s.leaderboard_slot[0]=3;s.leaderboard_slot[1]=1;s.leaderboard_slot[2]=2;
+    s.leaderboard_drift=0;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1&&order[2]==2);
+    s.leaderboard_drift=1;s.network_outrun=1;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1&&order[2]==2);
+    s.network_outrun=0;s.leaderboard_sort_value[0]=101;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==0&&order[1]==1&&order[2]==2);
+    s.leaderboard_sort_value[0]=100;s.leaderboard_place[0]=2;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==1&&order[1]==2&&order[2]==0);
+    s.leaderboard_place[0]=1;s.leaderboard_out[1]=1;
+    hud_race_leaderboard_order(&s,order);assert(order[0]==2&&order[1]==0&&order[2]==1);
+}
 static void gaps(void) {
     HudRaceGaps g={0};
     HudState s={.leaderboard_count=3,.leaderboard_event=4011,.race_phase=HUD_RACE_RUNNING,
@@ -462,4 +489,4 @@ static void drift_panel_lifetimes(void) {
     d.state=RR_DRIFT_ACTIVE;d.chain=80;drift_panel_step(&p,&d,3,NULL,60);
     assert(p.score==80 && !p.cancelled_at);
 }
-int main(void) { drift_panel_lifetimes();powerslide();nearmiss();timing();gaps();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }
+int main(void) { drift_panel_lifetimes();powerslide();nearmiss();timing();drift_slot_order();gaps();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }

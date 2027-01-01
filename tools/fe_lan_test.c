@@ -3,6 +3,7 @@
 #include "fe_menu.h"
 #include "race.h"
 #include "lan_event.h"
+#include "lan_timed_fixture.h"
 #include "fe_entries.h"
 #include <assert.h>
 #include <stdio.h>
@@ -10,7 +11,14 @@
 #include <time.h>
 #include <stdlib.h>
 static Lan *net[2]; static double now = 100;
-static void run(double s) { for (double end = now + s; now < end; now += .01) { struct timespec t = {0, 300000}; lan_update(net[0], now); lan_update(net[1], now); nanosleep(&t, NULL); } }
+static void run(double s) {
+    for (double end=now+s;now<end;now+=.01) {
+        struct timespec t={0,300000};
+        lan_update(net[0],now);lan_update(net[1],now);
+        lan_fixture_confirm(net[0],net[1]);
+        nanosleep(&t,NULL);
+    }
+}
 void lan_test_lobby(Lan *, Lan *);
 size_t lan_test_packet(Lan *, unsigned char *);
 size_t lan_test_to(Lan *,int,unsigned char *);
@@ -79,6 +87,9 @@ static void refused_modes(void) {
         lan_destroy(a);lan_destroy(b);
     }
     LanRace race={.event=4142,.laps=2};
+    assert(lan_event_index(&cat,&race)<0);
+    race.kind=N2_RACE_SPRINT;assert(lan_event_index(&cat,&race)<0);
+    race.kind=N2_RACE_CIRCUIT;
     assert(lan_event_index(&cat,&race)==0);
     race.laps=1;assert(lan_event_index(&cat,&race)<0);race.laps=11;assert(lan_event_index(&cat,&race)<0);
     race.laps=2;race.reverse=1;assert(lan_event_index(&cat,&race)<0);
@@ -155,7 +166,7 @@ static void supported_room(int mode) {
     Lan *a=lan_create(),*b=lan_create();lan_test_lobby(a,b);
     FeLan host={.net=a,.cat=&cat,.in_room=1},guest={.net=b,.cat=&cat,.in_room=1};
     for(int laps=point?1:2;laps<=(point?1:10);laps++) {
-        LanRace race={.event=(uint32_t)cat.ev[0].id,.laps=(uint8_t)laps};
+        LanRace race={.event=(uint32_t)cat.ev[0].id,.kind=(uint8_t)cat.ev[0].kind,.laps=(uint8_t)laps};
         assert(lan_event_index(&cat,&race)==0 && lan_set_race(a,&race));
         unsigned char packet[LAN_PACKET],from[4]={127,0,0,1};size_t n=lan_test_packet(a,packet);
         lan_receive(b,packet,n,from,1234,1);
@@ -174,7 +185,7 @@ static void supported_socket_room(int mode) {
     static GameCatalog cat;cat.nev=1;cat.ev[0]=(GcEvent){.id=drag?4402:downhill?4174:4701,.kind=drag?N2_RACE_DRAG:downhill?N2_RACE_DRIFT:N2_RACE_URL,.circuit=!point,.downhill=downhill};
     net[0]=lan_create();net[1]=lan_create();
     assert(lan_host(net[0],"Host","GOLF",0));
-    LanRace race={.event=(uint32_t)cat.ev[0].id,.laps=point?1:10};assert(lan_set_race(net[0],&race));
+    LanRace race={.event=(uint32_t)cat.ev[0].id,.kind=(uint8_t)cat.ev[0].kind,.laps=point?1:10};assert(lan_set_race(net[0],&race));
     assert(lan_search(net[1],lan_port(net[0])));run(.3);
     LanGame game;assert(lan_games(net[1],&game,1)==1 && game.race.laps==race.laps);
     FeLan list={.cat=&cat,.games=1,.button=1};list.game[0]=game;
@@ -183,14 +194,25 @@ static void supported_socket_room(int mode) {
     lan_set_ready(net[1],1);run(.3);
     FeLan host={.net=net[0],.cat=&cat,.in_room=1};assert(fln_can_start(&host));
     assert(lan_start(net[0],&race));run(.3);
-    for(int k=0;k<2;k++){assert(lan_state(net[k])==LAN_LOADING);lan_loaded(net[k]);}
+    LanTimedFixture timing;
+    if(lan_replay_mode(race.kind)) { lan_fixture_host(&timing,net[0],race.kind,race.laps);run(.3); }
+    for(int k=0;k<2;k++) {
+        assert(lan_state(net[k])==LAN_LOADING);
+        if(lan_replay_mode(race.kind))lan_fixture_loaded(&timing,net[k]);
+        else lan_loaded(net[k]);
+    }
     run(6);assert(lan_state(net[0])==LAN_RACE && lan_state(net[1])==LAN_RACE);
-    lan_set_score(net[0],5000);lan_set_score(net[1],1000);
-    lan_finished(net[0],200);lan_finished(net[1],100);run(.3);
+    uint32_t scores[2]={5000,1000};
+    if(!downhill){lan_set_score(net[0],scores[0]);lan_set_score(net[1],scores[1]);}
+    if(lan_replay_mode(race.kind)) {
+        if(downhill) { scores[0]=lan_fixture_drift(&timing,net[0],200);scores[1]=lan_fixture_drift(&timing,net[1],100); }
+        else { lan_fixture_finish(&timing,net[0],200);lan_fixture_finish(&timing,net[1],100); }
+        run(12);
+    } else { lan_finished(net[0],200);lan_finished(net[1],100);run(.3); }
     for(int k=0;k<2;k++)assert(lan_state(net[k])==LAN_RESULTS &&
         lan_player(net[k],1)->finish_tick<lan_player(net[k],0)->finish_tick);
-    for(int k=0;k<2;k++)assert(lan_player(net[k],0)->score==5000 &&
-        lan_player(net[k],1)->score==1000 && lan_score_after(0,1000,0,5000));
+    for(int k=0;k<2;k++)assert(lan_player(net[k],0)->score==scores[0] &&
+        lan_player(net[k],1)->score==scores[1] && lan_score_after(0,scores[1],0,scores[0]));
     lan_lobby(net[0]);run(.3);assert(lan_state(net[1])==LAN_LOBBY && lan_race(net[1])->laps==race.laps);
     lan_leave(net[1]);run(.3);assert(!lan_player(net[0],1));
     lan_destroy(net[0]);lan_destroy(net[1]);
@@ -234,6 +256,19 @@ static void assets(void) {
     const char *root=getenv("OPENUG2_DATA");if(!root || !*root)return;
     UgAssets *a=calloc(1,sizeof *a);GvScreen screen={0};char error[256];
     assert(a && ug_assets_open(a,root,NULL,error,sizeof error));
+    for(int ask=FLN_COMPARE_PIN;ask<=FLN_ROOM_OPTIONS;ask++) {
+        unsigned char example[32]={0};char message[192]="Room options";
+        GdSpec sheet;GuiDialog dialog;GvDialog view;
+        if(ask!=FLN_ROOM_OPTIONS)assert(fln_pin_text(message,sizeof message,example,ask==FLN_SHOW_PIN));
+        fln_sheet(&sheet,ask,0,message);gd_open(&dialog,&sheet);
+        assert(gv_dialog_open(&view,a,&dialog));
+        for(int frame=0;frame<20;frame++)gv_dialog_sync(&view,&dialog,40);
+        assert(view.bound && view.msg>=0 && view.scr.scene.nodes[view.msg].text_override);
+        assert(!strcmp(view.scr.scene.nodes[view.msg].text_override,message));
+        if(ask==FLN_COMPARE_PIN)assert(view.seen_focus==1 && view.b1>=0 && view.b2>=0);
+        if(ask==FLN_ROOM_OPTIONS)assert(view.seen_focus==2 && view.b3>=0);
+        gv_dialog_close(&view);
+    }
     /* A Circuit's retained two laps must not escape through Street X options. */
     static GameCatalog tracks;tracks.nev=1;
     tracks.ev[0]=(GcEvent){.id=4142,.kind=N2_RACE_STREETX,.circuit=1};
@@ -266,7 +301,7 @@ static void assets(void) {
     int entry=ug_scene_find_name(&screen.scene,0x759898cbu);assert(entry>=0);
     const UgNode *n=&screen.scene.nodes[entry];assert(fln_tap(&f,n->we+1,n->wf+1)==FLN_IN_ACCEPT);
     gv_screen_free(&screen);
-    Lan *search=lan_create();lan_test_searcher(search);unsigned char reply[LAN_PACKET],ask[14]={'O','U','G','2',9,1},from[4]={127,0,0,1};
+    Lan *search=lan_create();lan_test_searcher(search);unsigned char reply[LAN_PACKET],ask[LAN_DISCOVERY_BYTES]={'O','U','G','2',LAN_PROTOCOL,1},from[4]={127,0,0,1};
     lan_receive(host,ask,sizeof ask,from,1234,10);size_t bytes=lan_test_sent(host,reply);assert(bytes==51);reply[27]|=2;
     lan_receive(search,reply,bytes,from,1234,10);
     static GameCatalog cat;cat.nev=2;cat.ev[0]=(GcEvent){.id=4142,.kind=N2_RACE_CIRCUIT};cat.ev[1]=(GcEvent){.id=4242,.kind=N2_RACE_SPRINT};
@@ -281,6 +316,12 @@ static void assets(void) {
     f.filtered=1;f.filter=(FlnFilter){.collision=1};fln_sync(&f, 0);assert(f.games==1 && f.game[0].race.event==4142);
     f.filter.mode=1;fln_sync(&f, 0);assert(f.games==1 && f.game[0].race.event==4242);
     f.filter.restrictions=1;fln_sync(&f, 0);assert(f.games==0);f.filtered=0;fln_sync(&f, 0);assert(f.games==2);
+    /* Two different hosts can have the same room number. Keep both rows
+     * and retain the selected endpoint on the next list refresh. */
+    f.row=1;
+    lan_receive(search,reply,bytes,from,1235,10);fln_sync(&f,0);
+    assert(f.games==3 && f.row==1 && f.game[1].port==1234 && f.game[2].port==1235);
+    f.row=2;fln_sync(&f,0);assert(f.row==2);
     gv_screen_free(&screen);ug_assets_close(a);free(a);lan_destroy(search);lan_destroy(host);lan_destroy(guest);
     /* Real menu text routing and pad key activation, without a renderer or socket. */
     FeMenu *m=fem_create("/nonexistent-lan-test-data",NULL,0);assert(m && fem_test_lan_assets(m,root));
@@ -324,7 +365,7 @@ static void six_room(void) {
         f.slot=6;assert(fln_input(&f,FLN_IN_ACCEPT)==FLN_KICK && f.kick_slot==5);
         gv_screen_free(&screen);
         Lan *search=lan_create();lan_test_searcher(search);
-        unsigned char ask[14]={'O','U','G','2',LAN_PROTOCOL,1},b[LAN_PACKET],from[4]={127,0,0,1};
+        unsigned char ask[LAN_DISCOVERY_BYTES]={'O','U','G','2',LAN_PROTOCOL,1},b[LAN_PACKET],from[4]={127,0,0,1};
         lan_receive(p[0],ask,sizeof ask,from,1234,1);size_t n=lan_test_sent(p[0],b);
         lan_receive(search,b,n,from,1234,1);
         f=(FeLan){.net=search}; /* no receiver catalogue */
@@ -407,7 +448,36 @@ static void outrun_menu(void) {
     lan_destroy(a);lan_destroy(b);
 }
 
+static void fingerprint_sheets(void) {
+    char host[192],guest[192],short_text[16];
+    unsigned char example[32];
+    for(unsigned k=0;k<32;k++)example[k]=(unsigned char)k;
+    assert(!fln_pin_text(short_text,sizeof short_text,example,1) && !short_text[0]);
+    assert(fln_pin_text(host,sizeof host,example,1) && fln_pin_text(guest,sizeof guest,example,0));
+    const char *rows="^0001 0203 0405 0607^0809 0A0B 0C0D 0E0F^1011 1213 1415 1617^1819 1A1B 1C1D 1E1F^";
+    assert(strstr(host,rows) && strstr(guest,rows));
+    GdSpec sheet;GuiDialog dialog;
+    fln_sheet(&sheet,FLN_SHOW_PIN,0,host);
+    assert(sheet.single && sheet.frame && gd_message_lines(host,sheet.frame->box_w)<=sheet.frame->lines);
+    fln_sheet(&sheet,FLN_COMPARE_PIN,0,guest);
+    assert(!sheet.single && sheet.initial_focus==1 && !strcmp(sheet.label[1],"Cancel"));
+    assert(gd_message_lines(guest,sheet.frame->box_w)<=sheet.frame->lines);
+    gd_open(&dialog,&sheet);gd_input(&dialog,GD_IN_ACCEPT);gd_update(&dialog,1);
+    assert(gd_poll(&dialog)==GD_RES_SECOND);
+    gd_open(&dialog,&sheet);gd_input(&dialog,GD_IN_LEFT);gd_input(&dialog,GD_IN_ACCEPT);gd_update(&dialog,1);
+    assert(gd_poll(&dialog)==GD_RES_FIRST);
+    for(int k=0;k<2;k++) {
+        float e[4];gd_spec_button_extent(&sheet,k,e);gd_open(&dialog,&sheet);
+        assert(gd_pointer_click(&dialog,(e[0]+e[2])/2,(e[1]+e[3])/2));
+        gd_update(&dialog,1);assert(gd_poll(&dialog)==(k ? GD_RES_SECOND : GD_RES_FIRST));
+    }
+    fln_sheet(&sheet,FLN_ROOM_OPTIONS,0,"Room options");
+    assert(sheet.initial_focus==2 && !strcmp(sheet.label[1],"Room Fingerprint"));
+    gd_open(&dialog,&sheet);gd_input(&dialog,GD_IN_DOWN);gd_input(&dialog,GD_IN_ACCEPT);gd_update(&dialog,1);
+    assert(gd_poll(&dialog)==GD_RES_SECOND);
+}
 int main(int argc, char **argv) {
+    fingerprint_sheets();
     outrun_menu(); edit_room(); refused_modes(); drag_menu(); supported_room(0); supported_room(1); supported_room(2); passwords(); filters(); assets(); six_room();
     if (argc == 2 && !strcmp(argv[1], "--no-sockets")) { puts("fe-lan-test: socket-free Outrun menus/start, password, filter, chat, assets and room edit ok"); return 0; }
     refused_socket_modes(); supported_socket_room(0); supported_socket_room(1); supported_socket_room(2);
@@ -430,7 +500,7 @@ int main(int argc, char **argv) {
     fln_input(&guest, FLN_IN_RIGHT); fln_input(&guest, FLN_IN_RIGHT); assert(guest.button == 3);      /* Filter */
     assert(fln_input(&guest, FLN_IN_BACK) == FLN_BACK);
     /* one game found */
-    assert(lan_host(net[0], "Host", "RX8", 0)); lan_set_ready(net[0], 1); lan_set_race(net[0], &(LanRace){.event = 4142, .laps = 2});
+    assert(lan_host(net[0], "Host", "RX8", 0)); lan_set_ready(net[0], 1); lan_set_race(net[0], &(LanRace){.event = 4142, .kind = N2_RACE_CIRCUIT, .laps = 2});
     assert(lan_search(net[1], lan_port(net[0]))); run(.3);
     guest.games = lan_games(net[1], guest.game, LAN_FOUND); assert(guest.games == 1 && guest.game[0].race.event == 4142);
     guest.button = 0; assert(!fln_tap(&guest, 0, -99) && guest.button == 1);                          /* first tap selects, second joins */
@@ -473,7 +543,7 @@ int main(int argc, char **argv) {
     lan_set_race(net[0], &(LanRace){.event = 1, .laps = 2}); run(.3); assert(fln_event(&guest) == -1);           /* a course this copy lacks */
     lan_set_ready(net[1], 0); run(.3); guest.slot = 0;
     fln_input(&guest, FLN_IN_ACCEPT); run(.3); assert(!lan_player(net[0], 1)->ready && !fln_can_start(&host));      /* no Ready, no Start for it */
-    lan_set_race(net[0], &(LanRace){.event = 4142, .laps = 2}); run(.3); assert(fln_event(&guest) == 0);
+    lan_set_race(net[0], &(LanRace){.event = 4142, .kind = N2_RACE_CIRCUIT, .laps = 2}); run(.3); assert(fln_event(&guest) == 0);
     assert(lan_start(net[0], lan_race(net[0]))); run(.3);
     fln_sync(&host, 0); fln_countdown(&guest);
     assert(!node[0].app_hidden && !(object[0].flags & UG_OF_INVISIBLE) && node[0].text_override == host.countdown);

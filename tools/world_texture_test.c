@@ -696,6 +696,121 @@ static void test_sliced_batches(void) {
     assert(glGetError()==GL_NO_ERROR);
 }
 
+/* Compare a standalone upload with the matching range in a shared page. */
+static void assert_same_buffer_range(GLenum target, RhiBuffer standalone,
+                                     RhiBuffer shared, size_t offset) {
+    GLuint a=rhi_gl_buffer_name(standalone), b=rhi_gl_buffer_name(shared);
+    GLint na=0, nb=0;
+    glBindBuffer(target,a);glGetBufferParameteriv(target,GL_BUFFER_SIZE,&na);
+    glBindBuffer(target,b);glGetBufferParameteriv(target,GL_BUFFER_SIZE,&nb);
+    assert(na>0 && offset<=(size_t)nb && (size_t)na<=(size_t)nb-offset);
+    void *pa=malloc((size_t)na),*pb=malloc((size_t)na);assert(pa && pb);
+    glBindBuffer(target,a);glGetBufferSubData(target,0,na,pa);
+    glBindBuffer(target,b);glGetBufferSubData(target,(GLintptr)offset,na,pb);
+    assert(!memcmp(pa,pb,(size_t)na));free(pa);free(pb);
+}
+
+static void test_packed_batches(void) {
+    enum { N=8 };
+    N2Mesh meshes[N]={{0}};N2Scene scene={meshes,N,N};
+    float verts[N][15],bounds[N][4];uint16_t indices[3]={0,1,2};
+    unsigned char colors[N][12],modes[N]={0};
+    RhiTexture tex=test_texture(),textures[N];int direct_map[N],packed_map[N];
+    const float triangle[15]={0,0,0,0,0,4,0,0,1,0,0,4,0,0,1};
+    for(int i=0;i<N;i++) {
+        memcpy(verts[i],triangle,sizeof triangle);memset(colors[i],i+20,12);
+        for(int v=0;v<3;v++)verts[i][v*5]+=(float)i*300;
+        bounds[i][0]=(float)i*300;bounds[i][1]=0;
+        bounds[i][2]=bounds[i][0]+4;bounds[i][3]=4;
+        meshes[i].verts=verts[i];meshes[i].idx=indices;meshes[i].vcol=colors[i];
+        meshes[i].nverts=3;meshes[i].nidx=3;meshes[i].cat=N2_ROAD;
+        meshes[i].texkey=3;textures[i]=tex;packed_map[i]=-99;
+    }
+    meshes[3].prop_id=1; /* Mutable geometry keeps its own buffers. */
+    N2Batch *direct=NULL,*packed=NULL;int count=-99;
+    int nd=upload_world_batches(&scene,bounds,textures,(RhiTexture){0},&direct,NULL,direct_map,modes);
+    assert(nd==N);
+    WorldBatchUpload *job=upload_world_batches_begin(&scene,bounds,textures,(RhiTexture){0},NULL,modes);
+    assert(job && !upload_world_batches_packed_step(&job,0,&packed,&count,packed_map));
+    assert(!upload_world_batches_packed_step(&job,3,&packed,&count,packed_map));
+    assert(job && !packed && count==-99);
+    for(int i=0;i<N;i++)assert(packed_map[i]==-99);
+    assert(!upload_world_batches_packed_step(&job,3,&packed,&count,packed_map));
+    assert(job && !packed && count==-99);
+    for(int i=0;i<N;i++)assert(packed_map[i]==-99);
+    assert(upload_world_batches_packed_step(&job,3,&packed,&count,packed_map)==1);
+    assert(!job && count==nd && !memcmp(direct_map,packed_map,sizeof direct_map));
+    for(int i=0;i<N;i++) {
+        int a=direct_map[i],b=packed_map[i];
+        assert_same_buffer_range(GL_ARRAY_BUFFER,direct[a].vbo,packed[b].vbo,packed[b].vertex_offset);
+        assert_same_buffer_range(GL_ELEMENT_ARRAY_BUFFER,direct[a].ibo,packed[b].ibo,
+                                 (size_t)packed[b].first_index*sizeof(uint16_t));
+        const N2Batch *x=direct+a,*y=packed+b;
+        assert(x->index_count==y->index_count && x->texkey==y->texkey && x->tex.id==y->tex.id);
+        assert(x->unresolved==y->unresolved && x->wettable==y->wettable && x->drawmode==y->drawmode);
+        assert(x->nmesh==y->nmesh && x->emit_idx==y->emit_idx && x->nprops==y->nprops);
+        assert(!memcmp(x->scen_count,y->scen_count,sizeof x->scen_count));
+        assert(!memcmp(x->bbox_min,y->bbox_min,sizeof x->bbox_min));
+        assert(!memcmp(x->bbox_max,y->bbox_max,sizeof x->bbox_max));
+        for(int j=0;j<x->nprops;j++) {
+            assert(x->props[j].mesh==y->props[j].mesh && x->props[j].vertex==y->props[j].vertex);
+            assert(x->props[j].revision==y->props[j].revision);
+        }
+    }
+    N2Batch *p0=&packed[packed_map[0]],*p1=&packed[packed_map[1]],*p2=&packed[packed_map[2]];
+    N2Batch *prop=&packed[packed_map[3]],*p4=&packed[packed_map[4]],*p5=&packed[packed_map[5]];
+    N2Batch *p6=&packed[packed_map[6]],*p7=&packed[packed_map[7]];
+    assert(p0->buffer_refs && p0->buffer_refs==p1->buffer_refs && p1->buffer_refs==p2->buffer_refs);
+    assert(p0->vbo.id==p1->vbo.id && p0->ibo.id==p2->ibo.id);
+    assert(p1->vertex_offset && p1->first_index && p2->vertex_offset>p1->vertex_offset);
+    assert(!prop->buffer_refs && !prop->vertex_offset && !prop->first_index);
+    assert(p4->buffer_refs && p4->buffer_refs==p5->buffer_refs && p4->buffer_refs!=p0->buffer_refs);
+    assert(p6->buffer_refs && p6->buffer_refs==p7->buffer_refs && p6->buffer_refs!=p4->buffer_refs);
+    render_batch_array_free(&direct,&nd);
+
+    /* Cancel an upload and inject an allocation error after a completed page.
+     * No partial output may escape and all earlier page handles must die. */
+    for(int failure=0;failure<2;failure++) {
+        N2Batch *out=NULL;int n=-99;
+        job=upload_world_batches_begin(&scene,bounds,textures,(RhiTexture){0},NULL,modes);assert(job);
+        assert(!upload_world_batches_packed_step(&job,6,&out,&n,NULL));
+        assert(job && !out && n==-99);
+        GLint vbo=0,ibo=0;glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&vbo);
+        glGetIntegerv(GL_ELEMENT_ARRAY_BUFFER_BINDING,&ibo);
+        assert(glIsBuffer((GLuint)vbo) && glIsBuffer((GLuint)ibo));
+        if(failure) {
+            glEnable(0xdeadbeefu);
+            assert(upload_world_batches_packed_step(&job,3,&out,&n,NULL)==-1);
+            assert(!job && !out && n==-99);
+        } else upload_world_batches_cancel(&job);
+        assert(!job && !glIsBuffer((GLuint)vbo) && !glIsBuffer((GLuint)ibo));
+        upload_world_batches_cancel(&job);
+    }
+
+    /* A page stays alive until its last referencing batch is retired. */
+    WorldResident *r=calloc(1,sizeof *r);assert(r);
+    r->resources.ordinary=packed;r->resources.ordinary_count=count;
+    GLuint vbo[N],ibo[N];
+    for(int i=0;i<N;i++) {
+        vbo[i]=rhi_gl_buffer_name(packed[i].vbo);ibo[i]=rhi_gl_buffer_name(packed[i].ibo);
+        assert(glIsBuffer(vbo[i]) && glIsBuffer(ibo[i]));
+    }
+    for(int left=N-1;left>=0;left--) {
+        assert(world_resident_retire_step(&r,1)==(left==0));
+        for(int i=0;i<N;i++) {
+            int alive=0;
+            for(int j=0;j<left;j++)if(vbo[i]==vbo[j])alive=1;
+            assert(!!glIsBuffer(vbo[i])==alive);
+            alive=0;
+            for(int j=0;j<left;j++)if(ibo[i]==ibo[j])alive=1;
+            assert(!!glIsBuffer(ibo[i])==alive);
+        }
+        if(left)assert(r && r->resources.ordinary_count==left);
+        else assert(!r);
+    }
+    rhi_texture_destroy(tex);assert(glGetError()==GL_NO_ERROR);
+}
+
 /* A batch is "missing art" only when EVERY member asked for a texture. The old
    gate read the FIRST member's texkey, so in a cell that mixes an authored
    untextured mesh with one whose texture failed to resolve, whether the whole
@@ -770,6 +885,26 @@ static void test_sliced_u16_limit(void) {
     glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,rhi_gl_buffer_name(out[map[0]].ibo));
     glGetBufferSubData(GL_ELEMENT_ARRAY_BUFFER,0,sizeof packed,packed);
     assert(packed[2]==39999 && packed[3]==40000 && packed[5]==65534);
+    render_batch_array_free(&out,&count);
+
+    /* A full 65,535-vertex run stays dedicated even with another run in
+     * the same step. A page's byte cap includes the index data as well. */
+    job=upload_world_batches_begin(&scene,bounds,textures,(RhiTexture){0},NULL,NULL);
+    assert(job && upload_world_batches_packed_step(&job,3,&out,&count,map)==1);
+    assert(count==2 && !out[0].buffer_refs && !out[1].buffer_refs);
+    render_batch_array_free(&out,&count);
+    for(int i=1;i<3;i++) {
+        bounds[i][0]=300.0f*i;
+        bounds[i][2]=bounds[i][0]+4;
+    }
+    job=upload_world_batches_begin(&scene,bounds,textures,(RhiTexture){0},NULL,NULL);
+    assert(job && upload_world_batches_packed_step(&job,3,&out,&count,map)==1);
+    assert(count==3 && !out[map[0]].buffer_refs);
+    assert(out[map[1]].buffer_refs && out[map[1]].buffer_refs==out[map[2]].buffer_refs);
+    assert(out[map[2]].first_index==3 && out[map[2]].vertex_offset==25535*sizeof(BatchedVertex));
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER,rhi_gl_buffer_name(out[map[1]].ibo));
+    glGetBufferSubData(GL_ELEMENT_ARRAY_BUFFER,0,sizeof packed,packed);
+    assert(packed[2]==25534 && packed[3]==0 && packed[5]==2);
     render_batch_array_free(&out,&count);rhi_texture_destroy(tex);
     for(int i=0;i<3;i++)free(meshes[i].verts);
 }
@@ -895,6 +1030,7 @@ int main(void) {
     test_noise_rejects_only_mis_decodes();
     test_resident_resource_cleanup();
     test_sliced_batches();
+    test_packed_batches();
     test_sliced_collision();
     test_unresolved_batch_needs_every_member();
     test_sliced_u16_limit();

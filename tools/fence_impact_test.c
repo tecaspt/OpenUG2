@@ -123,7 +123,9 @@ int main(int argc,char **argv) {
     float panel[]={25,-8,0,0,0, 25,8,0,1,0, 25,8,4,1,1, 25,-8,4,0,1};
     float original[20];memcpy(original,panel,sizeof panel);
     uint16_t triangles[]={0,1,2,0,2,3};unsigned char colors[16]={10,20,30,255,40,50,60,255,70,80,90,255,100,110,120,255};
-    N2Mesh meshes[2]={{.verts=road,.nverts=4,.idx=triangles,.nidx=6,.cat=N2_ROAD,.scen=N2_SC_TERRAIN},
+    /* Reflectivity separates the two draws, even without textures. */
+    N2Mesh meshes[2]={{.verts=road,.nverts=4,.idx=triangles,.nidx=6,.cat=N2_ROAD,
+        .scen=N2_SC_TERRAIN,.world_solid_flags=0x40},
         {.verts=panel,.nverts=4,.idx=triangles,.nidx=6,.cat=N2_OTHER,.scen=N2_SC_WALL,.vcol=colors,
          .prop_id=0x4152344c00010002ULL}};
     N2Scene scene={meshes,2,2};float bounds[][4]={{-30,-10,100,10},{25,-8,25,8}};
@@ -157,9 +159,9 @@ int main(int argc,char **argv) {
     int panel_batch=-1,other_batch=-1;
     if(gpu) {
         RhiTexture textures[2]={{0}};count=upload_world_batches(&scene,bounds,textures,(RhiTexture){0},&batches,NULL,map,NULL);assert(count==2);
-        /* upload returns count; the scene deliberately separates ROAD and OTHER. */
         assert(batches);panel_batch=map[1];other_batch=map[0];
         assert(panel_batch!=other_batch && batches[panel_batch].nprops==1);
+        assert(batches[other_batch].wettable && !batches[panel_batch].wettable);
         glBindBuffer(GL_ARRAY_BUFFER,rhi_gl_buffer_name(batches[panel_batch].vbo));glGetBufferSubData(GL_ARRAY_BUFFER,0,sizeof before[0]*4,before);
     }
     /* A normal physics-driven racer approaches, strikes and finishes. */

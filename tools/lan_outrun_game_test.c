@@ -151,6 +151,115 @@ static void match(int count) {
     }
     for(int k=0;k<count;k++)lan_destroy(p[k]);
 }
+/* The guest remains in the race while the host's final update is skipped.
+ * The following lobby snapshot must still let the guest display the result. */
+static void missed_final_before_lobby(void) {
+    Lan *p[2]={lan_create(),lan_create()};NetRace g[2]={0};double t=1;
+    lan_test_lobby(p[0],p[1]);
+    LanRace race={.event=4091,.kind=LAN_RACE_OUTRUN,.laps=1,.seed=77,.target=10};
+    assert(lan_set_race(p[0],&race));deliver(p,2,t);
+    lan_set_ready(p[1],1);report(p,2,t);
+    assert(lan_start(p[0],lan_race(p[0])));deliver(p,2,t);
+    for(int k=0;k<2;k++) {
+        g[k].on=3;g[k].lan=p[k];g[k].now=t;
+        assert(ng_field(&g[k],(int[N_RACE_AI+1]){0})==1);
+        ng_outrun_poll(&g[k]);
+    }
+    ready(p,2,&t);
+    AiCar cars[N_RACE_AI]={0};float pos[3]={0},vel[2]={0};
+    cars[0].pos[0]=400;ng_outrun_tick(&g[0],pos,vel,0,cars,NULL);
+    const lan_outrun *final=ng_outrun(&g[0]);
+    assert(lan_state(p[0])==LAN_RESULTS && final && final->phase==LOR_MATCH_OVER);
+    assert(final->winner==0 && final->points[0]==10 && final->points[1]==6);
+    assert(lan_state(p[1])==LAN_RACE && !g[1].outrun_ended);
+    lan_lobby(p[0]);deliver(p,2,t+1);
+    assert(lan_state(p[1])==LAN_LOBBY && !ng_outrun(&g[1]));
+    ng_outrun_poll(&g[1]);
+    WRace wr={.active=1,.kind=LAN_RACE_OUTRUN};int state=1,place=0;
+    ng_outrun_finish(&g[1],&wr,&state,&place);
+    assert(state==2 && wr.finished && place==2);
+    PostRaceInfo info={0};ng_outrun_results(&g[1],&info);
+    assert(info.kind==LAN_RACE_OUTRUN && info.standing_count==2 && info.finish_place==2);
+    assert(info.standing[0].points==10 && info.standing[1].points==6);
+    for(int k=0;k<2;k++)assert(info.standing[k].name[0] && info.standing[k].car[0]);
+    assert(ng_field(&g[1],(int[N_RACE_AI+1]){0})>=0);
+    info=(PostRaceInfo){0};ng_outrun_results(&g[1],&info);assert(!info.standing_count);
+    for(int k=0;k<2;k++)lan_destroy(p[k]);
+}
+/* Keep the same position samples as the two-player clock rule test, but
+ * obtain the remote car through the game bridge and the normal packet reader. */
+static void adapter_pose(Lan **p,AiCar *cars,double t,unsigned tick,float x) {
+    LanPose pose={.tick=tick,.pos={x,0,0},.vel={20,0,0}};
+    lan_pose(p[1],&pose);report(p,2,t);
+    const LanPlayer *remote=lan_player(p[0],1);
+    assert(remote && remote->has_pose && remote->pose.tick==tick);
+    ng_drive(remote,(int)tick,&cars[0]);
+    assert(fabsf(cars[0].pos[0]-x)<.001f);
+}
+static void adapter_clock_and_points(void) {
+    Lan *p[2]={lan_create(),lan_create()};NetRace g[2]={0};double t=1;
+    lan_test_lobby(p[0],p[1]);
+    LanRace race={.event=4091,.kind=LAN_RACE_OUTRUN,.laps=1,.seed=77,.target=20,.minutes=2};
+    assert(lan_set_race(p[0],&race));deliver(p,2,t);
+    lan_set_ready(p[1],1);report(p,2,t);
+    assert(lan_start(p[0],lan_race(p[0])));deliver(p,2,t);
+    for(int k=0;k<2;k++) {
+        g[k].on=3;g[k].lan=p[k];g[k].now=t;
+        assert(ng_field(&g[k],(int[N_RACE_AI+1]){0})==1);
+    }
+    const lan_outrun *initial=ng_outrun(&g[0]);
+    assert(initial && initial->leader==0);
+    unsigned grid_winner=initial->grid[0]==1?0:1;
+    ready(p,2,&t);
+    float xy[]={-1000,0,1000,0};int next[]={1,-1};
+    AiRoadNet roads={.xy=xy,.next=next,.n=2};
+    AiCar cars[N_RACE_AI]={0};float pos[3]={0},vel[2]={20.f/PHYS_TICKRATE,0};
+    adapter_pose(p,cars,t,1,-5);
+    for(int k=1;k<3600;k++)ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    adapter_pose(p,cars,t,2,1);ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    assert(ng_outrun(&g[0])->leader==1);
+    pos[0]=-1;adapter_pose(p,cars,t,3,0);
+    for(int k=3601;k<7200;k++)ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    const lan_outrun *s=ng_outrun(&g[0]);
+    /* The current leader's interval closes only on a pass or at expiry. */
+    assert(s && s->tick==7199 && s->leader==1 && s->lead_ticks[0]==3600);
+    assert(s->lead_ticks[1]==0 && s->lead_since==3600 && s->tick-s->lead_since==3599);
+    ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    s=ng_outrun(&g[0]);
+    assert(lan_state(p[0])==LAN_LOADING && s && s->round==2 && s->leader==grid_winner);
+    assert(s->points[grid_winner]==10 && s->points[1-grid_winner]==6);
+    deliver(p,2,t);
+    for(int k=0;k<2;k++)assert(ng_field(&g[k],(int[N_RACE_AI+1]){0})==1);
+    ready(p,2,&t);
+    /* The other player takes the lead, then wins the next district. */
+    unsigned other=1-grid_winner;
+    pos[0]=other?0:1;adapter_pose(p,cars,t,4,other?1:0);
+    ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    assert(ng_outrun(&g[0])->leader==other);
+    pos[0]=other?-400:1;adapter_pose(p,cars,t,5,other?1:-400);
+    ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    s=ng_outrun(&g[0]);
+    assert(lan_state(p[0])==LAN_LOADING && s->round==3);
+    assert(s->points[0]==16 && s->points[1]==16 && s->leader==other && s->grid[other]==1);
+    deliver(p,2,t);
+    for(int k=0;k<2;k++) {
+        const lan_outrun *peer=ng_outrun(&g[k]);
+        assert(peer && peer->round==3 && peer->points[0]==16 && peer->points[1]==16);
+        assert(peer->leader==other && peer->grid[other]==1);
+        assert(ng_field(&g[k],(int[N_RACE_AI+1]){0})==1);
+    }
+    ready(p,2,&t);
+    pos[0]=other?-400:1;adapter_pose(p,cars,t,6,other?1:-400);
+    ng_outrun_tick(&g[0],pos,vel,0,cars,&roads);
+    assert(lan_state(p[0])==LAN_RESULTS && ng_outrun(&g[0])->winner==other);
+    deliver(p,2,t);
+    for(int k=0;k<2;k++) {
+        const lan_outrun *peer=ng_outrun(&g[k]);
+        assert(peer && peer->phase==LOR_MATCH_OVER && peer->winner==other);
+        assert(peer->points[other]==26 && peer->points[grid_winner]==22);
+    }
+    for(int k=0;k<2;k++)lan_destroy(p[k]);
+}
 static void departures(void) {
     Lan *p[3]={lan_create(),lan_create(),lan_create()};double t=1;
     lan_test_lobby(p[0],p[1]);lan_test_guest(p[0],p[2],5);
@@ -178,13 +287,31 @@ static void departures(void) {
     assert(lan_outrun_done(p[2]) && ng_outrun(&guest)->phase==LOR_ABORTED && lan_slot(p[2])==-1);
     ng_outrun_poll(&guest);
     WRace wr={.active=1,.kind=LAN_RACE_OUTRUN};int state=0,place=0;
+    uint32_t district=guest.outrun_end.district;
+    assert(guest.outrun_end.round==2 && guest.outrun_end.winner==LOR_NONE);
+    assert(guest.outrun_end.points[0]==10 && guest.outrun_end.points[1]==0 && guest.outrun_end.points[2]==6);
+    GameFlow flow={.enabled=1,.state=GF_WAIT_RACE};
+    assert(ng_outrun_loaded_result(&guest,&flow,&wr,district));
+    assert(!ng_outrun_loaded_result(&guest,&flow,&wr,0));
+    wr.active=0;assert(!ng_outrun_loaded_result(&guest,&flow,&wr,district));wr.active=1;
+    const int pending[]={GF_LOADING,GF_TRACK,GF_CAR,GF_ARM,GF_ARM_CHECK,GF_CLOSE};
+    for(size_t k=0;k<sizeof pending/sizeof *pending;k++) {
+        flow.state=pending[k];assert(!ng_outrun_loaded_result(&guest,&flow,&wr,district));
+    }
+    flow.state=GF_WAIT_RACE;
     ng_outrun_finish(&guest,&wr,&state,&place);assert(state==2 && place>0);
+    GfHost active={.race_active=1,.race_state=state};
+    assert(gf_step(&flow,&active,0).kind==GF_CMD_NONE && flow.state==GF_RUNNING);
+    assert(ng_outrun_loaded_result(&guest,&flow,&wr,district));
+    assert(gf_step(&flow,&active,10).kind==GF_CMD_OPEN_RESULTS && flow.state==GF_RESULTS);
+    assert(guest.outrun_end.phase==LOR_ABORTED && guest.outrun_end.winner==LOR_NONE);
+    assert(guest.outrun_end.tick==0);
     PostRaceInfo info={0};ng_outrun_results(&guest,&info);
     assert(info.standing_count==3 && info.standing[1].name[0] && info.finish_place==place);
     for(int k=0;k<3;k++)lan_destroy(p[k]);
 }
 int main(void) {
-    geometry();for(int n=2;n<=4;n++)match(n);departures();
+    geometry();for(int n=2;n<=4;n++)match(n);missed_final_before_lobby();adapter_clock_and_points();departures();
     if(getenv("OPENUG2_DATA")) {
         static PeerRoads roads;assert(peer_roads(getenv("OPENUG2_DATA"),&roads));
         assert(roads.n>1 && roads.n<=PEER_ROAD_POINTS);

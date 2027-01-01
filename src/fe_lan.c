@@ -2,6 +2,7 @@
 #include "fe_menu.h"
 #include "race.h"
 #include "lan_event.h"
+#include "lan_room.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -118,12 +119,16 @@ static void sync_list(FeLan *f) {
     int players = 0;
     LanGame found[LAN_FOUND];int total=lan_games(f->net,found,LAN_FOUND);f->games=0;
     for(int k=0;k<total;k++)if(!f->filtered || fln_filter_match(f,&found[k],&f->filter))f->game[f->games++]=found[k];
-    for (int k = 0; k < f->games; k++) { players += f->game[k].players; if (old.id && f->game[k].id == old.id) f->row = k; }
+    for (int k = 0; k < f->games; k++) { players += f->game[k].players; if (old.id && lan_same_room(&f->game[k],&old)) f->row = k; }
     if (f->row >= f->games) f->row = f->games ? f->games - 1 : 0;
     for (int k = 0; k < FLN_ROWS; k++) {
         const LanGame *g = k < f->games ? &f->game[k] : NULL;
         const GcEvent *e = g ? event_of(f, g->race.event) : NULL;
-        snprintf(f->cell[k][0], sizeof *f->cell[k], "%s", g ? g->name : "");
+        if (g) {
+            size_t n = sizeof g->name < sizeof *f->cell[k] ? sizeof g->name : sizeof *f->cell[k];
+            memcpy(f->cell[k][0], g->name, n);
+            f->cell[k][0][n - 1] = 0;
+        } else f->cell[k][0][0] = 0;
         if (g) snprintf(f->cell[k][1], sizeof *f->cell[k], "%d/%d", g->players, lan_capacity(g->race.event,g->race.kind)); else f->cell[k][1][0] = 0;
         if (!g) f->cell[k][2][0] = 0;
         else if (g->ms < 999) snprintf(f->cell[k][2], sizeof *f->cell[k], "%dms", g->ms);
@@ -175,8 +180,30 @@ static const LanPlayer *listed(const FeLan *f, int row) {
     for (int k = 0; k < LAN_PLAYERS; k++) { const LanPlayer *p = lan_player(f->net, k); if (p && !row--) return p; }
     return NULL;
 }
+/* Four equal rows, eight bytes each. The two screens show every digit in
+ * the same order. GenericDialog_LARGE has room for six lines. */
+int fln_pin_text(char *dst,size_t cap,const unsigned char pin[32],int host) {
+    static const char digits[]="0123456789ABCDEF";
+    if(!dst || !cap || !pin)return 0;
+    char rows[80];size_t at=0;
+    for(int k=0;k<32;k++) {
+        if(!(k%8))rows[at++]='^';
+        else if(!(k%2))rows[at++]=' ';
+        rows[at++]=digits[pin[k]>>4];rows[at++]=digits[pin[k]&15];
+    }
+    int n=snprintf(dst,cap,"%s%.*s^%s",host?"Room fingerprint":"Check the host's screen",
+                   (int)at,rows,host?"Show all four lines to guests.":"Do all four lines match?");
+    if(n<0 || (size_t)n>=cap){dst[0]=0;return 0;}
+    return 1;
+}
 void fln_sheet(GdSpec *spec, int ask, uint32_t key, const char *message) {
-    gd_spec(spec, ask==4?GD_DELETE_PROFILE:GD_DEFAULTS, NULL);
+    gd_spec(spec, ask==4 || ask==FLN_ROOM_OPTIONS ? GD_DELETE_PROFILE : GD_DEFAULTS, NULL);
+    if(ask==FLN_ROOM_OPTIONS) {
+        spec->message_key=0;spec->message=message;
+        spec->label_key[0]=0;spec->label[0]="Change Event";
+        spec->label_key[1]=0;spec->label[1]="Room Fingerprint";
+        spec->label_key[2]=0x541389e5u;spec->label[2]="Cancel";spec->initial_focus=2;return;
+    }
     if(ask==4){
         spec->message_key=key;spec->message=message;
         spec->label_key[0]=0x35aaa91cu;spec->label[0]="Kick Player";
@@ -189,7 +216,10 @@ void fln_sheet(GdSpec *spec, int ask, uint32_t key, const char *message) {
     spec->label[0] = ask == 4 ? "Kick Player" : ask == 5 ? "Change Event" : "OK";
     if (ask == 5) spec->label_key[0] = 0; /* port choice: no traced original edit control */
     if (ask == 2 || ask == 4 || ask == 5) { spec->label_key[1] = 0x541389e5u; spec->label[1] = "Cancel"; spec->initial_focus = 1; }
-    else spec->single = 1;
+    else if(ask==FLN_COMPARE_PIN) {
+        spec->single=0;spec->label_key[0]=0;spec->label[0]="Match";
+        spec->label_key[1]=0x541389e5u;spec->label[1]="Cancel";spec->initial_focus=1;
+    } else spec->single = 1;
 }
 uint32_t fln_notice_key(int why) {
     return why == LAN_WHY_KICKED ? 0x7d162708u : why == LAN_WHY_TOO_FEW ? 0xd616e55au : 0;

@@ -152,6 +152,40 @@ static void read_gauges(Hud *h, const HudState *s, unsigned char *pixels) {
     glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
 }
 
+extern int hud_test_text_pixels(Hud *,const char *,int,int,int,int,int,unsigned *);
+static void text_batch_pixels(Hud *h) {
+    static unsigned char reference[640*480*4],batched[640*480*4];
+    const int lengths[]={63,64,65,129};
+    HudState state={0};state.racing=1;state.race_kind=N2_RACE_CIRCUIT;state.circuit=1;
+    hud_set_split(h,2);hud_set_split_outrun(h,0);
+    glViewport(0,0,640,480);hud_draw(h,NULL,NULL,&state,640,480);
+    for(int tint=0;tint<2;tint++)for(int k=0;k<5;k++) {
+        char value[140],label[128];int missing=k==4;
+        if(missing)snprintf(value,sizeof value,"AAAAA \xf4\x8f\xbf\xbf AAA AAA");
+        else {memset(value,'A',(size_t)lengths[k]);value[lengths[k]]=0;}
+        unsigned draws[2]={0};int ok[2];
+        for(int pass=0;pass<2;pass++) {
+            glViewport(0,0,640,480);glDisable(GL_SCISSOR_TEST);
+            glColorMask(GL_TRUE,GL_TRUE,GL_TRUE,GL_TRUE);
+            glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+            ok[pass]=hud_test_text_pixels(h,value,tint,missing,pass==0,640,480,&draws[pass]);
+            glReadPixels(0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,pass?batched:reference);
+        }
+        snprintf(label,sizeof label,"text %d tint %d resolves installed font",missing?0:lengths[k],tint);
+        check(ok[0] && ok[1],label);
+        size_t lit=0;for(size_t i=0;i<sizeof reference;i+=4)
+            lit+=(reference[i] || reference[i+1] || reference[i+2])!=0;
+        snprintf(label,sizeof label,"text %d tint %d draws visible pixels",missing?0:lengths[k],tint);
+        check(lit>0,label);
+        snprintf(label,sizeof label,"text %d tint %d matches one-glyph draws",missing?0:lengths[k],tint);
+        check(!memcmp(reference,batched,sizeof reference),label);
+        if(!missing) {
+            snprintf(label,sizeof label,"text %d tint %d uses expected draw counts",lengths[k],tint);
+            check(draws[0]==(unsigned)lengths[k] && draws[1]==(unsigned)(lengths[k]+63)/64,label);
+        }
+    }
+}
+
 /* 1P must be untouched: the same handle without hud_set_split loads the 1P packages
  * again, with the needle and the free-roam minimap the 2P layouts do not carry. */
 static void one_player(Hud *h) {
@@ -344,6 +378,7 @@ int main(int argc, char **argv) {
     hud_free(&view);
     check(!view, "hud_free(&view) clears the handle and leaves the owner's resources alone");
     one_player(owner);
+    text_batch_pixels(owner);
     hud_free(&owner);
     printf("hud_split_test: %d checks, %d failed\n", checks, failed);
     return failed ? 1 : 0;

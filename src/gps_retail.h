@@ -3,7 +3,14 @@
 #include "road_sectors.h"
 
 typedef struct { float x, y, z; } GpsRetailPoint;
-typedef struct { int16_t index[2], sector[2]; uint32_t flags; } GpsRetailConnection;
+typedef struct {
+    int16_t index[2], sector[2];
+    uint32_t flags;      /* branch types used by the GPS search */
+    uint32_t raw_flags;  /* event direction and original link type */
+    float race_distance;
+    /* Paired signpost endpoints, separate from the normal link endpoints. */
+    int16_t choice_sector[2], choice_index[2];
+} GpsRetailConnection;
 typedef struct {
     RoadSectors roads;
     GpsRetailConnection *connections;

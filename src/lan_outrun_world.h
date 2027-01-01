@@ -47,6 +47,16 @@ static inline void ng_outrun_launch(NetRace *g,const GameCatalog *cat,GameFlow *
     /* Missing local course: leave through the ordinary network quit path. */
     lan_leave(g->lan);gf_pause_action(flow,FE_ACTION_QUIT);snprintf(g_dbg.race_error,sizeof g_dbg.race_error,"Outrun district %u unavailable",district);
 }
+/* A later district may lose the host after it is armed and before GO.
+ * Only the matching world can use the normal results flow. A pending
+ * track switch might still expose the previous district. */
+static inline int ng_outrun_loaded_result(const NetRace *g,const GameFlow *flow,
+                                           const WRace *race,uint32_t armed) {
+    return g->outrun_ended && g->outrun_end.round>1 &&
+           g->outrun_end.phase>=LOR_MATCH_OVER && g->outrun_end_own>=0 &&
+           (flow->state==GF_WAIT_RACE || flow->state==GF_RUNNING) &&
+           race->active && race->kind==LAN_RACE_OUTRUN && armed==g->outrun_end.district;
+}
 /* Results/host loss may arrive without any further simulation ticks. */
 static inline void ng_outrun_finish(const NetRace *g,WRace *race,int *state,int *place) {
     if(!g->outrun_ended || !race->active || race->kind!=LAN_RACE_OUTRUN)return;

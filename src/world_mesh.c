@@ -72,9 +72,9 @@ void render_world_map(const WorldMeshBatch *batches, uint32_t n,
     for (uint32_t k = 0; k < n; k++) {
         const WorldMeshBatch *b = &batches[k];
         if (!b->vbo.id || !b->index_count) continue;   /* skip empty/disabled sections */
-        rhi_cmd_bind_vertex_buffer(0, b->vbo, 0);
+        rhi_cmd_bind_vertex_buffer(0, b->vbo, b->vertex_offset);
         rhi_cmd_bind_index_buffer(b->ibo);
-        rhi_cmd_draw_indexed(b->index_count, 0);
+        rhi_cmd_draw_indexed(b->index_count, b->first_index);
     }
 
     if (wire) rhi_cmd_set_wireframe(0);

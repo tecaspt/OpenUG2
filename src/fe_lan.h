@@ -8,6 +8,8 @@
 #include "lan.h"
 #define FLN_ROWS 15                      /* visible games (0x4d160d) */
 #define FLN_SLOTS 6                      /* authored places in the room */
+enum { FLN_COMPARE_PIN=7, FLN_SHOW_PIN, FLN_ROOM_OPTIONS };
+int fln_pin_text(char *dst,size_t cap,const unsigned char pin[32],int host);
 enum { FLN_NONE, FLN_BACK, FLN_CREATE, FLN_JOIN, FLN_START, FLN_KICK, FLN_EDIT, FLN_FILTER, FLN_FILTER_DONE, FLN_CHAT, FLN_PRIVATE };
 enum { FLN_IN_LEFT = 1, FLN_IN_RIGHT, FLN_IN_ACCEPT, FLN_IN_BACK, FLN_IN_UP, FLN_IN_DOWN };
 typedef struct { int mode, restrictions, breaker, collision; } FlnFilter;

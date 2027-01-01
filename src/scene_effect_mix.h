@@ -1,17 +1,17 @@
-/* Thunder follows the global scene output and its speech gate. */
-#ifndef OPENUG2_THUNDER_MIX_H
-#define OPENUG2_THUNDER_MIX_H
+/* Thunder and the crash camera share one output and one speech gate. */
+#ifndef OPENUG2_SCENE_EFFECT_MIX_H
+#define OPENUG2_SCENE_EFFECT_MIX_H
 #include "city_ambience_control.h"
 #include "traffic_mix.h"
 
-typedef struct ThunderMix {
-    int output,trim,master;
+typedef struct SceneEffectMix {
+    int output,thunder_trim,crash_trim,has_crash,master;
     float engine_gain;
     WindZone speech;
-} ThunderMix;
-static inline int thunder_mix_parse(const unsigned char *d,size_t n,ThunderMix *out) {
+} SceneEffectMix;
+static inline int scene_effect_mix_parse(const unsigned char *d,size_t n,SceneEffectMix *out) {
     if (!d || !out || n<0x34) return 0;
-    ThunderMix v={0};
+    SceneEffectMix v={0};
     float engine,level;
     if (!mix_output_db(d,n,1,0,&engine) || !mix_output_db(d,n,0,8,&level)) return 0;
     v.output=(int)lroundf(level*100.f);
@@ -26,7 +26,8 @@ static inline int thunder_mix_parse(const unsigned char *d,size_t n,ThunderMix *
         int trim=(int16_t)(word&65535);
         if (tag!=(0xe000u|dest*0x101u) || (seen&(1u<<dest)) || trim< -10000 || trim>0) return 0;
         seen|=1u<<dest;
-        if (dest==4) v.trim=trim;
+        if (dest==4) v.thunder_trim=trim;
+        if (dest==3) { v.crash_trim=trim; v.has_crash=1; }
     }
     if (!(seen&(1u<<4))) return 0;
     uint32_t rows;
@@ -70,24 +71,37 @@ static inline int thunder_mix_parse(const unsigned char *d,size_t n,ThunderMix *
 typedef struct {
     int slot, volume;
     float gain;
-} ThunderLevel;
+} SceneVoiceLevel;
+
+typedef struct {
+    SceneVoiceLevel thunder, crash;
+} SceneEffectLevels;
+
+static inline SceneVoiceLevel scene_voice_level(int db, float reference)
+{
+    SceneVoiceLevel v;
+    v.slot=mix_q15(db);
+    v.volume=v.slot*100/32768;
+    v.gain=v.volume/(127.f*reference);
+    return v;
+}
 
 /* Speech uses a separate player. Its gate attenuates the scene bus.
- * The stream receives an integer percentage on a 127-step control. */
-static inline ThunderLevel thunder_mix_tick(const ThunderMix *m, CityEnvelope *speech,
-                                            float dt, float master, float effects,
-                                            float speech_volume, int speaking)
+ * Each stream receives an integer percentage on a 127-step control. */
+static inline SceneEffectLevels scene_effect_mix_tick(const SceneEffectMix *m, CityEnvelope *speech,
+                                                      float dt, float master, float effects,
+                                                      float speech_volume, int speaking)
 {
-    ThunderLevel v={0};
+    SceneEffectLevels v={0};
     if (!m || !speech || !(m->engine_gain>0) || !isfinite(m->engine_gain)) return v;
     float ticks=dt>0 && isfinite(dt) ? fminf(4096,dt*60.f) : 0;
     int scale=(int)(32767.*mix_unit(master)*mix_unit(speech_volume));
     int duck=city_envelope(speech,&m->speech,speaking,ticks,scale);
     int input=traffic_volume_db(m->master,master,effects);
     if (input<=-10000) return v;
-    v.slot=mix_q15(m->output+m->trim+input+duck);
-    v.volume=v.slot*100/32768;
-    v.gain=v.volume/(127.f*m->engine_gain);
+    int bus=m->output+input+duck;
+    v.thunder=scene_voice_level(bus+m->thunder_trim,m->engine_gain);
+    if (m->has_crash) v.crash=scene_voice_level(bus+m->crash_trim,m->engine_gain);
     return v;
 }
 #endif

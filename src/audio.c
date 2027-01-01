@@ -12,6 +12,7 @@
 #include "rival_tyre.h"
 #include "wind_mix.h"
 #include "rain_mix.h"
+#include "scene_effect_mix.h"
 #include "horn_mix.h"
 #include "pass_mix.h"
 #include "traffic_effects.h"
@@ -70,6 +71,7 @@ volatile float g_speech_volume = 1.0f;
 static unsigned speech_pending;
 static Speech *speech_clip_pending, *speech_clip_active, *speech_clip_owned;
 static Speech *speech_intro;   /* shared scene stream, held while a menu owns the mix */
+enum { SCENE_INTRO, SCENE_DRAG, SCENE_THUNDER, SCENE_THUNDER_PENDING, SCENE_CRASH };
 static int scene_effect;
 static float scene_effect_gain;
 
@@ -80,24 +82,23 @@ void audio_intro_speech(SDL_AudioDeviceID device, Speech *s)
     old = speech_intro;
     speech_stop(old);
     speech_intro = s;
-    scene_effect = 0;
+    scene_effect = SCENE_INTRO;
     speech_play(s, g_speech_volume);
     if (device) SDL_UnlockAudioDevice(device);
     speech_destroy(old);
 }
 
-/* SoundFX_Select draws one of four matching rows. Avoid the last two
- * ordinals for this event, for at most 32 draws (0x738860). This host has
- * its own game-thread sequence, independent of the callback's random state. */
-static unsigned drag_failure_take(AudioDragFailure *cue)
+void audio_end_intro(SDL_AudioDeviceID device)
 {
-    unsigned take = 0;
-    for (int attempt = 0; attempt < 32; ++attempt) {
-        cue->rng = cue->rng * 1664525u + 1013904223u;
-        take = cue->rng >> 30;
-        if (take + 1 != cue->recent[0] && take + 1 != cue->recent[1]) break;
+    Speech *old = NULL;
+    if (device) SDL_LockAudioDevice(device);
+    if (scene_effect == SCENE_INTRO) {
+        old = speech_intro;
+        speech_intro = NULL;
+        speech_stop(old);
     }
-    return take;
+    if (device) SDL_UnlockAudioDevice(device);
+    speech_destroy(old);
 }
 
 /* This file is small. Load it with the cue, never in the callback. */
@@ -116,34 +117,55 @@ static float drag_failure_gain(const char *root)
     return gain;
 }
 
-void audio_drag_prepare(AudioDragFailure *cue, const char *root)
+static void release_drag_takes(AudioSceneEffects *cue)
 {
-    speech_destroy(cue->clip);
-    cue->clip = NULL;
-    if (root) {
-        cue->take = drag_failure_take(cue);
-        cue->clip = speech_load_blown_engine(root, cue->take);
-        if (cue->clip) cue->gain = drag_failure_gain(root);
+    for (unsigned i = 0; i < 4; i++) {
+        speech_destroy(cue->drag[i]);
+        cue->drag[i] = NULL;
     }
+    cue->drag_ready = 0;
 }
 
-int audio_drag_failure(SDL_AudioDeviceID device, AudioDragFailure *cue)
+void audio_drag_prepare(AudioSceneEffects *cue, const char *root)
 {
-    if (!device || !cue->clip) return 0;
+    if (!cue) return;
+    release_drag_takes(cue);
+    if (!root) return;
+
+    for (unsigned i = 0; i < 4; i++) {
+        cue->drag[i] = speech_load_blown_engine(root, i);
+        if (cue->drag[i]) cue->drag_ready = 1;
+    }
+    if (cue->drag_ready) cue->gain = drag_failure_gain(root);
+}
+
+int audio_drag_failure(SDL_AudioDeviceID device, AudioSceneEffects *cue)
+{
+    if (!device || !cue || !cue->drag_ready) return 0;
+    SceneDraw next = cue->draw;
+    unsigned take = scene_draw(&next, 4);
     SDL_LockAudioDevice(device);
     Speech *old = speech_intro;
-    if (speech_voice(old) || !speech_play(cue->clip, 1)) {
+    if (speech_voice(old)) {
         SDL_UnlockAudioDevice(device);
         return 0;
     }
-    speech_intro = cue->clip;
-    scene_effect = 1;
+    if (take >= 4 || !speech_play(cue->drag[take], 1)) {
+        SDL_UnlockAudioDevice(device);
+        /* A corrupt take cannot be repaired by retrying every physics tick. */
+        release_drag_takes(cue);
+        return 0;
+    }
+    speech_intro = cue->drag[take];
+    scene_effect = SCENE_DRAG;
     scene_effect_gain = cue->gain;
-    cue->clip = NULL;
+    cue->drag[take] = NULL;
+    cue->take = take;
+    cue->draw = next;
     SDL_UnlockAudioDevice(device);
+
     speech_destroy(old);
-    cue->recent[1] = cue->recent[0];
-    cue->recent[0] = cue->take + 1;
+    release_drag_takes(cue);
     return 1;
 }
 
@@ -187,13 +209,20 @@ void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues)
     SDL_UnlockAudioDevice(device);
 }
 
+/* Requires the device lock. Scene effects do not duck themselves. */
+static int speech_playing_locked(void)
+{
+    int active = speech_voice(speech_clip_active) != 0;
+    for (int cue = 0; !active && cue < SPEECH_CUE_COUNT; cue++)
+        active = speech_voice(g_speech[cue]) != 0;
+    return active;
+}
+
 int audio_speech_playing(SDL_AudioDeviceID device)
 {
     if (!device) return 0;
     SDL_LockAudioDevice(device);
-    int active = speech_voice(speech_clip_active) != 0;
-    for (int cue = 0; !active && cue < SPEECH_CUE_COUNT; cue++)
-        active = speech_voice(g_speech[cue]) != 0;
+    int active = speech_playing_locked();
     SDL_UnlockAudioDevice(device);
     return active;
 }
@@ -1720,6 +1749,7 @@ typedef struct {
     float wind_reference;
     RainMix rain;
     float rain_reference;
+    SceneEffectMix scene;
     HornMix horn;
     PassMix passing;
     float traffic_reference;
@@ -1745,6 +1775,7 @@ static int parse_game_mix(GameplayMix *out, const unsigned char *data, size_t n)
         out->wind_reference=powf(10.f,-out->wind.engine_db/20.f);
     if (rain_mix_parse(data,n,&out->rain))
         out->rain_reference=powf(10.f,-out->rain.engine_db/20.f);
+    scene_effect_mix_parse(data,n,&out->scene);
     int horn=horn_mix_parse(data,n,&out->horn);
     int passing=pass_mix_parse(data,n,&out->passing);
     if (horn || passing) {
@@ -1818,6 +1849,78 @@ void audio_rain_frame(SDL_AudioDeviceID device,float intensity,float dt,float ma
     SDL_LockAudioDevice(device);
     sfg_rain_update(g_sfx_game,&game_mix->rain,boosted_environment(),master,effects,engine,intensity,dt);
     SDL_UnlockAudioDevice(device);
+}
+
+/* An accepted crash camera can replace thunder or a Drag failure.
+ * The scene loader and another camera voice keep their stream. */
+static int camera_can_start_locked(int playing)
+{
+    return !playing || scene_effect == SCENE_THUNDER || scene_effect == SCENE_DRAG;
+}
+
+AudioSceneStart audio_scene_frame(SDL_AudioDeviceID device, AudioSceneEffects *cue,
+                                  const char *root, float dt, float rain, int loading,
+                                  int crash_camera, float master, float effects, float speech_volume)
+{
+    if (!device || !cue || !isfinite(dt) || dt <= 0) return AUDIO_SCENE_NONE;
+    SDL_LockAudioDevice(device);
+    if (g_audio_menu_only || replay_active || g_audio_sink.fill) {
+        SDL_UnlockAudioDevice(device);
+        return AUDIO_SCENE_NONE;
+    }
+    int playing = speech_voice(speech_intro) != 0;
+    SceneEffectLevels level = scene_effect_mix_tick(&game_mix->scene, &cue->speech_gate, dt,
+                                                    master, effects, speech_volume, speech_playing_locked());
+    if (scene_effect == SCENE_THUNDER) scene_effect_gain = level.thunder.gain;
+    if (scene_effect == SCENE_CRASH) scene_effect_gain = level.crash.gain;
+    int crash = crash_camera && !loading;
+    ThunderRequest request = thunder_clock_tick(&cue->clock, &cue->delay_seed,
+                                                dt, rain, loading, playing || crash);
+    if (scene_effect == SCENE_THUNDER_PENDING || !(game_mix->scene.engine_gain > 0) || !root)
+        request = THUNDER_NONE;
+    int crash_allowed = crash && root && game_mix->scene.has_crash &&
+                        game_mix->scene.engine_gain > 0 && camera_can_start_locked(playing);
+    /* Retire completed effects even during a long dry spell. */
+    Speech *finished = NULL;
+    if (!playing && (scene_effect == SCENE_THUNDER || scene_effect == SCENE_DRAG ||
+                     scene_effect == SCENE_CRASH || request == THUNDER_HEAVY)) {
+        finished = speech_intro;
+        speech_intro = NULL;
+        scene_effect = SCENE_INTRO;
+    }
+    /* The heavy request has no voice. It waits for a higher priority scene. */
+    if (request == THUNDER_HEAVY) scene_effect = SCENE_THUNDER_PENDING;
+    SDL_UnlockAudioDevice(device);
+    if (finished) speech_destroy(finished);
+    if (crash && !crash_allowed) return AUDIO_SCENE_NONE;
+    if (!crash && request != THUNDER_LIGHT)
+        return request == THUNDER_HEAVY ? AUDIO_SCENE_HEAVY : AUDIO_SCENE_NONE;
+
+    /* Load one take outside the lock. Commit the draw only after it starts. */
+    SceneDraw next = cue->draw;
+    unsigned count = crash ? SPEECH_CRASH_TAKES : SPEECH_THUNDER_TAKES;
+    unsigned take = scene_draw(&next, count);
+    if (take >= count) return AUDIO_SCENE_NONE;
+    Speech *clip = crash ? speech_load_crash_camera(root, take) : speech_load_thunder(root, 0, take);
+    if (!clip) return AUDIO_SCENE_NONE;
+    SDL_LockAudioDevice(device);
+    playing = speech_voice(speech_intro) != 0;
+    if ((!crash && (scene_effect == SCENE_THUNDER_PENDING || playing)) ||
+        (crash && !camera_can_start_locked(playing)) ||
+        !speech_play(clip, 1)) {
+        SDL_UnlockAudioDevice(device);
+        speech_destroy(clip);
+        return AUDIO_SCENE_NONE;
+    }
+    Speech *old = speech_intro;
+    speech_intro = clip;
+    scene_effect = crash ? SCENE_CRASH : SCENE_THUNDER;
+    scene_effect_gain = crash ? level.crash.gain : level.thunder.gain;
+    cue->take = take;
+    cue->draw = next;
+    SDL_UnlockAudioDevice(device);
+    speech_destroy(old);
+    return crash ? AUDIO_SCENE_CRASH : AUDIO_SCENE_LIGHT;
 }
 
 void audio_traffic_effects_frame(SDL_AudioDeviceID device,const struct TrafficSoundFrame *frame,float dt,int reset) {
@@ -2184,9 +2287,12 @@ static void mix_music(int n, int menu, float gain) {
     else mix_bus_at(n, gain);
 }
 static void mix_speech(int n, int intro) {
-    /* Keep a live failure at its current position during replay. */
+    /* Hold live scene effects at their current position during replay. */
     if (intro && scene_effect && replay_active) return;
-    float gain = intro && scene_effect ? g_sfx_master * scene_effect_gain : 1;
+    float gain = 1;
+    if (intro && scene_effect == SCENE_DRAG) gain = g_sfx_master * scene_effect_gain;
+    if (intro && (scene_effect == SCENE_THUNDER || scene_effect == SCENE_CRASH))
+        gain = g_sfx_master > 0 ? scene_effect_gain : 0;
     if (output_channels == 2) {
         if (intro) speech_render_stereo(speech_intro, g_bus, n);
         else {

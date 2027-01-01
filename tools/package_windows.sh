@@ -4,6 +4,7 @@ set -euo pipefail
 if [[ ${MSYSTEM:-} != UCRT64 || -z ${MINGW_PREFIX:-} ]]; then
     echo 'Run this script inside MSYS2 UCRT64.' >&2; exit 1
 fi
+source tools/lan_tls_notices.sh
 stage=${1:-build/windows-ucrt64}
 # Refuse to mix a previous package with this build.
 mkdir "$stage"
@@ -34,6 +35,9 @@ mkdir "$stage/licenses"
 cp -R "$MINGW_PREFIX/share/licenses/." "$stage/licenses/"
 cp third_party/imgui/LICENSE.txt "$stage/licenses/ImGui.txt"
 cp LICENSE "$stage/licenses/OpenUG2.txt"
+if [[ -n $lan_notices_dir ]]; then
+    cp "$lan_notices_dir/MBEDTLS-LICENSE.txt" "$lan_notices_dir/TF-PSA-CRYPTO-LICENSE.txt" "$stage/licenses/"
+fi
 cp docs/WINDOWS.md "$stage/BUILD-AND-RUN.md"
 printf 'revision=%s\nvariant=DebugUI (OpenGL); experimental Vulkan offscreen\n' \
     "$(git rev-parse HEAD)" > "$stage/BUILD.txt"

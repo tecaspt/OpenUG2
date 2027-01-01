@@ -2,6 +2,7 @@
 """Bundle a single-architecture macOS test binary and its private dylibs."""
 import argparse
 from collections import deque
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -10,6 +11,25 @@ import tempfile
 
 
 SYSTEM_PREFIXES = ('/System/Library/', '/usr/lib/')
+
+
+def room_notices():
+    """Resolve staged static-library notices before creating a package."""
+    notices = os.environ.get('LAN_TLS_NOTICES')
+    prefix = os.environ.get('LAN_TLS_PREFIX')
+    if notices:
+        directory = Path(notices)
+    elif prefix:
+        directory = Path(prefix).parent / 'lan-notices'
+    elif Path('build/lan-tls/prefix/lib/libmbedtls.a').is_file():
+        directory = Path('build/lan-tls/lan-notices')
+    else:
+        return ()
+    paths = tuple(directory / name for name in ('MBEDTLS-LICENSE.txt', 'TF-PSA-CRYPTO-LICENSE.txt'))
+    for path in paths:
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f'Room library notice is missing or empty: {path}')
+    return paths
 
 
 def run(*args):
@@ -97,16 +117,22 @@ def dependency_graph(executable, extra_libraries=()):
 
 
 def dependency_license(source):
-    # Homebrew stores formula licenses beside lib/, including in Cellar paths.
+    # Homebrew stores formula licenses beside lib/. Stop at that prefix
+    # so a missing notice cannot silently pick up the project's license.
+    prefix = next((p.parent for p in source.parents if p.name in ('lib', 'lib64')),
+                  source.parent)
     for parent in source.parents:
         for filename in ('LICENSE', 'LICENSE.txt', 'COPYING', 'COPYING.txt'):
             candidate = parent / filename
-            if candidate.is_file():
+            if candidate.is_file() and candidate.stat().st_size:
                 return candidate
+        if parent == prefix:
+            break
     raise ValueError(f'No dependency license found for {source}')
 
 
 def package(binary, output, readme, revision=None, extra_libraries=()):
+    notices = room_notices()
     binary = binary.resolve(strict=True)
     readme = readme.resolve(strict=True)
     architectures = run('lipo', '-archs', str(binary)).split()
@@ -138,6 +164,8 @@ def package(binary, output, readme, revision=None, extra_libraries=()):
                 shutil.copy2(license_path, bundle / 'licenses' / (source.name + '.LICENSE.txt'))
         shutil.copy2(project / 'LICENSE', bundle / 'LICENSE')
         shutil.copy2(project / 'third_party/imgui/LICENSE.txt', bundle / 'licenses/imgui.LICENSE.txt')
+        for notice in notices:
+            shutil.copy2(notice, bundle / 'licenses' / notice.name)
         shutil.copy2(readme, bundle / 'README.md')
         (bundle / 'BUILD.txt').write_text(f'OpenUG2 macOS test build\nRevision: {revision}\nArchitecture: {arch}\n', encoding='utf-8')
         for source, target in copies.items():

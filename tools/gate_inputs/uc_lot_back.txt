@@ -1,0 +1,26 @@
+# Resume a fresh career_shop_fixture for OPENUG2 UC_CAR_LOT 5 200000.
+# Run with --menu --career-place-shop UC_CAR_LOT --career-place-raw
+# and --input-script-verbose in an isolated profile directory.
+# Preview the Civic, then leave with the career Golf.
+10:key=Left
+20:key=Return
+21:wait=CAREER
+61:key=Return
+230:shot=parked.png
+240:key=Return
+255:shot=ask.png
+280:key=Left
+310:key=Return
+350:shot=entryA.png
+415:shot=entryB.png
+520:shot=entryC.png
+640:shot=after.png
+650:wait=CAREER_LOT
+725:shot=previewA.png
+740:key=Right
+775:shot=previewB.png
+790:key=Escape
+844:shot=exitA.png
+962:shot=exitB.png
+1080:shot=roam.png
+1110:quit

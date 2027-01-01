@@ -2572,7 +2572,7 @@ static void race_course_round(const AiTrafficWorld *world,const AiCar *body,N2Pa
 /* Height stays tied to the authored lane even on overlapping decks. Ambiguous
    source layers and unavailable resident ground leave the old course alone. */
 static void race_street_course(const char *root,const WEvent *event,const AiTrafficWorld *world,
-        const AiCar *body,const AiCar *cars,int count,const AiCar *player,N2Path *path,const WRace *race,float widest) {
+        const AiCar *body,const AiCar *const field[],int count,N2Path *path,const WRace *race,float widest) {
     char file[1024];snprintf(file,sizeof file,"%s/ROUTES%s/Routes%d%c.bin",root,event->reg,event->id,race_direction(world));
     long bytes=0;unsigned char *data=n2_read_file(file,&bytes);if(!data)return;
     AiRoadNet lanes={0};float *height=NULL;int capacity=0;
@@ -2600,8 +2600,8 @@ static void race_street_course(const char *root,const WEvent *event,const AiTraf
            fabsf(z[i]-authored)>1)z[i]=NAN;
     }
     AiCar envelope=*body;float worst=envelope.vehicle.accel>0?envelope.vehicle.steer:1;
-    for(int k=-1;k<count;k++) {
-        const AiCar *actor=k<0?player:cars+k;
+    for(int k=0;k<count;k++) {
+        const AiCar *actor=field[k];
         float steer=actor->vehicle.accel>0?actor->vehicle.steer:1;
         if(steer<worst){worst=steer;envelope.vehicle=actor->vehicle;}
     }
@@ -2611,8 +2611,8 @@ static void race_street_course(const char *root,const WEvent *event,const AiTraf
         path->xy[2*kept]=path->xy[2*i];path->xy[2*kept+1]=path->xy[2*i+1];kept++;
     }
     path->n=kept;ok=ai_drive_route_valid(path);
-    for(int k=-1;k<count && ok;k++) {
-        const AiCar *actor=k<0?player:cars+k;AiDrive join;
+    for(int k=0;k<count && ok;k++) {
+        const AiCar *actor=field[k];AiDrive join;
         float entry=race->grid_named?fmaxf(12,fminf(60,widest+actor->half_width)):(widest>0?widest:8);
         ok=ai_drive_join(&join,path,actor->pos,actor->head,entry);
     }
@@ -3287,7 +3287,7 @@ int ai_race_course(const char *root,const WEvent *event,N2Path *out) {
    use those samples where the loaded road and body collision support them.
    ponytail: greedy lane continuity, not an overtaking/global route planner. */
 static void race_route_refine(const char *root,const WEvent *event,
-        const AiTrafficWorld *world,const AiCar *car,const AiCar *grid,int count,N2Path *path,float *widest) {
+        const AiTrafficWorld *world,const AiCar *car,const AiCar *const grid[],int count,N2Path *path,float *widest) {
     char file[1024];snprintf(file,sizeof file,"%s/ROUTES%s/Routes%d%c.bin",root,event->reg,event->id,race_direction(world));
     long bytes=0;unsigned char *data=n2_read_file(file,&bytes);if(!data)return;
     AiRoadNet lanes={0};float *distance=NULL,*height=NULL;int capacity=0;
@@ -3340,7 +3340,11 @@ static void race_route_refine(const char *root,const WEvent *event,
     if(event->circuit){xy[2*points-2]=xy[0];xy[2*points-1]=xy[1];}
     N2Path refined={xy,points};ok=samples && ai_drive_route_valid(&refined);
     for(int k=0;k<count && ok;k++) {
-        AiDrive drive;ok=ai_drive_init(&drive,&refined,grid[k].pos,grid[k].head);
+        AiDrive drive;
+        if(world->race_humans && race_uses_shared_course(event->info.kind)) {
+            float entry=fmaxf(12,fminf(60,*widest+grid[k]->half_width));
+            ok=ai_drive_join(&drive,&refined,grid[k]->pos,grid[k]->head,entry);
+        } else ok=ai_drive_init(&drive,&refined,grid[k]->pos,grid[k]->head);
     }
     if(ok) {
         free(path->xy);*path=refined;
@@ -3457,7 +3461,7 @@ static int race_corridor_grid_layer(const AiRoadNet *lanes,const float *height,N
 /* Recover a source spine whose branch-progress records cannot form a course.
    Lane extents bound the search; actual supports and solids validate each join. */
 static int race_corridor_course(const char *root,const WEvent *event,const AiTrafficWorld *world,
-        const AiCar *body,const AiCar *cars,int count,const AiCar *player,const WRace *race,N2Path *path,float widest) {
+        const AiCar *body,const AiCar *const field[],int count,const WRace *race,N2Path *path,float widest) {
     N2Path progress={0};
     int decoded=race_course_read(root,event,&progress,0,race_reverse(world)?world:NULL,NULL,NULL) ||
         (!event->circuit && race_course_read(root,event,&progress,1,race_reverse(world)?world:NULL,NULL,NULL));
@@ -3466,8 +3470,8 @@ static int race_corridor_course(const char *root,const WEvent *event,const AiTra
     char file[1024];snprintf(file,sizeof file,"%s/ROUTES%s/Routes%d%c.bin",root,event->reg,event->id,race_direction(world));
     long bytes=0;unsigned char *data=n2_read_file(file,&bytes);if(!data)return 0;
     AiRoadNet lanes={0};float *height=NULL;int cap=0,ok=ai_roads_read(&lanes,data,bytes,&cap,NULL,&height,NULL);free(data);
-    for(int k=-1;ok && k<count;k++){
-        const AiCar *actor=k<0?player:cars+k;
+    for(int k=0;ok && k<count;k++){
+        const AiCar *actor=field[k];
         ok=race_corridor_grid_layer(&lanes,height,world->scene,actor->pos[0],actor->pos[1],actor->pos[2],actor->half_width);
     }
     float length=0;for(int i=0;i+1<path->n;i++)length+=ai_segment(path,i);
@@ -3475,7 +3479,9 @@ static int race_corridor_course(const char *root,const WEvent *event,const AiTra
     typedef struct {float xy[2],z;double cost;int parent;} Cell;
     Cell *cells=ok && sides>0 && cols<=63 && rows>1 && rows<=4096?calloc((size_t)rows*cols,sizeof *cells):NULL;
     float *xy=cells?malloc((size_t)rows*3*sizeof *xy):NULL;ok=cells && xy;
-    float grid_offset=ai_course_lateral(path,player->pos);for(int i=0;i<count;i++)grid_offset+=ai_course_lateral(path,cars[i].pos);grid_offset/=count+1;
+    float grid_offset=ai_course_lateral(path,field[0]->pos);
+    for(int i=1;i<count;i++)grid_offset+=ai_course_lateral(path,field[i]->pos);
+    grid_offset/=count;
     for(int j=0;ok && j<rows;j++){
         float along=fminf(length,j*5),point[2],heading;ai_route_point(path,0,0,1,along,point,&heading);
         float best=INFINITY;
@@ -3489,9 +3495,9 @@ static int race_corridor_course(const char *root,const WEvent *event,const AiTra
         int reachable=0;
         for(int c=0;c<cols;c++){
             Cell *q=cells+j*cols+c;float offset=(c-sides)*spacing;
-            q->xy[0]=point[0]-sinf(heading)*offset;q->xy[1]=point[1]+cosf(heading)*offset;q->z=player->pos[2];q->cost=INFINITY;q->parent=-1;
+            q->xy[0]=point[0]-sinf(heading)*offset;q->xy[1]=point[1]+cosf(heading)*offset;q->z=field[0]->pos[2];q->cost=INFINITY;q->parent=-1;
             if(!j){
-                if(!race_ground_at(world->scene,q->xy[0],q->xy[1],player->pos[2],&q->z) || !race_pose_clear(world,body,q->xy[0],q->xy[1],q->z,heading))continue;
+                if(!race_ground_at(world->scene,q->xy[0],q->xy[1],field[0]->pos[2],&q->z) || !race_pose_clear(world,body,q->xy[0],q->xy[1],q->z,heading))continue;
                 q->cost=(offset-grid_offset)*(offset-grid_offset);reachable++;continue;
             }
             for(int c0=c-1;c0<=c+1;c0++)if(c0>=0 && c0<cols){
@@ -3515,12 +3521,12 @@ static int race_corridor_course(const char *root,const WEvent *event,const AiTra
     for(int j=rows-1;ok && j>=0;j--){Cell *q=cells+j*cols+end;xy[2*j]=q->xy[0];xy[2*j+1]=q->xy[1];xy[2*rows+j]=q->z;end=q->parent;}
     N2Path candidate={xy,rows};
     AiCar envelope=*body;float worst=envelope.vehicle.accel>0?envelope.vehicle.steer:1;
-    for(int k=-1;k<count;k++){const AiCar *actor=k<0?player:cars+k;float steer=actor->vehicle.accel>0?actor->vehicle.steer:1;if(steer<worst){worst=steer;envelope.vehicle=actor->vehicle;}}
+    for(int k=0;k<count;k++){const AiCar *actor=field[k];float steer=actor->vehicle.accel>0?actor->vehicle.steer:1;if(steer<worst){worst=steer;envelope.vehicle=actor->vehicle;}}
     if(ok)race_course_round(world,&envelope,&candidate,xy+2*rows);
     int kept=1;for(int j=1;ok && j<rows;j++)if(hypotf(xy[2*j]-xy[2*kept-2],xy[2*j+1]-xy[2*kept-1])>=.01f){xy[2*kept]=xy[2*j];xy[2*kept+1]=xy[2*j+1];kept++;}candidate.n=kept;
     ok=ok && ai_drive_route_valid(&candidate);
-    for(int k=-1;ok && k<count;k++){
-        const AiCar *actor=k<0?player:cars+k;AiDrive join;
+    for(int k=0;ok && k<count;k++){
+        const AiCar *actor=field[k];AiDrive join;
         float entry=race->grid_named?fmaxf(12,fminf(60,widest+actor->half_width)):(widest>0?widest:8);
         ok=ai_drive_join(&join,&candidate,actor->pos,actor->head,entry);
     }
@@ -3589,14 +3595,30 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
         wanted=rr_opponent_count_value(world->race_options,wanted,race->ngrid);
         if(wanted<0){free(course.xy);return 0;}
     }
+    if(wanted<0 || wanted>N_RACE_AI){free(course.xy);return 0;}
+    /* Keep local actor indices for simulation. A shared human course uses
+     * the same lead car and the same order of the entire grid in each view,
+     * including the local participant when computing body clearance. */
+    int total=wanted+1,place[N_RACE_AI+1],seen=0;
+    for(int a=0;a<total && slot;a++)
+        if(slot[a]>=1 && slot[a]<=total && !(seen&(1<<slot[a])))seen|=1<<slot[a];
+        else break;
+    int assigned=seen==(((1<<total)-1)<<1);
+    int shared=humans && race_uses_shared_course(event->info.kind);
+    const AiCar *field[N_RACE_AI+1]={0};
+    for(int a=0;a<total;a++) {
+        place[a]=assigned?slot[a]:(a?a:total);
+        field[shared?place[a]-1:a]=a?&cars[a-1]:player;
+    }
     if(!rawcourse) {
-        AiCar body=*player;
+        AiCar body=*field[0];
+        memcpy(body.pos,player->pos,sizeof body.pos);
         /* The field leaves along the authored grid heading. */
         if(race->grid_named && isfinite(race->grid_heading))body.head=race->grid_heading;
-        for(int k=0;k<wanted;k++) {
-            body.half_length=fmaxf(body.half_length,cars[k].half_length);
-            body.half_width=fmaxf(body.half_width,cars[k].half_width);
-            body.height=fmaxf(body.height,cars[k].height);
+        for(int k=1;k<total;k++) {
+            body.half_length=fmaxf(body.half_length,field[k]->half_length);
+            body.half_width=fmaxf(body.half_width,field[k]->half_width);
+            body.height=fmaxf(body.height,field[k]->height);
         }
         N2Path supported={0};
         if(race_course_read(root,event,&supported,0,world,&body,&widest) ||
@@ -3622,15 +3644,11 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
     for(int attempt=0;attempt<2;attempt++) {
         if(race->grid_named && race->ngrid>0 && race->ngrid<=WORLD_MAXGRID &&
            isfinite(race->grid_heading)) {
-            int slots[N_RACE_AI+1],total=wanted+1,place[N_RACE_AI+1],seen=0;
-            for(int a=0;a<total && slot;a++)
-                if(slot[a]>=1 && slot[a]<=total && !(seen&(1<<slot[a])))seen|=1<<slot[a];
-                else break;
-            for(int a=0;a<total;a++)place[a]=seen==((1<<total)-1)<<1?slot[a]:a?a:total;
+            int slots[N_RACE_AI+1];
             if(humans && (event->info.kind==N2_RACE_DRAG || (world->race_humans>4 && event->info.kind==N2_RACE_URL))) {
                 /* A grid number owns that numbered lane, even for a short field.
                  * Never substitute another supported formation for a network field. */
-                if(seen!=((1<<total)-1)<<1){free(course.xy);return 0;}
+                if(!assigned){free(course.xy);return 0;}
                 for(int k=0;k<total;k++)slots[k]=k;
                 if(race_grid_try(event,race,world,&course,widest>0?widest:8,
                     cars,player,slots,total,total,place))count=wanted;
@@ -3685,17 +3703,18 @@ int ai_race_prepare(const char *root,const WEvent *event,WRace *race,
     }
     if(!count){*path=course;printf("race opponents: no supported clear grid slots\n");return 0;}
     *path=course;
-    AiCar envelope=cars[0];
-    for(int k=1;k<count;k++) {
-        envelope.half_length=fmaxf(envelope.half_length,cars[k].half_length);
-        envelope.half_width=fmaxf(envelope.half_width,cars[k].half_width);
-        envelope.height=fmaxf(envelope.height,cars[k].height);
+    int first=shared?0:1;
+    AiCar envelope=*field[first];
+    for(int k=first+1;k<=count;k++) {
+        envelope.half_length=fmaxf(envelope.half_length,field[k]->half_length);
+        envelope.half_width=fmaxf(envelope.half_width,field[k]->half_width);
+        envelope.height=fmaxf(envelope.height,field[k]->height);
     }
     if(!source_supported && !event->circuit && event->info.kind!=N2_RACE_UNKNOWN &&
-       race_corridor_course(root,event,world,&envelope,cars,count,player,race,path,widest))rawcourse=0;
-    if(rawcourse)race_route_refine(root,event,world,&envelope,cars,count,path,&widest);
+       race_corridor_course(root,event,world,&envelope,field,count+1,race,path,widest))rawcourse=0;
+    if(rawcourse)race_route_refine(root,event,world,&envelope,field+first,count+1-first,path,&widest);
     if(event->info.kind==N2_RACE_STREETX)
-        race_street_course(root,event,world,&envelope,cars,count,player,path,race,widest);
+        race_street_course(root,event,world,&envelope,field,count+1,path,race,widest);
     race_course_to_finish(event,race,world->scene,path);
     if(!world_race_bind_course(race,path,fmaxf(22,widest+envelope.half_width))) {
         printf("race opponents: no usable checkpoint sequence on the course\n");return 0;

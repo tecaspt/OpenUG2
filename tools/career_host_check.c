@@ -153,6 +153,21 @@ static int prepare_lot(void *ctx, const CareerState *proposed, int index)
     return p->succeed;
 }
 
+typedef struct {
+    CareerHost *host;
+    const CareerState *expected;
+    int calls, index, state_ok, succeed;
+} LotRestore;
+
+static int prepare_restore(void *ctx, const CareerState *current, int index)
+{
+    LotRestore *p = ctx;
+    p->calls++;
+    p->index = index;
+    p->state_ok = current == &p->host->st && !memcmp(current, p->expected, sizeof *current);
+    return p->succeed;
+}
+
 /* Exercise a failed save on an isolated copy, then retry at the same lot.
  * A missing directory exercises host rollback, not replacement of an existing file. */
 static void paid_lot_check(const CareerHost *original, const char *tmp, float lx, float ly)
@@ -283,6 +298,52 @@ static void paid_lot_check(const CareerHost *original, const char *tmp, float lx
               cr_owns(&loaded, before.car) && cr_owns(&loaded, paid[chosen].name) &&
               !strcmp(loaded.car, paid[chosen].name),
               "the purchased car and single charge survive reload");
+        {
+            static CareerState stable, saved_before;
+            stable = purchase.st;
+            saved_before = loaded;
+            CrOutcome outcome = purchase.outcome;
+            float spawn[4]; memcpy(spawn, purchase.spawn, sizeof spawn);
+            int spawn_valid = purchase.spawn_valid, at_shop = purchase.at_shop, pending_before = purchase.lot_pending;
+            LotRestore restore = {&purchase, &stable, 0, -1, 0, 0};
+            int restore_ok = ch_lot_restore_for_load(&purchase, models, 2, NULL, &restore);
+            CHECK(!restore_ok && restore.calls == 0 && !memcmp(&purchase.st, &stable, sizeof stable),
+                  "missing restoration callback cannot close the lot");
+            restore_ok = ch_lot_restore_for_load(&purchase, models, 1,
+                                                  prepare_restore, &restore);
+            CHECK(!restore_ok && restore.calls == 0, "missing career model index is rejected");
+            char duplicate[2][64];
+            snprintf(duplicate[0], sizeof duplicate[0], "%s", paid[chosen].name);
+            snprintf(duplicate[1], sizeof duplicate[1], "%s", paid[chosen].name);
+            restore_ok = ch_lot_restore_for_load(&purchase, duplicate, 2,
+                                                  prepare_restore, &restore);
+            CHECK(!restore_ok && restore.calls == 0, "duplicate career model is rejected");
+
+            restore_ok = ch_lot_restore_for_load(&purchase, models, 2,
+                                                  prepare_restore, &restore);
+            CHECK(!restore_ok && restore.calls == 1 && restore.index == 1 && restore.state_ok &&
+                  !memcmp(&purchase.st, &stable, sizeof stable),
+                  "even a matching stock preview must load the owned configuration");
+
+            restore.succeed = 0;
+            restore_ok = ch_lot_restore_for_load(&purchase, models, 2,
+                                                  prepare_restore, &restore);
+            CHECK(!restore_ok && restore.calls == 2 && restore.index == 1 && restore.state_ok,
+                  "unavailable preview restoration leaves the current career intact");
+            restore.succeed = 1;
+            restore_ok = ch_lot_restore_for_load(&purchase, models, 2,
+                                                  prepare_restore, &restore);
+            CHECK(restore_ok && restore.calls == 3 && restore.index == 1 && restore.state_ok,
+                  "restore can retry immediately after callback failure");
+            CHECK(!memcmp(&purchase.st, &stable, sizeof stable) &&
+                  !memcmp(&purchase.outcome, &outcome, sizeof outcome) &&
+                  !memcmp(purchase.spawn, spawn, sizeof spawn) && purchase.spawn_valid == spawn_valid &&
+                  purchase.at_shop == at_shop && purchase.lot_pending == pending_before,
+                  "restore preparation does not alter career, outcome, spawn or pending lot");
+            CHECK(cr_load_file(root, purchase.profile, &loaded) == ST_OK &&
+                  !memcmp(&loaded, &saved_before, sizeof loaded),
+                  "restore preparation does not save or change the purchased profile");
+        }
         char file[384];
         snprintf(file, sizeof file, "%s/%s", profile_dir, CR_FILE_NAME);
         CHECK(!remove(file), "remove test purchase");

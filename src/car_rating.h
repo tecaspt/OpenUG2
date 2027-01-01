@@ -5,6 +5,11 @@
 #include <stddef.h>
 #include <stdint.h>
 typedef struct CratData CratData;
+typedef struct { float cap_mps; float acceleration[64]; } CratRoadProfile;
+/* Profiles belong to d. Invalid data or class returns NULL. */
+const CratRoadProfile *crat_road_profile(const CratData *d, int class_id);
+/* Endpoint-clamped interpolation. Returns NAN for invalid input or profile. */
+float crat_road_acceleration(const CratRoadProfile *profile, float speed_mps);
 struct DrvCar;
 float crat_shift_score(const struct DrvCar *car, float drag);
 /* Drag-limited top speed in m/s with the car's governor applied (0x5b5930). */

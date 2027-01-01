@@ -32,6 +32,9 @@ Speech *speech_load_blown_engine(const char *root, unsigned take);
 /* The installed index maps nine stereo takes for variant bit zero only. */
 enum { SPEECH_THUNDER_TAKES = 9 };
 Speech *speech_load_thunder(const char *root, unsigned variant, unsigned take);
+/* Six indexed stereo crash-camera takes; caller owns the returned clip. */
+enum { SPEECH_CRASH_TAKES = 6 };
+Speech *speech_load_crash_camera(const char *root, unsigned take);
 /* Load one indexed NIS tuple using the installed stream index. Caller owns the clip. */
 Speech *speech_load_nis(const char *root, uint16_t event, const unsigned char bits[3], unsigned unit);
 /* A valid index may have no entry for a tuple. ERROR also covers malformed data

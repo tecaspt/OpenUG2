@@ -277,8 +277,31 @@ static void state_and_replay(void) {
     t=initial; t.tick=LOR_MAX_TICK; t.lead_since=t.tick; t.lead_ticks[0]=t.tick;
     unchanged=t; assert(lan_outrun_step(&t,p,e)==-1); equal(&t,&unchanged);
 }
+static void prestart(void) {
+    lan_outrun s, before, read;lan_outrun_event e[LOR_MAX_EVENTS];
+    uint8_t bytes[LOR_STATE_BYTES];
+    assert(lan_outrun_init(&s,4,0,9,0,0,0));
+    s.points[0]=10;s.points[1]=6;s.points[2]=3;s.points[3]=1;
+    s.leader=2;before=s;
+    assert(lan_outrun_prestart(&s,0xbu,e)==2);
+    assert(e[0].kind==LOR_LEFT && e[0].participant==2 && e[1].kind==LOR_HANDOFF && e[1].participant==0);
+    assert(s.phase==LOR_RUNNING && !s.tick && s.leader==0 && s.left[2] && !s.live[2] && s.eliminated[2]==0);
+    assert(!memcmp(s.points,before.points,sizeof s.points) && !memcmp(s.grid,before.grid,sizeof s.grid));
+    assert(lan_outrun_write(&s,bytes,sizeof bytes) && lan_outrun_read(&read,bytes,sizeof bytes));equal(&s,&read);
+    before=s;assert(lan_outrun_prestart(&s,0xbu,e)==0);equal(&s,&before);
+    assert(lan_outrun_prestart(&s,1u,e)==2 && s.phase==LOR_ABORTED);
+    assert(!memcmp(s.points,before.points,sizeof s.points) && !memcmp(s.grid,before.grid,sizeof s.grid));
+    assert(lan_outrun_write(&s,bytes,sizeof bytes) && lan_outrun_read(&read,bytes,sizeof bytes));equal(&s,&read);
+    assert(lan_outrun_init(&s,3,0,1,0,0,0));before=s;
+    assert(lan_outrun_prestart(&s,6u,e)==1 && s.phase==LOR_ABORTED && e[0].kind==LOR_HOST_LEFT);
+    assert(!memcmp(s.points,before.points,sizeof s.points));
+    s=before;s.tick=1;s.lead_since=1;s.lead_ticks[s.leader]=1;before=s;
+    assert(lan_outrun_prestart(&s,7u,e)==-1);equal(&s,&before);
+    s=before;s.tick=s.lead_since=s.lead_ticks[s.leader]=0;s.revision=UINT32_MAX;before=s;
+    assert(lan_outrun_prestart(&s,3u,e)==-1);equal(&s,&before);
+}
 int main(void) {
-    pass_tests(); escape_tests(); handoffs(); departures(); expiry();
+    prestart(); pass_tests(); escape_tests(); handoffs(); departures(); expiry();
     targets_and_districts(); state_and_replay();
     printf("lan-outrun-test: passed (%u event permutations, duplicate delivery included)\n",permutations);
     return 0;

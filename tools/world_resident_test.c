@@ -203,6 +203,63 @@ static void test_spawn_clearance_rejects_rail_face(void) {
     world_ground_grid_free(&grid);
 }
 
+static WorldResident *retirement_fixture(void) {
+    WorldResident *r=calloc(1,sizeof *r);
+    assert(r);
+    N2Batch **groups[]={&r->resources.ordinary,&r->resources.sky,
+                        &r->resources.glow,&r->resources.vista};
+    int *counts[]={&r->resources.ordinary_count,&r->resources.sky_count,
+                   &r->resources.glow_count,&r->resources.vista_count};
+    for(int i=0;i<4;i++) {
+        *groups[i]=calloc(1,sizeof(N2Batch));
+        assert(*groups[i]);
+        (*groups[i])[0].props=calloc(1,sizeof *(*groups[i])[0].props);
+        assert((*groups[i])[0].props);
+        (*groups[i])[0].nprops=1;
+        *counts[i]=1;
+    }
+    N2Scene *scenes[]={&r->world.scene,&r->world.vista};
+    for(int s=0;s<2;s++) {
+        scenes[s]->meshes=calloc(2,sizeof *scenes[s]->meshes);
+        assert(scenes[s]->meshes);
+        scenes[s]->count=2;
+        for(int i=0;i<2;i++) {
+            N2Mesh *m=&scenes[s]->meshes[i];
+            m->verts=malloc(sizeof *m->verts);
+            m->idx=malloc(sizeof *m->idx);
+            m->vcol=malloc(sizeof *m->vcol);
+            m->wall_verts=malloc(sizeof *m->wall_verts);
+            m->wall_idx=malloc(sizeof *m->wall_idx);
+            assert(m->verts && m->idx && m->vcol && m->wall_verts && m->wall_idx);
+        }
+    }
+    /* All RHI and terrain handles stay zero in this CPU-owner fixture. */
+    assert(!r->resources.terrain_texture.id);
+    return r;
+}
+
+/* Leak checking must see every owner both when the pass finishes and
+ * when synchronous teardown takes over after any partial step. */
+static void test_retire_cpu_owners(void) {
+    for(int interruption=0;interruption<=8;interruption++) {
+        WorldResident *r=retirement_fixture();
+        for(int call=0;call<interruption;call++) {
+            int done=world_resident_retire_step(&r,1);
+            assert(done==(call==7));
+            if(done) assert(!r);
+            else assert(r);
+        }
+        if(interruption<8) {
+            assert(r);
+            world_resident_free(r);
+            r=NULL;
+        }
+        assert(!r);
+        assert(world_resident_retire_step(&r,1));
+        assert(!r);
+    }
+}
+
 static void test_cpu_owner_cleanup(void) {
     WorldNeighborhood neighborhood = {0};
     WorldCity city = {0};
@@ -455,6 +512,7 @@ int main(int argc, char **argv) {
     test_route_points();
     test_ground_grid_ownership();
     test_spawn_clearance_rejects_rail_face();
+    test_retire_cpu_owners();
     test_cpu_owner_cleanup();
     test_mapped_master_cleanup();
     test_transactional_activation();

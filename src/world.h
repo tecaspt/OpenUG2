@@ -217,6 +217,9 @@ int world_set_mode(World *w, int mode, int evidx);
 /* Forward/BackwardStartLine marker of one event (0x34146): position and heading for the race intro. */
 int world_race_start_line(const World *w, const char *troot, int event_id, int reverse, NisAnchor *out);
 int world_race_grid_ground(const N2Scene *scene,const WEvent *event,const float grid[3],float *z);
+/* Shared course preparation starts from the supported slot nearest gate zero.
+ * The final grid draw takes place afterwards. Return its index or -1. */
+int world_race_grid_seed(const N2Scene *scene,const WEvent *event,const WRace *race,float pos[3]);
 int world_race_start(World *w, const char *troot, int evidx, int maxlaps);
 /* [data] Named backward grid required. [inferred] Reverse checkpoint order.
  * Zero on missing/invalid data; optional error receives a launch diagnostic. */

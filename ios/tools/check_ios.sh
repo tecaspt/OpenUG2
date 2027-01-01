@@ -6,6 +6,7 @@ cd "$ROOT"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
 bash -n ios/build-deps.sh
+bash -n tools/lan_tls_source.sh
 bash -n ios/tools/check_ios.sh
 python3 ios/tools/make_icon.py "$TMP/icon.png"
 make -pn gles 2>/dev/null | sed -n 's/^SRC := //p' | tr ' ' '\n' | grep . | sort > "$TMP/makefile_src.txt"
@@ -23,10 +24,12 @@ for k, v in {"CFBundleIconName": "AppIcon", "LSRequiresIPhoneOS": True, "UIFileS
              "UIStatusBarHidden": True, "UIApplicationSupportsIndirectInputEvents": True,
              "UILaunchScreen": {}, "GCSupportsControllerUserInteraction": True,
              "GCSupportedGameControllers": [{"ProfileName": "ExtendedGamepad"}],
-             "ITSAppUsesNonExemptEncryption": False,
              "LSApplicationCategoryType": "public.app-category.racing-games",
              "UIRequiredDeviceCapabilities": ["arm64", "opengles-2"]}.items():
     need(p.get(k) == v, "Info.plist " + k)
+# The app now bundles Mbed TLS. Leave the determination to App Store Connect.
+need("ITSAppUsesNonExemptEncryption" not in p and "ITSEncryptionExportComplianceCode" not in p,
+     "leave encryption questions to App Store Connect")
 land = ["UIInterfaceOrientationLandscapeLeft", "UIInterfaceOrientationLandscapeRight"]
 need(p.get("UISupportedInterfaceOrientations") == land, "Info.plist orientations")
 need(p.get("UISupportedInterfaceOrientations~ipad") == land, "Info.plist ipad orientations")
@@ -71,6 +74,11 @@ need(files == mk, "project.yml sources differ from Makefile SRC: only-yml=%s onl
 need(any(source.get("path") == "platform_ios.c" for source in t["sources"][1:])
      and os.path.isfile("ios/platform_ios.c"), "project.yml platform_ios.c source missing")
 s = t["settings"]["base"]
+deps = open("ios/build-deps.sh").read()
+need(any(source.get("path") == "build/deps/lan-notices" and source.get("buildPhase") == "resources"
+         for source in t["sources"]), "room license resources")
+need("tools/lan_tls_source.sh" in deps and "-lmbedtls -lmbedx509 -ltfpsacrypto" in deps and
+     "-DOPENUG2_LAN_TLS=1" in deps and "$(inherited)" in s["OTHER_CFLAGS"], "static room libraries")
 need(s["PRODUCT_BUNDLE_IDENTIFIER"] == "com.tecaspt.openug2", "bundle id")
 need(set(s["GCC_PREPROCESSOR_DEFINITIONS"]) == {"N2_GLES=1", "N2_IOS=1", "GLES_SILENCE_DEPRECATION=1"}, "defines")
 need(t["scheme"] == {}, "scheme")

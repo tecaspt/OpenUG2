@@ -1,0 +1,36 @@
+# Resume a fresh career_shop_fixture for OPENUG2 UC_CAR_LOT 5 200000.
+# Run with --menu --career-place-shop UC_CAR_LOT --career-place-raw
+# and --input-script-verbose --touch in an isolated profile directory.
+# Keep Engage held across eligibility. Gas cannot skip. Press Engage again.
+10:key=Left
+20:key=Return
+21:wait=CAREER
+61:key=Return
+230:shot=parked.png
+240:key=Return
+255:shot=ask.png
+280:key=Left
+310:key=Return
+330:tdown=enter_race
+347:shot=early.png
+376:tup=enter_race
+382:tdown=gas
+385:tup=gas
+392:shot=eligible.png
+400:tdown=enter_race
+403:tup=enter_race
+445:wait=CAREER_LOT
+505:shot=inside.png
+520:key=Right
+561:shot=second.png
+575:key=Escape
+595:tdown=enter_race
+608:shot=leaving.png
+635:tup=enter_race
+639:tdown=gas
+642:tup=gas
+648:shot=eligibleExit.png
+669:tdown=enter_race
+672:tup=enter_race
+706:shot=road.png
+740:quit

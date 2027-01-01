@@ -488,6 +488,39 @@ static void synthetic_checks(void) {
        !strcmp(fem_preview_car(m),"COROLLA"),"controller steps share the ordered browse path");
     gv_set_nav_hook(NULL,NULL);
 
+    /* The displayed model must match the selected row before a question. */
+    fem_set_current(m,"PEUGOT",NULL);
+    fem_open_lot(m,cars,4,0,500);
+    key(m,SDLK_RIGHT);key(m,SDLK_RETURN);
+    FemRequest ready=step(m,1);
+    CK(ready.kind==FEM_REQ_NONE && !fem_lot_confirming(m),"a stale displayed car cannot open a question");
+    step(m,20);
+    CK(!strcmp(fem_preview_car(m),"FOCUS") && !fem_lot_confirming(m),
+       "dwell requests the new preview without automatically buying");
+    fem_set_current(m,"FOCUS",NULL);
+    key(m,SDLK_RETURN);step(m,2);
+    CK(fem_lot_confirming(m),"loaded selected car permits the question");
+    key(m,SDLK_LEFT);step(m,2);key(m,SDLK_RETURN);
+    fem_set_current(m,"PEUGOT",NULL);
+    ready=step(m,12);
+    CK(ready.kind==FEM_REQ_NONE && !fem_lot_confirming(m),
+       "a changed displayed car cancels a closing purchase");
+    CK(!fem_preview_car(m)[0],"failed preview stops automatic reload");
+    step(m,20);
+    CK(!fem_preview_car(m)[0],"failed preview stays blocked without input");
+    key(m,SDLK_RETURN);ready=step(m,1);
+    CK(ready.kind==FEM_REQ_NONE && !fem_lot_confirming(m),"explicit retry does not buy");
+    step(m,20);
+    CK(!strcmp(fem_preview_car(m),"FOCUS") && !fem_lot_confirming(m),"explicit retry requests the same preview after dwell");
+    fem_set_current(m,"FOCUS",NULL);
+    key(m,SDLK_ESCAPE);ready=step(m,1);
+    CK(ready.kind==FEM_REQ_CAREER_ROAM,"loaded preview can request exit");
+    fem_lot_exit_failed(m);
+    CK(!strcmp(fem_preview_car(m),"FOCUS"),"failed exit preserves the selection and preview");
+    key(m,SDLK_ESCAPE);ready=step(m,1);
+    CK(ready.kind==FEM_REQ_CAREER_ROAM,"failed exit unlocks Back for explicit retry");
+
+    fem_set_current(m,"FOCUS",NULL);
     fem_open_lot(m, cars, 4, 1, 0);
     key(m,SDLK_UP);key(m,SDLK_RIGHT);key(m,SDLK_RETURN);key(m,SDLK_RIGHT);key(m,SDLK_DOWN);
     queued=step(m,2);
@@ -598,6 +631,7 @@ static void synthetic_checks(void) {
         CK(r.kind == FEM_REQ_NONE && !fem_lot_confirming(blind), "missing lot cannot confirm");
         fem_destroy(blind);
     }
+    fem_set_current(m,"PEUGOT",NULL);
     fem_open_lot(m, cars, 4, 0, 500);key(m,SDLK_RETURN);step(m,2);
     SDL_Event pad={0};pad.type=SDL_CONTROLLERBUTTONDOWN;pad.cbutton.button=SDL_CONTROLLER_BUTTON_A;
     fem_event(m,&pad,NULL);r=step(m,8);

@@ -210,7 +210,7 @@ static void installed_test(const char *root) {
     const float cam[3]={0,0,0},look[3]={1,0,0};
     for(int k=0;k<5;k++) {
         pose[k].pos[0]=m->far_m[0]*.5f;
-        field[k]=(OpponentCar){cars[k],&pose[k],1,1,.8f,.3f,NULL};
+        field[k]=(OpponentCar){cars[k],&pose[k],1,1,.8f,.3f,NULL,OPP_BOTTLE_OFF};
     }
     TyreNoise second_tyres={.control={{0,.5f,0},{0,.25f,0}}};
     OpponentLocal second={1,.4f,.6f,.2f,&second_tyres,12};
@@ -231,8 +231,54 @@ static void installed_test(const char *root) {
         pose[2].pos[0]=25;
         opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
         assert(fabsf(opp_voice[2].near_-ops_distance_gain(nos,25,0))<1e-6f && opp_voice[2].near_>0);
+        /* Network bottle uses the same range and the transmitted bank. */
+        field[2].transmitted=1;
+        for(int bank=OPP_BOTTLE_NORMAL;bank<=OPP_BOTTLE_STRONG;bank++) {
+            field[2].remote_bottle=bank;
+            pose[2].pos[0]=25;
+            opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+            assert(opp_voice[2].burning && opp_voice[2].strong==(bank==OPP_BOTTLE_STRONG));
+            assert(fabsf(opp_voice[2].near_-ops_distance_gain(nos,25,0))<1e-6f && opp_voice[2].near_>0);
+            pose[2].pos[0]=70;
+            opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+            assert(opp_voice[2].burning && opp_voice[2].near_==0 && opp_voice[2].gain>0);
+        }
+        field[2].transmitted=0;
     }
     audio_mix_select(0,AUDIO_MIX_ROAD);
+    field[1].remote_bottle=OPP_BOTTLE_STRONG;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[1].burning && opp_voice[1].gain==1); /* player two remains local */
+    field[1].remote_bottle=OPP_BOTTLE_OFF;
+    field[2].transmitted=1; pose[2].pos[0]=25;
+    field[2].remote_bottle=OPP_BOTTLE_OFF;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[2].burning); /* simulated nitrous must not leak into remote state */
+    field[2].remote_bottle=OPP_BOTTLE_STRONG;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,1);
+    assert(!opp_voice[2].burning);
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
+    assert(!opp_voice[2].burning);
+    field[2].remote_bottle=OPP_BOTTLE_STRONG+1;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[2].burning);
+    field[2].remote_bottle=OPP_BOTTLE_NORMAL;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(opp_voice[2].burning);
+    field[2].remote_bottle=OPP_BOTTLE_OFF;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,0,&second,RIVAL_ROAD,0);
+    assert(opp_voice[2].burning); /* pause retains the voice state */
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[2].burning);
+    field[2].remote_bottle=OPP_BOTTLE_STRONG;field[2].present=0;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[2].burning && !opp_voice[2].gain);
+    field[2].present=1;field[2].remote_bottle=OPP_BOTTLE_OFF;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,RIVAL_ROAD,0);
+    assert(!opp_voice[2].burning && opp_voice[2].gain>0);
+    field[2].transmitted=0;pose[2].nos.active=1;pose[2].nos.strong=1;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,1);
+    assert(opp_voice[2].burning && opp_voice[2].strong); /* simulated path unchanged */
     field[2].transmitted=1; pose[2].nos.active=0; pose[2].pos[0]=saved_x;
     pose[0].pos[0]=m->far_m[0]*2;
     opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
@@ -289,7 +335,7 @@ static void rival_turbo_host_test(const char *root) {
     RivalMotion sample=opponent_motion(&car,RIVAL_DRIFT,0);
     assert(fabsf(sample.steering-45)<.001f && fabsf(sample.change-2)<.001f && sample.mode==RIVAL_DRIFT);
     car.turn_rate=0;
-    OpponentCar field={"LANCEREVO8",&car,1,0,0,0,NULL};
+    OpponentCar field={"LANCEREVO8",&car,1,0,0,0,NULL,OPP_BOTTLE_OFF};
     const float cam[3]={0,0,0},look[3]={1,0,0};
     for (int i=0;i<120;i++) opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
     assert(game->rival_turbo[0].enabled && opp_voice[0].motor.gear>=2);
@@ -335,7 +381,7 @@ static void rival_tyre_host_test(const char *root) {
     const float cam[3]={0,0,0},look[3]={1,0,0};
     AiCar car={0}; car.pos[1]=-5;
     RivalTyrePose pose={.speed=20,.forward=18,.angle=.6f,.contact_mask=15,.ground={1,1,1,1}};
-    OpponentCar field={"240SX",&car,1,0,0,0,&pose};
+    OpponentCar field={"240SX",&car,1,0,0,0,&pose,OPP_BOTTLE_OFF};
     for (int mode=RIVAL_ROAD;mode<=RIVAL_DRIFT;mode++) {
         audio_mix_select(0,mode==RIVAL_DRIFT?AUDIO_MIX_DRIFT:AUDIO_MIX_ROAD);
         pose.contact_mask=15;
@@ -386,7 +432,7 @@ static void rival_wheel_host_test(const char *root) {
     for (int i=0;i<4;i++) wheels.wheel[i].spin=8;
     RivalTyrePose pose[2]={{.speed=20,.forward=18,.contact_mask=15,.ground={1,1,1,1},.wheels=&wheels},
                            {.speed=20,.forward=18,.contact_mask=15,.ground={1,1,1,1}}};
-    OpponentCar field[2]={{"CIVIC",&car[0],1,0,0,0,&pose[0]}, {"CIVIC",&car[1],1,0,0,0,&pose[1]}};
+    OpponentCar field[2]={{"CIVIC",&car[0],1,0,0,0,&pose[0],OPP_BOTTLE_OFF}, {"CIVIC",&car[1],1,0,0,0,&pose[1],OPP_BOTTLE_OFF}};
     for(int i=0;i<20;i++) opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
     assert(game->rival_tyre[0].enabled && game->rival_tyre[0].input.spin>0);
     assert(game->rival_tyre[1].enabled && game->rival_tyre[1].input.spin==0);

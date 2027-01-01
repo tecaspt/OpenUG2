@@ -17,6 +17,15 @@ static inline const char *n2_race_name(int kind) {
     static const char *names[]={"Unknown", "Circuit", "Sprint", "Drag", "Drift", "Street X", "URL"};
     return kind>=0 && kind<=N2_RACE_URL ? names[kind] : names[0];
 }
+static inline int race_ranks_by_time(int kind) {
+    return kind==N2_RACE_CIRCUIT || kind==N2_RACE_SPRINT || kind==N2_RACE_DRAG ||
+           kind==N2_RACE_STREETX || kind==N2_RACE_URL;
+}
+/* A multiplayer Drift field needs the same gate geometry in both
+ * views even though it ranks drivers by points. */
+static inline int race_uses_shared_course(int kind) {
+    return race_ranks_by_time(kind) || kind==N2_RACE_DRIFT;
+}
 static inline int race_has_traffic(int kind,int downhill) {
     return kind==N2_RACE_CIRCUIT || kind==N2_RACE_SPRINT || kind==N2_RACE_DRAG ||
            (kind==N2_RACE_DRIFT && downhill);

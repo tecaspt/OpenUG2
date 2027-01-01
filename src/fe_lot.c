@@ -44,6 +44,14 @@ void fel_buy_failed(FeLot *l, const char *model, int save_failed) {
     l->msg = save_failed ? FEL_MSG_SAVE_FAILED : FEL_MSG_UNAVAILABLE;
 }
 
+void fel_preview_retry(FeLot *l) {
+    if (!l || !l->preview_blocked) return;
+    l->preview_blocked = 0;
+    l->preview_wait = 0;
+    l->preview[0] = 0;
+    l->msg = FEL_MSG_NONE;
+}
+
 const char *fel_selected(const FeLot *l) { return l && l->n ? l->car[l->sel].name : ""; }
 
 void fel_format_cash(char *out, unsigned cap, long long bank) {

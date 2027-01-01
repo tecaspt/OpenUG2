@@ -1,5 +1,6 @@
 /* Room/race coverage over loopback, plus socket-free readers and malformed packets. */
 #include "lan_visual.h"
+#include "lan_timed_fixture.h"
 void lan_test_key(const Lan *, unsigned char[4]);
 #include <assert.h>
 #include <math.h>
@@ -13,6 +14,7 @@ static void run(double seconds) {
     for (double end = now + seconds; now < end; now += .01) {
         struct timespec t = {0, 200000};
         for (int k = 0; k < count; k++) lan_update(all[k], now);
+        for (int k = 1; k < count; k++) lan_fixture_confirm(all[0],all[k]);
         nanosleep(&t, NULL);
     }
 }
@@ -21,6 +23,7 @@ void lan_test_pair(Lan *, Lan *);
 size_t lan_test_packet(Lan *, unsigned char *);
 size_t lan_test_full_packet(Lan *, unsigned char *);
 void lan_test_lobby(Lan *, Lan *);
+void lan_test_searcher(Lan *);
 size_t lan_test_visual_packet(Lan *,int,int,int,unsigned char *);
 unsigned lan_test_visual_ack(Lan *,int,int);
 unsigned lan_test_visual_pump(Lan *,double);
@@ -185,7 +188,9 @@ static void effects(void) {
     uint32_t seen=0;
     LanPose p=at(10,20), sample;
     lan_test_pair(host,client);
-    p.revs=255; p.load=127; p.flags=LAN_BRAKE|LAN_NITROUS|LAN_LIGHTS|LAN_SLIDING|LAN_PURGING|LAN_SMOKE_FRONT|LAN_SMOKE_REAR;
+    assert(!lan_bottle_flags(0,0) && !lan_bottle_flags(0,1));
+    assert(lan_bottle_flags(1,0)==LAN_NITROUS);
+    p.revs=255; p.load=127; p.flags=LAN_BRAKE|lan_bottle_flags(1,1)|LAN_LIGHTS|LAN_SLIDING|LAN_PURGING|LAN_SMOKE_FRONT|LAN_SMOKE_REAR;
     p.flame_count=1; p.flame_strength=.75f; p.purge_key=0x12345678u;
     lan_pose(client,&p);
     size_t n=lan_test_packet(client,b);
@@ -194,6 +199,19 @@ static void effects(void) {
     const LanPlayer *remote=lan_player(host,1);
     assert(lan_sample(remote,10,60,&sample));
     assert(sample.revs==255 && sample.load==127 && sample.flags==p.flags);
+    assert(lan_bottle_at(remote,10,60)==(LAN_NITROUS|LAN_NITROUS_STRONG));
+    assert(!lan_bottle_at(remote,9,60) && !lan_bottle_at(remote,26,60));
+    assert(lan_bottle_at(remote,25,60)==lan_bottle_flags(1,1));
+    LanPlayer copy=*remote;
+    copy.finished=1;assert(!lan_bottle_at(&copy,10,60));
+    copy=*remote;copy.quit=1;assert(!lan_bottle_at(&copy,10,60));
+    copy=*remote;copy.failed=LAN_FAIL_ENGINE;assert(!lan_bottle_at(&copy,10,60));
+    copy=*remote;copy.present=0;assert(!lan_bottle_at(&copy,10,60));
+    copy=*remote;copy.has_pose=0;assert(!lan_bottle_at(&copy,10,60));
+    copy=*remote;copy.pose.tick=12;copy.pose.flags=LAN_NITROUS;
+    assert(lan_bottle_at(&copy,11,60)==lan_bottle_flags(1,1));
+    assert(lan_bottle_at(&copy,12,60)==LAN_NITROUS);
+    copy.pose.flags=LAN_PURGING;assert(!lan_bottle_at(&copy,12,60));
     assert(sample.purge_key==p.purge_key && sample.flame_count==1 && sample.flame_strength==.75f);
     assert(lan_flame(&sample,&seen)==.75f && lan_flame(&sample,&seen)==0);
     /* The event packet is lost; its count and strength persist in the next pose. */
@@ -239,9 +257,10 @@ static void effects(void) {
     lan_receive(host,saved,n,from,1234,7); assert(lan_player(host,1)->score==20000 && lan_player(host,1)->finished);
     lan_set_score(host, LAN_SCORE_MAX); lan_set_score(host, LAN_SCORE_MAX+1);
     assert(lan_player(host,0)->score==LAN_SCORE_MAX);
-    p.tick=20; lan_pose(host,&p); n=lan_test_packet(host,b);
+    p.tick=20; p.flags|=lan_bottle_flags(1,1); lan_pose(host,&p); n=lan_test_packet(host,b);
     lan_receive(client,b,n,from,1234,7);
     assert(lan_player(client,0)->score==LAN_SCORE_MAX);
+    assert(lan_bottle_at(lan_player(client,0),20,60)==lan_bottle_flags(1,1));
     assert(lan_player(client,0)->pose.flame_strength==.5f && lan_player(client,0)->pose.purge_key==p.purge_key);
     n=lan_test_full_packet(host,b); assert(n==726 && n<=sizeof b);
     lan_receive(client,b,n,from,1234,8);
@@ -274,7 +293,7 @@ static void passwords(void) {
     lan_receive(a,packet,n,from,1234,2);assert(!lan_player(a,1));packet[n-LAN_PASSWORD]=saved;
     lan_receive(a,packet,n,from,1234,2);assert(lan_player(a,1));
     assert(!lan_set_password(a,"other"));
-    unsigned char ask[14]={'O','U','G','2',9,1};
+    unsigned char ask[LAN_DISCOVERY_BYTES]={'O','U','G','2',LAN_PROTOCOL,1};
     lan_receive(a,ask,sizeof ask,from,1234,2);rn=lan_test_sent(a,reply);
     assert(rn==51 && (reply[27]&2)); /* only the lock flag, never the password */
     for(size_t k=0;k+10<=rn;k++)assert(memcmp(reply+k,"a %/secret",10));
@@ -391,7 +410,7 @@ static void drag_room(void) {
     lan_test_guest(a,c,2);lan_test_guest(a,d,3); /* three occupants, vacant slot 1 */
     size_t n=lan_test_packet(b,packet);lan_receive(a,packet,n,from,1234,1);
     size_t rn=lan_test_sent(a,reply);assert(rn==15 && reply[14]==LAN_WHY_FULL && !lan_player(a,1));
-    unsigned char ask[14]={'O','U','G','2',LAN_PROTOCOL,1};
+    unsigned char ask[LAN_DISCOVERY_BYTES]={'O','U','G','2',LAN_PROTOCOL,1};
     lan_receive(a,ask,sizeof ask,from,1234,1);rn=lan_test_sent(a,reply);
     assert(rn==51 && !(reply[27]&1) && reply[26]==3);
     lan_destroy(a);lan_destroy(b);lan_destroy(c);lan_destroy(d);
@@ -521,24 +540,30 @@ static void socket_modes(void) {
         assert(lan_set_race(all[0],&race));run(.3);
         for(int k=0;k<active;k++){lan_set_ready(all[k],1);run(.2);}
         assert(lan_start(all[0],&race));run(.3);
+        LanTimedFixture timing;
+        if(lan_replay_mode(race.kind)) { lan_fixture_host(&timing,all[0],race.kind,race.laps);run(.3); }
         for(int k=0;k<active;k++) {
             assert(lan_state(all[k])==LAN_LOADING && lan_race(all[k])->laps==race.laps);
-            lan_loaded(all[k]);
+            if(lan_replay_mode(race.kind))lan_fixture_loaded(&timing,all[k]);
+            else lan_loaded(all[k]);
         }
         run(6);
         for(int k=0;k<active;k++)assert(lan_state(all[k])==LAN_RACE);
+        uint32_t expected_score[LAN_PLAYERS]={0};
         /* Score winner finishes later; the two result policies must differ. */
         for(int k=0;k<active;k++) {
-            lan_set_score(all[k],(unsigned)(k+1)*1000);
+            if(mode!=1)lan_set_score(all[k],(unsigned)(k+1)*1000);
             if(mode==2 && k>=2)lan_failure(all[k],k==2?LAN_FAIL_ENGINE:LAN_FAIL_CRASH);
+            else if(mode==1)expected_score[k]=lan_fixture_drift(&timing,all[k],(unsigned)(k+1)*100);
+            else if(lan_replay_mode(race.kind))lan_fixture_finish(&timing,all[k],(unsigned)(k+1)*100);
             else lan_finished(all[k],(unsigned)(k+1)*100);
         }
-        run(.4);
+        run(lan_replay_mode(race.kind)?12:.4);
         for(int k=0;k<active;k++) {
             assert(lan_state(all[k])==LAN_RESULTS);
             for(int j=0;j<active;j++) {
                 const LanPlayer *p=lan_player(all[k],j);
-                assert(p && p->score==(unsigned)(j+1)*1000);
+                assert(p && p->score==(mode==1?expected_score[j]:(unsigned)(j+1)*1000));
                 if(mode==2 && j>=2)assert(!p->finished && p->failed==(j==2?LAN_FAIL_ENGINE:LAN_FAIL_CRASH));
                 else assert(p->finished && p->finish_tick==(unsigned)(j+1)*100);
             }
@@ -742,8 +767,150 @@ static void outrun_sockets(void) {
     for(int k=0;k<count;k++)lan_destroy(all[k]);
     count=0;
 }
+/* Loading time is separate from the room countdown and guest keepalives. */
+static void loading_deadlines(void) {
+    for(int scenario=0;scenario<3;scenario++) {
+        int n=scenario==0?3:2;
+        Lan *p[3]={lan_create(),lan_create(),NULL};
+        if(n==3)p[2]=lan_create();
+        lan_test_lobby(p[0],p[1]);
+        if(n==3)lan_test_guest(p[0],p[2],5);
+        double t=1;
+        for(int k=0;k<n;k++)lan_test_clock(p[k],t);
+        assert(lan_start(p[0],lan_race(p[0])) && lan_state(p[0])==LAN_LOBBY);
+        assert(lan_start_in(p[0],t)>9.9);
+        outrun_deliver(p,n,t);
+        for(int tick=0;tick<9;tick++) {
+            t+=1;for(int k=0;k<n;k++)lan_test_clock(p[k],t);
+            outrun_report(p,n,t);lan_update(p[0],t);outrun_deliver(p,n,t);
+            assert(lan_state(p[0])==LAN_LOBBY);
+        }
+        for(int k=1;k<n;k++)lan_set_ready(p[k],1);
+        outrun_report(p,n,t);t+=1;lan_update(p[0],t);outrun_deliver(p,n,t);
+        assert(lan_state(p[0])==LAN_LOADING);
+        uint32_t revision=lan_race(p[0])->revision;
+        if(scenario!=2)lan_loaded(p[0]);
+        if(scenario!=1)lan_loaded(p[1]);
+        for(int tick=0;tick<59;tick++) {
+            t+=1;for(int k=0;k<n;k++)lan_test_clock(p[k],t);
+            outrun_report(p,n,t);lan_update(p[0],t);outrun_deliver(p,n,t);
+            assert(lan_state(p[0])==LAN_LOADING && lan_race(p[0])->revision==revision);
+        }
+        t+=1;for(int k=0;k<n;k++)lan_test_clock(p[k],t);
+        outrun_report(p,n,t);lan_update(p[0],t);
+        if(scenario==0) {
+            assert(lan_state(p[0])==LAN_COUNTDOWN && lan_player(p[0],0) && lan_player(p[0],1));
+            assert(!lan_player(p[0],5) && lan_race(p[0])->revision==revision);
+        } else if(scenario==1) {
+            assert(lan_state(p[0])==LAN_LOBBY && !lan_player(p[0],1));
+            assert(lan_start_failed(p[0])==LAN_WHY_TOO_FEW && !lan_start_failed(p[0]));
+            /* The removed guest missed the notice and is still loading. */
+            outrun_report(p,n,t+.1);
+            assert(!lan_player(p[0],1) && lan_state(p[0])==LAN_LOBBY);
+            /* A deliberate join still works immediately. */
+            lan_leave(p[1]);lan_test_searcher(p[1]);
+            LanGame room={.id=77,.addr={127,0,0,1},.port=1234};
+            assert(lan_join(p[1],&room,"Guest","GOLF"));
+            unsigned char b[LAN_PACKET];
+            size_t bytes=lan_test_packet(p[1],b);
+            lan_receive(p[0],b,bytes,room.addr,room.port,t+.2);
+            assert(lan_player(p[0],1) && !lan_player(p[0],1)->loaded);
+            bytes=lan_test_to(p[0],1,b);
+            lan_receive(p[1],b,bytes,room.addr,room.port,t+.3);
+            assert(lan_state(p[1])==LAN_LOBBY && lan_slot(p[1])==1);
+        } else {
+            assert(lan_state(p[0])==LAN_LOBBY && lan_why(p[0])==LAN_WHY_TIMEOUT && lan_player(p[0],1));
+            assert(lan_race(p[0])->revision!=revision);
+            assert(lan_start_failed(p[0])==LAN_WHY_TIMEOUT && !lan_start_failed(p[0]));
+            outrun_deliver(p,n,t);
+            assert(lan_start_failed(p[1])==LAN_WHY_TIMEOUT && !lan_start_failed(p[1]));
+            lan_set_ready(p[1],1);outrun_report(p,n,t);
+            assert(lan_start(p[0],lan_race(p[0])));
+            t+=.1;lan_update(p[0],t);outrun_deliver(p,n,t);
+            assert(lan_state(p[0])==LAN_LOADING);
+            lan_loaded(p[0]);lan_loaded(p[1]);outrun_report(p,n,t);
+            t+=.1;lan_update(p[0],t);assert(lan_state(p[0])==LAN_COUNTDOWN);
+        }
+        for(int k=0;k<n;k++)lan_destroy(p[k]);
+    }
+}
+/* The five-second countdown still needs an opponent. A Loaded message
+ * near the start of a long wait does not guarantee a current player. */
+static void countdown_quorum(void) {
+    for (int late=0;late<=1;late++) {
+        Lan *p[3]={lan_create(),lan_create(),lan_create()};
+        lan_test_lobby(p[0],p[1]);
+        if (late) lan_test_guest(p[0],p[2],5);
+        int n=2+late;
+        double t=1;
+        lan_test_clock(p[0],t);outrun_deliver(p,n,t);
+        for (int k=1;k<n;k++) lan_set_ready(p[k],1);
+        outrun_report(p,n,t);
+        assert(lan_start(p[0],lan_race(p[0])) && lan_state(p[0])==LAN_LOADING);
+        outrun_deliver(p,n,t);lan_loaded(p[0]);lan_loaded(p[1]);outrun_report(p,n,t);
+        if (late) {
+            Lan *waiting[2]={p[0],p[2]};
+            for (int k=1;k<=60;k++) {
+                if (k<=50) outrun_report(p,2,t+k);
+                outrun_report(waiting,2,t+k);
+                lan_update(p[0],t+k);
+                if (k<60) assert(lan_state(p[0])==LAN_LOADING);
+            }
+        } else {
+            for (int k=1;k<=6;k++) {
+                lan_update(p[0],t+k);
+                if (k<6) assert(lan_state(p[0])==LAN_COUNTDOWN);
+            }
+        }
+        assert(lan_state(p[0])==LAN_LOBBY && lan_start_failed(p[0])==LAN_WHY_TOO_FEW);
+        assert(!lan_player(p[0],1) && !lan_player(p[0],5));
+        for (int k=0;k<3;k++) lan_destroy(p[k]);
+    }
+}
+static void district_deadline(void) {
+    for (int alone=0;alone<=1;alone++) {
+        Lan *p[3]={lan_create(),lan_create(),lan_create()};
+        lan_test_lobby(p[0],p[1]);lan_test_guest(p[0],p[2],5);
+        double t=1;
+        LanRace race={.event=4091,.kind=LAN_RACE_OUTRUN,.laps=1,.target=30,.minutes=2,.seed=77};
+        assert(lan_set_race(p[0],&race));
+        outrun_deliver(p,3,t);
+        for(int k=1;k<3;k++)lan_set_ready(p[k],1);
+        outrun_report(p,3,t);
+        assert(lan_start(p[0],lan_race(p[0])));
+        outrun_ready(p,3,&t);
+        lan_outrun_sample samples[LAN_PLAYERS]={0};
+        samples[0].present=samples[1].present=samples[5].present=1;
+        samples[1].position.x=400; samples[5].position.x=800;
+        assert(lan_outrun_tick(p[0],samples)>0 && lan_state(p[0])==LAN_LOADING);
+        lan_outrun before=*lan_outrun_state(p[0]);
+        assert(before.round==2 && before.points[0]==10 && !before.tick);
+        outrun_deliver(p,3,t);lan_loaded(p[0]);
+        if(!alone)lan_loaded(p[1]);
+        for (int k=1;k<=60;k++) {
+            double now=t+k;
+            outrun_report(p,3,now);lan_update(p[0],now);
+            if(k<60)assert(lan_state(p[0])==LAN_LOADING);
+        }
+        const lan_outrun *after=lan_outrun_state(p[0]);
+        assert(after && !after->tick && after->round==2 && after->left[2]);
+        assert(!memcmp(before.points,after->points,sizeof before.points));
+        assert(!memcmp(before.grid,after->grid,sizeof before.grid));
+        assert(lan_outrun_slot(p[0],2)==5 && !lan_player(p[0],5));
+        if(alone) {
+            assert(lan_state(p[0])==LAN_RESULTS && after->phase==LOR_ABORTED);
+            assert(lan_outrun_done(p[0]));
+        } else {
+            assert(lan_state(p[0])==LAN_COUNTDOWN && after->phase==LOR_RUNNING);
+            outrun_deliver(p,2,t+60);outrun_equal(p[0],p[1]);
+            assert(lan_state(p[1])==LAN_COUNTDOWN);
+        }
+        for(int k=0;k<3;k++)lan_destroy(p[k]);
+    }
+}
 int main(int argc, char **argv) {
-    outrun_transport(); visuals(); effects(); events(); passwords(); chat(); result_order(); drag_room(); url_room();
+    loading_deadlines(); countdown_quorum(); district_deadline(); outrun_transport();
+    visuals(); effects(); events(); passwords(); chat(); result_order(); drag_room(); url_room();
     if(argc==2 && !strcmp(argv[1],"--no-sockets")) { puts("lan-test: socket-free Outrun rounds/recovery, visuals, passwords, chat, effects, room events and scores ok"); return 0; }
     outrun_sockets(); socket_modes();
     LanGame g[LAN_FOUND]; LanRace race = {.event = 4001, .seed = 77, .laps = 3}; LanPose s;
@@ -919,7 +1086,7 @@ int main(int argc, char **argv) {
     /* A host with another version answers with its own version number; the joining player must hear it. */
     { static const unsigned char here[4] = {127, 0, 0, 1}; LanGame other = {.id = 77, .addr = {127, 0, 0, 1}, .port = 9, .players = 1, .open = 1};
       unsigned char no[15] = "OUG2\3\5\115"; memset(no + 11, 0, 4); no[14] = LAN_WHY_VERSION;
-      lan_leave(all[1]); assert(lan_search(all[1], 1) && lan_join(all[1], &other, "Second", "GOLF"));
+      lan_leave(all[1]); lan_test_searcher(all[1]); assert(lan_join(all[1], &other, "Second", "GOLF"));
       lan_receive(all[1], no, sizeof no, here, 9, now); assert(lan_state(all[1]) == LAN_JOINING);              /* not for this player's key */
       lan_test_key(all[1], no + 10); lan_receive(all[1], no, sizeof no, here, 9, now);
       assert(lan_state(all[1]) == LAN_LOST && lan_why(all[1]) == LAN_WHY_VERSION); }
