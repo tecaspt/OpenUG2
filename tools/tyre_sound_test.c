@@ -1,5 +1,6 @@
 /* Tyre sound rules (src/tyre_sound.h) on the player's own banks. argv[2]: write a scripted clip (wav). */
 #include "sfx_game.h"
+#include "mix_levels.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,6 +50,31 @@ int main(int argc, char **argv) {
         int seen = 0; s = (TysSide){.seed = 5}; for (int k = 0; k < 8; k++) seen |= 1 << tys_deal(&s); assert(seen == 255);
         printf("%s: wheelspin %.2f; light limit %.2f/%.2f, 1.0 %.2f/%.2f\n", tys_file[i], spin, soft_low, soft_high, full_low, full_high);
         assert(tys_parse(d, n, i, b));
+    }
+    /* At 15 m/s and 0.4 rad the former ribbon test was silent. Exercise
+     * only the independently audible body-angle term through both banks. */
+    for (int heavy = 0; heavy <= 1; heavy++) {
+        SfxGame *drift = sfg_create(argv[1], RATE); assert(drift);
+        SfgInput in = {.master=1, .skid_gain=.6f, .tyre_level={.7f,1,.75f},
+            .tyre_sides=2, .tyre_bank={tys_select(heavy?2:0,1),TYS_ROAD}, .gear=1};
+        int peak[3] = {0};
+        in.tyre_mps[0]=15;
+        for(int tick=0;tick<240;tick++) {
+            TyreNoise noise;
+            float angle=tick>=60 && tick<180?.4f:0;
+            tyre_drift_body(&noise,15*cosf(angle),angle,heavy);
+            for(int side=0;side<2;side++)in.tyre[0][side].limit=noise.control[side][1];
+            int16_t block[BLOCK]={0};
+            sfg_render(drift,&in,block,BLOCK);
+            int window=tick<60?0:tick<180?1:2;
+            if(tick<180 || tick>=225)
+                for(int i=0;i<BLOCK;i++)if(abs(block[i])>peak[window])peak[window]=abs(block[i]);
+        }
+        printf("Drift class %d straight / slide / straight peaks %d %d %d\n",
+               heavy?2:0,peak[0],peak[1],peak[2]);
+        assert(!peak[0] && peak[1]>0 && peak[1]<32767 && !peak[2]);
+        assert(!sfg_tyre_voices(drift));
+        sfg_destroy(drift);
     }
     SfxGame *g = sfg_create(argv[1], RATE); assert(g);
     int16_t *pcm = calloc(12 * 60 * BLOCK, sizeof *pcm); assert(pcm);

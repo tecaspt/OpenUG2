@@ -14,6 +14,7 @@
 #include "drift_inputs.h"
 #include "ground_motion.h"
 #include "inplace_sort.h"
+#include "drag_impact.h"
 
 AiPerf g_ai_perf;
 AiAuditHook g_ai_audit_hook;
@@ -63,14 +64,24 @@ static void ai_motion_init(AiCar *car,const AiTrafficWorld *world) {
     car->ride_ready=1;
 }
 
+static int ai_drag_contacts(const AiTrafficWorld *world) {
+    return world && world->race_player && world->race_player->active &&
+           world->race_player->kind==N2_RACE_DRAG;
+}
+
 /* Only forces/collision move the live car. A route supplies driver inputs. */
 static int ai_vehicle_step(AiCar *car,float throttle,float steer,int handbrake,
                              const AiTrafficWorld *world,const PhysVehicle *override) {
     int collision=0;
     car->wall_speed=0;
+    car->drag_wall_peak=0;
     if(!car->ride_ready)ai_motion_init(car,world);
     float old[3]={car->pos[0],car->pos[1],car->pos[2]},oldh=car->head;
     float vx=car->vel[0],vy=car->vel[1];
+    car->previous_mps[0]=vx*PHYS_TICKRATE;
+    car->previous_mps[1]=vy*PHYS_TICKRATE;
+    car->previous_mps[2]=car->ride.vz;
+    car->sound_drive_pedal=throttle; car->sound_handbrake=handbrake;
     N2Scene *scene=world?world->scene:NULL;
     float gz=car->pos[2];
     int cat=scene?world_ground_at(scene,old[0],old[1],old[2],&gz):WSURF_ROAD;
@@ -98,10 +109,18 @@ static int ai_vehicle_step(AiCar *car,float throttle,float steer,int handbrake,
         PhysWallContact audit[8];WRailHit rail={.mesh=-1,.tri=-1};
         AiWallAuditHook observe=g_ai_wall_audit_hook;
         g_phys_pass_closures=car->traffic;
-        collision=world_body_walls_move(scene,old,car->pos,car->vel,car->head,bb,
+        DragImpact wall={0};
+        PhysWallObserver sensor={drag_wall_contact,&wall};
+        int drag=ai_drag_contacts(world);
+        if(drag) {
+            wall=drag_car_body(car);
+            wall.yaw_rate=remainderf(car->head-oldh,6.283185307f)*PHYS_TICKRATE;
+        }
+        collision=world_body_walls_move_observed(scene,old,car->pos,car->vel,car->head,bb,
             car->pos[2]+.05f,car->pos[2]+height,dz,world->obst,world->obstz,
             world->nobst,world->obstsrc,observe?audit:NULL,observe?8:0,
-            observe?&rail:NULL,&rails);
+            observe?&rail:NULL,&rails,drag?&sensor:NULL);
+        car->drag_wall_peak=wall.peak;
         g_phys_pass_closures=0;
         if(observe && (collision || rails))
             observe(car,audit,collision,rail.mesh,rail.tri,rails,0);
@@ -138,6 +157,10 @@ static void ai_contact_bounds(const AiCar *car,float bb[6]) {
 static void ai_contact_world(AiCar *car,const float old[3],const AiTrafficWorld *world) {
     if(!world || !world->scene)return;
     float bb[6];ai_contact_bounds(car,bb);
+    DragImpact wall={0};
+    PhysWallObserver sensor={drag_wall_contact,&wall};
+    int drag=ai_drag_contacts(world);
+    if(drag)wall=drag_car_body(car);
     float dx=car->pos[0]-old[0],dy=car->pos[1]-old[1];
     int steps=1+(int)ceilf(hypotf(dx,dy)/.25f);
     car->pos[0]=old[0];car->pos[1]=old[1];
@@ -156,15 +179,16 @@ static void ai_contact_world(AiCar *car,const float old[3],const AiTrafficWorld 
         PhysWallContact audit[8];WRailHit rail={.mesh=-1,.tri=-1};int walls=0;
         g_phys_pass_closures=car->traffic;
         if(world->obst && world->obstsrc)
-            walls=collide_body_walls(car->pos,car->vel,car->head,bb,world->obst,world->obstz,
+            walls=collide_body_walls_observed(car->pos,car->vel,car->head,bb,world->obst,world->obstz,
                 world->nobst,car->pos[2]+.05f,car->pos[2]+bb[5],
-                world->scene,world->obstsrc,observe?audit:NULL,observe?8:0);
-        int rails=world_body_wall_push(world->scene,car->pos,car->vel,car->head,bb,
-                             car->pos[2]+.05f,car->pos[2]+bb[5],observe?&rail:NULL);
+                world->scene,world->obstsrc,observe?audit:NULL,observe?8:0,drag?&sensor:NULL);
+        int rails=world_body_wall_push_observed(world->scene,car->pos,car->vel,car->head,bb,
+                             car->pos[2]+.05f,car->pos[2]+bb[5],observe?&rail:NULL,drag?&sensor:NULL);
         g_phys_pass_closures=0;
         if(observe && (walls || rails))observe(car,audit,walls,rail.mesh,rail.tri,rails,1);
         if(g_ai_contact_hook)g_ai_contact_hook(contact_before,car->pos,0);
     }
+    if(drag)car->drag_wall_peak=fmaxf(car->drag_wall_peak,wall.peak);
 }
 
 static float ai_car_contact(AiCar *a,AiCar *b,const AiTrafficWorld *world,float *delivered) {
@@ -176,9 +200,18 @@ static float ai_car_contact(AiCar *a,AiCar *b,const AiTrafficWorld *world,float 
         float olda[3]={a->pos[0],a->pos[1],a->pos[2]};
         float oldb[3]={b->pos[0],b->pos[1],b->pos[2]};
         float velocity[2]={a->vel[0],a->vel[1]};
+        /* Measure the actual pair before each resolution attempt. A sound
+         * thud, penetration correction or summed retries cannot total a car. */
+        float impact=0;
+        if(ai_drag_contacts(world)) {
+            PhysCarObservation c;
+            if(phys_car_observe(a,b,&c))impact=drag_car_impulse(a,b,&c);
+        }
         float hit=phys_car_contacts(a->pos,a->vel,a->spd,a->head,bb,a->mass,b,1);
         g_ai_perf.pairs++;
         if(!hit)break;
+        if(impact>a->drag_car_peak)a->drag_car_peak=impact;
+        if(impact>b->drag_car_peak)b->drag_car_peak=impact;
         if (delivered) *delivered+=hypotf(a->vel[0]-velocity[0],a->vel[1]-velocity[1])*
             PHYS_TICKRATE*(a->mass>0?a->mass:1.4f);
         g_ai_perf.hits++;
@@ -217,13 +250,16 @@ static float ai_car_contact(AiCar *a,AiCar *b,const AiTrafficWorld *world,float 
     return thud;
 }
 
-float ai_car_contacts_observed(AiCar *const cars[],int count,const AiTrafficWorld *world,
-                               const AiCar *player,AiCarContact *out,int capacity,int *out_count) {
+float ai_car_contacts_two_players(AiCar *const cars[],int count,const AiTrafficWorld *world,
+                                  const AiCar *player,const AiCar *second,AiCarContact *out,int capacity,int *out_count) {
     float thud=0;int touched=0;
     int observed=0;
     if (!out || capacity<0) capacity=0;
     if (out_count) *out_count=0;
-    for(int k=0;k<count;k++){cars[k]->contact_impulse=0;cars[k]->traffic_hit=0;}
+    for(int k=0;k<count;k++) {
+        cars[k]->contact_impulse=0; cars[k]->traffic_hit=0; cars[k]->drag_car_peak=0;
+        cars[k]->local_contact=0; cars[k]->pair_contact=0;
+    }
     /* ponytail: bounded all-pairs relaxation for the local vehicle pool. Use
        contact islands if traffic grows; impossible enclosures stay bounded. */
     int passes=8*count*count; /* longer queues need more separation sweeps */
@@ -266,6 +302,9 @@ float ai_car_contacts_observed(AiCar *const cars[],int count,const AiTrafficWorl
             }
             if (heard) heard->normal_impulse+=delivered;
             if(hit) {
+                cars[i]->pair_contact=1; cars[j]->pair_contact=1;
+                if(cars[j]==player || cars[j]==second) cars[i]->local_contact=1;
+                if(cars[i]==player || cars[i]==second) cars[j]->local_contact=1;
                 contacts=1;touched=1;
                 if(cars[i]==player || cars[j]==player)thud=fmaxf(thud,hit);
             }
@@ -291,6 +330,11 @@ float ai_car_contacts_observed(AiCar *const cars[],int count,const AiTrafficWorl
         }
     }
     return thud;
+}
+
+float ai_car_contacts_observed(AiCar *const cars[],int count,const AiTrafficWorld *world,
+                               const AiCar *player,AiCarContact *out,int capacity,int *out_count) {
+    return ai_car_contacts_two_players(cars,count,world,player,NULL,out,capacity,out_count);
 }
 
 float ai_car_contacts(AiCar *const cars[],int count,const AiTrafficWorld *world,
@@ -407,6 +451,7 @@ void ai_roads_free(AiRoadNet *roads) {
     free(roads->cell_start);free(roads->cell_list);
     free(roads->spawn_scratch);
     free(roads->traffic_nodes);
+    free(roads->event_links);
     for(int i=0;i<roads->traffic_zone_count;i++)free(roads->traffic_zones[i].points);
     free(roads->traffic_zones);
     memset(roads,0,sizeof *roads);
@@ -471,10 +516,18 @@ static int ai_roads_read(AiRoadNet *roads,const unsigned char *data,long len,
             node->reversed=(n2_u32(data+at+104)&2)!=0;
             if(distance)(*distance)[id]=value;
             /* Event point Z is a signed fixed-point value in eighths of a metre. */
-            if(height)(*height)[id]=(int16_t)(n2_u32(data+at+128+56*j+20)>>16)/8.0f;
+            node->height_eighths=(int16_t)(n2_u32(data+q+20)>>16);
+            if(height)(*height)[id]=node->height_eighths/8.0f;
             roads->xy[id*2]=x;roads->xy[id*2+1]=y;
             roads->next[id]=j+1<count?id+1:-1;
             uint32_t widths=n2_u32(data+at+128+56*j+24);
+            unsigned width1=widths&0xffffu,width2=widths>>16;
+            node->width_negative=(uint16_t)width1;node->width_positive=(uint16_t)width2;
+            uint32_t tangent=n2_u32(data+q+28);
+            node->tangent_x=(int16_t)(tangent&0xffffu);node->tangent_y=(int16_t)(tangent>>16);
+            /* Runtime node X begins four bytes into q. */
+            memcpy(&node->slope_lateral,data+q+36,1);memcpy(&node->slope_longitudinal,data+q+37,1);
+            memcpy(node->slot_center,data+q+40,sizeof node->slot_center);
             float width=fmaxf((float)(widths&0xffffu),(float)(widths>>16))/256.0f;
             if(widest && width<=60)*widest=fmaxf(*widest,width);
             roads->half_width[id]=fminf((float)(widths&0xffffu),
@@ -498,6 +551,11 @@ static int ai_roads_joins(AiRoadNet *roads,const unsigned char *data,long len,in
     if(!known)return 0;
     roads->join_known=known;
     memset(roads->join_known+base,0,(size_t)(roads->n-base));
+    if(partial) {
+        roads->event_links=calloc((size_t)roads->n,sizeof *roads->event_links);
+        if(!roads->event_links)return 0;
+        for(int i=0;i<roads->n;i++)for(int k=0;k<2;k++)roads->event_links[i][k].target=-1;
+    }
     if(!nl)return 1; /* Legacy paths without join metadata retain geometric joins. */
     if(nl!=1 || links[0].size<4 || (links[0].size-4)%32 || n2_u32(data+links[0].off))return 0;
     n2_find_leaves(data,0,len,0x34121,routes,&nr,2);if(nr!=1)return 0;
@@ -525,6 +583,29 @@ static int ai_roads_joins(AiRoadNet *roads,const unsigned char *data,long len,in
         if((!partial && n2_u32(p)) || n2_u32(p+20) || map[2*a]<0 || map[2*b]<0 ||
            ia>=map[2*a+1] || ib>=map[2*b+1]){ok=0;break;}
         roads->join[old+added][0]=map[2*a]+ia;roads->join[old+added][1]=map[2*b]+ib;added++;
+    }
+    if(ok && partial) {
+        at=routes[0].off+8;node=base;
+        while(at<end) {
+            int n=(int)(n2_u32(data+at+44)&65535);
+            for(int j=0;j<n;j++,node++) {
+                long q=at+128+56L*j;
+                if(q<0 || q>len-36 || node<base || node>=roads->n)continue;
+                uint32_t refs=n2_u32(data+q+32);
+                for(int k=0;k<2;k++) {
+                    unsigned ref=(refs>>(16*k))&65535u;
+                    if(ref==65535u || (long)ref>=count)continue;
+                    const unsigned char *p=data+links[0].off+4+32L*ref;
+                    uint32_t points=n2_u32(p+4),ids=n2_u32(p+8);
+                    int a=ids&65535,b=ids>>16,ia=points&65535,ib=points>>16;
+                    if(n2_u32(p+20) || map[2*a]<0 || map[2*b]<0 ||
+                       ia>=map[2*a+1] || ib>=map[2*b+1] || map[2*b]+ib!=node)continue;
+                    roads->event_links[node][k].target=map[2*a]+ia;
+                    roads->event_links[node][k].flags=n2_u32(p+12);
+                }
+            }
+            at+=140L+56L*n;
+        }
     }
     free(map);
     if(ok){
@@ -4376,6 +4457,17 @@ static int race_return_to_course(AiCar *cars,AiRace *driver,int k,int count,cons
         offset=fmaxf(-RACE_REJOIN_LIMIT,offset-length);
     }
     return 0;
+}
+
+/* A contact can end either or both drives. Leave finished records intact. */
+void ai_drag_impact(const AiCar *car,AiRace *driver) {
+    if(driver->progress.kind!=N2_RACE_DRAG || driver->progress.finished ||
+       driver->progress.failed || driver->eliminated || driver->gearbox.failed)return;
+    if(race_drag_failure(0,car->drag_wall_peak,car->drag_car_peak)==RR_FAIL_CRASH) {
+        driver->progress.failed=RR_FAIL_CRASH;
+        driver->progress.finished=1;
+        driver->drive.failed=1;
+    }
 }
 
 void ai_race_step(AiCar cars[N_RACE_AI],AiRace drivers[N_RACE_AI],int k,int count,

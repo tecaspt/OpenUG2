@@ -1101,7 +1101,33 @@ static void manual_tests(void){
     for(int i=0;i<900;i++)step(&t,1,0,15);
     assert(d->gear==2&&t.s>0);
 }
-/* Automatic trace captured before manual gears. */
+static void drag_start_cold_test(void){
+    Trace t;init(&t,1.2f);Stage1Drive *s=&t.drive;Drivetrain *d=&s->drivetrain;
+    N2PhysicsAttr source;PhysDragConfig config;
+    assert(stage1_drag_config(s,&source,&config));
+    PhysManual drag={0};
+    for(int start=0;start<2;start++) {
+        if(start) {
+            memset(t.v,0,sizeof t.v);t.s=0;
+            stage1_drive_reset(s,t.v,t.h);
+        }
+        s->start_hold=1;
+        for(int i=0;i<600;i++) {
+            step(&t,1,0,15);
+            assert(d->gear==DRV_GEAR_N);
+        }
+        assert(stage1_drive_rpm(s)>d->car.shift_rpm);
+        /* The host resets the race gearbox for each start, retaining the
+           neutral display RPM until the first manual gearbox step. */
+        drag=phys_drag_grid(stage1_drive_rpm(s));
+        assert(drag.gear==1 && drag.heat==0 && !drag.failed);
+        s->start_hold=0;
+        phys_drag_step(&drag,&config,t.p,t.v,&t.h,&t.s,1,0,0,0,NULL,NULL,NULL);
+        assert(drag.gear==1 && drag.heat==0 && !drag.failed);
+        drag.heat=RR_DRAG_BLOWN_HEAT;drag.failed=1;
+    }
+}
+/* Automatic trace with the original float constants for rear grip. */
 static void automatic_trace_test(void){
     Trace t;init(&t,1.2f);uint32_t hash=2166136261u;
     for(int i=0;i<1800;i++){
@@ -1116,13 +1142,13 @@ static void automatic_trace_test(void){
         hash=(hash^(unsigned)t.drive.drivetrain.gear)*16777619u;
         hash=(hash^(unsigned)t.drive.drivetrain.target_gear)*16777619u;
     }
-    assert(hash==0x88156f94u);
+    assert(hash==0x1f3af7b7u);
 }
 int main(int argc,char **argv){
     parser_test();
     if(argc>1 && !strcmp(argv[1],"--parser-only")) { puts("Stage 1 parser tests passed"); return 0; }
     rival_engine_fit_test();
-    automatic_trace_test();manual_tests();numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();drag_nos_test();phys_selftest();drift_parser1();drift_mode1();
+    automatic_trace_test();manual_tests();drag_start_cold_test();numeric_boundaries();tests();resistance_integration();braking_integration();drag_composition_test();drag_nos_test();phys_selftest();drift_parser1();drift_mode1();
     if(argc>1&&argv[1]&&argv[1][0])setenv("OPENUG2_TEST_DATA",argv[1],1);
     retail_test();
     puts("Stage 1 gameplay adapter tests passed");return 0;

@@ -1,5 +1,6 @@
 #include "race_ending.h"
 #include "race_intro.h"
+#include "race_rules.h"
 #include "camera.h"
 #include "nfsu2.h"
 #include <math.h>
@@ -39,6 +40,17 @@ int race_ending_suv(const char *root, const char *car) {
     int result=record>=0 ? data[record+0x88a]!=0 : -1;
     free(data);
     return result;
+}
+int race_ending_marker_only(int event_id) {
+    return event_id>=RR_DOWNHILL_FIRST && event_id<RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES;
+}
+int race_ending_stop_pose(const NisAnchor *marker, float height, float pos[3], float *heading) {
+    if (!marker || !pos || !heading || !isfinite(height) || !isfinite(marker->pos[0]) ||
+        !isfinite(marker->pos[1]) || !isfinite(marker->yaw)) return 0;
+    /* 0x42fc60 turns the finish line's tangent into the vehicle direction. */
+    pos[0]=marker->pos[0]; pos[1]=marker->pos[1]; pos[2]=height;
+    *heading=fmodf(marker->yaw+1.570796327f,6.283185307f);
+    return 1;
 }
 int race_ending_anchor(const char *root, const char *region, int event_id, int reverse,
                        int point_to_point, NisAnchor *out) {
@@ -131,6 +143,7 @@ int race_ending_load(RaceEnding *e, const char *root, int event_id,
     if (!e) return 0;
     race_ending_free(e);
     if (!root || !eligibility || (eligibility->suv!=0 && eligibility->suv!=1)) return 0;
+    if (!eligibility->network && !eligibility->split && race_ending_marker_only(event_id)) return 0;
     snprintf(path,sizeof path,"%s/GLOBAL/InGameCommon.bun",root);
     unsigned char *common=n2_read_file(path,&n);
     size_t common_size=n>0?(size_t)n:0, largest_bundle=0, largest_texture=0;

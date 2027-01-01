@@ -36,6 +36,7 @@ typedef struct ReplayFrame {
     uint32_t race_state;
     uint8_t lap_marker;
     float nitro_glow;          /* player screen effect, once per frame */
+    float spinner_phase[4];    /* player hubs, unwrapped radians */
     ReplayCar cars[REPLAY_MAX_CARS];
 } ReplayFrame;
 typedef struct Replay {

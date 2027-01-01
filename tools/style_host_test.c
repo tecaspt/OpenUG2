@@ -1,11 +1,12 @@
 #include "style_host.h"
 #include "style_popup.h"
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 
-static int last_row,last_phase,awards;
+static int last_row,last_phase,awards,popups;
 void hud_style_row(Hud *hud,int row,int score,int multiplier,int phase,double now) {
-    (void)hud;(void)score;(void)multiplier;(void)now;last_row=row;last_phase=phase;
+    (void)hud;(void)score;(void)multiplier;(void)now;last_row=row;last_phase=phase;popups++;
 }
 void hud_style_award(Hud *hud,int points,double now) {
     (void)hud;(void)now;awards+=points;
@@ -163,7 +164,238 @@ static void finish_players_test(void) {
     style_host_finish(&players[0],&config,NULL,&drives[0],1,1300);
     assert(awards>previous);
 }
+static void shortcut_award_test(void) {
+    StyleShortcuts shortcuts={0};
+    unsigned char record[100]={11};
+    const float bounds[]={1,1,6,6}, corners[]={1,1,6,1,6,6,1,6};
+    memcpy(record+0x20,bounds,sizeof bounds);
+    record[0x40]=4;record[0x42]=sizeof record;
+    memcpy(record+0x44,corners,sizeof corners);
+    assert(style_shortcuts_add(&shortcuts,record,sizeof record));
+
+    StyleConfig config={.valid=1};
+    put(&config,20,0,200);
+    config.row[20].modes=0x49;
+    const unsigned modes[]={1,8,64};
+    for(size_t i=0;i<sizeof modes/sizeof *modes;i++) {
+        StyleHost players[2];style_host_session(players);
+        Stage1Drive drive={.nos_capacity=3,.nos_remaining=1};
+        float point[2]={0,2};
+        StyleHostInput in={.enabled=1,.racing=1,.dt=.1,.grounded=4,
+                           .shortcuts=&shortcuts,.position_xy=point};
+        awards=0;last_row=-1;
+        style_shortcuts_reset(&shortcuts);
+        style_host_step(&players[0],&config,modes[i],NULL,&drive,1,&in);
+        assert(!awards && last_row==-1);
+        point[0]=3;
+        style_host_step(&players[0],&config,modes[i],NULL,&drive,1,&in);
+        float fill=hud_host_style_nos(1,3,200);
+        assert(awards==200 && last_row==20 && last_phase==HUD_STYLE_SHOW);
+        assert(fill>1 && drive.nos_remaining==fill);
+        style_host_step(&players[1],&config,modes[i],NULL,&drive,1,&in);
+        style_host_recover(&players[0]);
+        style_host_step(&players[0],&config,modes[i],NULL,&drive,1,&in);
+        assert(awards==200 && drive.nos_remaining==fill);
+        /* Disabled score rows still consume the region before dispatch. */
+        style_shortcuts_reset(&shortcuts);
+        style_host_step(&players[0],&config,4,NULL,&drive,1,&in);
+        style_host_step(&players[0],&config,1,NULL,&drive,1,&in);
+        assert(awards==200 && drive.nos_remaining==fill);
+    }
+    style_shortcuts_free(&shortcuts);
+}
+static void burnout_latch_test(void) {
+    StyleConfig config={.valid=1};put(&config,26,0,10);
+    config.row[26].max_multiplier=1;config.row[26].minimum=30;
+    StyleHost players[2];
+    Stage1Drive sample={.ready=1,.prepared=1};
+    Stage1Drive nos={.nos_capacity=3,.nos_remaining=1};
+    StyleHostInput in={.enabled=1,.racing=1,.dt=1,.speed=1,.elapsed=1,
+                       .burnout_drive=&sample};
+    sample.drivetrain.car.drive_class=DRV_CLASS_A;
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+
+    /* A positive release below the row minimum still consumes the attempt. */
+    style_host_session(players);awards=popups=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+
+    /* Zero travel leaves the marker at zero; a later release can pay. */
+    style_host_session(players);awards=popups=0;in.speed=0;
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    in.speed=4;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(awards==40 && popups==1 && last_row==26 && last_phase==HUD_STYLE_SHOW && nos.nos_remaining>1);
+
+    /* Both driven wheels gripping contribute zero until powered slip occurs. */
+    style_host_session(players);awards=popups=0;nos.nos_remaining=1;in.speed=1;
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    sample.drivetrain.wheel[0].gripping=sample.drivetrain.wheel[1].gripping=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    sample.drivetrain.wheel[0].gripping=sample.drivetrain.wheel[1].gripping=0;
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(awards==40 && popups==1 && last_row==26 && last_phase==HUD_STYLE_SHOW && nos.nos_remaining>1);
+}
+static void burnout_recovery_test(void) {
+    StyleConfig config={.valid=1};put(&config,26,0,10);
+    config.row[26].max_multiplier=1;
+    StyleHost players[2];style_host_session(players);
+    Stage1Drive sample={.ready=1,.prepared=1};
+    Stage1Drive nos={.nos_capacity=3,.nos_remaining=1};
+    StyleHostInput in={.enabled=1,.racing=1,.dt=1,.speed=2,.elapsed=1,
+                       .burnout_drive=&sample};
+    awards=popups=0;
+    for(int armed=0;armed<2;armed++) {
+        /* Bad samples would arm an idle launch or release an armed one. */
+        const float slip=armed?0:1;
+        for(int k=0;k<4;k++)sample.drivetrain.wheel[k].slip_speed=slip;
+        sample.drivetrain.car.drive_class=-1;
+        in.elapsed=1;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        sample.drivetrain.car.drive_class=DRV_CLASS_A;
+        sample.drivetrain.wheel[0].slip_speed=NAN;
+        style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        sample.drivetrain.wheel[0].slip_speed=slip;
+        in.elapsed=NAN;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        in.elapsed=INFINITY;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        in.elapsed=-1;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        assert(players[0].burnout_metres==(armed?0:-1) && !awards && !popups);
+        if(!armed) {
+            in.elapsed=4.99;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+            assert(players[0].burnout_metres==0);
+            style_host_recover(&players[0]);
+            assert(players[0].burnout_metres==0);
+        }
+    }
+    in.elapsed=6;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    float carried=players[0].distance;
+    assert(awards==(int)(10*carried) && popups==1 && last_row==26);
+    style_host_recover(&players[0]);
+    in.elapsed=1;sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(awards==(int)(10*carried) && popups==1);
+
+    style_host_session(players);
+    assert(players[0].burnout_metres<0 && players[1].burnout_metres<0);
+    in.elapsed=1;sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[1],&config,1,NULL,&nos,1,&in);
+    assert(players[1].burnout_metres==0);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[1],&config,1,NULL,&nos,1,&in);
+    assert(awards==(int)(10*carried)+40 && popups==2);
+}
+static void burnout_test(void) {
+    StyleConfig config={.valid=1};put(&config,26,0,10);
+    config.row[26].max_multiplier=1;
+    StyleHost players[2];
+    Stage1Drive sample={.ready=1,.prepared=1};
+    Stage1Drive nos={.nos_capacity=3,.nos_remaining=1};
+    StyleHostInput in={.enabled=1,.racing=1,.dt=1,.speed=1,.elapsed=1,
+                       .burnout_drive=&sample};
+    /* Only the driven wheels count, including gripping wheels as zero. */
+    for(int cls=DRV_CLASS_A;cls<=DRV_CLASS_C;cls++) {
+        style_host_session(players);awards=popups=0;nos.nos_remaining=1;
+        sample.drivetrain.car.drive_class=cls;
+        for(int i=0;i<4;i++)sample.drivetrain.wheel[i]=(DrvWheel){0};
+        int first=cls==DRV_CLASS_C?2:0, last=cls==DRV_CLASS_A?2:4;
+        for(int i=first;i<last;i++)sample.drivetrain.wheel[i].slip_speed=1;
+        /* Undriven wheels must not cancel the driven wheels. */
+        for(int i=0;i<4;i++)if(i<first || i>=last)sample.drivetrain.wheel[i].slip_speed=-10;
+        style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        assert(!awards && !popups && nos.nos_remaining==1);
+        for(int i=first;i<last;i++)sample.drivetrain.wheel[i].slip_speed=0;
+        in.elapsed=6;
+        style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        assert(awards==20 && popups==1 && last_row==26 && last_phase==HUD_STYLE_SHOW && nos.nos_remaining>1);
+        style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+        assert(awards==20 && popups==1);
+        in.elapsed=1;
+    }
+    sample.drivetrain.car.drive_class=DRV_CLASS_A;
+    for(int i=0;i<4;i++)sample.drivetrain.wheel[i]=(DrvWheel){0};
+    style_host_session(players);awards=popups=0;nos.nos_remaining=1;
+    /* Equality, grip, and signed cancellation cannot arm. */
+    sample.drivetrain.wheel[0].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in); /* mean .5 */
+    sample.drivetrain.wheel[1].slip_speed=1;
+    sample.drivetrain.wheel[1].gripping=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in); /* mean .5 */
+    sample.drivetrain.wheel[1].gripping=0;
+    sample.drivetrain.wheel[1].slip_speed=-1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    /* Missing and unready samples cannot arm. */
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    in.burnout_drive=NULL;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    in.burnout_drive=&sample;sample.ready=0;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.ready=1;sample.prepared=0;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.prepared=1;in.elapsed=5;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    /* Arm, then invalid and equal samples must not pay or disarm. */
+    style_host_session(players);
+    in.elapsed=1;sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    in.burnout_drive=NULL;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    in.burnout_drive=&sample;sample.ready=0;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.ready=1;sample.prepared=0;style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.prepared=1;sample.drivetrain.wheel[0].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    sample.drivetrain.wheel[0].slip_speed=0;in.elapsed=6;
+    style_host_step(&players[1],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups);
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    int paid=awards;
+    assert(paid>0 && paid==(int)(10*players[0].distance) && popups==1 && nos.nos_remaining>1);
+    /* A completed launch cannot rearm even if the clock jumps back. */
+    in.elapsed=1;sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(awards==paid && popups==1);
+    style_host_session(players);awards=popups=0;nos.nos_remaining=1;
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,4,NULL,&nos,1,&in);
+    assert(!awards && !popups && nos.nos_remaining==1);
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(!awards && !popups);
+    style_host_session(players);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=1;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    sample.drivetrain.wheel[0].slip_speed=sample.drivetrain.wheel[1].slip_speed=0;
+    style_host_step(&players[0],&config,1,NULL,&nos,1,&in);
+    assert(awards==20 && popups==1 && nos.nos_remaining>1);
+}
 int main(void) {
+    burnout_latch_test();
+    burnout_recovery_test();
+    burnout_test();
+    shortcut_award_test();
     StyleConfig config={.valid=1};put(&config,15,0,100);put(&config,18,0,150);
     put(&config,19,0,500);put(&config,36,1,100);
     config.row[36].minimum=50;config.row[36].grace=.3f;config.row[36].delay=.1f;

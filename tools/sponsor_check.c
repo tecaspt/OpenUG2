@@ -49,8 +49,11 @@ int main(int argc,char **argv) {
     CK(!ch_sponsor_choose(&host,0));CK(!memcmp(&before,&host.st,sizeof before));
     if(argc==5) {
         CK(cr_load_file(argv[2],argv[3],&host.st)==ST_OK);
-        CK(host.st.stage==2 && cr_sponsor_current(&host.st,&host.cd)==0 && host.st.bank==2525);
-        CK(!cr_sponsor_choose(&host.st,&host.cd,0) && host.st.bank==2525);
+        CK(host.st.stage==2 && cr_sponsor_current(&host.st,&host.cd)==0 &&
+           host.st.sponsor[2]==cd_hash("STREETGLOW") && host.st.bank==before.bank+1275);
+        int64_t signed_bank=host.st.bank;uint32_t signed_sponsor=host.st.sponsor[2];
+        CK(!cr_sponsor_choose(&host.st,&host.cd,0));
+        CK(host.st.bank==signed_bank && host.st.sponsor[2]==signed_sponsor);
         printf("sponsor cold save: stage %d sponsor %08x bank %lld\n",host.st.stage,host.st.sponsor[2],(long long)host.st.bank);
     }
     if(argc==4) {

@@ -18,7 +18,13 @@ static DrivePresentation drive_presentation_capture(const Stage1Drive *s) {
     for(int i=0;i<4;i++) {
         memcpy(p.hub[i],s->contacts.car.mount[i],sizeof p.hub[i]);
         p.travel[i]=s->contacts.wheel[i].travel;
-        p.hub[i][2]+=p.travel[i];p.steer[i]=s->wheel_angle[i];
+        p.hub[i][2]+=p.travel[i];
+        if(s->contacts.frame_refreshes) {
+            float baseline=s->contacts.car.mount[i][2]-c[2];
+            float delta=s->contacts.mount[i][2]-baseline;
+            if(delta!=0.0f)p.hub[i][2]+=delta;
+        }
+        p.steer[i]=s->wheel_angle[i];
         p.phase[i]=s->drivetrain.wheel[i].phi;
     }
     return p;

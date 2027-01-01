@@ -2,9 +2,45 @@
 #include <SDL.h>
 #include <assert.h>
 #include <dirent.h>
+#include <unistd.h>
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
 #include "race_intro_audio.h"
+
+static void write_reference(const char *path, int marker, int valid) {
+    unsigned char data[2048] = {'M','Z'};
+    data[60]=64;
+    if (valid) memcpy(data+64,"PE\0\0",4);
+    data[100]=(unsigned char)marker;
+    FILE *f=fopen(path,"wb");
+    assert(f && fwrite(data,1,sizeof data,f)==sizeof data);
+    assert(!fclose(f));
+}
+
+static void reference_paths(void) {
+    char root[]="build/scratch/audio-reference-XXXXXX", normal[128], companion[128];
+    assert(mkdtemp(root));
+    snprintf(normal,sizeof normal,"%s/speed2.exe",root);
+    snprintf(companion,sizeof companion,"%s/speed2.nocd12.exe",root);
+    size_t n=1;
+    assert(!read_audio_reference(root,NULL,&n) && !n);
+    write_reference(normal,1,1);
+    unsigned char *data=read_audio_reference(root,"",&n);
+    assert(data && n==2048 && data[100]==1); free(data);
+    write_reference(companion,2,0);
+    data=read_audio_reference(root,NULL,&n);
+    assert(data && n==2048 && data[100]==1); free(data);
+    write_reference(companion,2,1);
+    data=read_audio_reference(root,NULL,&n);
+    assert(data && n==2048 && data[100]==2); free(data);
+    data=read_audio_reference(root,normal,&n);
+    assert(data && n==2048 && data[100]==1); free(data);
+    assert(!unlink(normal));
+    assert(!read_audio_reference(root,normal,&n) && !n);
+    data=read_audio_reference(root,NULL,&n);
+    assert(data && n==2048 && data[100]==2); free(data);
+    assert(!unlink(companion) && !rmdir(root));
+}
 
 /* Banks are prepared before playback; isolate target publication from loading. */
 static int scene_select(SDL_AudioDeviceID dev, const char *root,
@@ -58,7 +94,7 @@ static void extra_curves(void) {
             p[2] = (unsigned char)(20 + j * 10);
         }
     }
-    assert(nis_engine_load_image(image, sizeof image));
+    assert(audio_nis_engine_load_image(image, sizeof image));
     for (unsigned j = 0; j < 4; j++) {
         assert(race_scene_engine_pattern(patterns[j]) == patterns[j]);
         assert(race_scene_engine_sample(patterns[j], 0, &rpm, &load));
@@ -66,13 +102,14 @@ static void extra_curves(void) {
         assert(fabsf(load - (0.2f + j * 0.1f)) < 1e-6f);
     }
     image[pos13 + 2] = 101;
-    assert(!nis_engine_load_image(image, sizeof image));
+    assert(!audio_nis_engine_load_image(image, sizeof image));
     assert(!audio_nis_engine_available(9));
     assert(race_scene_engine_pattern(9) == 5);
     assert(race_scene_engine_sample(9, 0, &rpm, &load));
     assert(audio_nis_engine_sample(5, 0, &generic_rpm, &generic_load));
     assert(rpm == generic_rpm && load == generic_load);
-    assert(!nis_engine_load_image(image, 64));
+    assert(!audio_nis_engine_load_image(image, 64));
+    assert(!audio_nis_engine_load_image(NULL, 64));
     size_t size = 0;
     assert(!read_exe_path("build/scratch/no-such-executable", &size));
 }
@@ -100,14 +137,14 @@ static void voices(void) {
         v->bands.sample_mode=1; v->rpm_min=1000; v->rpm_max=8000;
         v->detune=1; v->pitch=v->cur_pitch=1; v->cutoff=OPS_CUTOFF_OPEN;
         pose[k].pos[1]=(float)(k-1)*5;
-        cars[k]=(OpponentCar){"TEST",&pose[k],1,1,0,0};
+        cars[k]=(OpponentCar){"TEST",&pose[k],1,1,0,0,NULL};
         assert(race_scene_audio_target(&cues,k,18,1,0,&cars[k].revs,&cars[k].load));
         float rpm,load;
         assert(audio_nis_engine_sample((unsigned)(5+k),(unsigned)(18-8*k),&rpm,&load));
         assert(fabsf(cars[k].revs-fminf(1,fmaxf(0,(rpm-1000)/9000)))<1e-6f);
         assert(cars[k].load==load);
     }
-    opponent_audio_frame(0,NULL,cars,3,cam,look,cam,1.f/60,NULL);
+    opponent_audio_frame(0,NULL,cars,3,cam,look,cam,1.f/60,NULL,RIVAL_ROAD,0);
     for(int k=0;k<3;k++) {
         assert(opp_voice[k].revs==cars[k].revs);
         assert(opp_voice[k].load==cars[k].load);
@@ -137,7 +174,7 @@ static void voices(void) {
     skipped[0].present=race_scene_voice_present(1,1,1);
     skipped[1].present=race_scene_voice_present(1,0,1);
     skipped[2].present=race_scene_voice_present(1,1,0);
-    opponent_audio_frame(0,NULL,skipped,3,cam,look,cam,1.f/60,NULL);
+    opponent_audio_frame(0,NULL,skipped,3,cam,look,cam,1.f/60,NULL,RIVAL_ROAD,0);
     assert(opp_voice[0].gain==0);
     assert(opp_voice[1].gain>0 && opp_voice[2].gain>0);
     memcpy(opp_voice,saved,sizeof saved); opp_fresh=fresh;
@@ -153,7 +190,7 @@ static void voices(void) {
             assert(revs==-2 && load==-3);
             race_scene_voice_update(k,&live[k],0); assert(!live[k]);
         }
-        opponent_audio_frame(0,NULL,cars,3,cam,look,cam,0,NULL);
+        opponent_audio_frame(0,NULL,cars,3,cam,look,cam,0,NULL,RIVAL_ROAD,0);
         float block[2048]={0};
         for(int i=0;i<16;i++) {memset(block,0,sizeof block);opponents_render(block,1024,1);}
         for(int k=0;k<3;k++)assert(opp_voice[k].gain==0);
@@ -212,6 +249,7 @@ int main(int argc,char **argv) {
     float rpm=-1,load=-1;
     assert(!race_scene_engine_sample(99,0,&rpm,&load));
     assert(rpm==-1 && load==-1);
+    reference_paths();
     extra_curves();
     voices();
     if(argc>1 && argv[1][0])installed(argv[1]);
@@ -219,7 +257,10 @@ int main(int argc,char **argv) {
         const unsigned patterns[] = {9, 13, 14, 15};
         const float expected_rpm[] = {1577.5f, 6239.75f, 2026.75f, 5615.75f};
         const float expected_load[] = {0.1225f, 0.435f, 0.83f, 1.0f};
-        assert(audio_nis_engine_load(argc > 1 ? argv[1] : "."));
+        size_t size;
+        unsigned char *image = audio_read_reference_image(argc > 1 ? argv[1] : ".", &size);
+        assert(audio_nis_engine_load_image(image, size));
+        free(image);
         for (unsigned i = 0; i < 4; i++) {
             assert(race_scene_engine_sample(patterns[i], 0, &rpm, &load));
             assert(fabsf(rpm - expected_rpm[i]) < 0.01f);

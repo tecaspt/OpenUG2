@@ -48,7 +48,6 @@ static int ios_event_watch(void *ud, SDL_Event *e) {
 #include <SDL_syswm.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
-typedef struct { double x, y, w, h; } N2Rect;   /* CGRect on arm64 (CGFloat = double) */
 /* UIScene lifecycle: iOS 27 aborts apps that never adopt scenes. The plist declares
  * N2SceneDelegate; SDL2 2.32 makes its UIWindow with initWithFrame: (no scene), so
  * we attach the window to the scene ourselves, whichever of the two appears first. */
@@ -121,24 +120,11 @@ static void n2_ios_attach_scene(id uiwin) {
     if (scene) n2_attach_window(uiwin, scene);   /* else: the scene delegate attaches it on connect */
 }
 
-void n2_ios_apply_render_scale(SDL_Window *win) {
+void n2_ios_window_ready(SDL_Window *win) {
     SDL_SysWMinfo info; SDL_VERSION(&info.version);
     if (!win || !SDL_GetWindowWMInfo(win, &info) || info.subsystem != SDL_SYSWM_UIKIT) return;
     id uiwin = (id)info.info.uikit.window;
     n2_ios_attach_scene(uiwin);
-    id vc = uiwin ? ((id (*)(id, SEL))objc_msgSend)(uiwin, sel_registerName("rootViewController")) : NULL;
-    id view = vc ? ((id (*)(id, SEL))objc_msgSend)(vc, sel_registerName("view")) : NULL;
-    if (!view) { fprintf(stderr, "render scale: no SDL view\n"); return; }
-    const char *cls = class_getName(object_getClass(view));
-    if (!cls || !strstr(cls, "opengl")) { fprintf(stderr, "render scale: view class %s, not the GL view; unchanged\n", cls ? cls : "?"); return; }
-    N2Rect b = ((N2Rect (*)(id, SEL))objc_msgSend)(view, sel_registerName("bounds"));
-    double native = ((double (*)(id, SEL))objc_msgSend)(view, sel_registerName("contentScaleFactor"));
-    double s = n2_ios_render_scale(b.w, b.h, native, N2_IOS_PIXEL_BUDGET);
-    printf("render scale: view %.0fx%.0f pt, native %.2f, using %.2f (%.0fx%.0f px)\n", b.w, b.h, native, s, b.w * s, b.h * s);
-    if (s >= native - 0.01) return;
-    ((void (*)(id, SEL, double))objc_msgSend)(view, sel_registerName("setContentScaleFactor:"), s);
-    ((void (*)(id, SEL))objc_msgSend)(view, sel_registerName("setNeedsLayout"));
-    ((void (*)(id, SEL))objc_msgSend)(view, sel_registerName("layoutIfNeeded"));   /* SDL reallocates the GL buffers */
 }
 
 /* A window for messages shown before the game's own exists. Without one SDL opens a UIWindow of its own that belongs
@@ -164,7 +150,7 @@ static void message_window_close(SDL_Window *win) {
     if (SDL_WasInit(SDL_INIT_VIDEO)) SDL_QuitSubSystem(SDL_INIT_VIDEO);
 }
 #else
-void n2_ios_apply_render_scale(SDL_Window *win) { (void)win; }   /* ios-host check on Linux */
+void n2_ios_window_ready(SDL_Window *win) { (void)win; }   /* ios-host check on Linux */
 static SDL_Window *message_window_open(void) { return NULL; }
 static void message_window_close(SDL_Window *win) { (void)win; }
 #endif

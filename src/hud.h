@@ -7,6 +7,7 @@
 
 #include "render.h"
 #include "hud_minimap.h"   /* HudMapIcon, HMI_* */
+#include "race_notices.h"  /* RnView */
 
 /* Everything the HUD draws, sampled by the caller once per frame. The HUD
  * never reaches into engine globals: this struct is the whole contract, which
@@ -72,7 +73,7 @@ typedef struct {
     int show_race_outcome;    /* ordinary race result, excluding Outrun */
     int race_failure;         /* RR_FAIL_* for this player */
     unsigned char have_race_time;
-    double elapsed_seconds, countdown_seconds;
+    double elapsed_seconds, countdown_seconds, lap_seconds;
     int intro_scene, gauge_only;   /* race intro: no 3/2/1/GO text; before GO only the tachometer */
     /* Ordered race progress: player first, then rivals. Negative count means unavailable. */
     int leaderboard_count, leaderboard_event;
@@ -169,6 +170,12 @@ typedef struct {
     const char *outrun_points_label,*outrun_time_label;
     double outrun_remaining_seconds;
     float outrun_gaps[6];
+    int drift_panel,drift_cancelled,drift_next,drift_next_bright;
+    float drift_gain_age_ms,drift_bank_age_ms;
+    float drift_best;
+    uint32_t drift_comment;
+    int lap_clock;            /* lap race: the running time is the current lap's */
+    RnView notices;           /* split and lap notices, all zero = none */
 } HudState;
 static inline double hud_style_clock(const HudState *s) {
     return s->have_style_clock?s->style_clock_ms:s->clock_ms;

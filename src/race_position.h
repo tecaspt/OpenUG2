@@ -17,16 +17,17 @@ static inline int race_live_place(const RaceResultsProjection *projection,
         projection->count==count+1 && projection->initialized[0];
     for(int k=0;projected && k<count;k++)
         if(!drivers[k].eliminated && !projection->initialized[k+1])projected=0;
-    float value=drift?own->drift.bank+own->drift.chain:projected?projection->progress[index]:
+    /* At 0x56de46 the ranking list receives completed slides only. */
+    float value=drift?own->drift.bank:projected?projection->progress[index]:
         world_race_progress_value(own,pos[0],pos[1]);
     if(slot>=0) {
-        float other=drift?player->drift.bank+player->drift.chain:projected?projection->progress[0]:
+        float other=drift?player->drift.bank:projected?projection->progress[0]:
             world_race_progress_value(player,player_pos[0],player_pos[1]);
         if((!drift && player->finished) || other>value)place++;
     }
     for(int k=0;k<count;k++)if(k!=slot && !drivers[k].eliminated) {
         const WRace *other=&drivers[k].progress;
-        float progress=drift?other->drift.bank+other->drift.chain:projected?projection->progress[k+1]:
+        float progress=drift?other->drift.bank:projected?projection->progress[k+1]:
             world_race_progress_value(other,cars[k].pos[0],cars[k].pos[1]);
         if((!drift && other->finished) || progress>value)place++;
     }

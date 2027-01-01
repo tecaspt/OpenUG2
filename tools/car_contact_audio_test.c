@@ -47,8 +47,38 @@ static void thin_object(void) {
     world_ground_grid_free(&grid);
 }
 
+static void local_contacts(void) {
+    AiCar p=car(0,0,0,0,0), q=car(20,0,0,0,0), a=car(0,1.9f,0,0,0), b=car(20,1.9f,0,0,0);
+    AiCar *cars[]={&p,&q,&a,&b}; AiCarContact observations[4]; int n=0;
+    ai_car_contacts_two_players(cars,4,NULL,&p,&q,observations,4,&n);
+    assert(a.local_contact && b.local_contact && p.local_contact==0 && q.local_contact==0);
+    assert(!a.contact_impulse && !b.contact_impulse && n==1 && observations[0].other==&a);
+    assert(p.pair_contact && q.pair_contact && a.pair_contact && b.pair_contact);
+    ai_car_contacts_two_players(cars,4,NULL,&p,&q,observations,4,&n);
+    assert(!a.local_contact && !b.local_contact && !p.local_contact && !q.local_contact);
+    assert(!p.pair_contact && !q.pair_contact && !a.pair_contact && !b.pair_contact);
+    p=car(0,0,0,0,0); a=car(0,2.01f,0,0,0);
+    q=car(20,0,0,0,0); b=car(20,5,0,0,0);
+    ai_car_contacts_two_players(cars,4,NULL,&p,&q,observations,4,&n);
+    assert(!a.local_contact && !b.local_contact && n==1 && !observations[0].overlapping);
+    assert(!p.pair_contact && !q.pair_contact && !a.pair_contact && !b.pair_contact);
+    p=car(-50,0,0,0,0); q=car(50,0,0,0,0); a=car(0,0,0,0,0); b=car(0,1.9f,0,0,0);
+    ai_car_contacts_two_players(cars,4,NULL,&p,&q,observations,4,&n);
+    assert(!a.local_contact && !b.local_contact && !n);
+    assert(a.pair_contact && b.pair_contact && !p.pair_contact && !q.pair_contact);
+    assert(!a.contact_impulse && !b.contact_impulse);
+    ai_car_contacts_two_players(cars,4,NULL,NULL,NULL,observations,4,&n);
+    assert(!a.pair_contact && !b.pair_contact);
+    a=car(0,0,0,0,0); b=car(0,1.9f,0,0,0);
+    ai_car_contacts_two_players(cars,4,NULL,NULL,NULL,observations,4,&n);
+    assert(a.pair_contact && b.pair_contact && !a.local_contact && !b.local_contact);
+    p=car(0,0,0,0,0); a=car(0,1.9f,0,0,0); q=car(50,0,0,0,0); b=car(60,0,0,0,0);
+    ai_car_contacts_observed(cars,4,NULL,&p,observations,4,&n);
+    assert(a.local_contact && !b.local_contact);
+}
+
 int main(void) {
-    thin_object();
+    thin_object(); local_contacts();
     AiCar a=car(0,0,10,3,0),b=car(4.3f,0,0,0,1),basea=a,baseb=b;
     AiCar *cars[]={&a,&b},*base[]={&basea,&baseb};
     AiCarContact contact[2];int count=-1;

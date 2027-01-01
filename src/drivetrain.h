@@ -121,10 +121,11 @@ typedef struct DrvTune {
      * composition step (out of Stage-1 scope, U-11); drv_init copies it into
      * the drivetrain block. drv_tune_default() leaves it unset. */
     signed char perf_class;
+    unsigned char stability_off; /* vehicle +0x464, profile code 0 = On, 1 = Off */
     float initial_rpm;      /* engine rpm at creation (U-15): <= 0 means idle */
     float grip_q;           /* q (S1-7.8, U-4): 1.0 */
     float grip_loc_x;       /* X (S1-7.8, U-4): 0 (feature switch off) */
-    int   is_player;        /* human-driven car: enables k_v on rear wheels (S1-7.8) */
+    int   is_player;        /* participant role, independent of Stability Control */
     float rate_scale;       /* e (S1-4.1): 1.0 outside deferred race modes */
     /* Shift-point jitter (S1-4.3, U-3). rand01 returns a uniform value in [0,1)
      * or NULL: jitter suppressed (all offsets 0). Offset = -100 + 100*u. */
@@ -158,7 +159,7 @@ typedef struct DrvWheelEnv {
 typedef struct DrvEnv {
     DrvWheelEnv wheel[4];
     float body_speed;           /* magnitude, m/s */
-    float signed_forward;      /* S4-5 low-speed normalization snapshot */
+    float signed_forward;      /* signed snapshot for rear grip and low-speed slip normalization */
     float frame_grip[2];        /* S5 supplied complete front/rear frame grip */
     int supplied_frame_grip;
     int planar_tyres;          /* enables supplied Stage4 signed speed/peak_scale */
@@ -213,8 +214,6 @@ typedef struct Drivetrain {
     float omega_e;              /* engine speed */
     float throttle_mult;        /* mc */
     int   nos_level;            /* nitrous burn level 0..3, set by the host each frame (0 = off) */
-    int   drag_start;           /* neutral revving before the manual drag gearbox takes over */
-    float drag_start_heat;      /* carried to the running car at launch */
     int   limiter;              /* Lambda */
     float feedback;             /* Phi */
     float throttle;             /* shaped t */
@@ -224,6 +223,7 @@ typedef struct Drivetrain {
     /* clutch / gearbox (S1-4) */
     int   gear, target_gear;
     int   mode;                 /* DRV_CLUTCH_* */
+    int   clutch_hold;          /* Drift with the handbrake pulled: clutch open, engine at full power (0x416905) */
     float engage;               /* c */
     int   pending_shift;        /* P */
     float omega_w;              /* wheel-side speed, refreshed by clutch post-step and by coupling */

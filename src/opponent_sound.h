@@ -50,26 +50,74 @@ static inline int ops_engine_db(const unsigned char *d, size_t n, unsigned map, 
     }
     return 0;
 }
+/* A normal-driving distance variant occupies six words. Its four quadrants use packed curve IDs. */
+static inline int ops_distance_variant(const unsigned char *p, OpsMix *m) {
+    uint32_t source = ops_u32(p), kinds = ops_u32(p + 4);
+    static const int shift[4] = {28, 16, 24, 20};   /* 0x468654..0x4687d7 */
+    if (source >> 24 != 0x90) return 0;             /* the first variant serves normal driving */
+    m->from_player = (source >> 12 & 15) == 1;
+    for (int k = 0; k < 4; k++) {
+        uint32_t w = ops_u32(p + 8 + 4 * k);
+        m->near_m[k] = (float)(w & 0x7fff); m->far_m[k] = (float)(w >> 16 & 0x7fff);
+        m->curve[k] = (int)(kinds >> shift[k] & 15);
+        if (m->curve[k] > 9 || m->far_m[k] <= m->near_m[k]) return 0;
+    }
+    return 1;
+}
 /* map: sound-car class, 2 opponents or 3 traffic; level_db is relative to class 1, the player. */
 static inline int ops_mix_parse(const unsigned char *d, size_t n, unsigned map, OpsMix *out) {
     OpsMix m = {.loaded = 1};
     uint32_t items; size_t left; float player, rival;
     const unsigned char *p = ops_section(d, n, map, 2, &items, &left);
     if (!p || !items || left < 7 || ops_u32(p) >> 28 != 8) return 0;
-    uint32_t source = ops_u32(p + 4), kinds = ops_u32(p + 8);
-    static const int shift[4] = {28, 16, 24, 20};   /* 0x468654..0x4687d7 */
-    if (source >> 24 != 0x90) return 0;             /* the first variant serves normal driving */
-    m.from_player = (source >> 12 & 15) == 1;
-    for (int k = 0; k < 4; k++) {
-        uint32_t w = ops_u32(p + 12 + 4 * k);
-        m.near_m[k] = (float)(w & 0x7fff); m.far_m[k] = (float)(w >> 16 & 0x7fff);
-        m.curve[k] = (int)(kinds >> shift[k] & 15);
-        if (m.curve[k] > 9 || m.far_m[k] <= m.near_m[k]) return 0;
-    }
+    if (!ops_distance_variant(p + 4, &m)) return 0;
     if (!ops_engine_db(d, n, 1, &player) || !ops_engine_db(d, n, map, &rival)) return 0;
     m.level_db = rival - player;
     *out = m;
     return 1;
+}
+/* Resolve the output's distance reference and its normal-driving variant. */
+static inline int ops_output_distance_parse(const unsigned char *d, size_t n, unsigned map, unsigned output, OpsMix *out) {
+    if (!d || !out || map >= 9 || output > 255) return 0;
+    uint32_t count; size_t left;
+    const unsigned char *p = ops_section(d, n, map, 4, &count, &left);
+    unsigned target = 0, found = 0;
+    for (uint32_t i = 0; p && i < count; i++) {
+        if (left < 3) return 0;
+        uint32_t id = ops_u32(p), refs = id >> 16 & 255, words = 3 + refs;
+        if (id >> 28 != 0xc || (id >> 8 & 255) != map || words > left) return 0;
+        if ((id & 255) == output) {
+            if (++found > 1) return 0;
+            unsigned distances = 0;
+            for (unsigned r = 0; r < refs; r++) {
+                uint32_t v = ops_u32(p + 12 + 4 * r);
+                if (v >> 28 != 9) continue;
+                if ((v >> 16 & 255) != map || ++distances > 1) return 0;
+                target = v & 255;
+            }
+            if (distances != 1) return 0;
+        }
+        p += words * 4; left -= words;
+    }
+    if (!found) return 0;
+    p = ops_section(d, n, map, 2, &count, &left);
+    OpsMix result = {.loaded = 1}; found = 0;
+    for (uint32_t i = 0; p && i < count; i++) {
+        if (!left) return 0;
+        uint32_t id = ops_u32(p), variants = id >> 24 & 15;
+        size_t words = 1 + 6 * variants;
+        if (id >> 28 != 8 || (id >> 16 & 255) != map || !variants || words > left) return 0;
+        for (unsigned v = 0; v < variants; v++) {
+            const unsigned char *q = p + 4 + 24 * v;
+            uint32_t source = ops_u32(q);
+            if (source >> 24 != 0x90 || (source & 255) != target) continue;
+            if ((source >> 16 & 255) != map || ++found > 1) return 0;
+            if (!ops_distance_variant(q, &result)) return 0;
+        }
+        p += words * 4; left -= words;
+    }
+    if (!found) return 0;
+    *out = result; return 1;
 }
 /* 0x468160: gain at x = 0 (near) .. 1 (far). Even kinds fall; the odd ones are the same run backwards. */
 static inline float ops_curve(int kind, float x) {

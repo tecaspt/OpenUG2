@@ -188,26 +188,31 @@ static void chassis_ground(Stage1Drive*s){
 /* 0x5a5e20: sleep removes body gravity (0x5a5f38), awake uses 9.8 (0x7fbef0) or 11 in state 1 (0x7fc084);
  * settling and sleeping rerun the post step (0x5abbcc). */
 static void body_rest(Stage1Drive*s,float throttle,int neutral){
- BodyRest rest=body_rest_state(s->body.velocity,s->motion.omega,&s->motion.axes,s->resistance_input.contacts,throttle,neutral,s->body_awake_s>0,(BodyRest)s->body_rest);
+ int awake=s->body_awake_s>0 || hydraulic_keeps_awake(&s->hydraulics,s->hydraulic_input.bounce.bounce);
+ BodyRest rest=body_rest_state(s->body.velocity,s->motion.omega,&s->motion.axes,s->resistance_input.contacts,throttle,neutral,awake,(BodyRest)s->body_rest);
  s->body_rest=rest;s->body_gravity=rest==BODY_ASLEEP?0:s->state_code==1?11:9.8f;
  if(!body_rest_apply(rest,&s->motion,&s->body))return;
  if(rest==BODY_SETTLE||s->resistance_input.contacts>0)for(int i=0;i<4;i++)s->drivetrain.wheel[i].omega*=rest==BODY_ASLEEP?0:.95f;
  body_post(&s->motion,&s->body,&s->body_car,s->body_gravity);dynamic_pose(s);
 }
 static void sample(Stage1Drive*s,DrvEnv*env){
- CtPose*p=&s->contact_pose;CtState*c=&s->contacts;env->body_speed=(float)sqrt(res_dot(p->velocity,p->velocity));env->signed_forward=(float)res_dot(p->velocity,p->axes.forward);env->planar_tyres=1;env->supplied_frame_grip=1;env->frame_grip[0]=c->grip_front;env->frame_grip[1]=c->grip_rear;
+ CtPose*p=&s->contact_pose;CtState*c=&s->contacts;env->body_speed=(float)sqrt(res_dot(p->velocity,p->velocity));env->planar_tyres=1;env->supplied_frame_grip=1;env->frame_grip[0]=c->grip_front;env->frame_grip[1]=c->grip_rear;
  for(int i=0;i<4;i++){CtWheel*w=c->wheel+i;DrvWheelEnv*e=env->wheel+i;ResBasis axes;ct_wheel_axes(&p->axes,s->wheel_angle[i],&axes);float velocity[3]={p->velocity[0]+p->omega[1]*w->arm[2]-p->omega[2]*w->arm[1],p->velocity[1]+p->omega[2]*w->arm[0]-p->omega[0]*w->arm[2],p->velocity[2]+p->omega[0]*w->arm[1]-p->omega[1]*w->arm[0]};e->vx=(float)res_dot(velocity,axes.forward);e->vy=(float)res_dot(velocity,axes.lateral);e->slip_angle=lat_slip(e->vx,e->vy);e->contact=w->contact;e->load=w->load;const CtSurface*sf=ct_surface(w->surface);e->mu_peak_surface=sf->peak;e->mu_slide_surface=sf->slide;e->roll_drag=sf->spin;e->locked=s->drivetrain.brakes.locked[i];e->drag_flag=(s->damage_mask>>i)&1u;e->lateral_grip_force=lat_grip(e->load,s->lateral_car.angle[i/2],s->lateral_car.reference[i/2],s->lateral_car.factor[i/2],e->slip_angle,e->vx,1);}
- if(s->drift_data){
-  const DriftDriveData*d=s->drift_data;int layout=drv_drive_class(s->drivetrain.car.rear_share);
-  int angle=(int)lat_heading(p->axes.forward[0],p->axes.forward[1])-(int)lat_heading(p->velocity[0],p->velocity[1]);
-  if(angle>32768)angle-=65536;
-  if(angle<=-32768)angle+=65536;
-  float sigma=angle*.00009587380191078410f,steer=lat_decode(s->steering.command)*.01745329238474369f;
-  float x=(1-d->blend[layout])*fabsf(sigma)+d->blend[layout]*fabsf(steer);
-  env->wheel[2].peak_scale=env->wheel[3].peak_scale=drift_curve(&d->rear,x)*d->rear_scale[layout];
- }
+ /* 0x59d688 consumes the value retained from the preceding preparation.
+  * The first pass uses the default of 1 (wheel constructor at 0x5a81ff). */
+ if(s->drift_data && s->prepared)
+  env->wheel[2].peak_scale=env->wheel[3].peak_scale=s->drift_next_peak;
 }
-static void prepare(Stage1Drive*s,DrvEnv*env){
+/* Drift uses the exported heading and velocity, even with very little forward
+ * speed (0x5ac26d-0x5ac2b8). The ordinary slip cutoff does not apply. */
+static float drift_frame_angle(const CtState*c){
+ int angle=(int)lat_heading(c->exported_heading[0],c->exported_heading[1])-
+           (int)lat_heading(c->exported_velocity[0],c->exported_velocity[1]);
+ if(angle>32768)angle-=65536;
+ if(angle<=-32768)angle+=65536;
+ return angle*.00009587380191078410f;
+}
+static void prepare(Stage1Drive*s,DrvEnv*env,float drift_angle){
  ResBody*b=&s->body;CtPose*p=&s->contact_pose;Drivetrain*d=&s->drivetrain;
  res_prepare_aero(b,&s->resistance_car,&s->resistance_input,&p->axes,&s->aero);
  /* BC-1/2: snapshot the candidate-basis linear accumulator before the passes.
@@ -221,10 +226,12 @@ static void prepare(Stage1Drive*s,DrvEnv*env){
  if(s->dynamic_body)body_opposing(b,&s->motion,s->state_code,
      s->inertia_selector<2?(int)s->inertia_selector:2);
  if(s->drift_data){
-  int angle=(int)lat_heading(p->axes.forward[0],p->axes.forward[1])-(int)lat_heading(p->velocity[0],p->velocity[1]);
-  if(angle>32768)angle-=65536;
-  if(angle<=-32768)angle+=65536;
-  float torque=stage1_drift_yaw(s,angle*.00009587380191078410f,lat_decode(s->steering.command)*.01745329238474369f);
+  float sigma=drift_angle,steer=lat_decode(s->steering.command)*.01745329238474369f;
+  float torque=stage1_drift_yaw(s,sigma,steer);
+  /* The Drift pass at 0x5b0670 runs after wheel preparation at 0x5b05b3. */
+  const DriftDriveData*d=s->drift_data;int layout=drv_drive_class(s->drivetrain.car.rear_share);
+  float x=(1-d->blend[layout])*fabsf(sigma)+d->blend[layout]*fabsf(steer);
+  s->drift_next_peak=drift_curve(&d->rear,x)*d->rear_scale[layout];
   for(int k=0;k<3;k++)b->moment[k]+=torque*p->axes.up[k];
  }
  s->prepared=1;
@@ -233,6 +240,7 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
  /* OM-2a: no preparation, derivative, publication or integration while suspended. */
  if(s->session.phase==DRIVE_SESSION_SUSPENDED)return 0;
  const float dt=1/PHYS_TICKRATE;Drivetrain*d=&s->drivetrain;CtState*c=&s->contacts;ResBody*b=&s->body;ResInput*r=&s->resistance_input;DrvEnv env;drv_env_default(&env);s->wheel_travel=0;memset(s->wheel_angular_travel,0,sizeof s->wheel_angular_travel);
+ const float drift_angle=s->drift_data && s->prepared?drift_frame_angle(c):0;
  if(s->dynamic_body){
   if(!s->dynamic_initialized){
    /* Independent start policy: host ground-origin plus zero-travel wheel
@@ -243,9 +251,15 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   }
   dynamic_pose(s);
  }else{for(int k=0;k<2;k++){b->velocity[k]=vel[k]*PHYS_TICKRATE;b->momentum[k]=b->mass*b->velocity[k];}b->velocity[2]=ride?ride->vz:0;b->momentum[2]=b->mass*b->velocity[2];pose(s,pos,*heading,ride,0);}
+ /* Wheel forces use +0x3ec until it is exported after the entire substep loop.
+  * The initial zero-time preparation precedes the first publication. */
+ env.signed_forward=s->prepared?c->exported_forward:0;
  /* Creation prepares with zero pedals, before first frame coefficient refresh. */
- if(!s->prepared){ct_frame(c,&s->resistance_car,r->enable,1,NULL);if(s->dynamic_body){body_post(&s->motion,b,&s->body_car,s->body_gravity);dynamic_pose(s);}else res_post(b,1);geometry(s,0);sample(s,&env);prepare(s,&env);ct_export(c,&s->contact_pose);}
- ct_frame(c,&s->resistance_car,r->enable,1,NULL);
+ if(!s->prepared){ct_frame(c,&s->resistance_car,r->enable,1,NULL);if(s->dynamic_body){body_post(&s->motion,b,&s->body_car,s->body_gravity);dynamic_pose(s);}else res_post(b,1);geometry(s,0);sample(s,&env);prepare(s,&env,drift_angle);ct_export(c,&s->contact_pose);}
+ /* 0x5b72d0 refreshes the mounts once. Substeps update the extension for
+  * the next frame and accumulate the current frame's bounce flags. */
+ if(s->dynamic_body)s->hydraulics.force=0;
+ ct_frame(c,&s->resistance_car,r->enable,1,s->dynamic_body?s->hydraulics.extension:NULL);
  for(int i=0;i<4;i++)s->body_surface[i]=ct_surface(c->exported_surface[i])->body_drag;
  res_frame_inputs(r,s->state_code,s->alternate_movement,s->disable_stabilize,c->exported_mask,s->body_surface);
  if(s->drift_data)r->alternate=1;
@@ -294,14 +308,15 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   drive_session_status(s->session,s->dynamic_initialized&&s->prepared,&s->body_race);
   s->body_mode=body_mode(s->state_code,s->body_race,throttle,r->contacts,c->exported_heading[2]);r->stabilize=s->body_mode.stabilize;
   float slip=lat_body_slip(c->exported_forward,c->exported_heading,c->exported_velocity)*.01745329238474369f;
-  s->body_mode.torque_limit=body_torque_limit(d->tune.is_player,s->body_car.limit,c->exported_forward,slip,s->motion.angular_momentum[2]);
+  s->body_mode.torque_limit=body_torque_limit(d->tune.stability_off,s->body_car.limit,c->exported_forward,slip,s->motion.angular_momentum[2]);
  }
  d->env.body_speed=c->exported_speed;d->env.signed_forward=c->exported_forward;stage1_drive_frame_begin(s,&input,dt);r->throttle=d->throttle;
+ d->clutch_hold=s->drift_data&&d->handbrake>.8f; /* Drift modes only, 0x416905 */
  c->blend=ct_blend(d->handbrake,c->blend,dt);c->blend_refreshes++;
  float sigma=lat_body_slip(c->exported_forward,c->exported_heading,c->exported_velocity)*.01745329238474369f;
- float eta=ct_eta(d->handbrake,d->tune.is_player,c->exported_forward,sigma,ct_mph(c->exported_forward));float etas[4]={0,0,eta,eta};brk_handbrake(&d->brakes.car,etas,d->brakes.handbrake);
+ float eta=ct_eta(d->handbrake,d->tune.stability_off,c->exported_forward,sigma,ct_mph(c->exported_forward));float etas[4]={0,0,eta,eta};brk_handbrake(&d->brakes.car,etas,d->brakes.handbrake);
  float touch=stage1_contact_event(s,dt);
- CtGrip grip=ct_grip(d->tune.is_player,eta,sigma,c->exported_speed,fabsf(c->exported_heading[2]),c->blend,c->car.bonus[0],c->car.bonus[1],fmaxf(s->contact_event,touch),d->tune.grip_q,d->tune.grip_loc_x,s->contact_v0,s->contact_s0);c->grip_front=grip.front;c->grip_rear=grip.rear;
+ CtGrip grip=ct_grip(d->tune.stability_off,eta,sigma,c->exported_speed,fabsf(c->exported_heading[2]),c->blend,c->car.bonus[0],c->car.bonus[1],fmaxf(s->contact_event,touch),d->tune.grip_q,d->tune.grip_loc_x,s->contact_v0,s->contact_s0);c->grip_front=grip.front;c->grip_rear=grip.rear;
  if(s->drift_data)c->grip_front=c->grip_rear=(float)((double)d->tune.grip_q*(1-(1-(double).975f)*d->tune.grip_loc_x)); /* 0x5a4dc8, 0x5a4fcd */
  stage1_steering_frame(s,steer,&s->contact_pose.axes);
  s->body_awake_s=fmaxf(0,s->body_awake_s-dt);
@@ -312,7 +327,9 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
    if(s->body_observe)s->body_observe(s->body_observe_user,s,h,0);
    for(int i=0;i<4;i++){float angle=h*d->wheel[i].omega;s->wheel_angular_travel[i]+=angle;s->wheel_travel+=angle*.25f;}
    body_integrate(&s->motion,b,&derivative,h);drv_integrate(d,h);body_post(&s->motion,b,&s->body_car,s->body_gravity);dynamic_pose(s);
-   chassis_ground(s);body_rest(s,rest_throttle,rest_neutral);geometry(s,h);sample(s,&env);prepare(s,&env);
+   chassis_ground(s);body_rest(s,rest_throttle,rest_neutral);geometry(s,h);sample(s,&env);prepare(s,&env,drift_angle);
+   hydraulic_motion_step(&s->hydraulics,s->hydraulic_input.extension.extension,
+       s->hydraulic_input.bounce.bounce,s->hydraulic_events,h,c->wheel,b,&s->motion);
    if(s->body_observe)s->body_observe(s->body_observe_user,s,h,1);
    body_repair(&s->motion.axes);dynamic_pose(s);continue;
   }
@@ -323,7 +340,7 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   for(int k=0;k<2;k++)pos[k]=(float)(pos[k]+(double)h*b->velocity[k]);
   for(int i=0;i<4;i++){float angle=h*d->wheel[i].omega;s->wheel_angular_travel[i]+=angle;s->wheel_travel+=angle*.25f;}
   res_integrate(b,&derivative,h);drv_integrate(d,h);res_post(b,1);
-  b->velocity[2]=ride?ride->vz:0;b->momentum[2]=b->mass*b->velocity[2];pose(s,pos,*heading,ride,(step+1)*h);geometry(s,h);sample(s,&env);prepare(s,&env);
+  b->velocity[2]=ride?ride->vz:0;b->momentum[2]=b->mass*b->velocity[2];pose(s,pos,*heading,ride,(step+1)*h);geometry(s,h);sample(s,&env);prepare(s,&env,drift_angle);
  }
  if(s->dynamic_body){dynamic_host_origin(s,pos);*heading=atan2f(s->motion.axes.forward[1],s->motion.axes.forward[0]);}
  if(s->start_hold&&s->dynamic_body){   /* locked wheels creep about a centimetre as the brakes bite: stay on the grid mark */
@@ -331,5 +348,7 @@ float stage5_drive_step(Stage1Drive*s,float pos[3],float vel[2],float*heading,fl
   for(int k=0;k<2;k++){pos[k]=held[k];b->velocity[k]=b->momentum[k]=0;}
   *heading=held[2];dynamic_pose(s);
  }
- ct_export(c,&s->contact_pose);s->exported_forward=c->exported_forward;for(int k=0;k<2;k++)vel[k]=b->velocity[k]/PHYS_TICKRATE;*speed=c->exported_forward/PHYS_TICKRATE;return fabsf(vel[0]*sinf(*heading)-vel[1]*cosf(*heading));
+ ct_export(c,&s->contact_pose);
+ if(!s->start_hold)ct_update_paired_surfaces(c);
+ s->exported_forward=c->exported_forward;for(int k=0;k<2;k++)vel[k]=b->velocity[k]/PHYS_TICKRATE;*speed=c->exported_forward/PHYS_TICKRATE;return fabsf(vel[0]*sinf(*heading)-vel[1]*cosf(*heading));
 }

@@ -101,8 +101,9 @@ static void test_rename_carry(void) {
  fep_destroy(p);st_reg_close(&reg);assert(!rmdir(root));
 }
 typedef struct SaveProbe {int calls,result;} SaveProbe;
-static int probe_save(void *user,const char *car,const GarageConfig *cfg) {
- SaveProbe *p=user;assert(!strcmp(car,"SYNTH")&&cfg->car.body_kit==1);p->calls++;return p->result;
+static int probe_save(void *user,const char *car,const GarageRequest *request) {
+ assert(request->slot==GARAGE_KIT && request->action==GAR_KEEP);
+ SaveProbe *p=user;assert(!strcmp(car,"SYNTH")&&request->config.car.body_kit==1);p->calls++;return p->result;
 }
 static void test_save_recovery(void) {
  GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);strcpy(cat->car,"SYNTH");
@@ -113,19 +114,19 @@ static void test_save_recovery(void) {
  assert(!feg_set_save(g,NULL,NULL));feg_input(g,FES_IN_RIGHT);feg_advance(g,1);
  assert(feg_take(g,&r));feg_ack(g,r.serial,1,NULL);assert(!p.calls);
  feg_input(g,FES_IN_ACCEPT);assert(feg_take(g,&r)&&r.action==GAR_KEEP);
- uint32_t old=r.serial;feg_ack(g,r.serial+1,1,NULL);assert(!p.calls);
- feg_ack(g,r.serial,1,NULL);assert(p.calls==1&&feg_busy(g));
+ uint32_t old=r.serial;assert(!feg_ack(g,r.serial+1,1,NULL));assert(!p.calls);
+ assert(!feg_ack(g,r.serial,1,NULL));assert(p.calls==1&&feg_busy(g));
  assert(feg_take(g,&r)&&r.action==GAR_RESTORE&&!r.config.car.body_kit);
- feg_ack(g,r.serial,0,"synthetic GPU failure");assert(strstr(feg_status(g),"Save Failed"));
+ assert(!feg_ack(g,r.serial,0,"synthetic GPU failure"));assert(strstr(feg_status(g),"Save Failed"));
  feg_input(g,FES_IN_BACK);assert(feg_take(g,&r)&&r.action==GAR_RESTORE);
- feg_ack(g,r.serial,1,NULL);assert(feg_advance(g,0)&&feg_page(g)==FEG_SLOTS&&!feg_busy(g));
+ assert(feg_ack(g,r.serial,1,NULL));assert(feg_advance(g,0)&&feg_page(g)==FEG_SLOTS&&!feg_busy(g));
  assert(strstr(feg_status(g),"Save Failed"));
  /* A reset/new edit must not reuse a serial that can write another Keep. */
  assert(feg_use_catalog(g,cat,&cfg));p.result=0;
  assert(feg_input(g,FES_IN_ACCEPT)==1&&feg_input(g,FES_IN_ACCEPT)==1);
  feg_input(g,FES_IN_RIGHT);feg_input(g,FES_IN_ACCEPT);assert(feg_take(g,&r)&&r.serial!=old);
- feg_ack(g,old,1,NULL);assert(p.calls==1&&feg_busy(g));
- feg_ack(g,r.serial,1,NULL);assert(p.calls==2&&feg_advance(g,0)&&!feg_busy(g));
+ assert(!feg_ack(g,old,1,NULL));assert(p.calls==1&&feg_busy(g));
+ assert(feg_ack(g,r.serial,1,NULL));assert(p.calls==2&&feg_advance(g,0)&&!feg_busy(g));
  feg_destroy(g);free(cat);
 }
 static void test_shop_filter(void) {
@@ -206,7 +207,344 @@ static void test_visual_navigation(void)
  feg_destroy(g);
 }
 
+static void test_career_stock_confirmation(int slot)
+{
+ static CareerData data;
+ CareerState state;
+ cr_new(&state,&data,"SYNTH");
+ int hood=slot==N2_PART_HOOD;
+ if(hood)state.extra_visual[0][CR_DECAL_FIRST]=123;
+ state.bank=300;
+ state.config[0].car.parts[slot]=3;
+ data.nvisual_part=1;
+ data.visual_part[0]=(CdVisualPart){.key=cd_hash(hood?"SYNTH_KIT01_HOOD":"SYNTH_KIT01_FRONT_BUMPER"),.level=1,.order=1};
+ data.nulk=1;
+ data.ulk[0]=(CdUnlock){.id=hood?11:18,.l={{.type=CD_ULK_START,.b=300}}};
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);
+ strcpy(cat->car,"SYNTH");
+ N2PartMenu *menu=&cat->menu[slot];
+ menu->count=3;menu->options[0].value=0;menu->options[1].value=2;menu->options[2].value=3;
+ FeGarage *g=feg_create("");GarageRequest r;int notice;
+ assert(g && feg_use_catalog(g,cat,&state.config[0]));
+ assert(feg_shop(g,CD_SHOP_BODY,1u<<slot));
+ VisualPurchase purchase={.state=&state,.data=&data};
+ feg_visual_shop(g,&state,&data,CR_VIS_BODY,visual_buy,&purchase);
+ assert(feg_page(g)==FEG_VIS_MENU && feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_PARTS);
+ if(hood){assert(feg_question(g,&notice)==0x903854f0u && notice);feg_seen(g);}
+ assert(feg_input(g,FES_IN_ACCEPT)==0);
+ assert(feg_question(g,&notice)==0xda15d7e5u && notice);
+ feg_seen(g);
+ /* A new bumper asks to purchase. Returning to stock asks to install. */
+ feg_input(g,5);feg_advance(g,1);
+ assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[slot]==2);
+ feg_ack(g,r.serial,1,NULL);
+ assert(feg_input(g,FES_IN_ACCEPT)==0);
+ assert(feg_question(g,&notice)==0x44b7167fu && !notice);
+ assert(feg_input(g,FES_IN_BACK)==0 && !feg_question(g,&notice) && !feg_take(g,&r));
+ feg_input(g,5);feg_advance(g,1);
+ assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[slot]==0);
+ feg_ack(g,r.serial,1,NULL);
+ assert(feg_input(g,FES_IN_ACCEPT)==0);
+ assert(feg_question(g,&notice)==0xf5ac2b2au && !notice && !feg_take(g,&r));
+ assert(feg_input(g,FES_IN_BACK)==0 && !feg_question(g,&notice) && !feg_take(g,&r));
+ assert(feg_input(g,FES_IN_ACCEPT)==0);
+ assert(feg_question(g,&notice)==0xf5ac2b2au && !notice && !feg_take(g,&r));
+ assert(feg_input(g,FES_IN_ACCEPT)==0);
+ assert(feg_take(g,&r) && r.action==GAR_KEEP && r.config.car.parts[slot]==0);
+ feg_ack(g,r.serial,1,NULL);
+ feg_destroy(g);free(cat);
+}
+
+static void test_carbon_hood_entry(void)
+{
+ static CareerData data;
+ memset(&data,0,sizeof data);
+ CdVisualPart parts[]={
+  {.key=cd_hash("SYNTH_STYLE01_HOOD_CF"),.slot=9,.level=1,.carbon=1,.order=1},
+  {.key=cd_hash("SYNTH_STYLE02_HOOD_CF"),.slot=9,.level=1,.carbon=1,.order=2},
+  {.key=cd_hash("SYNTH_STYLE03_HOOD"),.slot=9,.level=1,.variant=5,.order=3},
+  {.key=cd_hash("HOOD_SYNTH_001"),.slot=50,.level=1,.variant=20,.texture_length=14},
+  {.key=cd_hash("FLAME_005"),.slot=50,.level=1,.variant=8,.texture_length=9}
+ };
+ for(int i=0;i<5;i++) {int j=data.nvisual_part++;while(j && data.visual_part[j-1].key>parts[i].key){data.visual_part[j]=data.visual_part[j-1];j--;}data.visual_part[j]=parts[i];}
+ data.nshop=1;data.shop[0]=(CdShop){.type=CD_SHOP_BODY,.open_stage=1};
+ data.nulk=2;data.ulk[0]=(CdUnlock){.id=75,.l={{.type=CD_ULK_START,.b=100}}};
+ data.ulk[1]=(CdUnlock){.id=34,.l={{.type=CD_ULK_START,.b=100}}};
+ for(int mode=0;mode<6;mode++) {
+  CareerState state;cr_new(&state,&data,"SYNTH");state.bank=500;
+  if(mode==1)state.vinyl[0][0].design=cd_hash("FLAME_005");
+  if(mode>=2 && mode!=3)state.vinyl[0][0].design=cd_hash("HOOD_SYNTH_001");
+  if(mode==3 || mode==4)state.extra_visual[0][CR_DECAL_FIRST]=123;
+  uint32_t vinyl=state.vinyl[0][0].design;int notice;
+  VisualPurchase purchase={.state=&state,.data=&data};FeGarage *g=feg_create("");
+  assert(g && feg_shop(g,CD_SHOP_BODY,0));
+  feg_visual_shop(g,&state,&data,mode==5?CR_VIS_SPECIALTY:CR_VIS_CARBON,visual_buy,&purchase);
+  if(mode==5)assert(feg_visual_target(g,9));
+  else assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_VIS_PARTS);
+  uint32_t warning=mode==2?0xb3bbb11du:mode==3?0x903854f0u:mode==4?0x9796dfb4u:0;
+  assert(feg_question(g,&notice)==warning && (!warning || notice));
+  if(warning)feg_seen(g);
+  assert(feg_input(g,FES_IN_BACK)==(mode==5?2:1));
+  assert(!purchase.calls && state.bank==500 && state.vinyl[0][0].design==vinyl);
+  if(mode!=5) {
+   assert(feg_input(g,FES_IN_ACCEPT)==1);
+   assert(feg_question(g,&notice)==warning && (!warning || notice));
+   if(warning)feg_seen(g);
+   assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+   assert(feg_input(g,FES_IN_BACK)==0 && !feg_question(g,&notice));
+   feg_input(g,6);
+   assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+   assert(feg_input(g,FES_IN_BACK)==0 && !purchase.calls && state.bank==500 && state.vinyl[0][0].design==vinyl);
+  }
+  feg_destroy(g);
+ }
+}
+
+static void test_spinner_modes(void)
+{
+ static CareerData data;memset(&data,0,sizeof data);CareerState state;cr_new(&state,&data,"CIVIC");state.bank=1000;
+ data.nstock_paint=1;data.stock_paint[0].car=cd_hash("CIVIC");data.stock_paint[0].outer_radius=24;
+ data.nshop=1;data.shop[0]=(CdShop){.type=CD_SHOP_SPECIALTY,.open_stage=1};
+ data.nulk=1;data.ulk[0]=(CdUnlock){.id=33,.l={{.type=CD_ULK_START,.b=200}}};
+ CdRimIdentity identity[3];
+ for(int i=0;i<3;i++) {
+  assert(cd_rim_for_index(24,960+i,&identity[i]));
+  CdVisualPart p={.key=identity[i].key,.group=cd_hash("SPINNER"),.slot=28,.level=1,
+   .inner_radius=identity[i].inner,.outer_radius=24,.order=(uint16_t)i,.spinner=1,
+   .model_a={1,2},.texture=3,.spinner_texture=4};
+  snprintf(p.name,sizeof p.name,"Spinner");
+  int j=data.nvisual_part++;while(j && data.visual_part[j-1].key>p.key){data.visual_part[j]=data.visual_part[j-1];j--;}data.visual_part[j]=p;
+ }
+ GarageRims *rows=calloc(1,sizeof *rows);CrRimBrands brands={0};assert(rows && cr_spinner_catalogue(&state,&data,rows,&brands) && rows->count==3);
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);strcpy(cat->car,"CIVIC");
+ FeGarage *g=feg_create("");VisualPurchase purchase={.state=&state,.data=&data};GarageRequest req;int notice;unsigned slot;uint32_t key;
+ assert(g && feg_use_catalog(g,cat,&state.config[0]) && feg_shop(g,CD_SHOP_SPECIALTY,1u<<GARAGE_RIM));
+ feg_visual_shop(g,&state,&data,CR_VIS_SPECIALTY,visual_buy,&purchase);
+ for(int i=0;i<7;i++)feg_input(g,FES_IN_RIGHT);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_RIMS);
+ feg_advance(g,1);assert(feg_take(g,&req) && req.action==GAR_PREVIEW && req.slot==GARAGE_RIM && req.config.rim_id==rows->options[0].rim_id);
+ feg_ack(g,req.serial,1,NULL);
+ assert(feg_visual_preview(g,&slot,&key) && slot==31 && key==identity[0].key);
+ assert(feg_input(g,FES_IN_BACK)==0 && feg_take(g,&req) && req.action==GAR_RESTORE && req.slot==GARAGE_RIM);
+ feg_ack(g,req.serial,1,NULL);assert(feg_advance(g,0) && feg_page(g)==FEG_VIS_MENU);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_RIMS);
+ feg_advance(g,1);assert(feg_take(g,&req) && req.action==GAR_PREVIEW);feg_ack(g,req.serial,1,NULL);
+ feg_input(g,6);feg_advance(g,1);assert(!feg_take(g,&req));
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && !feg_question(g,&notice));
+ feg_input(g,6);feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id==rows->options[1].rim_id);
+ assert(feg_visual_preview(g,&slot,&key) && slot==31 && key==identity[0].key);
+ feg_ack(g,req.serial,0,"Missing wheel texture");
+ assert(feg_visual_preview(g,&slot,&key) && slot==31 && key==identity[0].key);
+ feg_input(g,5);feg_input(g,6);feg_advance(g,1);
+ assert(feg_take(g,&req) && req.config.rim_id==rows->options[1].rim_id);feg_ack(g,req.serial,1,NULL);
+ assert(feg_visual_preview(g,&slot,&key) && slot==31 && key==identity[1].key);
+ assert(feg_side_list(g) && !feg_browser(g));
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+ assert(feg_input(g,FES_IN_BACK)==0 && !purchase.calls && state.bank==1000);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_take(g,&req) && req.action==GAR_KEEP && req.slot==GARAGE_RIM && req.config.rim_id==rows->options[1].rim_id);
+ feg_ack(g,req.serial,0,"refused");assert(state.bank==1000 && !purchase.calls);
+ feg_destroy(g);free(cat);free(rows);
+}
+
+static void test_career_rim_modes(void)
+{
+ static CareerData data;memset(&data,0,sizeof data);CareerState state;cr_new(&state,&data,"CIVIC");state.bank=1000;
+ data.nstock_paint=1;data.stock_paint[0].car=cd_hash("CIVIC");data.stock_paint[0].outer_radius=24;
+ data.nshop=1;data.shop[0]=(CdShop){.type=CD_SHOP_BODY,.open_stage=1};
+ data.nulk=1;data.ulk[0]=(CdUnlock){.id=13,.l={{.type=CD_ULK_START,.b=100}}};
+ const char *names[]={"BBS_STYLE01_16_24","BBS_STYLE01_17_24","BBS_STYLE02_16_24"};
+ for(int i=0;i<3;i++) {
+  CdVisualPart p={.key=cd_hash(names[i]),.group=cd_hash("BBS"),.slot=28,.level=1,
+   .inner_radius=i==1?17:16,.outer_radius=24,.order=(uint16_t)i,.model_a={1,0}};
+  snprintf(p.name,sizeof p.name,"%s",i==2?"Second":i==1?"FIRST":"First");
+  int j=data.nvisual_part++;while(j && data.visual_part[j-1].key>p.key){data.visual_part[j]=data.visual_part[j-1];j--;}data.visual_part[j]=p;
+ }
+ GarageRims *rims=calloc(1,sizeof *rims);CrRimBrands brands={0};assert(rims && cr_rim_catalogue(&state,&data,rims,&brands));
+ int bbs=-1,empty=-1;for(int i=0;i<brands.count;i++) {
+  int end=i+1<brands.count?brands.start[i+1]:rims->count;
+  if(!strcmp(brands.name[i],"BBS"))bbs=i;
+  if(end==brands.start[i] && empty<0)empty=i;
+ }
+ assert(bbs>=0 && empty>=0 && rims->count>=4);unsigned first=rims->options[brands.start[bbs]].rim_id;
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);strcpy(cat->car,"CIVIC");
+ FeGarage *g=feg_create("");VisualPurchase purchase={.state=&state,.data=&data};GarageRequest req;int notice;
+ assert(g && feg_use_catalog(g,cat,&state.config[0]) && feg_shop(g,CD_SHOP_BODY,1u<<GARAGE_RIM));
+ feg_visual_shop(g,&state,&data,CR_VIS_BODY,visual_buy,&purchase);
+ feg_input(g,FES_IN_RIGHT);assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_BRANDS);
+ /* Stock is fitted initially; reach an empty brand and verify it cannot open. */
+ for(int i=brands.count-1;i>empty;i--)feg_input(g,FES_IN_LEFT);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_page(g)==FEG_BRANDS);
+ for(int i=empty;i<bbs;i++)feg_input(g,FES_IN_RIGHT);
+ for(int i=empty;i>bbs;i--)feg_input(g,FES_IN_LEFT);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_RIMS);
+ unsigned slot=0;uint32_t key=9;
+ state.extra_visual[0][31]=cd_hash("SPINNER_STYLE01_16_24");
+ assert(!feg_visual_preview(g,&slot,&key));
+ feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id==first);
+ assert(!feg_ack(g,req.serial+1,1,NULL));
+ assert(!feg_visual_preview(g,&slot,&key));
+ assert(!feg_ack(g,req.serial,0,"Missing wheel texture"));
+ assert(!feg_visual_preview(g,&slot,&key));
+ assert(feg_input(g,FES_IN_BACK)==0 && feg_take(g,&req) && req.action==GAR_RESTORE);
+ assert(feg_ack(g,req.serial,1,NULL));
+ assert(feg_advance(g,0)==1 && feg_page(g)==FEG_BRANDS && state.extra_visual[0][31]);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_RIMS);
+ feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id==first);feg_ack(g,req.serial,1,NULL);
+ assert(feg_visual_preview(g,&slot,&key) && slot==CR_VIS_LEGACY+GARAGE_RIM && !key);
+ assert(!feg_side_list(g));
+ feg_input(g,FES_IN_LEFT);feg_advance(g,1);assert(!feg_take(g,&req)); /* first style clamps */
+ feg_input(g,6);feg_advance(g,1);assert(!feg_take(g,&req)); /* style mode ignores size input */
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && !feg_question(g,&notice));
+ assert(feg_side_list(g) && !feg_browser(g));
+ feg_input(g,6);feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id!=first);feg_ack(g,req.serial,1,NULL);
+ feg_input(g,FES_IN_RIGHT);feg_advance(g,1);assert(!feg_take(g,&req));
+ assert(feg_input(g,FES_IN_BACK)==0);feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id==first);feg_ack(g,req.serial,1,NULL);
+ assert(!feg_side_list(g));
+ feg_input(g,FES_IN_RIGHT);feg_advance(g,1);assert(feg_take(g,&req) && req.config.rim_id!=first);feg_ack(g,req.serial,1,NULL);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && !feg_question(g,&notice));
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+ assert(feg_input(g,FES_IN_BACK)==0 && !purchase.calls && state.bank==1000);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+ assert(feg_input(g,FES_IN_BACK)==0 && !purchase.calls && state.bank==1000);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice) && !notice);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_take(g,&req) && req.action==GAR_KEEP);
+ assert(req.config.rim_id==rims->options[brands.start[bbs]+2].rim_id);
+ assert(cr_shop_install_part(&state,&data,0,&req.config,req.slot)==ST_OK && state.bank==900);
+ assert(!state.extra_visual[0][31]);
+ feg_ack(g,req.serial,1,NULL);
+ assert(feg_advance(g,0)==1 && feg_page(g)==FEG_RIMS);
+ assert(feg_input(g,FES_IN_BACK)==0 && feg_take(g,&req) && req.action==GAR_RESTORE);
+ assert(req.config.rim_id==state.config[0].rim_id);
+ feg_ack(g,req.serial,1,NULL);
+ assert(feg_advance(g,0)==1 && feg_page(g)==FEG_BRANDS);
+ assert(!feg_visual_preview(g,&slot,&key));
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_RIMS);
+ feg_advance(g,1);
+ assert(feg_take(g,&req) && req.config.rim_id==state.config[0].rim_id);
+ feg_ack(g,req.serial,1,NULL);
+ feg_destroy(g);free(cat);free(rims);
+}
+
+static void test_kit_preset_stock(int slot,const char *model)
+{
+ static CareerData data;
+ CareerState state;
+ cr_new(&state,&data,"SYNTH");
+ state.config[0].car.body_kit=3;
+ data.nvisual_part=1;
+ data.visual_part[0]=(CdVisualPart){.key=cd_hash(model),.level=1,.order=1};
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);
+ strcpy(cat->car,"SYNTH");
+ cat->menu[slot].count=3;
+ cat->menu[slot].options[1].value=1;
+ cat->menu[slot].options[2].value=4;
+ FeGarage *g=feg_create("");GarageRequest r;int notice;
+ assert(g && feg_use_catalog(g,cat,&state.config[0]) && feg_shop(g,CD_SHOP_BODY,1u<<slot));
+ VisualPurchase purchase={.state=&state,.data=&data};
+ feg_visual_shop(g,&state,&data,CR_VIS_BODY,visual_buy,&purchase);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_PARTS);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice)==0xda15d7e5u && notice);
+ feg_seen(g);
+ feg_input(g,5);feg_advance(g,1);
+ assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[slot]==1 && r.config.car.body_kit==3);
+ feg_ack(g,r.serial,1,NULL);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice)==0xf5ac2b2au && !notice);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_take(g,&r) && r.action==GAR_KEEP);
+ assert(r.slot==slot && r.config.car.parts[slot]==1 && r.config.car.body_kit==3);
+ feg_ack(g,r.serial,1,NULL);
+ feg_destroy(g);free(cat);
+}
+
+static void test_covered_hood_preview(void)
+{
+ static CareerData data;
+ CareerState state;
+ cr_new(&state,&data,"SYNTH");
+ uint32_t carbon=cd_hash("SYNTH_STYLE02_HOOD_CF");
+ data.nvisual_part=1;
+ data.visual_part[0]=(CdVisualPart){.key=carbon,.slot=9,.level=1,.carbon=1};
+ assert(cr_install_visual_part(&state,&data,9,carbon)==ST_OK);
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);
+ strcpy(cat->car,"SYNTH");
+ state.config[0].car.hood_style=2;
+ cat->menu[N2_PART_HOOD].count=3;
+ cat->menu[N2_PART_HOOD].options[1].value=1;
+ cat->menu[N2_PART_HOOD].options[2].value=102;
+ FeGarage *g=feg_create("");GarageRequest r;
+ assert(g && feg_use_catalog(g,cat,&state.config[0]) && feg_shop(g,CD_SHOP_BODY,1u<<N2_PART_HOOD));
+ VisualPurchase purchase={.state=&state,.data=&data};
+ feg_visual_shop(g,&state,&data,CR_VIS_BODY,visual_buy,&purchase);
+ assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_PARTS);
+ unsigned slot;uint32_t key;int notice;
+ assert(feg_visual_preview(g,&slot,&key) && slot==CR_VIS_LEGACY+N2_PART_HOOD && !key);
+ feg_advance(g,1);
+ assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.slot==N2_PART_HOOD);
+ assert(r.config.car.parts[N2_PART_HOOD]==1 && r.config.car.hood_style==2);
+ feg_ack(g,r.serial,1,NULL);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice)==0xf5ac2b2au && !notice);
+ assert(feg_input(g,FES_IN_BACK)==0 && !feg_take(g,&r));
+ /* A refused preview must never install the preceding row on confirmation. */
+ feg_input(g,6);feg_advance(g,1);
+ assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[N2_PART_HOOD]==102);
+ feg_ack(g,r.serial,0,"preview refused");
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_question(g,&notice)==0xf5ac2b2au && !notice);
+ assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_take(g,&r) && r.action==GAR_KEEP);
+ assert(r.slot==N2_PART_HOOD && r.config.car.parts[N2_PART_HOOD]==102);
+ feg_ack(g,r.serial,0,"part refused");
+ assert(feg_input(g,FES_IN_BACK)==0 && feg_take(g,&r) && r.action==GAR_RESTORE && r.slot==N2_PART_HOOD);
+ assert(r.config.car.parts[N2_PART_HOOD]==0 && r.config.car.hood_style==2);
+ feg_ack(g,r.serial,1,NULL);
+ assert(feg_advance(g,0) && !purchase.calls && state.extra_visual[0][9]==carbon);
+ feg_destroy(g);free(cat);
+}
+
+static void test_split_hood_filter(void)
+{
+ static CareerData data;
+ uint32_t split=cd_hash("SYNTH_STYLE01_HOOD"),ordinary=cd_hash("SYNTH_STYLE02_HOOD");
+ data.nvisual_part=2;
+ data.visual_part[split>ordinary]=(CdVisualPart){.key=split,.slot=9,.variant=5,.level=1,.order=1};
+ data.visual_part[ordinary>split]=(CdVisualPart){.key=ordinary,.level=1,.order=2};
+ data.nulk=1;data.ulk[0]=(CdUnlock){.id=11,.l={{.type=CD_ULK_START,.b=100}}};
+ GarageCatalog *cat=calloc(1,sizeof *cat);assert(cat);strcpy(cat->car,"SYNTH");
+ N2PartMenu *menu=&cat->menu[N2_PART_HOOD];
+ menu->count=3;menu->options[0].value=1;menu->options[1].value=102;menu->options[2].value=103;
+ for(int legacy=0;legacy<2;legacy++) {
+  CareerState state;cr_new(&state,&data,"SYNTH");state.bank=200;
+  state.config[0].car.parts[N2_PART_HOOD]=legacy?102:1;
+  FeGarage *g=feg_create("");GarageRequest r;
+  assert(g && feg_use_catalog(g,cat,&state.config[0]) && feg_shop(g,CD_SHOP_BODY,1u<<N2_PART_HOOD));
+  VisualPurchase purchase={.state=&state,.data=&data};
+  feg_visual_shop(g,&state,&data,CR_VIS_BODY,visual_buy,&purchase);
+  assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_PARTS);
+  if(legacy) {
+   feg_advance(g,1);
+   assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[N2_PART_HOOD]==1);
+   feg_ack(g,r.serial,1,NULL);
+  }
+  feg_input(g,6);feg_advance(g,1);
+  assert(feg_take(g,&r) && r.action==GAR_PREVIEW && r.config.car.parts[N2_PART_HOOD]==103);
+  feg_ack(g,r.serial,1,NULL);
+  feg_input(g,6);feg_advance(g,1);assert(!feg_take(g,&r));
+  assert(feg_input(g,FES_IN_BACK)==0 && feg_take(g,&r) && r.action==GAR_RESTORE);
+  assert(r.config.car.parts[N2_PART_HOOD]==(legacy?102:1));
+  feg_ack(g,r.serial,1,NULL);feg_destroy(g);
+ }
+ free(cat);
+}
+
 int main(void){
+ test_spinner_modes();
+ test_career_rim_modes();
+ test_carbon_hood_entry();
+ test_split_hood_filter();
+ test_covered_hood_preview();
+ test_career_stock_confirmation(N2_PART_FRONT);
+ test_career_stock_confirmation(N2_PART_HOOD);
+ test_kit_preset_stock(N2_PART_FRONT,"SYNTH_KIT03_FRONT_BUMPER");
+ test_kit_preset_stock(N2_PART_REAR,"SYNTH_KIT03_REAR_BUMPER");
+ test_kit_preset_stock(N2_PART_SKIRT,"SYNTH_KIT03_SKIRT");
  test_visual_navigation();
  test_save_recovery();
  test_rename_carry();

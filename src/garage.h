@@ -15,11 +15,13 @@ extern "C" {
 #define GARAGE_RIM (N2_PART_COUNT+1)
 #define GARAGE_MAX_RIMS 512
 enum { GARAGE_RIM_CAR=1,GARAGE_RIM_SUV=2 };   /* made for these; 0 = not known, fits any */
-typedef struct GarageRimOption { char brand[24];int style,fits; } GarageRimOption;
+typedef struct GarageRimOption { char brand[24];int style,fits;uint16_t rim_id; } GarageRimOption;
 typedef struct GarageRims { int count;GarageRimOption options[GARAGE_MAX_RIMS]; } GarageRims;
 #define GARAGE_SLOTS (N2_PART_COUNT+1)
 typedef struct GarageCatalog { char car[32];N2PartMenu menu[GARAGE_SLOTS]; } GarageCatalog;
-typedef struct GarageConfig { N2CarConfig car;char rim_brand[24];int rim_style; } GarageConfig;
+/* Career can identify an exact rim by its one-based catalogue index.
+ * A zero id retains the legacy geometry selection and custom garage format. */
+typedef struct GarageConfig { N2CarConfig car;char rim_brand[24];int rim_style;uint16_t rim_id; } GarageConfig;
 /* ST_* results. Reads validate the complete document; failure leaves outputs unchanged.
  * Put preserves unknown bytes and allocates *out (caller frees); NULL/0 creates a document. */
 int garage_store_get(const uint8_t *bytes,size_t len,const char *car,GarageConfig *out);
@@ -31,7 +33,7 @@ int garage_load(const char *root,const char *profile,const char *car,GarageConfi
 int garage_save(const char *root,const char *profile,const char *car,const GarageConfig *cfg);
 int garage_remove(const char *root,const char *profile,const char *car);
 enum { GAR_PREVIEW=1,GAR_KEEP,GAR_RESTORE };
-typedef struct GarageRequest { uint32_t serial;int action;GarageConfig config; } GarageRequest;
+typedef struct GarageRequest { uint32_t serial;int action,slot;GarageConfig config; } GarageRequest;
 typedef struct Garage {
  const GarageCatalog *catalog;const GarageRims *rims;
  GarageConfig applied,pending,baseline,displayed;

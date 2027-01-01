@@ -288,6 +288,51 @@ static GLuint test_resident_resource_build(const char *region_path) {
     return bound;
 }
 
+/* Exercise vista material modes through the resident upload, including a
+ * conservative association and a key which did not resolve. */
+static void test_vista_modes(const char *region_path) {
+    static const struct { unsigned char usage, blend, expected; } modes[]={
+        {2,2,N2_DRAW_ADD}, {1,0,N2_DRAW_CUTOUT}, {2,1,N2_DRAW_BLEND}, {0,0,N2_DRAW_OPAQUE}
+    };
+    const float triangle[15]={0,0,0,0,0, 4,0,0,1,0, 0,4,0,0,1};
+    for(size_t mode=0;mode<sizeof modes/sizeof modes[0];mode++) {
+        WorldResident *r=calloc(1,sizeof *r);assert(r);
+        WorldNeighborhood *w=&r->world; r->radius=w->radius=1400;
+        w->nreg=1;w->rgn[0].data=n2_read_file(region_path,&w->rgn[0].len);
+        assert(w->rgn[0].data && w->rgn[0].len >= 8+124);
+        /* Exercise decoding through to the draw batch using the TPK fixture. */
+        w->rgn[0].data[8+0x49]=modes[mode].usage;
+        w->rgn[0].data[8+0x4a]=modes[mode].blend;
+        w->rgn[0].tpk=n2_tpk_open(w->rgn[0].data,w->rgn[0].len);
+        w->scene.count=w->scene.cap=1;w->scene.meshes=calloc(1,sizeof *w->scene.meshes);
+        w->mbb=calloc(1,sizeof *w->mbb);assert(w->scene.meshes && w->mbb);
+        w->rgn[0].mesh1=1;w->mbb[0][2]=w->mbb[0][3]=4;
+        w->vista.count=w->vista.cap=3;w->vista.meshes=calloc(3,sizeof *w->vista.meshes);
+        assert(w->vista.meshes);
+        for(int i=0;i<4;i++) {
+            N2Mesh *m=i?&w->vista.meshes[i-1]:&w->scene.meshes[0];
+            m->verts=malloc(sizeof triangle);m->idx=malloc(3*sizeof *m->idx);
+            assert(m->verts && m->idx);memcpy(m->verts,triangle,sizeof triangle);
+            m->idx[0]=0;m->idx[1]=1;m->idx[2]=2;m->nverts=m->nidx=3;
+            m->cat=N2_ROAD;m->texkey=i==3?KEY+1:KEY;m->mat_exact=i!=2;
+        }
+        assert(world_ground_grid_build(&w->grid,&w->scene,(const float (*)[4])w->mbb));
+        assert(!world_resident_finish_step(r,1,1,0,1,NULL));
+        assert(r->resources.texture_count==1 && r->resources.texture_keys[0]==KEY);
+        assert(r->resources.texture_modes[0]==modes[mode].expected);
+        int status=0;for(int calls=0;!status && calls<16;calls++)
+            status=world_resident_finish_step(r,1,1,0,1,NULL);
+        assert(status==1 && r->resources.vista_count==3);
+        for(int i=0;i<3;i++) {
+            int source=r->resources.vista_mesh[i];assert(source>=0 && source<3);
+            N2Batch *b=&r->resources.vista[i];
+            assert(b->drawmode==(source==0?modes[mode].expected:N2_DRAW_OPAQUE));
+            assert(!!b->tex.id==(source!=2));
+        }
+        world_resident_free(r);world_texture_cache_clear();
+    }
+}
+
 /* Collision slicing must preserve source order/bounds and keep the candidate
  * inactive until the last mesh, including the current-position support check. */
 static void test_sliced_collision(void) {
@@ -867,6 +912,7 @@ int main(void) {
     write_noise_tpk(region,KEY);run_case(tracks,NULL,1,0,0,0);
     /* Existing region and master matches must win over the common red image. */
     write_tpk(region,KEY,1);
+    test_vista_modes(region);
     test_stage_allocation_failure(region);
     test_stage_cancel(region);
     test_failed_upload_retry(region);

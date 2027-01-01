@@ -8,8 +8,6 @@
 
 #define HORIZON_GLOWS 32
 #define HORIZON_GRID 10
-#define HORIZON_LINES 480.0f     /* picture height its pixel distances count in [inferred] */
-#define HORIZON_DEPTH .9995f     /* 0..1 depth between 0.5 and 15000 m: only what lies nearer hides it */
 typedef struct { float rgb[3], pos[3], none, full; } HorizonGlow;   /* none/full: metres of no and of full strength */
 typedef struct { float x, y, strength; const HorizonGlow *of; } HorizonSpot;
 
@@ -39,9 +37,20 @@ static inline int horizon_glow_load(const unsigned char *d, long len, HorizonGlo
     return n;
 }
 
-/* The lights in front of the camera, on a picture of width x HORIZON_LINES. Returns how many. */
+/* Samples are spaced by a whole number of picture pixels. The vertices
+ * themselves still cover the entire view, including the last partial step. */
+static inline int horizon_grid_sample(int pixels, int index) {
+    return (pixels / (HORIZON_GRID - 1)) * index;
+}
+
+/* Original window depth, bottom row first. */
+static inline float horizon_row_depth(int row) {
+    return .9995f - .0001f * row;
+}
+
+/* The lights in front of the camera, projected into the current view. */
 static inline int horizon_glow_spots(const HorizonGlow *g, int count, const float eye[3], const float look[3],
-                                     const float mvp[16], float width, HorizonSpot out[HORIZON_GLOWS]) {
+                                     const float mvp[16], int width, int height, HorizonSpot out[HORIZON_GLOWS]) {
     int n = 0;
     for (int i = 0; i < count && n < HORIZON_GLOWS; i++) {
         const float *p = g[i].pos, to[3] = {p[0]-eye[0], p[1]-eye[1], p[2]-eye[2]};
@@ -51,7 +60,7 @@ static inline int horizon_glow_spots(const HorizonGlow *g, int count, const floa
         float s = far < g[i].none ? 0 : far < g[i].full ? (far - g[i].none) / (g[i].full - g[i].none) : 1;
         if (!(s > 0)) continue;
         out[n++] = (HorizonSpot){ ((mvp[0]*p[0] + mvp[4]*p[1] + mvp[8]*p[2] + mvp[12]) / w * .5f + .5f) * width,
-                                  (.5f - (mvp[1]*p[0] + mvp[5]*p[1] + mvp[9]*p[2] + mvp[13]) / w * .5f) * HORIZON_LINES,
+                                  (.5f - (mvp[1]*p[0] + mvp[5]*p[1] + mvp[9]*p[2] + mvp[13]) / w * .5f) * height,
                                   s, &g[i] };
     }
     return n;
@@ -61,14 +70,15 @@ static inline int horizon_glow_spots(const HorizonGlow *g, int count, const floa
 static inline void horizon_glow_at(const HorizonSpot *s, int n, float x, float y, float up, unsigned char out[4]) {
     float sum[3] = {0}, taken = 0, all = 0;
     for (int i = 0; i < n; i++) {
-        float dx = fabsf(x - s[i].x), dy = fabsf(y - s[i].y);
-        float f = (128.0f - .45f * (dx > dy ? dx + dy*.25f : dy + dx*.25f)) / 128.0f;
+        float dx = fabsf(x - truncf(s[i].x)), dy = fabsf(y - truncf(s[i].y));
+        float f = (128.0f - .45f * (dx > dy ? dx + floorf(dy*.25f) : dy + floorf(dx*.25f))) / 128.0f;
         if (!(f >= 0)) continue;
         f *= s[i].strength;
         if (taken < 1) for (int a = 0; a < 3; a++) sum[a] += s[i].of->rgb[a] * .5f * f * (1 - taken);
         taken += f;
     }
     for (int a = 0; a < 3; a++) { sum[a] = fminf(sum[a] * 1.8f * 1.8f, 255.0f); all += sum[a]; out[a] = (unsigned char)sum[a]; }
-    out[3] = (unsigned char)((up < .4f ? 0 : (up - .4f) * 425.0f) * fminf(all / 384.0f, 1.0f));
+    int opacity = up < .4f ? 0 : (int)((up - .4f) * 425.0f);
+    out[3] = (unsigned char)(opacity * fminf(all / 384.0f, 1.0f));
 }
 #endif

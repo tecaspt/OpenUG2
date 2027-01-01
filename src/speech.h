@@ -27,6 +27,11 @@ int speech_intro_offset(unsigned scene, unsigned camera, int race_mode_three,
                         const unsigned char *idx, size_t size, uint32_t *offset);
 /* Loads one selected race-intro clip; caller owns it and mixes/stops it as other Speech clips. */
 Speech *speech_load_intro(const char *root, unsigned scene, unsigned camera, int race_mode_three);
+/* Four indexed blown-engine takes; caller owns the returned clip. */
+Speech *speech_load_blown_engine(const char *root, unsigned take);
+/* The installed index maps nine stereo takes for variant bit zero only. */
+enum { SPEECH_THUNDER_TAKES = 9 };
+Speech *speech_load_thunder(const char *root, unsigned variant, unsigned take);
 /* Load one indexed NIS tuple using the installed stream index. Caller owns the clip. */
 Speech *speech_load_nis(const char *root, uint16_t event, const unsigned char bits[3], unsigned unit);
 /* A valid index may have no entry for a tuple. ERROR also covers malformed data

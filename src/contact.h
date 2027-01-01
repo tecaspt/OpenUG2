@@ -37,6 +37,7 @@ typedef struct { float factor,front,rear; } CtGrip;
 typedef struct {
  CtCar car;CtWheel wheel[4];float mount[4][3],preload[4],blend,grip_front,grip_rear;
  unsigned exported_mask;int exported_surface[4];float exported_forward,exported_speed;
+ int paired_surface[2]; /* last matching material on each side, or CT_SURFACE_ID_INVALID */
  float bottom_request[4]; /* reported even when host suppresses impulses */
  float exported_heading[3],exported_velocity[3];
  unsigned frame_refreshes,blend_refreshes,post_sweeps,zero_sweeps;
@@ -57,8 +58,8 @@ void ct_apply(const CtPose *pose,CtWheel *wheel,const ResBasis *axes,int selecto
 float ct_bottom(float closing,float mass);
 void ct_impulse(const float normal[3],const float arm[3],float requested,float linear_cap,float angular_cap,int suppressed,float linear[3],float angular[3]);
 float ct_blend(float hb,float old,float dt);
-float ct_eta(float hb,int role,float v,float sigma,float vm);
-CtGrip ct_grip(int role,float eta,float sigma,float speed,float tilt,float blend,float b0,float b1,float event,float q,float X,float v0,float s0);
+float ct_eta(float hb,int stability_off,float v,float sigma,float vm);
+CtGrip ct_grip(int stability_off,float eta,float sigma,float speed,float tilt,float blend,float b0,float b1,float event,float q,float X,float v0,float s0);
 float ct_mph(float signed_forward);
 void ct_init(CtState *state,const CtCar *car);
 void ct_frame(CtState *state,const ResCar *aero,float previous_enable,int centre_switch,const float ride_offset[4]);
@@ -67,4 +68,5 @@ void ct_frame(CtState *state,const ResCar *aero,float previous_enable,int centre
 unsigned ct_post(CtState *state,const CtPose *pose,const float steering[4],float h,CtQuery query,void *user);
 void ct_wheel_axes(const ResBasis *body,float steering,ResBasis *wheel);
 void ct_export(CtState *state,const CtPose *pose);
+void ct_update_paired_surfaces(CtState *state);
 #endif

@@ -860,12 +860,14 @@ int ch_visual_buy(CareerHost *ch,int group,unsigned slot,uint32_t key)
     return CR_PERF_OK;
 }
 
-int ch_shop_install(CareerHost *ch,const char *car,const GarageConfig *cfg)
+int ch_shop_install(CareerHost *ch,const char *car,const GarageRequest *request)
 {
-    if (!ch || !ch->active || ch->race >= 0 || !car || strcmp(car,ch->st.car)) return ST_E_ARG;
+    if (!ch || !ch->active || ch->race >= 0 || !car || strcmp(car,ch->st.car) ||
+        !request || request->action != GAR_KEEP || request->slot < 0 || request->slot > GARAGE_RIM) return ST_E_ARG;
+    const GarageConfig *cfg = &request->config;
     CareerState before = ch->st;
     int cost = cr_body_cost(&ch->st,&ch->cd,cfg);
-    int rc = cr_shop_install(&ch->st,&ch->cd,ch->at_shop,cfg);
+    int rc = cr_shop_install_part(&ch->st,&ch->cd,ch->at_shop,cfg,request->slot);
     if (rc == ST_OK) rc = cr_save_file(ch->root,ch->profile,&ch->st);
     if (rc != ST_OK) ch->st = before;
     snprintf(ch->last,sizeof ch->last,"career: installation %s car %s shop %d price %d",

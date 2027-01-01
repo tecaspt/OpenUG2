@@ -95,7 +95,7 @@ static inline int rival_bottle_cached(const RivalFit *cache,int count,const char
        cache[i].fraction==fraction && cache[i].boosted.bins>=4 &&
        isfinite(cache[i].capacity) && cache[i].capacity>0) {
         car->boosted=cache[i].boosted;
-        car->nos.capacity=car->nos.left=cache[i].capacity;
+        car->nos.capacity=car->nos.left=cache[i].capacity;car->nos.strong=fraction>.5f;
         return 1;
     }
     return 0;
@@ -109,7 +109,7 @@ static inline int rival_bottle_fit(RivalFit *cache,int count,const char *model,f
     if(!stage1_car_read_upgraded(data,len,model,&upgrade,&drive) ||
        !stage2_car_read(data,len,model,&resistance) || !isfinite(drive.nos_capacity) || drive.nos_capacity<=0 ||
        !isfinite(drive.nos_torque) || drive.nos_torque<=0 || !rival_engine_build_level(&fit,&drive,&resistance,1))return 0;
-    car->boosted=fit;car->nos.capacity=car->nos.left=drive.nos_capacity;
+    car->boosted=fit;car->nos.capacity=car->nos.left=drive.nos_capacity;car->nos.strong=fraction>.5f;
     if(cache)for(int i=0;i<count && cache[i].model[0];i++)if(!strcmp(cache[i].model,model)) {
         cache[i].boosted=fit;cache[i].fraction=fraction;cache[i].capacity=drive.nos_capacity;break;
     }

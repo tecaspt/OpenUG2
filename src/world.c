@@ -240,6 +240,7 @@ void world_neighborhood_free(WorldNeighborhood *neighborhood) {
 
 void world_city_free(WorldCity *city) {
     if (!city) return;
+    style_shortcuts_free(&city->shortcuts);
     free(city->navcomp);
     free(city->nav);
     free(city->navedge);
@@ -459,9 +460,9 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     w->neighborhood.nreg = nreg;
 
     if (!strncmp(trackname, "STREAM", 6)) {   /* the horizon lights stand in the small file beside the bundle */
-        char glowp[1100]; long glowlen = 0;
-        snprintf(glowp, sizeof glowp, "%.1000s/%.60s.BUN", troot, trackname + 6);
-        unsigned char *glow = n2_read_file(glowp, &glowlen);
+        char glowp[WORLD_BUN_PATH]; long glowlen = 0;
+        unsigned char *glow = world_companion_path(glowp, sizeof glowp, troot, trackname)
+            ? n2_read_file(glowp, &glowlen) : NULL;
         if (glow) w->neighborhood.nglow = horizon_glow_load(glow, glowlen, w->neighborhood.glow, HORIZON_GLOWS);
         free(glow);
     }
@@ -476,9 +477,7 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
     for (int r = 0; r < nreg; r++) {
         WRegion *g = &w->neighborhood.rgn[r];
         snprintf(g->name, sizeof g->name, "%.63s", regs[r]);
-        /* troot is a 1024-byte buffer and res_list_tracks caps every name at 63
-         * characters, so 1024 + '/' + name + ".BUN" is the longest path here. */
-        char trackp[1024 + 63 + 5]; snprintf(trackp, sizeof trackp, "%s/%s.BUN", troot, regs[r]);
+        char trackp[WORLD_BUN_PATH]; snprintf(trackp, sizeof trackp, "%s/%s.BUN", troot, regs[r]);
         g->data = n2_read_file(trackp, &g->len);
         g->mesh0 = g->mesh1 = w->neighborhood.scene.count;
         if (!g->data) { fprintf(stderr, "cannot read %s\n", trackp); continue; }
@@ -506,7 +505,7 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
         if (nreg == 1 && g->len > 8L*1024*1024 && g->len < 60L*1024*1024) {
             /* Location-4 shared library; use the other big region if we ARE it */
             const char *mn = strcmp(regs[r], "STREAML4RD") ? "STREAML4RD" : "STREAML4RA";
-            char mp[1024]; snprintf(mp, sizeof mp, "%s/%s.BUN", troot, mn);
+            char mp[WORLD_BUN_PATH]; snprintf(mp, sizeof mp, "%s/%s.BUN", troot, mn);
             w->neighborhood.master = res_map_file(mp, &w->neighborhood.masterlen);
             if (w->neighborhood.master) {
                 w->neighborhood.master_mapped = 1;
@@ -564,10 +563,10 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
         }
         if (options->scenery_markers) {
             const WRegion *g = w->neighborhood.rgn;
-            char path[1024];
-            snprintf(path, sizeof path, "%s/%s.BUN", troot, !strncmp(g->name, "STREAM", 6) ? g->name + 6 : g->name);
+            char path[WORLD_BUN_PATH];
             long len = 0;
-            unsigned char *companion = n2_read_file(path, &len);
+            unsigned char *companion = world_companion_path(path, sizeof path, troot, g->name)
+                ? n2_read_file(path, &len) : NULL;
             shop_markers_read(&w->neighborhood.shop_markers, companion, len, g->data, g->len);
             free(companion);
             printf("shop markers: %d placements, %d definitions\n",
@@ -615,9 +614,8 @@ static int world_neighborhood_load_facade(World *w, const char *troot,
 
     if(collision_source==WCOLLISION_BUN) {
         WRegion *region=w->neighborhood.rgn;
-        const char *stem=!strncmp(region->name,"STREAM",6)?region->name+6:region->name;
-        char path[1024];int plen=snprintf(path,sizeof path,"%s/%s.BUN",troot,stem);
-        if(plen<0 || (size_t)plen>=sizeof path)return 0;
+        char path[WORLD_BUN_PATH];
+        if(!world_companion_path(path,sizeof path,troot,region->name))return 0;
         long companion_len=0;unsigned char *companion=n2_read_file(path,&companion_len);
         UG2TrackGroups activation={0};
         int groups_valid=companion && ug2_track_groups_read(companion,(size_t)companion_len,&activation);
@@ -1641,14 +1639,23 @@ static void sd_scan(const unsigned char *d, long len,
     }
 }
 
+int world_companion_path(char *path, size_t cap, const char *root, const char *region) {
+    if (!cap || !path) return 0;
+    if (!root || !region) { path[0] = 0; return 0; }
+    const char *stem = strncmp(region, "STREAM", 6) ? region : region + 6;
+    int n = snprintf(path, cap, "%s/%s.BUN", root, stem);
+    if (n >= 0 && (size_t)n < cap) return 1;
+    path[0] = 0;
+    return 0;
+}
+
 int world_scripted_defs(const World *w, const char *troot,
                         ScriptedDef *out, int cap) {
     int n = 0;
     for (int r = 0; r < w->neighborhood.nreg && n < cap; r++) {
         const char *rn = w->neighborhood.rgn[r].name;
-        /* companion file drops the STREAM prefix: STREAML4RA -> L4RA.BUN */
-        const char *stem = strncmp(rn, "STREAM", 6) ? rn : rn + 6;
-        char p[1024]; snprintf(p, sizeof p, "%s/%s.BUN", troot, stem);
+        char p[WORLD_BUN_PATH];
+        if (!world_companion_path(p, sizeof p, troot, rn)) continue;
         long len = 0; unsigned char *d = n2_read_file(p, &len);
         if (!d) continue;
         sd_scan(d, len, out, cap, &n);
@@ -1783,6 +1790,7 @@ static int ev_by_id(const World *w, int id) {
 
 int world_load_nav(World *w, const char *troot) {
     w->city.career_roads=(CareerRoads){0};
+    w->city.shortcuts=(StyleShortcuts){0};
     int cap = 4096, ecap = 4096;
     w->city.nav = (float *)malloc((size_t)cap * 2 * sizeof(float));
     w->city.navedge = (int *)malloc((size_t)ecap * 2 * sizeof(int));
@@ -1795,7 +1803,15 @@ int world_load_nav(World *w, const char *troot) {
         char closure_path[1024]; long closure_len=0;
         snprintf(closure_path,sizeof closure_path,"%s/ROUTES%s/PathsFreeRoam.bin",troot,stem);
         unsigned char *closure_data=n2_read_file(closure_path,&closure_len);
-        if(closure_data)career_roads_read(&w->city.career_roads,closure_data,closure_len);
+        if(closure_data) {
+            career_roads_read(&w->city.career_roads,closure_data,closure_len);
+            /* This region chunk is shared by the event and free-roam paths.
+               Traffic density and timing markers do not control style awards. */
+            N2Leaf zones[2];int nzones=0;
+            n2_find_leaves(closure_data,0,closure_len,0x3414au,zones,&nzones,2);
+            if(nzones==1)
+                style_shortcuts_add(&w->city.shortcuts,closure_data+zones[0].off,zones[0].size);
+        }
         free(closure_data);
         for (int fi = 0; fi < 4000; fi++) {          /* Paths<id>.bin ids are sparse */
             char p[1024];
@@ -3279,8 +3295,8 @@ int world_wall_push(const N2Scene *s, float *pos, float r, WRailHit *hit) {
     return pushed;
 }
 
-int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
-                         const float bb[6],float z0,float z1,WRailHit *hit) {
+int world_body_wall_push_observed(const N2Scene *s,float *pos,float vel[2],float heading,
+                         const float bb[6],float z0,float z1,WRailHit *hit,const PhysWallObserver *observer) {
     if (s->meshes != g_grid.meshes) return 0;
     /* A body can touch a wall in the next cell while its centre is still in
        this one. Query its whole footprint, including long traffic vehicles. */
@@ -3299,6 +3315,7 @@ int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
         /* Terrain also contains tall retaining walls. The narrow phase clips
            to actual body height and rejects thin sloping curbs; the legacy
            rail census's height ceiling must not remove these solid faces. */
+        float before_pos[2]={pos[0],pos[1]},before_vel[2]={vel[0],vel[1]};
         if(!collide_body_mesh_wall(pos,vel,heading,bb,z0,z1,s,mi,
                                    WALL_MIN_FACE_SPAN,INFINITY,&c))continue;
         if(hit&&!pushed) {
@@ -3315,9 +3332,15 @@ int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
             hit->zhi=fmaxf(a[2],fmaxf(b[2],d[2]));hit->edged=c.dist;
             hit->contact=c;
         }
+        if(observer && observer->contact)observer->contact(observer->user,&c,before_pos,before_vel);
         pushed=1;
     }
     return pushed;
+}
+
+int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
+                         const float bb[6],float z0,float z1,WRailHit *hit) {
+    return world_body_wall_push_observed(s,pos,vel,heading,bb,z0,z1,hit,NULL);
 }
 
 int world_sound_contacts(const N2Scene *scene,const float old[3],const float pos[3],
@@ -3349,10 +3372,10 @@ int world_sound_contacts(const N2Scene *scene,const float old[3],const float pos
     return count;
 }
 
-int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
+int world_body_walls_move_observed(const N2Scene *s,const float old[3],float pos[3],
         float vel[2],float heading,const float bb[6],float z0,float z1,float dz,
         const float obst[][4],const float obz[][2],int nobst,const int *src,
-        PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count) {
+        PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count,const PhysWallObserver *observer) {
     float dx=pos[0]-old[0],dy=pos[1]-old[1];
     int steps=(int)ceilf(hypotf(dx,dy)/.25f),walls=0,rails=0;
     if(steps<1)steps=1;
@@ -3362,11 +3385,11 @@ int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
         float a=dz*k/steps,b=dz*(k+1)/steps;
         float lo=z0+fminf(a,b),hi=z1+fmaxf(a,b);
         float before[2]={vel[0],vel[1]};
-        if(obst && src)walls+=collide_body_walls(pos,vel,heading,bb,obst,obz,nobst,
+        if(obst && src)walls+=collide_body_walls_observed(pos,vel,heading,bb,obst,obz,nobst,
             lo,hi,s,src,contacts && walls<max_contacts?contacts+walls:NULL,
-            walls<max_contacts?max_contacts-walls:0);
+            walls<max_contacts?max_contacts-walls:0,observer);
         WRailHit hit={.mesh=-1};
-        if(world_body_wall_push(s,pos,vel,heading,bb,lo,hi,rail?&hit:NULL)) {
+        if(world_body_wall_push_observed(s,pos,vel,heading,bb,lo,hi,rail?&hit:NULL,observer)) {
             if(rail && !rails)*rail=hit;
             rails++;
         }
@@ -3378,6 +3401,13 @@ int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
     }
     if(rail_count)*rail_count=rails;
     return walls;
+}
+
+int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
+        float vel[2],float heading,const float bb[6],float z0,float z1,float dz,
+        const float obst[][4],const float obz[][2],int nobst,const int *src,
+        PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count) {
+    return world_body_walls_move_observed(s,old,pos,vel,heading,bb,z0,z1,dz,obst,obz,nobst,src,contacts,max_contacts,rail,rail_count,NULL);
 }
 
 int world_wall_clear_at(const N2Scene *s, float x, float y, float z, float r) {

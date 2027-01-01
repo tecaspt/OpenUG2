@@ -2,6 +2,7 @@
 #ifndef OPENUG2_STYLE_HOST_H
 #define OPENUG2_STYLE_HOST_H
 #include "style_points.h"
+#include "style_shortcuts.h"
 #include "hud.h"
 #include "hud_host.h"
 #include "drive_stage1.h"
@@ -15,9 +16,10 @@ typedef struct {
     int jturn;
     StyleSpin spin;
     double distance;
+    float burnout_metres;
 } StyleHost;
 static inline void style_host_reset(StyleHost *s) {
-    *s=(StyleHost){.last_contact=-1e9,.last_heavy=-1e9,.clean_section=1,.clean_lap=1};
+    *s=(StyleHost){.burnout_metres=-1,.last_contact=-1e9,.last_heavy=-1e9,.clean_section=1,.clean_lap=1};
 }
 /* Clock resets for menus leave scoring intact; a new session clears both players. */
 static inline void style_host_session(StyleHost s[2]) {
@@ -59,14 +61,43 @@ static inline void style_host_finish(StyleHost *s,const StyleConfig *config,Hud 
 typedef struct {
     int enabled,racing,position,entrants,burning,grounded,section,lap;
     int legacy_slide,lap_end_tick,traffic_hit_tick;
+    StyleShortcuts *shortcuts;
+    const float *position_xy;
+    const Stage1Drive *burnout_drive;
     double elapsed,dt,now_ms;
     float speed,forward,slip,yaw_rate,heading,throttle,contact,drafting;
 } StyleHostInput;
+/* The racer starts at -1, waits at zero and latches the distance on
+   release (0x5f770b–0x5f781f). A missing physics sample is never grip. */
+static inline int style_host_burnout(StyleHost *s,const StyleHostInput *in) {
+    const Stage1Drive *d=in->burnout_drive;
+    if(!d || !d->ready || !d->prepared || s->burnout_metres>0 ||
+       !isfinite(in->elapsed) || in->elapsed<0)return 0;
+    int cls=d->drivetrain.car.drive_class;
+    if(cls!=DRV_CLASS_A && cls!=DRV_CLASS_B && cls!=DRV_CLASS_C)return 0;
+    int first=cls==DRV_CLASS_C?2:0, end=cls==DRV_CLASS_A?2:4;
+    float sum=0;
+    for(int k=first;k<end;k++) {
+        const DrvWheel *w=&d->drivetrain.wheel[k];
+        if(!w->gripping)sum+=w->slip_speed;
+    }
+    if(!isfinite(sum))return 0;
+    float mean=sum/(end-first);
+    if(s->burnout_metres<0) {
+        if(in->elapsed<5 && mean>.5f)s->burnout_metres=0;
+        return 0;
+    }
+    if(mean>=.5f)return 0;
+    s->burnout_metres=(float)s->distance;
+    return s->burnout_metres>0;
+}
 static inline void style_host_step(StyleHost *s,const StyleConfig *config,unsigned mode,
         Hud *hud,Stage1Drive *drive,int nos_allowed,const StyleHostInput *in) {
     if(!s || !in || !in->enabled || !config || !config->valid ||
        !isfinite(in->dt) || in->dt<=0 || !isfinite(in->speed))return;
     s->now+=in->dt;s->distance+=fmaxf(0,in->speed)*in->dt;
+    if(style_host_burnout(s,in))
+        style_host_instant(s,config,mode,hud,drive,nos_allowed,26,s->burnout_metres,in->now_ms);
     if(in->contact>3)s->last_contact=s->now;
     if(in->contact>5)s->last_heavy=s->now;
     if(in->contact>10)s->clean_lap=s->clean_section=0;
@@ -101,6 +132,8 @@ static inline void style_host_step(StyleHost *s,const StyleConfig *config,unsign
         if(in->position==1)style_host_instant(s,config,mode,hud,drive,nos_allowed,17,1,in->now_ms);
         else style_chain_reset(&s->row[17]);
     }
+    if(style_shortcuts_claim(in->shortcuts,in->position_xy))
+        style_host_instant(s,config,mode,hud,drive,nos_allowed,20,1,in->now_ms);
     if(style_jturn_step(&s->jturn,1,in->grounded,s->now-s->last_contact,in->forward,in->speed))
         style_host_instant(s,config,mode,hud,drive,nos_allowed,25,1,in->now_ms);
     if(style_spin_step(&s->spin,1,in->grounded,in->yaw_rate,in->heading))

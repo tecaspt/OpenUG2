@@ -303,6 +303,9 @@ int main(void) {
 }
 '''
 # Extract the production capture and run it with synthetic finalized banks.
+start = source.index('        const int drag_runout =')
+end = source.index('        int p2_drives=', start)
+runout = source[start:end]
 standings_program = r'''
 #include "game_flow.h"
 #include "race_results_host.h"
@@ -310,7 +313,7 @@ standings_program = r'''
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
-#define N2_RACE_DRIFT 4
+#include "race.h"
 #define PR_STAND_OUT 2
 #define PR_STAND_RUNNING 1
 #define PR_STAND_FINISHED 0
@@ -333,7 +336,17 @@ static int ng_score_place(void *p,uint32_t s,int f){(void)p;(void)s;(void)f;retu
 static int lan_result_after(int a,double b,float c,int d,double e,float f){(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;return 0;}
 static int lan_score_after(int a,uint32_t s,int b,uint32_t t){return a>b || (a==b && s<t);}
 ''' + rank_function + r'''
-static Result capture(void) {
+static int keep_racing(int race_state,int ai_race,int drag_active,int failure,int peer,int slot,int career) {
+    struct { struct { struct { int failed; } race; } city; } world = {{{failure}}};
+    struct { int on; } g_net = {peer};
+    struct { int slot; } g_p2 = {slot};
+    struct { int active,race; } g_career = {career,0};
+    struct { int ready; } url_round={1},field_round={1};
+    int p2_racing_on=0,net_racing_on=0,url_live=0,field_live=1;
+''' + runout + r'''
+    return finish_field;
+}
+static Result capture(int drag) {
     struct { struct { struct { Drift drift; } race; } city; } world = {{{{200}}}};
     struct { int on; } g_net = {0};
     Round field_round = {0}; field_round.count=5;
@@ -351,13 +364,37 @@ static Result capture(void) {
     race_drivers[1].progress.failed=1;
     race_drivers[2].drive.failed=0;
     Result info = {0}; info.kind=N2_RACE_DRIFT; info.finish_place=3; info.drift_points=200;
+    if(drag) {
+        info.kind=N2_RACE_DRAG; info.finish_place=5; info.failed=RR_FAIL_ENGINE;
+        field_round.done[0]=field_round.failed[0]=field_round.done[1]=field_round.done[2]=1;
+        race_drivers[0].gearbox.failed=1; /* after the projected finish */
+        field_round.done[3]=field_round.failed[3]=1;
+        race_drivers[2].gearbox.failed=1; /* already out on the finish tick */
+        race_drivers[3].progress.failed=RR_FAIL_CRASH; /* still running at the cut */
+    }
 ''' + standings + r'''
     return info;
 }
 static void pr_open(void *p,Result *info){*(Result *)p=*info;}
 static int phys_clock_steps(void *p,double dt){(void)p;(void)dt;return 7;}
 int main(void) {
-    Result info=capture(), frozen={0};
+    assert(keep_racing(2,1,1,RR_FAIL_ENGINE,0,-1,0));
+    assert(keep_racing(2,1,1,RR_FAIL_CRASH,0,-1,0));
+    assert(!keep_racing(1,1,1,RR_FAIL_CRASH,0,-1,0));
+    assert(!keep_racing(2,1,1,RR_FAIL_NONE,0,-1,0));
+    assert(!keep_racing(2,1,1,RR_FAIL_KNOCKOUT,0,-1,0));
+    assert(!keep_racing(2,1,0,RR_FAIL_ENGINE,0,-1,0));
+    assert(!keep_racing(2,0,1,RR_FAIL_ENGINE,0,-1,0));
+    assert(!keep_racing(2,1,1,RR_FAIL_ENGINE,1,-1,0));
+    assert(!keep_racing(2,1,1,RR_FAIL_ENGINE,0,0,0));
+    assert(!keep_racing(2,1,1,RR_FAIL_ENGINE,0,-1,1));
+    Result drag=capture(1);
+    assert(drag.standing[0].status==PR_STAND_OUT && drag.standing[0].failure==RR_FAIL_ENGINE);
+    assert(drag.standing[1].status==PR_STAND_FINISHED && !drag.standing[1].failure);
+    assert(drag.standing[2].status==PR_STAND_FINISHED && !drag.standing[2].failure);
+    assert(drag.standing[3].status==PR_STAND_OUT && drag.standing[3].failure==RR_FAIL_ENGINE);
+    assert(drag.standing[4].status==PR_STAND_RUNNING && !drag.standing[4].failure);
+    Result info=capture(0), frozen={0};
     assert(info.have_standings && info.standing_count==5);
     assert(info.standing[0].place==3 && info.standing[0].points==200 && info.standing[0].status==PR_STAND_FINISHED);
     assert(info.standing[1].place==2 && info.standing[1].points==300 && info.standing[1].status==PR_STAND_FINISHED);
@@ -365,8 +402,10 @@ int main(void) {
     assert(info.standing[3].place==5 && info.standing[3].status==PR_STAND_OUT);
     assert(info.standing[4].place==1 && info.standing[4].status==PR_STAND_FINISHED);
     int pause_frame=0, deterministic_sim=0, sim_clock=0; double frame_seconds=.1;
+    int finish_parked=1; /* Previous event left the car on a downhill finish stripe. */
     void *post=&frozen;
 ''' + open_results + '\n' + sim_steps + r'''
+    assert(!finish_parked);
     assert(sim_steps==0); info.standing[0].points=999; assert(frozen.standing[0].points==200);
     return 0;
 }

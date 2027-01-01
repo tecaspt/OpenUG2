@@ -211,11 +211,18 @@ typedef struct CdVisualPart {
     uint16_t order; /* original parts-database row */
     uint8_t slot, level, variant; /* slot is the parts-table type byte */
     uint8_t carbon, texture_length, spinner, anim_style, vertical_split;
+    uint8_t inner_radius, outer_radius; /* wheel dimensions, zero if absent or invalid */
     uint8_t colours;             /* a vinyl's own colours the player picks: NUMREMAPCOLOURS, 0 without REMAP */
     uint8_t full;                /* a vinyl that takes all four layers: NUMCOLOURS 64 */
     uint32_t language;           /* LANGUAGEHASH: text key of the name, or 0 */
     char name[40]; /* display name from 0x34606 */
 } CdVisualPart;
+#define CD_RIM_COUNT (24 * 16 * 3)
+typedef struct CdRimIdentity {
+    const char *brand;
+    int style, index, inner;
+    uint32_t key;
+} CdRimIdentity;
 typedef struct CareerData {
     CarRegion car_region;
     CdSponsor sponsor[CD_MAX_SPONSORS]; int nsponsor;
@@ -247,7 +254,7 @@ typedef struct CareerData {
     CdVisualPart visual_part[CD_MAX_VISUAL_PARTS]; int nvisual_part;
     int16_t visual_points[CD_VISUAL_CATEGORIES + 1][3];
     uint8_t widebody_stage, widebody_wins;
-    struct { uint32_t car, paint; int32_t price; float suspension[2]; uint8_t type; } stock_paint[64]; int nstock_paint;
+    struct { uint32_t car, paint; int32_t price; float suspension[2]; uint8_t type, outer_radius; } stock_paint[64]; int nstock_paint;
     uint32_t mirror_default;
     struct { uint32_t car, family; } mirror_family[64], spoiler_family[64];
     int nmirror_family, nspoiler_family;
@@ -267,6 +274,10 @@ uint32_t cd_mirror_family(const CareerData *cd, const char *car);
 const CdVisualPart *cd_mirror_part(const CareerData *cd, const char *car, uint32_t key);
 const char *cd_mirror_library(uint32_t family);
 const CdVisualPart *cd_visual_part(const CareerData *cd, uint32_t key);
+/* An identity defines the row key. Check catalogue presence and car fit separately. */
+int cd_rim_for_index(int outer, int index, CdRimIdentity *out);
+int cd_rim_identity(const CdVisualPart *part, CdRimIdentity *out);
+int cd_rim_outer(const CareerData *cd, const char *car);
 /* Additional installed slots use retail slot IDs. Returns the scoring category
  * for a compatible catalogue entry, or zero. Pass NULL part to query slot support. */
 int cd_extra_visual_category(unsigned slot, const CdVisualPart *part);

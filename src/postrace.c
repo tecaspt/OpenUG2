@@ -1,5 +1,6 @@
 /* [inferred] Results actions follow the M1 contract, not executable-derived behavior. */
 #include "postrace.h"
+#include "race_clock.h"
 #include "lan.h"
 #include "race_rules.h"
 #include "race.h"
@@ -23,6 +24,7 @@ struct PostRace {
     char lap_values[PR_STATS_LAPS][2][64];
     char status[256],place[16],time[32],title[384],bank[32];
     char row_points[RR_MAX_CARS][32],row_places[RR_MAX_CARS][16],row_times[RR_MAX_CARS][32];
+    char row_finish[RR_MAX_CARS][32],row_behind[RR_MAX_CARS][32];int time_rows,show_behind;float time_age;
 };
 static void text(GvScreen *s,const char *name,const char *value) {
     int i=ug_scene_find_name(&s->scene,ug_hash_upper(name));
@@ -86,10 +88,8 @@ static void format_time(char out[64],double seconds) {
     snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
 }
 static void format_stats_time(char out[64],double seconds) {
-    if(!isfinite(seconds) || seconds<0){out[0]=0;return;}
-    unsigned c=(unsigned)floor(fmin(seconds,359999)*100+1e-6);
-    if(c<6000)snprintf(out,64,"%u.%02u",c/100,c%100);
-    else snprintf(out,64,"%u:%02u.%02u",c/6000,c/100%60,c%100);
+    if(seconds>=0)race_clock_text(fmin(seconds,359999),0,out);
+    else out[0]=0;
 }
 static const char *failure_text(PostRace *p,int kind,int failure) {
     if(failure==PR_FAIL_DISCONNECTED)return gv_text(&p->assets,0xa7db717fu,"Disconnected");
@@ -199,7 +199,7 @@ static void family_open(PostRace *p) {
             const char *reason=failure_text(p,info->kind,info->failed);
             if(reason)snprintf(p->values[1],64,"%s",reason);
             else if(info->finish_place==1 && !info->failed)snprintf(p->values[1],64,"%s",gv_text(&p->assets,0x61c9b7a2u,"--:--.--"));
-            else if(info->have_time_behind)format_stats_time(p->values[1],info->time_behind);
+            else if(info->have_time_behind)race_split_text(info->time_behind,p->values[1]);
             row=2;
         }
         keys[row]=0x5d304669u;fallback[row]="TOP SPEED:";
@@ -315,6 +315,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
     gv_screen_free(&p->result);p->info=*info;p->info.car[31]=0;
     p->title[0]=0;
     p->flow_count=pr_flow(info,p->flow);p->flow_at=0;p->phase=p->flow[0];p->open=1;p->pending=0;p->pressed=0;p->visual=0;p->stats_origin=0;
+    p->time_rows=p->show_behind=0;p->time_age=0;
     if(!p->gl){snprintf(p->status,sizeof p->status,"postrace: renderer unavailable");return;}
     if(!gv_screen_load(&p->result,&p->assets,"UI_PostRaceResults.fng"))goto fail;
     for(int i=0;i<fe_binding_sets[5].count;i++)if(fe_identity_find(p->result.pk,&fe_binding_sets[5].identity[i])<0){
@@ -322,9 +323,8 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
     }
     snprintf(p->place,sizeof p->place,"%d",info->finish_place);
     double seconds=isfinite(info->seconds) && info->seconds>0?info->seconds:0;
-    if(seconds>359999)seconds=359999;
-    unsigned centis=(unsigned)floor(seconds*100+1e-6);
-    snprintf(p->time,sizeof p->time,"%u:%02u.%02u",centis/6000,centis/100%60,centis%100);
+    char clock[64];format_stats_time(clock,seconds);
+    snprintf(p->time,sizeof p->time,"%.31s",clock);
     if((info->kind==N2_RACE_DRIFT && info->have_drift_points) || info->kind==LAN_RACE_OUTRUN) {
         uint32_t points=info->drift_points>(uint32_t)RR_SCORE_LIMIT?(uint32_t)RR_SCORE_LIMIT:info->drift_points;
         const char *title=gv_text(&p->assets,0x70802830u,NULL); /* PRR_POINTS_TITLE */
@@ -361,6 +361,7 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
             order[j]=value;
         }
         const char *prefix[]={"player_data_","ranking_data_","car_data_","time_data_"};
+        if(!info->network && info->kind!=N2_RACE_DRIFT && info->kind!=LAN_RACE_OUTRUN)p->time_rows=count;
         for(int row=0;row<count;row++) {
             const PostRaceStanding *entry=&p->info.standing[order[row]];
             if(p->info.profile[0] && !strcmp(entry->name,p->info.profile)) {
@@ -376,8 +377,18 @@ void pr_open(PostRace *p,const PostRaceInfo *info) {
                 else p->row_times[row][0]=0;}
             else {snprintf(p->row_places[row],sizeof p->row_places[row],"%d",entry->place);
                 if(info->kind==N2_RACE_DRIFT || info->kind==LAN_RACE_OUTRUN)snprintf(p->row_times[row],sizeof p->row_times[row],"%u",entry->points);
-                else if(entry->status==PR_STAND_FINISHED && c)snprintf(p->row_times[row],sizeof p->row_times[row],"%u:%02u.%02u",c/6000,c/100%60,c%100);
+                else if(entry->status==PR_STAND_FINISHED && c){char t[64];format_stats_time(t,s);snprintf(p->row_times[row],sizeof p->row_times[row],"%.31s",t);}
                 else p->row_times[row][0]=0;}   /* still racing: no time yet */
+            /* The column alternates with the gap to the winner; a car without a time keeps what it shows. */
+            memcpy(p->row_finish[row],p->row_times[row],sizeof p->row_finish[row]);
+            memcpy(p->row_behind[row],p->row_times[row],sizeof p->row_behind[row]);
+            const PostRaceStanding *winner=&p->info.standing[order[0]];
+            if(entry->status==PR_STAND_FINISHED && winner->status==PR_STAND_FINISHED && c && winner->seconds>0) {
+                char gap[64];
+                if(row)race_split_text(entry->seconds-winner->seconds,gap);
+                else snprintf(gap,sizeof gap,"%s",gv_text(&p->assets,0x61c9b7a2u,"--:--.--"));
+                snprintf(p->row_behind[row],sizeof p->row_behind[row],"%.31s",gap);
+            }
             const char *value[]={entry->name,p->row_places[row],entry->car,p->row_times[row]};
             for(int k=0;k<4;k++) {
                 char name[40];snprintf(name,sizeof name,"%s%d",prefix[k],row+1);
@@ -531,8 +542,19 @@ void pr_event(PostRace *p,const SDL_Event *e,SDL_Window *win) {
         }p->pressed=0;}
     } else if(e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST)p->pressed=0;
 }
+/* Finish times for 4.5 s, gaps to the winner for 1.75 s, and so on (0x4e9b8b). */
+static void time_column_step(PostRace *p,float seconds) {
+    if(!p->time_rows || p->phase!=PR_SCREEN_RESULTS)return;
+    if(p->time_age<=(p->show_behind?1.75f:4.5f)){if(seconds>0)p->time_age+=seconds;return;}
+    p->time_age=0;p->show_behind=!p->show_behind;
+    hash_text(&p->result,0xa4ec03beu,p->show_behind?gv_text(&p->assets,0xe2f9334du,"Time Behind"):
+                                                 gv_text(&p->assets,0xc97a2d22u,"Finish Time"));
+    for(int row=0;row<p->time_rows;row++)
+        memcpy(p->row_times[row],p->show_behind?p->row_behind[row]:p->row_finish[row],sizeof p->row_times[row]);
+}
 int pr_update(PostRace *p,float seconds) {
     if(!p || !p->open)return 0;
+    time_column_step(p,seconds);
     if(p->phase==PR_SCREEN_SAVE) {
         gd_update(&p->save_dialog,seconds);
         if(p->visual){gv_dialog_sync(&p->save_view,&p->save_dialog,seconds>0?seconds*1000:0);

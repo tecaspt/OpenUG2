@@ -561,13 +561,13 @@ static inline int rr_drift_region_reset(int type,float threshold,int vehicle_rea
     if(type==3)return tag==0x728558d7u?RR_DRIFT_RESET_NONE:RR_DRIFT_RESET_POSE;
     return RR_DRIFT_RESET_PENDING;
 }
-/* First containing type 0..3, in type order as in 0x5ded10. Records are
- * the bounded 0x3414a payload; SIZE_MAX means that no region matched. */
-static inline int rr_drift_wrong_way_region(const unsigned char *records,size_t bytes,
-        const float point[2],size_t *offset) {
+/* First containing region in [first, end), in type order. Records are
+ * the bounded 0x3414a payload. SIZE_MAX means no match. */
+static inline int rr_route_region(const unsigned char *records,size_t bytes,
+        unsigned first,unsigned end,const float point[2],size_t *offset) {
     if((bytes && !records) || !point || !offset || !isfinite(point[0]) || !isfinite(point[1]))return 0;
     *offset=SIZE_MAX;
-    for(unsigned type=0;type<4;type++)for(size_t at=0;at<bytes;) {
+    for(unsigned type=first;type<end;type++)for(size_t at=0;at<bytes;) {
         if(bytes-at<0x44)return 0;
         const unsigned char *row=records+at;
         int size=(int16_t)rr_drift_route_u16(row+0x42);
@@ -596,6 +596,11 @@ static inline int rr_drift_wrong_way_region(const unsigned char *records,size_t 
         at+=(size_t)size;
     }
     return 1;
+}
+/* Wrong-way checks query types 0 through 3 in sequence (0x5ded10). */
+static inline int rr_drift_wrong_way_region(const unsigned char *records,size_t bytes,
+        const float point[2],size_t *offset) {
+    return rr_route_region(records,bytes,0,4,point,offset);
 }
 /* Default route spline derivative, 0x56ffa0 and 0x570640. Four XY
  * control points and the selected interval parameter come from the tracker. */

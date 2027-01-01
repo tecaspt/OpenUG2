@@ -273,9 +273,20 @@ static void traffic_pileup(int count,float angle,int order,int heavy,int backed,
     }
     if(!backed)assert(hypotf(after[0]-momentum[0],after[1]-momentum[1])<1e-5f);
     assert(after_energy<=energy+1e-5f);
+    int player_pairs=0;
+    for(int k=1;k<count;k++) {
+        assert(!cars[k].local_contact || cars[k].pair_contact);
+        player_pairs+=cars[k].local_contact;
+    }
+    assert(player_pairs>0 && cars[0].pair_contact && !cars[0].local_contact);
     AiCar settled[N_OPENWORLD_AI+1];memcpy(settled,cars,sizeof cars);
     assert(ai_car_contacts(contacts,count,&world,&cars[0])==0);
-    for(int k=0;k<count;k++){assert(cars[k].contact_impulse==0);settled[k].contact_impulse=0;} /* the measured hit is cleared */
+    /* A new solve clears all three per-tick observations. */
+    for(int k=0;k<count;k++) {
+        assert(!cars[k].contact_impulse && !cars[k].local_contact && !cars[k].pair_contact);
+        settled[k].contact_impulse=0;
+        settled[k].local_contact=settled[k].pair_contact=0;
+    }
     assert(!memcmp(settled,cars,sizeof cars)); /* no contact: no extra simulation */
     world_ground_grid_free(&grid);
 }
@@ -778,6 +789,12 @@ static void traffic_source_connections(void) {
         }
         at+=140+56*counts[r];
     }
+    /* First road: sparse slots, including an authored centre at zero. */
+    bytes[16+124]=1;bytes[16+125]=1;bytes[16+127]=1;
+    bytes[16+128+40]=0x80;bytes[16+128+41]=0;bytes[16+128+42]=0xc0;bytes[16+128+43]=64;
+    uint32_t asymmetric=512u|(2048u<<16);memcpy(bytes+16+128+24,&asymmetric,4);
+    int16_t tangent[2]={-1234,2345};memcpy(bytes+16+128+28,tangent,sizeof tangent);
+    bytes[16+128+36]=0xf9;bytes[16+128+37]=9;
     head[0]=0x34122;head[1]=68;memcpy(bytes+820,head,8);
     uint16_t forward[]={1,0,101,205},back[]={0,1,205,101};
     memcpy(bytes+836,forward,8);memcpy(bytes+868,back,8);
@@ -795,6 +812,22 @@ static void traffic_source_connections(void) {
         if(bad)assert(!loaded);
         else {
             assert(loaded==7);
+            const AiTrafficNode *slot=&roads.traffic_nodes[0];float offset=99;
+            assert(slot->width_negative==512 && slot->width_positive==2048 && roads.half_width[0]==2);
+            assert(slot->tangent_x==-1234 && slot->tangent_y==2345);
+            assert(slot->slope_lateral==-7 && slot->slope_longitudinal==9);
+            assert(ai_traffic_slot_offset(slot,0,&offset) && offset==-8);
+            assert(ai_traffic_slot_offset(slot,1,&offset) && offset==0);
+            assert(!ai_traffic_slot_offset(slot,2,&offset));
+            assert(ai_traffic_slot_raw_offset(slot,2,&offset) && offset==-4);
+            assert(ai_traffic_slot_raw_offset(slot,1,&offset) && offset==0);
+            assert(!ai_traffic_slot_raw_offset(slot,-1,&offset));
+            assert(!ai_traffic_slot_raw_offset(slot,8,&offset));
+            assert(ai_traffic_slot_offset(slot,3,&offset) && offset==4);
+            assert(!ai_traffic_slot_offset(slot,-1,&offset));
+            assert(!ai_traffic_slot_offset(slot,8,&offset));
+            assert(!ai_traffic_slot_offset(NULL,0,&offset));
+            assert(!ai_traffic_slot_offset(slot,0,NULL));
             assert(ai_road_next(&roads,NULL,NULL,1,0,0)==2);
             assert(ai_road_next(&roads,NULL,NULL,2,3,0)==1);
             AiRoadNet linear=roads;linear.join_start=linear.pred_start=linear.cell_start=NULL;
@@ -830,6 +863,49 @@ static void traffic_source_connections(void) {
     assert(ai_road_next(&mixed,NULL,NULL,1,0,0)==6); /* legacy geometric continuation */
     assert(ai_road_next(&mixed,NULL,NULL,8,7,0)==9); /* explicit source continuation */
     ai_roads_free(&mixed);assert(!unlink(legacy_file) && !rmdir(legacy_dir));
+    /* Event links use raw table indices even when earlier links are skipped and
+     * the compacted join list is sorted by destination. */
+    {
+        unsigned char event[928]={0};memcpy(event,original,820);
+        int record=16;
+        for(int r=0;r<3;r++) {
+            for(int j=0;j<counts[r];j++) {
+                uint32_t missing=0xffffffffu;
+                memcpy(event+record+128+56*j+32,&missing,4);
+            }
+            record+=140+56*counts[r];
+        }
+        uint32_t chunk[]={0x34122,100};memcpy(event+820,chunk,8);
+        uint16_t skipped[]={0,0,999,101}, high[]={0,1,309,101}, low[]={0,1,205,101};
+        memcpy(event+836,skipped,8);memcpy(event+868,high,8);memcpy(event+900,low,8);
+        uint32_t flags=0x1234;memcpy(event+876,&flags,4);
+        flags=0x5678;memcpy(event+908,&flags,4);
+        uint16_t refs[]={1,2};memcpy(event+16+128+56+32,refs,4);
+        uint16_t wrong=1,bad=123;
+        memcpy(event+16+128+32,&wrong,2);
+        memcpy(event+268+128+32,&bad,2);
+        char evfile[300],paths[300];
+        snprintf(evfile,sizeof evfile,"%s/Routes37F.bin",directory);
+        snprintf(paths,sizeof paths,"%s/Paths37.bin",directory);
+        f=fopen(evfile,"wb");assert(f);assert(fwrite(event,1,sizeof event,f)==sizeof event);assert(!fclose(f));
+        uint32_t empty_paths[]={0x3414a,0};
+        f=fopen(paths,"wb");assert(f);assert(fwrite(empty_paths,1,sizeof empty_paths,f)==sizeof empty_paths);assert(!fclose(f));
+        AiRoadNet event_roads={0};
+        for(int pass=0;pass<2;pass++) {
+            assert(ai_roads_load_event(&event_roads,root,37,0)==7);
+            assert(event_roads.njoin==2);
+            assert(event_roads.join[0][0]==2 && event_roads.join[1][0]==5);
+            assert(event_roads.event_links[1][0].target==5 && event_roads.event_links[1][0].flags==0x1234);
+            assert(event_roads.event_links[1][1].target==2 && event_roads.event_links[1][1].flags==0x5678);
+            assert(event_roads.event_links[0][0].target==-1 && event_roads.event_links[0][1].target==-1);
+            assert(event_roads.event_links[2][0].target==-1 && event_roads.event_links[2][1].target==-1);
+            assert(event_roads.event_links[6][0].target==-1 && event_roads.event_links[6][1].target==-1);
+        }
+        assert(!ai_roads_load_event(&event_roads,root,38,0));
+        assert(!event_roads.event_links && !event_roads.n);
+        ai_roads_free(&event_roads);
+        assert(!unlink(evfile) && !unlink(paths));
+    }
     assert(!unlink(file) && !rmdir(directory) && !rmdir(root));
     puts("traffic source joins: authored/reverse/linear/mixed, walls/layers, malformed/truncated data PASS");
 }
@@ -1539,6 +1615,11 @@ int main(int argc,char **argv) {
         rival.pos[0]=0;rival.pos[1]=0;rival.t=1;rival.spd=PHYS_MAXSPD;
         ai_step(&rival,0,&loop,&empty,0,0);
         assert(rival.braking); /* corner deceleration drives the rear lamps */
+        assert(rival.sound_drive_pedal==-1 && !rival.sound_handbrake);
+        rival.spd=0;
+        rival.sound_handbrake=1;
+        ai_step(&rival,0,&loop,&empty,0,0);
+        assert(rival.sound_drive_pedal==1 && !rival.sound_handbrake);
     }
     /* A lateral race target uses the tangent at the lookahead point, even
        when it has crossed a corner. Exercise both travel directions. */

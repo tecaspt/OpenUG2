@@ -4,18 +4,30 @@
 #include <stdio.h>
 #include <string.h>
 
-/* [inferred] Body finishes are individual categories, each fits the retail 60-swatch palette.
- * Remaining categories combine their levels in the same palette (10+20+30). */
+/* Body finishes each fit the retail 60-swatch palette. */
 enum { PAINT_TARGETS, PAINT_SWATCHES, PAINT_ROOT };
 enum { VISUAL_TARGET = CD_PAINT_GROUPS };
 
 static const char *const names[] = {"Body: Gloss", "Body: Metallic", "Body: Pearl", "Rims", "Calipers", "Muffler", "Hoses", "Vinyl colours"};
 static int clamp(int v,int n) { return v < 0 || n <= 0 ? 0 : v >= n ? n-1 : v; }
+static int group_at(const FePaint *p) {
+ int group=p->cats[p->cat_sel];
+ return p->shop.visual && group<=CD_PAINT_PEARL ? p->body_finish : group;
+}
+static int has_group(const FePaint *p,int group) {
+ for(int i=0;i<p->shop.n;i++)if(p->shop.color[i].paint.group==group)return 1;
+ return 0;
+}
 static void rows(FePaint *p) {
  p->nrows=0;
  if(!p->ncats)return;
- for(int i=0;i<p->shop.n && p->nrows<60;i++)
-  if(p->shop.color[i].paint.group==p->cats[p->cat_sel])p->rows[p->nrows++]=i;
+ /* 0x548750 only appends colours accepted by 0x5306e0. Keep the finish
+  * itself available even when no colours survive the career check. */
+ int group=group_at(p);
+ for(int i=0;i<p->shop.n && p->nrows<60;i++) {
+  const FePaintColor *c=&p->shop.color[i];
+  if(c->paint.group==group && (!p->shop.visual || c->open))p->rows[p->nrows++]=i;
+ }
  p->sel=clamp(p->sel,p->nrows);
 }
 void fpt_open(FePaint *p,const FePaintShop *shop) {
@@ -24,22 +36,34 @@ void fpt_open(FePaint *p,const FePaintShop *shop) {
  if(shop)p->shop=*shop;
  p->shop.n=clamp(p->shop.n,CD_MAX_PAINT+1);
  static const int career_order[]={
-  CD_PAINT_GLOSS,CD_PAINT_METAL,CD_PAINT_PEARL,VISUAL_TARGET+69,VISUAL_TARGET+75,VISUAL_TARGET+76,
+  CD_PAINT_GLOSS,VISUAL_TARGET+69,VISUAL_TARGET+75,VISUAL_TARGET+76,
   CD_PAINT_RIM,VISUAL_TARGET+74,CD_PAINT_CALIPER,CD_PAINT_HOSE,CD_PAINT_MUFFLER
  };
  int count=p->shop.visual?(int)(sizeof career_order/sizeof career_order[0]):CD_PAINT_GROUPS;
  for(int j=0;j<count;j++) {
   int group=p->shop.visual?career_order[j]:j;
-  if(group>=VISUAL_TARGET)p->cats[p->ncats++]=group;
-  else for(int i=0;i<p->shop.n;i++)
-   if(p->shop.color[i].paint.group==group){p->cats[p->ncats++]=group;break;}
+  if(p->shop.visual && group==CD_PAINT_GLOSS) {
+   for(int g=CD_PAINT_GLOSS;g<=CD_PAINT_PEARL;g++)if(has_group(p,g)) {
+    p->cats[p->ncats++]=CD_PAINT_GLOSS;
+    p->body_finish=g;
+    break;
+   }
+  } else if(group>=VISUAL_TARGET || has_group(p,group))p->cats[p->ncats++]=group;
  }
  if(p->shop.visual)p->page=PAINT_ROOT;
  rows(p);
 }
 void fpt_refresh(FePaint *p,const FePaintShop *shop,FptMsg msg) {
- int page=p->page, root=p->root_sel, cat=p->cat_sel, sel=p->sel;
- fpt_open(p,shop);p->page=page;p->root_sel=root;p->cat_sel=clamp(cat,p->ncats);p->sel=sel;rows(p);p->msg=msg;
+ int page=p->page, root=p->root_sel, cat=p->cat_sel, sel=p->sel, finish=p->body_finish;
+ int target=p->ncats?p->cats[cat]:-1;
+ fpt_open(p,shop);
+ p->page=page;p->root_sel=root;p->cat_sel=clamp(cat,p->ncats);p->sel=sel;
+ if(p->shop.visual) {
+  if(has_group(p,finish))p->body_finish=finish;
+  for(int i=0;i<p->ncats;i++)if(p->cats[i]==target)p->cat_sel=i;
+  if(page==PAINT_SWATCHES && (!p->ncats || p->cats[p->cat_sel]!=target))p->page=PAINT_TARGETS;
+ }
+ rows(p);p->msg=msg;
 }
 const FePaintColor *fpt_selected(const FePaint *p) {
  return p && p->page==PAINT_SWATCHES && p->nrows ? &p->shop.color[p->rows[p->sel]] : NULL;
@@ -48,7 +72,9 @@ const FePaintColor *fpt_selected(const FePaint *p) {
 static int finishes(const FePaint *p) {
  int n=0;
  if(p->page!=PAINT_SWATCHES || !p->ncats || p->cats[p->cat_sel]>CD_PAINT_PEARL)return 0;
- for(int i=0;i<p->ncats;i++)n+=p->cats[i]<=CD_PAINT_PEARL;
+ if(p->shop.visual) {
+  for(int g=CD_PAINT_GLOSS;g<=CD_PAINT_PEARL;g++)n+=has_group(p,g);
+ } else for(int i=0;i<p->ncats;i++)n+=p->cats[i]<=CD_PAINT_PEARL;
  return n;
 }
 FptEvent fpt_input(FePaint *p,int in) {
@@ -69,7 +95,9 @@ FptEvent fpt_input(FePaint *p,int in) {
  }
  if((in==FPT_IN_PREV_FINISH || in==FPT_IN_NEXT_FINISH) && finishes(p)>1) {
   int d=in==FPT_IN_PREV_FINISH?-1:1;
-  do p->cat_sel=(p->cat_sel+d+p->ncats)%p->ncats; while(p->cats[p->cat_sel]>CD_PAINT_PEARL);
+  if(p->shop.visual) {
+   do p->body_finish=(p->body_finish+d+3)%3; while(!has_group(p,p->body_finish));
+  } else do p->cat_sel=(p->cat_sel+d+p->ncats)%p->ncats; while(p->cats[p->cat_sel]>CD_PAINT_PEARL);
   p->confirm=0;p->msg=FPT_MSG_NONE;rows(p);return FPT_EV_NONE;
  }
  if(in!=FES_IN_ACCEPT)return FPT_EV_NONE;
@@ -98,7 +126,7 @@ int fpt_visual_target(const FePaint *p) {
 }
 int fpt_view_slot(const FePaint *p) {
  if(!p || p->page!=PAINT_SWATCHES || !p->ncats)return -1;
- switch(p->cats[p->cat_sel]) {
+ switch(group_at(p)) {
  case CD_PAINT_GLOSS: case CD_PAINT_METAL: case CD_PAINT_PEARL:return 63;
  case CD_PAINT_RIM:return 73;
  case CD_PAINT_CALIPER:return 70;
@@ -154,7 +182,8 @@ int fpt_palette(GvScreen *s,const FePaintSwatch *swatch,int count,int sel,char *
   ug_scene_app_write(&s->scene,slots[i],UG_P_COLOR,4,rgba);
  }
  int hi=node(s,0x9ba6d658u);
- if(hi>=0 && sel>=0 && sel<count && sel<n){
+ if(hi>=0)s->scene.nodes[hi].app_hidden=sel<0 || sel>=count || sel>=n;
+ if(hi>=0 && !s->scene.nodes[hi].app_hidden){
   /* Convert palette-local coordinates through its parent into the root highlight. */
   UgNode *v=&s->scene.nodes[slots[sel]];
   ug_scene_relayout(&s->scene);
@@ -168,7 +197,7 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  (void)ms;
  if(!p || !s || !s->loaded)return 0;
  const FePaintColor *c=fpt_selected(p);
- int group=p->ncats?p->cats[p->cat_sel]:0;
+ int group=p->ncats?group_at(p):0;
  const char *cat=p->ncats && group<VISUAL_TARGET?names[group]:"Paint";
  uint32_t target_icon=0;
  if(group>=VISUAL_TARGET) {
@@ -180,13 +209,33 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
    break;
   }
  }
+ /* The body has one target and one icon. Finishes change only the palette. */
+ static const struct { const char *key,*fallback;uint32_t icon; } targets[CD_PAINT_GROUPS]={
+  [CD_PAINT_GLOSS]={"PAINT_BASE","Base Paint",0xa3b76154u},
+  [CD_PAINT_RIM]={"PAINT_RIM","Rims",0xd223f84au},
+  [CD_PAINT_CALIPER]={"PAINT_BRAKE","Brakes",0x7eb55a26u},
+  [CD_PAINT_MUFFLER]={"PAINT_EXHAUST","Muffler Tip",0xa6343aecu},
+  [CD_PAINT_HOSE]={"PAINT_ENGINE","Engine Accents",0x4e875a92u}
+ };
+ int target=p->ncats?p->cats[p->cat_sel]:-1;
+ if(p->shop.visual && target>=0 && target<CD_PAINT_GROUPS && targets[target].key) {
+  cat=gv_text(s->assets,ug_hash_upper(targets[target].key),targets[target].fallback);
+  target_icon=targets[target].icon;
+ }
  static const uint32_t root_labels[]={0x6a4c46a6u,0x78deea1cu,0x4e933e83u};
  static const uint32_t root_icons[]={0x550681a4u,0x55778e5au,0xda1dae54u};
  static const char *const root_names[]={"Paint","Vinyls","Decals"};
  if(p->page==PAINT_ROOT)cat=gv_text(s->assets,root_labels[p->root_sel],root_names[p->root_sel]);
  uint32_t key=p->msg==FPT_MSG_NO_FUNDS?0xd1ac60beu:p->msg==FPT_MSG_LOCKED?0xc9f7f7e5u:p->msg==FPT_MSG_OWNED?0xda15d7e5u:p->msg==FPT_MSG_CONFIRM?0x44b7167fu:0;
  if(p->asked)key=0;
- snprintf(p->caption,sizeof p->caption,"%s",p->msg==FPT_MSG_SAVE?"Could not save paint purchase":key?gv_text(s->assets,key,""):"Paint Shop");
+ const char *title="Paint Shop";
+ if(p->shop.visual) {
+  /* Each shop package supplies its own header. The garage uses a different label. */
+  int h=node(s,0x42adb44cu);
+  if(h>=0 && s->scene.nodes[h].obj->has_label_hash)
+   title=gv_text(s->assets,s->scene.nodes[h].obj->label_hash,title);
+ }
+ snprintf(p->caption,sizeof p->caption,"%s",p->msg==FPT_MSG_SAVE?"Could not save paint purchase":key?gv_text(s->assets,key,""):title);
  snprintf(p->cash,sizeof p->cash,"%s $%lld",gv_text(s->assets,0x3298ccdbu,"Bank:"),p->shop.bank);
  snprintf(p->total,sizeof p->total,"$%d",c?c->price:0);
  snprintf(p->label,sizeof p->label,"%s",cat);
@@ -194,7 +243,7 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  text(s,0x42adb44cu,p->caption);text(s,0xeb406fecu,NULL);text(s,0xeb3a688au,p->cash);
  text(s,0x2f5e7da3u,p->total);text(s,0x5e7b09c9u,p->label);
  /* [data] PAINT_ICON_1..6 are numbered paint-drop icons, inspected from FrontB.
-  * [inferred] Body shares 1 across finishes; the other five groups use 2..6. */
+  * [inferred] Outside the career targets, fall back to the numbered drops. */
  int icon=node(s,0xb04669e3u);
  if(icon>=0 && p->ncats) {
   char name[24];
@@ -205,12 +254,32 @@ int fpt_sync(FePaint *p,GvScreen *s,float ms) {
  }
  int category_locked=group<CD_PAINT_GROUPS;
  for(int i=0;i<p->nrows;i++)if(p->shop.color[p->rows[i]].open)category_locked=0;
- hide(s,0xa2f11b13u,p->page==PAINT_ROOT || (p->page==PAINT_SWATCHES?!(c && !c->open):!category_locked));
+ if(p->shop.visual && p->page==PAINT_TARGETS && group<=CD_PAINT_PEARL)
+  for(int i=0;i<p->shop.n;i++)if(p->shop.color[i].paint.group<=CD_PAINT_PEARL && p->shop.color[i].open)category_locked=0;
+ int locked = c ? !c->open : p->shop.visual && category_locked;
+ int show_lock = p->page==PAINT_SWATCHES ? locked : category_locked;
+ hide(s,0xa2f11b13u,p->page==PAINT_ROOT || !show_lock);
  if(p->page!=PAINT_SWATCHES){hide(s,0x9ff84a88u,1);ug_scene_relayout(&s->scene);return 1;}
  int arrows=finishes(p)>1 && p->msg!=FPT_MSG_CONFIRM;
  hide(s,0xcf6f0439u,!arrows);hide(s,0xaba93d3fu,!arrows);
- text(s,0xef653affu,p->label);text(s,0x0013c45eu,c?p->total:NULL);   /* CASH: the colour's price, 0x55d21d */
- hide(s,0x23a43844u,!(c && !c->open));
+ const char *finish=p->label;
+ if(p->shop.visual && group>=0 && group<CD_PAINT_GROUPS) {
+  /* 0x548581 appends _PAINT to the finish group, independently of the part name. */
+  static const struct { const char *key,*fallback; } finishes_by_group[CD_PAINT_GROUPS]={
+   [CD_PAINT_GLOSS]={"GLOSS_PAINT","Gloss"},
+   [CD_PAINT_METAL]={"METAL_PAINT","Metallic"},
+   [CD_PAINT_PEARL]={"PEARL_PAINT","Pearlescent"},
+   [CD_PAINT_RIM]={"RIM_PAINT","Powder Coat"},
+   [CD_PAINT_CALIPER]={"CALIPER_PAINT","High Heat"},
+   [CD_PAINT_MUFFLER]={"MUFFLER_PAINT","High Heat"},
+   [CD_PAINT_HOSE]={"HOSE_PAINT","Powder Coat"}
+  };
+  if(finishes_by_group[group].key)
+   finish=gv_text(s->assets,ug_hash_upper(finishes_by_group[group].key),finishes_by_group[group].fallback);
+ }
+ text(s,0xef653affu,finish);
+ text(s,0x0013c45eu,c?p->total:NULL);   /* CASH: the colour's price, 0x55d21d */
+ hide(s,0x23a43844u,!locked);   /* 0x55d27f also shows this lock on an empty finish. */
  FePaintSwatch swatch[60];
  for(int i=0;i<p->nrows;i++) {
   const FePaintColor *col=&p->shop.color[p->rows[i]];

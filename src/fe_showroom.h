@@ -235,6 +235,8 @@ typedef struct {
     CarAuxPaint aux;
     RhiTexture spinner_texture;
     int spinner_first, spinner_mode;
+    float *spinner_degrees;  /* shared by the room and its reflected car pass */
+    int spinner_hold;
     const GpuMesh *decals;
     int ndecal, ntextures;
     const uint32_t *decal_keys;

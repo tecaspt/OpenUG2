@@ -150,6 +150,23 @@ static void traffic_test(void) {
     assert(voice[0] == 0 && voice[1] == 3 && voice[5] == 7 && fresh[5]);     /* six of seven, in order */
     m[3] = 71; trs_assign(voice, fresh, m, 9);
     assert(voice[0] == 0 && !fresh[0] && voice[1] == 8 && fresh[1] && voice[5] == 7);
+    /* The low-index arrival cannot claim a later departure in the same scan. */
+    int occupied[TRS_VOICES]={1,2,3,4,5,6};
+    float order[7]={10,10,10,10,10,10,70};
+    trs_assign(occupied,fresh,order,7);
+    assert(occupied[0]==1 && occupied[5]==-1 && !fresh[5]);
+    trs_assign(occupied,fresh,order,7);
+    assert(occupied[5]==0 && fresh[5]);
+    /* Release the old car before an arrival, including an explicit respawn. */
+    trs_assign_begin(occupied,fresh,7);
+    assert(trs_assign_visit(occupied,fresh,1,-1)==-1 && occupied[0]==-1);
+    assert(trs_assign_visit(occupied,fresh,1,1)==0 && fresh[0]);
+    assert(trs_assign_visit(occupied,fresh,1,1)==0 && fresh[0]);
+    assert(trs_assign_visit(occupied,fresh,1,NAN)==-1 && !fresh[0]);
+    assert(trs_assign_visit(occupied,fresh,6,69)==0 && fresh[0]);
+    assert(trs_assign_visit(occupied,fresh,6,70)==-1 && !fresh[0]);
+    trs_assign_begin(occupied,fresh,0);
+    for(int v=0;v<TRS_VOICES;v++) assert(occupied[v]==-1 && !fresh[v]);
     trs_assign(voice, fresh, m, 0);
     for (int v = 0; v < TRS_VOICES; v++) assert(voice[v] == -1);
 }
@@ -193,26 +210,50 @@ static void installed_test(const char *root) {
     const float cam[3]={0,0,0},look[3]={1,0,0};
     for(int k=0;k<5;k++) {
         pose[k].pos[0]=m->far_m[0]*.5f;
-        field[k]=(OpponentCar){cars[k],&pose[k],1,1,.8f,.3f};
+        field[k]=(OpponentCar){cars[k],&pose[k],1,1,.8f,.3f,NULL};
     }
     TyreNoise second_tyres={.control={{0,.5f,0},{0,.25f,0}}};
     OpponentLocal second={1,.4f,.6f,.2f,&second_tyres,12};
-    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second);
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
     float expected=powf(10,m->level_db/20)*ops_distance_gain(m,pose[0].pos[0],0);
     assert(opp_voice[0].revs==.8f && opp_voice[0].load==.3f && fabsf(opp_voice[0].gain-expected)<1e-6f);
     assert(opp_voice[1].revs==.4f && opp_voice[1].load==.6f && opp_voice[1].gain==1 && g_skid2==.2f && g_tyre[1][0][1]==.5f && g_tyre_mps[1]==12 && g_tyre_sides==1);
+    /* At 70 m straight ahead the engine remains audible but the bottle falls outside its own map range. */
+    float saved_x=pose[2].pos[0];
+    field[2].transmitted=0; pose[2].nos.active=1;
+    for (int profile=0; profile<AUDIO_MIX_COUNT; profile++) {
+        audio_mix_select(0,(AudioMixProfile)profile);
+        const OpsMix *nos=audio_opponent_nitrous_mix();
+        assert(nos->loaded && nos->far_m[0]==50);
+        pose[2].pos[0]=70;
+        opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
+        assert(opp_voice[2].burning && opp_voice[2].near_==0 && opp_voice[2].gain>0);
+        pose[2].pos[0]=25;
+        opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
+        assert(fabsf(opp_voice[2].near_-ops_distance_gain(nos,25,0))<1e-6f && opp_voice[2].near_>0);
+    }
+    audio_mix_select(0,AUDIO_MIX_ROAD);
+    field[2].transmitted=1; pose[2].nos.active=0; pose[2].pos[0]=saved_x;
     pose[0].pos[0]=m->far_m[0]*2;
-    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second);
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,&second,-1,0);
     assert(opp_voice[0].gain==0 && opp_voice[0].revs==.8f);
     field[0].present=0;
-    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,NULL);
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,NULL,-1,0);
     assert(opp_voice[0].gain==0 && g_skid2==0 && g_tyre[1][0][1]==0 && g_tyre_sides==2);
+    /* Measure one voice against the same background as the traffic check. */
+    for (int k=1; k<5; k++) field[k].present=0;
+    opponent_audio_frame(0,root,field,5,cam,look,cam,1/60.0f,NULL,-1,0);
+    for (int k=0; k<5; k++) assert(!opp_voice[k].gain && !opp_voice[k].burning);
     g_engine.master_volume = 1; g_engine.sample_mode = 0; g_engine.hybrid = 0;
     /* the synthesized player engine stays below the opponent with its gain at zero */
     double quiet = render(0, 1, OPS_CUTOFF_OPEN, 40), near_ = render(1, 1, OPS_CUTOFF_OPEN, 40);
-    double muffled = render(1, 1, 725, 40), off = render(0, 1, OPS_CUTOFF_OPEN, 40);
-    printf("callback rms: silent %.0f, near %.0f, muffled %.0f, silent again %.0f\n", quiet, near_, muffled, off);
-    assert(near_ > quiet * 1.2 && muffled < near_ && fabs(off - quiet) < quiet * .2 + 20);
+    /* the same moment twice: two recordings of one engine drift in and out of step */
+    OpponentVoice moment = opp_voice[0]; struct EngineRules rules; assert(moment.bands.rules); rules = *moment.bands.rules;
+    double open = render(.3f, 1, OPS_CUTOFF_OPEN, 40);
+    opp_voice[0] = moment; *moment.bands.rules = rules;
+    double muffled = render(.3f, 1, 725, 40), off = render(0, 1, OPS_CUTOFF_OPEN, 40);
+    printf("callback rms: silent %.0f, near %.0f, a moment open %.0f and muffled %.0f, silent again %.0f\n", quiet, near_, open, muffled, off);
+    assert(near_ > quiet * 1.2 && muffled < open && fabs(off - quiet) < quiet * .2 + 20);
     audio_opponent_set(0, .6f, 1, 1, 1, OPS_CUTOFF_OPEN);
     static int16_t out[2048];
     for (int k = 0; k < 60; k++) audio_cb(NULL, (Uint8 *)out, sizeof out);
@@ -235,9 +276,175 @@ static void installed_test(const char *root) {
     assert(trf_voice[0].cur_gain < 1e-3f);
     assert(audio_opponents_select(0, root, NULL, 0) == 0 && !opp_bank[0].idle.samples);
 }
+/* CPU eligibility and the spatial callback use installed turbo banks and mix maps. */
+static void rival_turbo_host_test(const char *root) {
+    SfxGame *game=sfg_create_builtin(root,44100); assert(game);
+    g_sfx_game=game; g_engine.master_volume=1; g_audio_spatial_enabled=1; output_channels=2;
+    audio_mix_select(0,AUDIO_MIX_ROAD);
+    AiCar car={0}; car.has_powertrain=1; car.powertrain.has_secondary_torque=1;
+    car.powertrain.gearbox[0].gear_count=5; car.sound_reference_mps=70;
+    car.pos[1]=8; car.spd=car.vel[0]=10.f/PHYS_TICKRATE; car.previous_mps[0]=8;
+    car.support.ax[0]=1.25f; car.support.ax[2]=-1.25f;
+    car.turn_rate=car.spd/2.5f;
+    RivalMotion sample=opponent_motion(&car,RIVAL_DRIFT,0);
+    assert(fabsf(sample.steering-45)<.001f && fabsf(sample.change-2)<.001f && sample.mode==RIVAL_DRIFT);
+    car.turn_rate=0;
+    OpponentCar field={"LANCEREVO8",&car,1,0,0,0,NULL};
+    const float cam[3]={0,0,0},look[3]={1,0,0};
+    for (int i=0;i<120;i++) opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_turbo[0].enabled && opp_voice[0].motor.gear>=2);
+    double left=0,right=0;
+    memset(g_mix,0,2048*sizeof *g_mix); mix_rival_effects(game,1024);
+    for (int i=0;i<1024;i++) { left+=fabsf(g_mix[2*i]); right+=fabsf(g_mix[2*i+1]); }
+    assert(left>0 && right==0);
+    car.pos[1]=1000;
+    for (int i=0;i<8;i++) opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    /* A gain change ramps over the first 5 ms of actual samples. */
+    memset(g_mix,0,2048*sizeof *g_mix); mix_rival_effects(game,1024);
+    for (int i=2*(44100*SFX_GAIN_RAMP_MS/1000);i<2048;i++) assert(g_mix[i]==0);
+    car.pos[1]=8; car.powertrain.has_secondary_torque=0;
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(!game->rival_turbo[0].enabled);
+    car.powertrain.has_secondary_torque=1; field.transmitted=1;
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(!game->rival_turbo[0].enabled);
+    field.transmitted=0; OpponentLocal local={.index=0};
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,&local,RIVAL_ROAD,0);
+    assert(!game->rival_turbo[0].enabled);
+    field.present=0;
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(!game->rival_turbo[0].enabled);
+    field.present=1; car.sound_reference_mps=0;
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(!game->rival_turbo[0].enabled);
+    car.sound_reference_mps=70;
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,-1,0);
+    assert(!game->rival_turbo[0].enabled);
+    opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,1);
+    assert(opp_voice[0].motor.demand.state==1);
+    opp_fresh=80; memset(g_mix,0,2048*sizeof *g_mix); mix_rival_effects(game,1024);
+    assert(!game->rival_turbo[0].enabled && !opp_voice[0].motor.gear);
+    for (int i=0;i<2048;i++) assert(g_mix[i]==0);
+    audio_opponents_select(0,root,NULL,0); g_sfx_game=NULL; sfg_destroy(game);
+    output_channels=1; g_audio_spatial_enabled=0;
+}
+static void rival_tyre_host_test(const char *root) {
+    SfxGame *game=sfg_create_builtin(root,44100); assert(game);
+    g_sfx_game=game; g_audio_spatial_enabled=1; output_channels=2;
+    g_sfx_master=g_tire_gain=1;
+    const float cam[3]={0,0,0},look[3]={1,0,0};
+    AiCar car={0}; car.pos[1]=-5;
+    RivalTyrePose pose={.speed=20,.forward=18,.angle=.6f,.contact_mask=15,.ground={1,1,1,1}};
+    OpponentCar field={"240SX",&car,1,0,0,0,&pose};
+    for (int mode=RIVAL_ROAD;mode<=RIVAL_DRIFT;mode++) {
+        audio_mix_select(0,mode==RIVAL_DRIFT?AUDIO_MIX_DRIFT:AUDIO_MIX_ROAD);
+        pose.contact_mask=15;
+        for (int i=0;i<4;i++) pose.ground[i]=1;
+        double left=0,right=0;
+        for (int j=0;j<90;j++) {
+            opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+            memset(g_mix,0,1470*sizeof *g_mix); mix_rival_effects(game,735);
+            for (int i=0;i<735;i++) { left+=fabsf(g_mix[2*i]); right+=fabsf(g_mix[2*i+1]); }
+        }
+        assert(!game->rival_turbo[0].enabled && game->rival_tyre[0].enabled);
+        const SfgRivalTyreInput *in=&game->rival_tyre[0].input;
+        assert(in->bank==(mode==RIVAL_DRIFT?TYS_DRIFT:TYS_ROAD));
+        assert(in->limit==(mode==RIVAL_DRIFT?445.f:306.f)/1024 && !in->spin && !in->side);
+        assert(in->gain[1]>0 && in->loose==0 && fabsf(in->speed*2.237f-44)<.001f);
+        printf("rival tyre bank %d, absolute stereo sums %.6g %.6g\n",in->bank,left,right);
+        assert(right>0 && left<right*1e-6);
+        float road=in->gain[1];
+        pose.contact_mask=10;   /* only the right wheels */
+        opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+        assert(in->gain[1]==0 && in->limit>0);
+        pose.contact_mask=4;
+        for (int i=0;i<4;i++) pose.ground[i]=14;
+        opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+        assert(fabsf(in->gain[1]/road-11579.f/32767)<1e-6f);
+        pose.ground[0]=pose.ground[2]=8;
+        opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+        assert(in->loose && fabsf(in->gain[1]/road-11579.f/32767)<1e-6f);
+        car.pos[1]=-200;
+        opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+        assert(!in->gain[1]);
+        car.pos[1]=-5; field.transmitted=1;
+        opponent_audio_frame(0,root,&field,1,cam,look,cam,1/60.f,NULL,mode,0);
+        assert(!game->rival_tyre[0].enabled && !opp_voice[0].surface.started);
+        field.transmitted=0;
+    }
+    audio_mix_select(0,AUDIO_MIX_ROAD);
+    audio_opponents_select(0,root,NULL,0); g_sfx_game=NULL; sfg_destroy(game);
+    output_channels=1; g_audio_spatial_enabled=0;
+}
+/* Wheel-driven controls keep history per rival and clear it with the slot. */
+static void rival_wheel_host_test(const char *root) {
+    SfxGame *game=sfg_create_builtin(root,44100); assert(game);
+    g_sfx_game=game; g_sfx_master=g_tire_gain=1;
+    const float cam[3]={0,0,0},look[3]={1,0,0};
+    AiCar car[2]={0}; car[0].pos[0]=car[1].pos[0]=5;
+    RivalSkidInput wheels={0};
+    for (int i=0;i<4;i++) wheels.wheel[i].spin=8;
+    RivalTyrePose pose[2]={{.speed=20,.forward=18,.contact_mask=15,.ground={1,1,1,1},.wheels=&wheels},
+                           {.speed=20,.forward=18,.contact_mask=15,.ground={1,1,1,1}}};
+    OpponentCar field[2]={{"CIVIC",&car[0],1,0,0,0,&pose[0]}, {"CIVIC",&car[1],1,0,0,0,&pose[1]}};
+    for(int i=0;i<20;i++) opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].enabled && game->rival_tyre[0].input.spin>0);
+    assert(game->rival_tyre[1].enabled && game->rival_tyre[1].input.spin==0);
+    pose[0].wheels=NULL;
+    for(int i=0;i<8;i++) opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].input.spin==0);
+    pose[0].wheels=&wheels;
+    for(int i=0;i<8;i++) opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].input.spin>0);
+    field[0].present=0;
+    opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(!game->rival_tyre[0].enabled && opp_voice[0].skid.next==0);
+    field[0].present=1; pose[0].wheels=NULL;
+    opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].input.spin==0);
+    pose[0].wheels=&wheels;
+    for(int i=0;i<5;i++) opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    float spin=game->rival_tyre[0].input.spin; assert(spin>0);
+    pose[0].wheels=NULL;
+    opponent_audio_frame(0,root,field,2,cam,look,cam,0,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].input.spin==spin);
+    field[0].name="LANCEREVO8";
+    opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+    assert(game->rival_tyre[0].enabled && game->rival_tyre[0].input.spin==0);
+    /* A large V8 and an SUV both use class 2. The same 2 m/s side sum
+     * clears the road threshold and stays below the Drift threshold. */
+    for(int i=0;i<4;i++)wheels.wheel[i].spin=1;
+    pose[0].angle=.6f; pose[0].wheels=&wheels;
+    const char *heavy[]={"GTO","NAVIGATOR"};
+    for(int j=0;j<2;j++) {
+        field[0].name=heavy[j];
+        for(int i=0;i<5;i++)opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_ROAD,0);
+        const SfgRivalTyreInput *in=&game->rival_tyre[0].input;
+        assert(opp_voice[0].sound_class==2 && in->bank==TYS_ROAD_HEAVY);
+        assert(in->spin==104.f/1024 && in->limit==rival_tyre_body(18,.6f,0,1));
+        for(int i=0;i<5;i++)opponent_audio_frame(0,root,field,2,cam,look,cam,1/60.f,NULL,RIVAL_DRIFT,0);
+        assert(in->bank==TYS_DRIFT_HEAVY && in->spin==0 && in->limit==rival_tyre_body(18,.6f,1,1));
+        assert(game->rival_tyre[1].input.bank==TYS_DRIFT && !game->rival_tyre[1].input.spin);
+    }
+    reset_rival_effects(); assert(!opp_voice[0].skid.next && !opp_voice[1].skid.next);
+    audio_opponents_select(0,root,NULL,0); g_sfx_game=NULL; sfg_destroy(game);
+}
+static void spatial_test(void) {
+    /* Cold Free Run, solo grid, split race, then return to Free Run. */
+    assert(opponent_spatial(0,18,0,0));
+    assert(opponent_spatial(1,3,-1,0));
+    assert(!opponent_spatial(1,3,0,0));
+    assert(!opponent_spatial(1,3,2,0));
+    assert(opponent_spatial(0,18,2,0));
+    assert(opponent_spatial(1,0,0,0));
+    assert(opponent_spatial(1,3,3,0));
+    assert(!opponent_spatial(0,18,0,1));
+    assert(!opponent_spatial(1,3,-1,1));
+}
 int main(int argc, char **argv) {
+    spatial_test();
     mix_test(); rule_test(); list_test(); traffic_test();
-    if (argc > 1) installed_test(argv[1]);
+    if (argc > 1) { installed_test(argv[1]); rival_turbo_host_test(argv[1]); rival_tyre_host_test(argv[1]); rival_wheel_host_test(argv[1]); }
     puts("opponent sound: map reader, distance law, sharing, revs, traffic passed");
     return 0;
 }

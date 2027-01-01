@@ -1,6 +1,7 @@
 #include "fe_showroom.h"
 #include "fe_showroom_car.h"
 #include "fe_showroom_env.h"
+#include "wheel_spinner.h"
 #include "car_lighting.h"
 #include "lamp_flare_math.h"
 #include <SDL.h>
@@ -1400,6 +1401,7 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
         /* Geometry-based placement is a fallback when no fitted record exists.
            The normal fitted rest pose is applied below. */
         const int custom_rims=rims && rim_gpu && rim_count>0 && rims->count==rim_count;
+        float face_angle=look->spinner_degrees?wheel_spinner_room(look->spinner_degrees,look->spinner_hold):0;
         const N2Scene *wheel_scene=custom_rims?rims:car;
         /* bounds[2] is the shell's lowest point in body space, which is what the
            world pass calls the body floor; bounds[4] is a lateral half-width. */
@@ -1610,6 +1612,9 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
         if(custom_rims) {
             float saved_vista=p->uVista;
             p->uVColor=0;p->uDecal=0;p->uSpec=.35f;p->uAlpha=1;
+            float face[4][16];
+            if(look->spinner_texture.id)
+                for(int k=0;k<4;k++)wheel_spinner_matrix(face[k],wheel[k],k&1,1,0,face_angle);
             for(int i=0;i<rim_count;i++) {
                 int spinning=look->spinner_texture.id && i>=look->spinner_first;
                 RhiTexture texture=spinning?look->spinner_texture:rim_texture;
@@ -1628,8 +1633,9 @@ static void draw_pass(FeShowroom *r,int pass,int width,const float projection[16
                         material=rim_paint->material;
                 }
                 for(int k=0;k<4;k++) {
-                    float wm[16],world[16];mat_mul(wheel_mvp,wheel[k],wm);
-                    mat_mul(wheel_model,wheel[k],world);ug2_copy(p->uMVP,wm,16);
+                    const float *hub=spinning?face[k]:wheel[k];
+                    float wm[16],world[16];mat_mul(wheel_mvp,hub,wm);
+                    mat_mul(wheel_model,hub,world);ug2_copy(p->uMVP,wm,16);
                     ug2_copy(p->uModel,world,16);
                     p->uEnv=n2_car_metal_trim(material)?1.0f:0;
                     car_light_setup(r,p,view,world,eye,material,rim_gpu[i].car_material_flags);

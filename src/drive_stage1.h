@@ -9,6 +9,8 @@
 #include "contact.h"
 #include "physics.h"
 #include "body_response.h"
+#include "hydraulic_driver.h"
+#include "hydraulic_motion.h"
 #include "drive_session.h"
 #include "nitro_flame.h"
 /* TASK-BS rest hold: the largest forward body speed still counted as standstill.
@@ -44,6 +46,10 @@ typedef struct Stage1Drive {
     DriveSession session; /* body_race retains the resolved lifecycle status, not event family. */
     StageBodyObserve body_observe;void *body_observe_user;
     int contact_ready;CtState contacts;CtQuery contact_query;void *contact_user;
+    HydraulicDriver hydraulic_driver;
+    HydraulicControl hydraulic_input;
+    HydraulicMotion hydraulics;
+    int8_t hydraulic_events; /* signed retained collision count, supplied by the host */
     CtPose contact_pose;float contact_force[4][3],contact_moment[4][3];
     float contact_event,contact_v0,contact_s0; /* explicit U5-3 supplied host channels */
     float contact_age,contact_top; /* seconds since the last touch (<0: none), top speed then in m/s */
@@ -79,6 +85,7 @@ typedef struct Stage1Drive {
     float wheel_angular_travel[4]; /* output-only per-wheel travel, including phase wraps */
     float nos_capacity,nos_remaining;int nos_on; /* nitrous bottle in seconds (filled at build/race start) */
     const DriftDriveData *drift_data;
+    float drift_next_peak; /* both rear wheels, for the next preparation */
     DriftDriveBase drift_base;float drift_upgrade[6];int drift_layout,drift_difficulty;
 } Stage1Drive;
 int drv_upgrade_level(float u);
@@ -177,6 +184,11 @@ void stage1_drive_reset(Stage1Drive *state,const float velocity[2],float heading
 void stage1_drive_carry(Stage1Drive *state,const float delta[3],float yaw);
 /* Replace the configured car atomically, retaining host providers and session
  * inputs while resetting transient motion to the supplied host velocity. */
+/* Performance class 0..3 of the composed car. The original copies it into the gearbox when it builds the
+ * car (0x5b6139); it scales the first-gear reaction on the engine (0x5aa937). Survives resets. */
+static inline void stage1_drive_class(Stage1Drive *state,int perf_class) {
+    if(perf_class>=0&&perf_class<=3)state->drivetrain.tune.perf_class=state->drivetrain.perf_class=(signed char)perf_class;
+}
 int stage1_drive_reconfigure(Stage1Drive *state,const DrvCar *car,const ResCar *resistance,
     const BrkCar *brakes,const LatCar *lateral,const CtCar *contacts,const BodyCar *body,
     const float velocity[2],float heading);

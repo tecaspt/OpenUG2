@@ -59,16 +59,26 @@ void race_results_projection_start(RaceResultsProjection *p) {
         p->initialized[k]=0;p->previous[k]=0;p->progress[k]=0;
     }
 }
+static int projection_track(const RrDriftRoute *r,int initialized,const float xy[2],RrDriftTracker *t) {
+    int ok=initialized?rr_drift_route_step((const float (*)[2])r->points,r->nodes,r->node_count,
+               r->bounds,r->segments,r->segment_count,xy,0,r->length,r->loop,t):
+             rr_drift_route_track((const float (*)[2])r->points,r->nodes,r->node_count,
+               r->bounds,r->segments,r->segment_count,xy,-1,r->length,r->loop,t);
+    return ok && t->node>=0;
+}
+int race_results_station_at(const RaceResultsProjection *p,int player,const float xy[2],float *station) {
+    if(!p || !p->route || !xy || !station || p->count<1 || p->count>RR_MAX_CARS ||
+       player<0 || player>=p->count || !isfinite(xy[0]) || !isfinite(xy[1]))return 0;
+    RrDriftTracker tracker=p->tracker[player];
+    if(!projection_track(p->route,p->initialized[player],xy,&tracker) || !isfinite(tracker.route_position))return 0;
+    *station=tracker.route_position;return 1;
+}
 int race_results_projection_step(RaceResultsProjection *p,const float xy[RR_MAX_CARS][2]) {
     if(!p || !p->route || !xy)return 0;
     const RrDriftRoute *r=p->route;
     for(int k=0;k<p->count;k++) {
         RrDriftTracker *t=&p->tracker[k];
-        int ok=p->initialized[k]?rr_drift_route_step((const float (*)[2])r->points,r->nodes,r->node_count,
-               r->bounds,r->segments,r->segment_count,xy[k],0,r->length,r->loop,t):
-             rr_drift_route_track((const float (*)[2])r->points,r->nodes,r->node_count,
-               r->bounds,r->segments,r->segment_count,xy[k],-1,r->length,r->loop,t);
-        if(!ok || t->node<0)return 0;
+        if(!projection_track(r,p->initialized[k],xy[k],t))return 0;
         float current=t->progress*100;
         if(!p->initialized[k]) {
             int8_t lap;memcpy(&lap,&p->crossing[k].lap,1);

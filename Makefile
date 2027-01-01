@@ -51,10 +51,15 @@ SHOP_DOOR_SRC := src/shop_door.c src/door_anim.c
 SRC  := src/nitro_flame.c src/gps_graph.c src/gps_retail.c src/road_sectors.c src/main.c src/split_view.c src/render.c src/render_params.c src/physics.c src/drivetrain.c src/braking.c src/resistance.c src/lateral.c src/drive_stage1.c src/contact.c src/body_response.c src/drive_contact.c src/tune_range.c src/tire_marks.c src/ai.c src/audio.c src/resource.c src/world.c src/world_instance.c src/world_resident.c src/loader_task.c src/world_mesh.c src/hud.c src/hud_asset.c src/hud_texture.c src/hud_baseline.c src/route_guide.c src/rhi_gl_state.c src/rhi_gl.c src/camera.c src/tex_override.c $(GAME_UI_SRC)
 HDRS := src/scenery_cull.h src/gps_graph.h src/race_ai_source.h src/world_collision_rules.h src/world_collision.h src/race_log.h src/race.h src/traffic_heatmap.h src/asset_chunks.h src/car_config.h src/car_mod.h src/nfsu2.h src/render.h src/physics.h src/ai.h src/audio.h src/resource.h src/debug.h src/world.h src/world_instance.h src/world_resident.h src/world_mesh.h src/world_capture_policy.h src/world_group_reader.h src/world_scenery.h src/ground_motion.h src/hud.h src/hud_asset.h src/hud_texture.h src/hud_baseline.h src/hud_host.h src/rhi_gl_state.h src/rhi.h src/rhi_gl.h src/render_params.h src/camera.h src/tex_override.h
 HDRS += src/career_opponents.h src/career_roads.h src/career_data.h src/career_closures.h src/career_heats.h src/inplace_sort.h src/car_region.h src/shop_markers.h src/shop_fx.h src/render_sprite.h src/shop_marker_draw.h src/event_markers.h src/event_marker_draw.h
-HDRS += src/audio_pan.h src/shift_sound.h src/turbo_sound.h
-HDRS += src/gps_satellite.h
+SRC += src/drag_lanes.c
+HDRS += src/drag_lanes.h src/drag_lane_limits.h src/drag_path.h
+HDRS += src/audio_pan.h src/shift_sound.h src/turbo_sound.h src/drag_impact.h
+HDRS += src/rival_motor.h src/rival_demand.h src/rival_shift.h src/rival_turbo.h \
+        src/rival_turbo_level.h src/rival_reference.h src/rival_mix.h src/rival_tyre.h src/rival_skid.h src/rival_wheel.h \
+        src/rival_reduced.h src/rival_distant.h
+HDRS += src/gps_satellite.h src/wheel_spinner.h
 HDRS += src/race_offer.h src/race_offer_map.h
-HDRS += src/options_menu.h src/settings.h src/controls_bind.h src/controls_menu.h src/controls_store.h src/controls_sdl.h src/pause_menu_binding.h src/pause_menu.h src/pause_menu_layout.h src/pause_screen.h src/pause_entries.h src/gui_view.h src/gui_carousel.h src/gui_dialog.h src/gui_layout.h src/gui_timing.h src/frontend/frontend.h src/frontend/frontend_draw.h $(wildcard src/ugui/*.h)
+HDRS += src/ios_scene_size.h src/options_menu.h src/settings.h src/controls_bind.h src/controls_menu.h src/controls_store.h src/controls_sdl.h src/pause_menu_binding.h src/pause_menu.h src/pause_menu_layout.h src/pause_screen.h src/pause_entries.h src/gui_view.h src/gui_carousel.h src/gui_dialog.h src/gui_layout.h src/gui_timing.h src/frontend/frontend.h src/frontend/frontend_draw.h $(wildcard src/ugui/*.h)
 
 HDRS += src/loader_task.h src/outspeech.h
 SRC += src/outspeech.c
@@ -97,6 +102,39 @@ SRC += src/car_rating.c
 HDRS += src/car_rating.h src/fe_rating_bars.h
 HDRS += src/contact_memory.h src/nos_purge.h src/nos_purge_draw.h src/exhaust_flame_draw.h src/opponent_sound.h src/traffic_sound.h src/opponent_audio.h src/shop_view.h src/pe_image.h src/car_lamp_flares.h src/lamp_flare_math.h src/fe_showroom.h src/fe_showroom_env.h src/fe_showroom_car.h src/fe_showroom_stance.h src/nis_anim.h
 HDRS += src/object_sound.h src/sfx_game.h src/mix_levels.h src/road_sound.h
+WIND_CONTROL_HDRS := src/wind_control.h src/wind_bank.h src/wind_mix.h src/mix_math.h src/wind_weather.h src/wind_voice.h src/sfx_positioned.h \
+                     src/mix_levels.h src/traffic_sound.h src/opponent_sound.h src/sfx_bank.h src/sfx_play.h
+WIND_AUDIO_HDRS := src/wind_audio.h $(WIND_CONTROL_HDRS)
+HDRS += $(WIND_AUDIO_HDRS)
+SFX_NOTE_HDRS := src/sfx_note.h src/sfx_positioned.h src/sfx_play.h src/sfx_bank.h
+HORN_VOICE_HDRS := src/horn_voice.h $(SFX_NOTE_HDRS)
+SFX_SELECTOR_HDRS := src/sfx_selector.h src/sfx_bank.h src/opponent_sound.h
+HYDRAULIC_BANK_HDRS := src/hydraulic_bank.h src/sfx_envelope.h src/traffic_sound.h $(SFX_SELECTOR_HDRS)
+RAIN_BANK_HDRS := src/rain_bank.h src/sfx_envelope.h $(SFX_SELECTOR_HDRS)
+RAIN_GRAPH_HDRS := src/rain_graph.h src/rain_voice.h src/mix_math.h $(RAIN_BANK_HDRS)
+RAIN_AUDIO_HDRS := src/rain_audio.h $(RAIN_GRAPH_HDRS) $(SFX_NOTE_HDRS)
+HYDRAULIC_GRAPH_HDRS := src/hydraulic_graph.h src/hydraulic_voice.h $(HYDRAULIC_BANK_HDRS)
+HYDRAULIC_AUDIO_HDRS := src/hydraulic_audio.h src/hydraulic_triggers.h $(HYDRAULIC_GRAPH_HDRS) $(SFX_NOTE_HDRS)
+HORN_AUDIO_HDRS := src/horn_audio.h src/horn_bank.h src/horn_envelope.h src/sfx_envelope.h src/horn_control.h src/traffic_listener.h src/mix_math.h src/traffic_sound.h $(SFX_SELECTOR_HDRS) $(HORN_VOICE_HDRS)
+TRAFFIC_MIX_HDRS := src/traffic_mix.h src/traffic_position.h src/wind_mix.h src/mix_math.h src/mix_levels.h src/opponent_sound.h
+RAIN_MIX_HDRS := src/rain_mix.h src/city_ambience_control.h src/city_ambience_mix.h $(TRAFFIC_MIX_HDRS)
+THUNDER_MIX_HDRS := src/thunder_mix.h src/city_ambience_control.h src/city_ambience_mix.h $(TRAFFIC_MIX_HDRS)
+RAIN_HOST_HDRS := src/rain_host.h src/camera.h $(RAIN_MIX_HDRS) $(RAIN_AUDIO_HDRS)
+STITCH_EVENT_HDRS := src/stitch_events.h src/sfx_game.h src/sfx_random.h
+PASS_CONTROL_HDRS := src/pass_control.h src/traffic_listener.h $(STITCH_EVENT_HDRS)
+TRAFFIC_EFFECTS_HDRS := src/traffic_effects.h src/horn_control.h src/horn_spatial.h src/horn_mix.h src/horn_wind.h src/traffic_sound.h src/pass_mix.h $(PASS_CONTROL_HDRS) $(TRAFFIC_MIX_HDRS)
+HDRS += $(HORN_AUDIO_HDRS) $(TRAFFIC_EFFECTS_HDRS)
+PASS_DATA_HDRS := $(STITCH_EVENT_HDRS) src/pass_bank.h src/pass_mix.h $(SFX_SELECTOR_HDRS) $(TRAFFIC_MIX_HDRS)
+PASS_AUDIO_HDRS := src/pass_audio.h src/traffic_sound.h $(PASS_DATA_HDRS) $(PASS_CONTROL_HDRS) $(SFX_NOTE_HDRS)
+HDRS += $(PASS_AUDIO_HDRS)
+HDRS += $(HYDRAULIC_AUDIO_HDRS) src/hydraulic_mix.h $(RAIN_HOST_HDRS)
+GAME_AUDIO_HDRS := $(WIND_AUDIO_HDRS) $(HORN_AUDIO_HDRS) $(TRAFFIC_EFFECTS_HDRS) $(PASS_AUDIO_HDRS) \
+                   $(HYDRAULIC_AUDIO_HDRS) src/hydraulic_mix.h $(RAIN_HOST_HDRS)
+TRACK_PROPERTY_HDRS := src/track_property_map.h src/asset_chunks.h
+RAIN_WEATHER_HDRS := src/rain_weather.h src/rain_map.h src/retail_sin16.h $(TRACK_PROPERTY_HDRS)
+HDRS += $(RAIN_WEATHER_HDRS)
+CITY_HOST_HDRS := src/city_ambience_host.h src/city_ambience_control.h src/city_ambience_map.h src/city_ambience_mix.h $(TRACK_PROPERTY_HDRS)
+HDRS += $(CITY_HOST_HDRS)
 SRC += src/language.c
 HDRS += src/language.h
 SRC += src/fe_sms.c
@@ -106,6 +144,7 @@ SRC += src/fe_crib_save_view.c src/fe_mc_locale.c
 SRC += src/fe_lot.c src/fe_perf.c src/fe_paint.c src/fe_sponsor.c src/fe_vinyl.c
 SRC += src/career_data.c src/career.c src/career_host.c src/preset_car.c   # M6 career
 SRC += src/race_rules.c src/drift_route_runtime.c src/race_results_projection.c src/hydraulic_input.c   # M7 race rules (task F)
+HDRS += src/hydraulic_input.h src/hydraulic_motion.h
 SRC += src/drift_inputs.c
 HDRS += src/drift_inputs.h
 SRC += src/garage.c src/fe_garage.c   # Garage: Customize hub, kits, rims, saves (task J)
@@ -125,14 +164,17 @@ HDRS += src/music_mode.h src/movie_screen.h src/movie_pcm.h src/movie_player.h s
 # use from tools/; the game needs them now that main.c plays a line through the mixer.
 SRC += src/bigf.c src/mtalk.c src/speech.c src/music.c src/music_player.c src/music_trax.c src/music_chyron.c src/flight_rec.c
 HDRS += src/bigf.h src/mtalk.h src/speech.h
+HDRS += src/music.h src/music_index.h
+HDRS += src/music_player.h src/music_trax.h src/city_ambience_catalog.h
 HDRS += src/hud_race.h src/hud_outcome.h src/dir_scan.h src/data_path.h
-HDRS += src/style_host.h src/style_points.h src/style_popup.h
+HDRS += src/drift_panel.h src/style_host.h src/style_points.h src/style_popup.h src/style_shortcuts.h
 HDRS += src/hud_neighbourhood.h
 HDRS += src/game_catalog.h src/game_flow.h src/input_script.h src/touch_controls.h src/ui_flat.h src/fe_entries.h src/fe_screen.h src/fe_menu.h
 HDRS += src/fe_lot.h src/fe_perf.h src/fe_paint.h src/fe_vinyl.h src/car_region.h
 HDRS += src/local_player.h src/split_view.h src/tyre_fx.h src/tyre_fx_ai.h src/tyre_fx_draw.h
 HDRS += src/player_motion.h src/map_bake.h src/graphics_policy.h src/route_guide.h src/drift_route.h
 HDRS += src/horizon_glow.h src/echo.h src/rival_engine.h src/finish_roll.h
+HDRS += src/race_notices.h src/race_clock.h src/engine_program.h src/engine_sweep.h src/engine_revs.h
 
 .PHONY: fe-showroom-stance-test
 fe-showroom-stance-test: tools/fe_showroom_stance_test.c src/fe_showroom_stance.h src/nfsu2.h
@@ -291,18 +333,29 @@ lap-records-test: tools/lap_records_test.c src/lap_records.c src/lap_records.h s
 	$(CC) $(CFLAGS) -Isrc tools/lap_records_test.c src/lap_records.c -o build/lap_records_test -lm
 	./build/lap_records_test build
 .PHONY: lap-records-test
-hud-race-test: tools/hud_race_test.c src/hud_race.c src/hud_race.h src/hud.h src/hud_asset.c src/hud_asset.h src/ugui/ugui_codec.c
+hud-race-test: tools/hud_race_test.c src/drift_panel.h src/race_rules.h src/style_points.h src/hud_race.c src/hud_race.h src/hud.h src/hud_asset.c src/hud_asset.h src/ugui/ugui_codec.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) -DSDL_MAIN_HANDLED $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS)) -Isrc tools/hud_race_test.c src/hud_race.c src/hud_asset.c src/ugui/ugui_codec.c -o build/hud_race_test -lm
 	./build/hud_race_test
 .PHONY: hud-race-test
+
+race-notices-test: tools/race_notices_test.c src/race_notices.h src/hud.h src/hud_race.c src/hud_race.h src/hud_asset.c src/hud_asset.h src/ugui/ugui_codec.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -DSDL_MAIN_HANDLED $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS)) -Isrc tools/race_notices_test.c src/hud_race.c src/hud_asset.c src/ugui/ugui_codec.c -o build/race_notices_test -lm
+	./build/race_notices_test
+.PHONY: race-notices-test
 
 style-points-test: tools/style_points_test.c src/style_points.h src/asset_chunks.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Werror -Isrc tools/style_points_test.c -o build/scratch/style_points_test -lm
 	./build/scratch/style_points_test $(if $(filter .,$(DATA)),,"$(DATA)")
 
-style-host-test: tools/style_host_test.c src/style_host.h src/style_points.h src/style_popup.h src/hud.h src/hud_host.h src/drive_stage1.h
+style-shortcuts-test: tools/style_shortcuts_test.c src/style_shortcuts.h src/drift_route.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/style_shortcuts_test.c -o build/scratch/style_shortcuts_test -lm
+	./build/scratch/style_shortcuts_test
+
+style-host-test: tools/style_host_test.c src/style_host.h src/style_shortcuts.h src/drift_route.h src/style_points.h src/style_popup.h src/hud.h src/hud_host.h src/drive_stage1.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Werror -DSDL_MAIN_HANDLED $(filter-out -Dmain=SDL_main,$(SDL_CFLAGS)) -Isrc tools/style_host_test.c -o build/scratch/style_host_test -lm
 	./build/scratch/style_host_test
@@ -322,7 +375,7 @@ style-contacts-test: tools/style_contacts_test.c src/ai.c src/physics.c src/worl
 	$(CC) $(CFLAGS) -Werror -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/style_contacts_test.c src/ai.c src/physics.c src/world.c -Wl,--gc-sections -o build/scratch/style_contacts_test -lm
 	./build/scratch/style_contacts_test
 
-.PHONY: style-points-test style-host-test style-popup-test style-contacts-test outrun-text-test
+.PHONY: style-points-test style-shortcuts-test style-host-test style-popup-test style-contacts-test outrun-text-test
 
 HUD_SCRIPT_SRC := src/ugui/ugui_fng.c src/ugui/ugui_anim.c src/ugui/ugui_util.c src/ugui/ugui_assets.c src/ugui/ugui_bundle.c src/ugui/ugui_strtab.c src/ugui/ugui_ffont.c src/ugui/ugui_tex.c
 
@@ -703,6 +756,12 @@ route-coverage-audit: tools/route_coverage_audit.c src/world_group_reader.h src/
 	@mkdir -p build
 	$(CC) $(CFLAGS) tools/route_coverage_audit.c $(SHOP_DOOR_SRC) -o build/route_coverage_audit -lm
 
+.PHONY: wheel-spinner-test
+wheel-spinner-test: tools/wheel_spinner_test.c src/wheel_spinner.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wheel_spinner_test.c -o build/wheel_spinner_test -lm
+	./build/wheel_spinner_test
+
 wheel-render-test: tools/wheel_render_test.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c src/render.h src/nfsu2.h src/generated_shaders.h
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/wheel_render_test.c src/render.c src/render_params.c src/rhi_gl_state.c src/rhi_gl.c src/tex_override.c -o build/wheel_render_test $(SDL_LIBS) $(GL_LIBS) -lz -lm
@@ -862,6 +921,11 @@ IOS_HOST ?= build/nfsu2-ios-host
 ios-host: $(SRC) $(HDRS) $(GEN) ios/platform_ios.c
 	@mkdir -p build
 	$(CC) -Iios/include $(CFLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS) $(SRC) ios/platform_ios.c -o $(IOS_HOST) $(SDL_LIBS) -lGLESv2 $(shell pkg-config --libs libpng) -lz -lm
+
+# Opt-in compiler stack-frame regression check; does not run the game.
+.PHONY: check-ios-stack
+check-ios-stack: $(GEN)
+	python3 tools/ios_stack_check.py $(CC) -Iios/include $(CFLAGS) -DN2_GLES -DN2_IOS $(SDL_CFLAGS)
 
 run: $(GAME)
 	./$(GAME) "$(DATA)"
@@ -1090,7 +1154,7 @@ gui-art-test: build/gui_art_test
 
 # Graphics option-screen state machine vs test-vectors-gui tvg01..tvg06 (synthetic vectors, no retail
 # data). GL-free and SDL-free.
-build/options_menu_test: tools/options_menu_test.c tools/test_json.h src/options_menu.c src/options_menu.h src/settings.c src/settings.h $(GUI_ART_SRC) $(GUI_ART_HDR)
+build/options_menu_test: tools/options_menu_test.c tools/test_json.h src/ios_scene_size.h src/options_menu.c src/options_menu.h src/settings.c src/settings.h $(GUI_ART_SRC) $(GUI_ART_HDR)
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/options_menu_test.c src/options_menu.c src/settings.c $(GUI_ART_SRC) -o $@ $(SETTINGS_LIBS) -lm
 options-menu-test: build/options_menu_test build/pause_menu_test gui-art-test
@@ -1198,6 +1262,41 @@ hydraulic-input-test: tools/hydraulic_input_test.c src/hydraulic_input.c src/hyd
 	build/scratch/hydraulic_input_test
 .PHONY: hydraulic-input-test
 tests: hydraulic-input-test
+
+hydraulic-driver-test: tools/hydraulic_driver_test.c src/hydraulic_driver.h src/hydraulic_input.c src/hydraulic_input.h src/race_rules.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_driver_test.c src/hydraulic_input.c -o build/scratch/hydraulic_driver_test -lm
+	build/scratch/hydraulic_driver_test
+.PHONY: hydraulic-driver-test
+tests: hydraulic-driver-test
+
+hydraulic-pad-test: tools/hydraulic_pad_test.c src/hydraulic_pad.h src/hydraulic_driver.h src/hydraulic_input.h src/race_rules.h src/controls_bind.h src/settings.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_pad_test.c -o build/scratch/hydraulic_pad_test -lm
+	build/scratch/hydraulic_pad_test
+.PHONY: hydraulic-pad-test
+tests: hydraulic-pad-test
+
+hydraulic-controls-test: tools/hydraulic_controls_test.c src/hydraulic_controls.h src/hydraulic_pad.h src/hydraulic_driver.h src/hydraulic_input.h $(CONTROLS_SRC) $(CONTROLS_HDR) src/controls_sdl.c src/settings.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/hydraulic_controls_test.c src/controls_sdl.c $(CONTROLS_SRC) src/settings.c -o build/scratch/hydraulic_controls_test $(SETTINGS_LIBS) $(SDL_LIBS) -lm
+	SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS=1 build/scratch/hydraulic_controls_test
+.PHONY: hydraulic-controls-test
+tests: hydraulic-controls-test
+
+hydraulic-motion-test: tools/hydraulic_motion_test.c src/hydraulic_motion.h src/body_response.h src/body_response.c src/resistance.c src/contact.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_motion_test.c src/body_response.c src/resistance.c -o build/scratch/hydraulic_motion_test -lm
+	build/scratch/hydraulic_motion_test
+.PHONY: hydraulic-motion-test
+tests: hydraulic-motion-test
+
+hydraulic-drive-test: tools/hydraulic_drive_test.c tools/drive_stage5_test.c tools/drive_stage1_test.c src/hydraulic_triggers.h src/hydraulic_input.c $(DRIVE_TEST_SRC) $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_drive_test.c src/hydraulic_input.c $(DRIVE_TEST_SRC) -o build/scratch/hydraulic_drive_test -lm
+	build/scratch/hydraulic_drive_test
+.PHONY: hydraulic-drive-test
+tests: hydraulic-drive-test
 
 # Supplied-3D-body acceleration contract and full host replay (approved vectors).
 body-coupling-test: tools/body_coupling_test.c tools/test_json.h src/drivetrain.c src/braking.c src/body_response.c src/resistance.c $(HDRS)
@@ -1602,6 +1701,10 @@ sfx-game-check: tools/sfx_game_check.c src/sfx_game.c src/sfx_game.h src/sfx_pla
 	@if [ -z "$$OPENUG2_DATA" ]; then echo "SKIP: OPENUG2_DATA not set"; exit 77; fi; ./build/sfx_game_check "$$OPENUG2_DATA"
 
 sfx-fe-capture audio-ae-test audio-ae-capture stereo-audio-test outspeech-audio-test: src/sfx_fe_curve.h
+sfx-game-check sfx-fe-capture tyre-sound-test audio-ae-test audio-ae-capture collision-sound-test \
+builtin-collision-test engine-map-test drift-mix-test blown-audio-test replay-audio-test driving-sound-test \
+driving-sound-capture rival-playback-test shift-sound-test stereo-audio-test stereo-audio-capture \
+turbo-sound-test turbo-audio-test outspeech-audio-test outspeech-device-test: $(GAME_AUDIO_HDRS)
 # Front-end menu sounds. sfx-fe-test checks navigation, the graph pitch curve, layered playback and
 # volume scaling (exit 77 SKIP without OPENUG2_DATA); the capture pulls scripted menu events
 # through the real audio callback on the dummy driver and writes raw pcm evidence outside the repo.
@@ -1627,6 +1730,22 @@ sfx-fe-capture: tools/sfx_fe_capture.c src/audio.c src/audio.h src/sfx_fe.h src/
 	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/sfx_fe_capture.c src/sfx_play.c src/sfx_bank.c src/speech.c src/bigf.c src/mtalk.c -o build/sfx_fe_capture $(SDL_LIBS) -lm
 .PHONY: sfx-fe-test sfx-fe-test-noasan sfx-fe-capture
 # Tyre sound rules on the player's own banks; exit 77 = SKIP without OPENUG2_DATA.
+engine-sweep-test: tools/engine_sweep_test.c src/engine_sweep.h
+	@mkdir -p build
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -fsanitize=undefined -fno-sanitize-recover=all -Isrc $< -o build/engine_sweep_test -lm
+	./build/engine_sweep_test
+.PHONY: engine-sweep-test
+engine-revs-test: tools/engine_revs_test.c src/engine_revs.h
+	@mkdir -p build
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -fsanitize=undefined -fno-sanitize-recover=all -Isrc $< -o build/engine_revs_test -lm
+	./build/engine_revs_test
+.PHONY: engine-revs-test
+engine-program-test: tools/engine_program_test.c src/engine_program.h
+	@mkdir -p build
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -fsanitize=undefined -fno-sanitize-recover=all -Isrc $< -o build/engine_program_test -lm
+	./build/engine_program_test $${OPENUG2_DATA:+"$$OPENUG2_DATA"}
+.PHONY: engine-program-test
+
 tyre-sound-test: tools/tyre_sound_test.c src/tyre_sound.h src/traffic_sound.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c
 	@mkdir -p build
 	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -fsanitize=undefined -fno-sanitize-recover=all -Isrc tools/tyre_sound_test.c src/sfx_game.c src/sfx_play.c src/sfx_bank.c -o build/tyre_sound_test -lm
@@ -1708,6 +1827,24 @@ preset-car-check: tools/preset_car_check.c src/preset_car.c src/preset_car.h src
 
 # M7 race rules (task F): synthetic unit tests and data checks. Recipes from docs/parity/M7-RACE-RULES-INTEGRATION.md.
 M7_TFLAGS := -O0 -std=c99 -D_DEFAULT_SOURCE -Wall -Wextra -Werror -Wno-unused-function
+.PHONY: drag-lanes-test drag-lane-limits-test drag-path-test drag-transfer-test
+tests: drag-lanes-test drag-lane-limits-test drag-path-test drag-transfer-test
+drag-transfer-test:
+	@mkdir -p build/scratch
+	$(CC) $(M7_TFLAGS) -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/drag_transfer_test.c src/drag_lanes.c src/physics.c -Wl,--gc-sections -lm -o build/scratch/drag_transfer_test
+	build/scratch/drag_transfer_test
+drag-path-test:
+	@mkdir -p build/scratch
+	$(CC) $(M7_TFLAGS) -Isrc tools/drag_path_test.c -lm -o build/scratch/drag_path_test
+	build/scratch/drag_path_test
+drag-lanes-test:
+	@mkdir -p build/scratch
+	$(CC) $(M7_TFLAGS) -ffunction-sections -fdata-sections $(SDL_CFLAGS) -Isrc tools/drag_lanes_test.c src/drag_lanes.c src/ai.c src/resource.c -Wl,--gc-sections -lz -lm -o build/scratch/drag_lanes_test
+	build/scratch/drag_lanes_test $(if $(wildcard $(OPENUG2_DATA)/TRACKS),"$(OPENUG2_DATA)/TRACKS")
+drag-lane-limits-test:
+	@mkdir -p build/scratch
+	$(CC) $(M7_TFLAGS) -Isrc tools/drag_lane_limits_test.c -lm -o build/scratch/drag_lane_limits_test
+	build/scratch/drag_lane_limits_test
 drag-physics-test:
 	@mkdir -p build
 	$(CC) $(M7_TFLAGS) -ffunction-sections -fdata-sections -Isrc tools/drag_physics_test.c src/physics.c src/race_rules.c -Wl,--gc-sections -lm -o build/drag_physics_test
@@ -1897,6 +2034,310 @@ mix-levels-test: tools/mix_levels_test.c src/mix_levels.h src/opponent_sound.h
 .PHONY: mix-levels-test
 tests: mix-levels-test
 
+wind-bank-test: tools/wind_bank_test.c src/wind_bank.h src/sfx_bank.c src/sfx_bank.h src/traffic_sound.h src/opponent_sound.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_bank_test.c src/sfx_bank.c -o build/wind_bank_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/WIND_00_MB.abk),"$(OPENUG2_DATA)") ./build/wind_bank_test
+.PHONY: wind-bank-test
+tests: wind-bank-test
+
+wind-mix-test: tools/wind_mix_test.c src/wind_mix.h src/mix_math.h src/mix_levels.h src/opponent_sound.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_mix_test.c -o build/wind_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/wind_mix_test
+.PHONY: wind-mix-test
+tests: wind-mix-test
+
+wind-weather-test: tools/wind_weather_test.c src/wind_weather.h src/wind_bank.h src/sfx_bank.c src/sfx_bank.h src/traffic_sound.h src/opponent_sound.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_weather_test.c src/sfx_bank.c -o build/wind_weather_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/WIND_00_MB.abk),"$(OPENUG2_DATA)") ./build/wind_weather_test
+
+wind-voice-test: tools/wind_voice_test.c src/wind_voice.h src/sfx_positioned.h src/sfx_play.h src/sfx_play.c src/sfx_bank.c src/sfx_bank.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_voice_test.c src/sfx_play.c src/sfx_bank.c -o build/wind_voice_test -lm
+	./build/wind_voice_test
+.PHONY: wind-weather-test wind-voice-test
+tests: wind-weather-test wind-voice-test
+
+WIND_TEST_DATA = $(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/WIND_00_MB.abk),$(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb)),"$(OPENUG2_DATA)")
+wind-control-test: tools/wind_control_test.c $(WIND_CONTROL_HDRS) src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_control_test.c src/sfx_bank.c -o build/wind_control_test -lm
+	OPENUG2_DATA=$(WIND_TEST_DATA) ./build/wind_control_test
+.PHONY: wind-control-test
+tests: wind-control-test
+
+wind-audio-test: tools/wind_audio_test.c $(WIND_AUDIO_HDRS) src/sfx_bank.c src/sfx_play.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/wind_audio_test.c src/sfx_bank.c src/sfx_play.c -o build/wind_audio_test -lm
+	OPENUG2_DATA=$(WIND_TEST_DATA) ./build/wind_audio_test
+wind-host-test: tools/wind_host_test.c $(GAME_AUDIO_HDRS) src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/echo.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/wind_host_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/wind_host_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy OPENUG2_NO_ECHO=1 OPENUG2_DATA=$(WIND_TEST_DATA) ./build/wind_host_test
+.PHONY: wind-audio-test wind-host-test
+tests: wind-audio-test wind-host-test
+
+rain-map-test: tools/rain_map_test.c src/rain_map.h $(TRACK_PROPERTY_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_map_test.c -o build/rain_map_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/TRACKS/L4RA.BUN),"$(OPENUG2_DATA)") ./build/rain_map_test
+.PHONY: rain-map-test
+tests: rain-map-test
+
+rain-weather-test: tools/rain_weather_test.c $(RAIN_WEATHER_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_weather_test.c -o build/rain_weather_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/TRACKS/L4RA.BUN),"$(OPENUG2_DATA)") ./build/rain_weather_test
+.PHONY: rain-weather-test
+tests: rain-weather-test
+
+city-ambience-map-test: tools/city_ambience_map_test.c src/city_ambience_map.h $(TRACK_PROPERTY_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/city_ambience_map_test.c -o build/city_ambience_map_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/TRACKS/L4RA.BUN),"$(OPENUG2_DATA)") ./build/city_ambience_map_test
+.PHONY: city-ambience-map-test
+tests: city-ambience-map-test
+
+city-ambience-catalog-test: src/music_player.c src/music_player.h src/music_trax.c src/music_trax.h src/fe_trace.c src/fe_trace.h
+city-ambience-catalog-test: tools/city_ambience_catalog_test.c src/city_ambience_catalog.h src/city_ambience_map.h $(TRACK_PROPERTY_HDRS) src/pe_image.h src/music_index.h src/music.h src/music.c third_party/minimp3/minimp3.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/city_ambience_catalog_test.c src/music.c src/music_player.c src/music_trax.c src/fe_trace.c -o build/city_ambience_catalog_test -lm
+	./build/city_ambience_catalog_test $(if $(and $(OPENUG2_NIS_EXE),$(OPENUG2_DATA)),"$(OPENUG2_DATA)" "$(OPENUG2_NIS_EXE)")
+.PHONY: city-ambience-catalog-test
+tests: city-ambience-catalog-test
+
+CITY_MIX_HDRS = src/city_ambience_mix.h src/wind_mix.h src/mix_math.h src/mix_levels.h src/opponent_sound.h
+city-ambience-mix-test: tools/city_ambience_mix_test.c $(CITY_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/city_ambience_mix_test.c -o build/city_ambience_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/city_ambience_mix_test
+.PHONY: city-ambience-mix-test
+tests: city-ambience-mix-test
+
+city-ambience-control-test: tools/city_ambience_control_test.c src/city_ambience_control.h $(CITY_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/city_ambience_control_test.c -o build/city_ambience_control_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/city_ambience_control_test
+.PHONY: city-ambience-control-test
+tests: city-ambience-control-test
+
+city-ambience-host-test: tools/city_ambience_host_test.c $(CITY_HOST_HDRS) $(CITY_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/city_ambience_host_test.c -o build/city_ambience_host_test -lm
+	./build/city_ambience_host_test
+.PHONY: city-ambience-host-test
+tests: city-ambience-host-test
+
+pass-bank-test: tools/pass_bank_test.c src/pass_bank.h $(SFX_SELECTOR_HDRS) src/sfx_bank.c src/sfx_play.c src/sfx_play.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/pass_bank_test.c src/sfx_bank.c src/sfx_play.c -o build/pass_bank_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/MB_Stitch_Whoosh.abk),"$(OPENUG2_DATA)") ./build/pass_bank_test
+.PHONY: pass-bank-test
+tests: pass-bank-test
+
+stitch-events-test: tools/stitch_events_test.c $(STITCH_EVENT_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/stitch_events_test.c -o build/stitch_events_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/GLOBAL/InGameCommon.bun),"$(OPENUG2_DATA)") ./build/stitch_events_test
+.PHONY: stitch-events-test
+tests: stitch-events-test
+
+pass-mix-test: tools/pass_mix_test.c src/pass_mix.h $(TRAFFIC_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/pass_mix_test.c -o build/pass_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/pass_mix_test
+.PHONY: pass-mix-test
+tests: pass-mix-test
+
+horn-bank-test: tools/horn_bank_test.c src/horn_bank.h $(SFX_SELECTOR_HDRS) src/sfx_bank.c src/sfx_play.c src/sfx_play.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_bank_test.c src/sfx_bank.c src/sfx_play.c -o build/horn_bank_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/ENV_COMMON_MB.abk),"$(OPENUG2_DATA)") ./build/horn_bank_test
+.PHONY: horn-bank-test
+tests: horn-bank-test
+
+horn-envelope-test: tools/horn_envelope_test.c src/horn_envelope.h src/sfx_envelope.h src/sfx_bank.c src/sfx_bank.h src/opponent_sound.h src/traffic_sound.h src/mix_math.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_envelope_test.c src/sfx_bank.c -o build/horn_envelope_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/ENV_COMMON_MB.abk),"$(OPENUG2_DATA)") ./build/horn_envelope_test
+.PHONY: horn-envelope-test
+tests: horn-envelope-test
+
+horn-voice-test: tools/horn_voice_test.c $(HORN_VOICE_HDRS) src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_voice_test.c src/sfx_play.c src/sfx_bank.c -o build/horn_voice_test -lm
+	./build/horn_voice_test
+.PHONY: horn-voice-test
+tests: horn-voice-test
+
+pass-audio-test: tools/pass_audio_test.c $(PASS_AUDIO_HDRS) src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/pass_audio_test.c src/sfx_play.c src/sfx_bank.c -o build/pass_audio_test -lm
+	OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/MB_Stitch_Whoosh.abk),$(wildcard $(OPENUG2_DATA)/GLOBAL/InGameCommon.bun)),"$(OPENUG2_DATA)") ./build/pass_audio_test
+.PHONY: pass-audio-test
+tests: pass-audio-test
+
+horn-audio-test: tools/horn_audio_test.c $(HORN_AUDIO_HDRS) src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_audio_test.c src/sfx_play.c src/sfx_bank.c -o build/horn_audio_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/ENV_COMMON_MB.abk),"$(OPENUG2_DATA)") ./build/horn_audio_test
+.PHONY: horn-audio-test
+tests: horn-audio-test
+
+traffic-effects-test: tools/traffic_effects_test.c $(TRAFFIC_EFFECTS_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/traffic_effects_test.c -o build/traffic_effects_test -lm
+	./build/traffic_effects_test
+.PHONY: traffic-effects-test
+tests: traffic-effects-test
+
+pass-host-test: tools/pass_host_test.c $(GAME_AUDIO_HDRS) \
+                src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/echo.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/pass_host_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/pass_host_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy OPENUG2_NO_ECHO=1 OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/MB_Stitch_Whoosh.abk),$(wildcard $(OPENUG2_DATA)/GLOBAL/InGameCommon.bun),$(WIND_TEST_DATA)),"$(OPENUG2_DATA)") ./build/pass_host_test
+.PHONY: pass-host-test
+tests: pass-host-test
+
+horn-host-test: tools/horn_host_test.c $(GAME_AUDIO_HDRS) \
+                src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/echo.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/horn_host_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/horn_host_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy OPENUG2_NO_ECHO=1 OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/ENV_COMMON_MB.abk),$(WIND_TEST_DATA)),"$(OPENUG2_DATA)") ./build/horn_host_test
+.PHONY: horn-host-test
+tests: horn-host-test
+
+hydraulic-host-test: tools/hydraulic_host_test.c $(GAME_AUDIO_HDRS) \
+                src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/echo.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/hydraulic_host_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/hydraulic_host_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy OPENUG2_NO_ECHO=1 OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/NOS/Hydraulics_00_MB.abk),$(WIND_TEST_DATA)),"$(OPENUG2_DATA)") ./build/hydraulic_host_test
+.PHONY: hydraulic-host-test
+tests: hydraulic-host-test
+
+traffic-position-test: tools/traffic_position_test.c $(TRAFFIC_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/traffic_position_test.c -o build/traffic_position_test -lm
+	./build/traffic_position_test
+.PHONY: traffic-position-test
+tests: traffic-position-test
+
+horn-mix-test: tools/horn_mix_test.c src/horn_mix.h src/horn_spatial.h $(TRAFFIC_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_mix_test.c -o build/horn_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/horn_mix_test
+.PHONY: horn-mix-test
+tests: horn-mix-test
+
+hydraulic-triggers-test: tools/hydraulic_triggers_test.c src/hydraulic_triggers.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_triggers_test.c -o build/hydraulic_triggers_test
+	./build/hydraulic_triggers_test
+
+hydraulic-audio-test: tools/hydraulic_audio_test.c $(HYDRAULIC_AUDIO_HDRS) src/sfx_bank.c src/sfx_play.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_audio_test.c src/sfx_play.c src/sfx_bank.c -o build/hydraulic_audio_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/NOS/Hydraulics_00_MB.abk),"$(OPENUG2_DATA)") ./build/hydraulic_audio_test
+.PHONY: hydraulic-triggers-test hydraulic-audio-test
+tests: hydraulic-triggers-test hydraulic-audio-test
+
+hydraulic-voice-test: tools/hydraulic_voice_test.c src/hydraulic_voice.h $(HYDRAULIC_BANK_HDRS) src/sfx_bank.c src/sfx_play.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_voice_test.c src/sfx_bank.c -o build/hydraulic_voice_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/NOS/Hydraulics_00_MB.abk),"$(OPENUG2_DATA)") ./build/hydraulic_voice_test
+
+hydraulic-graph-test: tools/hydraulic_graph_test.c $(HYDRAULIC_GRAPH_HDRS) src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_graph_test.c src/sfx_bank.c -o build/hydraulic_graph_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/NOS/Hydraulics_00_MB.abk),"$(OPENUG2_DATA)") ./build/hydraulic_graph_test
+.PHONY: hydraulic-voice-test hydraulic-graph-test
+tests: hydraulic-voice-test hydraulic-graph-test
+
+hydraulic-mix-test: tools/hydraulic_mix_test.c src/hydraulic_mix.h $(TRAFFIC_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_mix_test.c -o build/hydraulic_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/hydraulic_mix_test
+.PHONY: hydraulic-mix-test
+tests: hydraulic-mix-test
+
+hydraulic-bank-test: tools/hydraulic_bank_test.c $(HYDRAULIC_BANK_HDRS) src/sfx_bank.c src/sfx_play.c src/sfx_play.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/hydraulic_bank_test.c src/sfx_play.c src/sfx_bank.c -o build/hydraulic_bank_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/NOS/Hydraulics_00_MB.abk),"$(OPENUG2_DATA)") ./build/hydraulic_bank_test
+.PHONY: hydraulic-bank-test
+tests: hydraulic-bank-test
+
+rain-bank-test: tools/rain_bank_test.c $(RAIN_BANK_HDRS) src/sfx_bank.c src/sfx_play.c src/sfx_play.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_bank_test.c src/sfx_play.c src/sfx_bank.c -o build/rain_bank_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),"$(OPENUG2_DATA)") ./build/rain_bank_test
+.PHONY: rain-bank-test
+tests: rain-bank-test
+
+rain-voice-test: tools/rain_voice_test.c src/rain_voice.h $(RAIN_BANK_HDRS) src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_voice_test.c src/sfx_bank.c -o build/rain_voice_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),"$(OPENUG2_DATA)") ./build/rain_voice_test
+
+rain-graph-test: tools/rain_graph_test.c $(RAIN_GRAPH_HDRS) src/sfx_bank.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_graph_test.c src/sfx_bank.c -o build/rain_graph_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),"$(OPENUG2_DATA)") ./build/rain_graph_test
+.PHONY: rain-voice-test rain-graph-test
+tests: rain-voice-test rain-graph-test
+
+rain-audio-test: tools/rain_audio_test.c $(RAIN_AUDIO_HDRS) src/sfx_bank.c src/sfx_play.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_audio_test.c src/sfx_bank.c src/sfx_play.c -o build/rain_audio_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),"$(OPENUG2_DATA)") ./build/rain_audio_test
+.PHONY: rain-audio-test
+tests: rain-audio-test
+
+rain-host-test: tools/rain_host_test.c $(RAIN_HOST_HDRS) src/sfx_bank.c src/sfx_play.c
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_host_test.c src/sfx_bank.c src/sfx_play.c -o build/rain_host_test -lm
+	OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),$(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb)),"$(OPENUG2_DATA)") ./build/rain_host_test
+.PHONY: rain-host-test
+tests: rain-host-test
+
+rain-game-test: tools/rain_game_test.c $(GAME_AUDIO_HDRS) \
+                src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/echo.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) $(SDL_CFLAGS) -Isrc tools/rain_game_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/rain_game_test $(SDL_LIBS) -lm
+	SDL_AUDIODRIVER=dummy OPENUG2_NO_ECHO=1 OPENUG2_DATA=$(if $(and $(wildcard $(OPENUG2_DATA)/SOUND/IG_GLOBAL/FX_Rain_MB.abk),$(WIND_TEST_DATA)),"$(OPENUG2_DATA)") ./build/rain_game_test
+.PHONY: rain-game-test
+tests: rain-game-test
+
+rain-mix-test: tools/rain_mix_test.c $(RAIN_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/rain_mix_test.c -o build/rain_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/rain_mix_test
+.PHONY: rain-mix-test
+tests: rain-mix-test
+
+pass-control-test: tools/pass_control_test.c $(PASS_CONTROL_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/pass_control_test.c -o build/pass_control_test -lm
+	./build/pass_control_test
+.PHONY: pass-control-test
+tests: pass-control-test
+
+horn-control-test: tools/horn_control_test.c src/horn_control.h src/traffic_listener.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_control_test.c -o build/horn_control_test -lm
+	./build/horn_control_test
+.PHONY: horn-control-test
+tests: horn-control-test
+
+horn-wind-test: tools/horn_wind_test.c src/horn_wind.h src/horn_mix.h src/traffic_sound.h $(TRAFFIC_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/horn_wind_test.c -o build/horn_wind_test -lm
+	./build/horn_wind_test
+.PHONY: horn-wind-test
+tests: horn-wind-test
+
 # Car -> native engine recording map: file/RPM checks, fallbacks and callback renders.
 ENGINE_MAP_TEST_AUDIO := $(SFX_FE_TEST_SRC) src/speech.c src/bigf.c src/mtalk.c
 engine-map-test: tools/engine_map_test.c src/audio.c src/audio.h src/sfx_game.c $(ENGINE_MAP_TEST_AUDIO)
@@ -2038,6 +2479,48 @@ speech-test-run: speech-test
 	@mkdir -p build/scratch
 	TMPDIR="$(CURDIR)/build/scratch" ./build/speech_test
 
+.PHONY: blown-engine-test
+tests: blown-engine-test
+blown-engine-test: tools/blown_engine_test.c src/speech.c src/speech.h src/bigf.c src/mtalk.c src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/blown_engine_test.c src/bigf.c src/mtalk.c src/sfx_play.c src/sfx_bank.c -o build/scratch/blown_engine_test -lm
+	./build/scratch/blown_engine_test $(if $(OPENUG2_DATA),"$(OPENUG2_DATA)")
+
+.PHONY: thunder-clock-test
+tests: thunder-clock-test
+thunder-clock-test: tools/thunder_clock_test.c src/thunder_clock.h src/sfx_random.h
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/thunder_clock_test.c -o build/thunder_clock_test -lm
+	./build/thunder_clock_test
+
+.PHONY: thunder-mix-test
+tests: thunder-mix-test
+thunder-mix-test: tools/thunder_mix_test.c $(THUNDER_MIX_HDRS)
+	@mkdir -p build
+	$(CC) $(CFLAGS) -Isrc tools/thunder_mix_test.c -o build/thunder_mix_test -lm
+	OPENUG2_DATA=$(if $(wildcard $(OPENUG2_DATA)/SOUND/MIXMAPS/MAPOUTPUT.mxb),"$(OPENUG2_DATA)") ./build/thunder_mix_test
+
+.PHONY: thunder-clips-test
+tests: thunder-clips-test
+thunder-clips-test: tools/thunder_clips_test.c src/speech.c src/speech.h src/bigf.c src/mtalk.c src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/thunder_clips_test.c src/bigf.c src/mtalk.c src/sfx_play.c src/sfx_bank.c -o build/scratch/thunder_clips_test -lm
+	./build/scratch/thunder_clips_test $(if $(wildcard $(OPENUG2_DATA)/SDATA/sdat.viv),"$(OPENUG2_DATA)")
+
+.PHONY: drift-mix-test
+tests: drift-mix-test
+drift-mix-test: tools/drift_mix_test.c src/audio.c src/audio.h src/mix_levels.h src/opponent_sound.h src/sfx_game.c src/sfx_game.h src/tyre_sound.h src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/sfx_fe_curve.h src/speech.c src/speech.h src/bigf.c src/mtalk.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror $(SDL_CFLAGS) -Isrc tools/drift_mix_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/scratch/drift_mix_test $(SDL_LIBS) -lm
+	./build/scratch/drift_mix_test $(if $(OPENUG2_DATA),"$(OPENUG2_DATA)")
+
+.PHONY: blown-audio-test
+tests: blown-audio-test
+blown-audio-test: tools/blown_audio_test.c src/audio.c src/audio.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/sfx_fe_curve.h src/speech.c src/speech.h src/bigf.c src/mtalk.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror $(SDL_CFLAGS) -Isrc tools/blown_audio_test.c src/sfx_play.c src/sfx_bank.c src/sfx_fe.c src/speech.c src/bigf.c src/mtalk.c -o build/scratch/blown_audio_test $(SDL_LIBS) -lm
+	./build/scratch/blown_audio_test $(if $(OPENUG2_DATA),"$(OPENUG2_DATA)")
+
 # Task CM: re-check every `path:line` citation in docs/parity/UPSTREAM-BUGS.md and
 # docs/parity/RETAIL-VERSION.md against the tree, so a stale or wrong citation cannot
 # survive a merge. Runs no game and needs no game data. Run it after touching those docs.
@@ -2057,7 +2540,7 @@ flyover-test:
 	$(CC) $(CFLAGS) -Isrc tools/flyover_test.c src/nis_flyover.c -o build/flyover_test -lm
 	./build/flyover_test
 .PHONY: race-intro-test
-race-intro-test: tools/race_intro_test.c src/race_intro.c src/race_intro.h src/nis_flyover.c src/nis_anim.c src/nis_char.c src/nis_skel.c src/nis_char.h src/nis_skel.h src/nis_bank.h
+race-intro-test: tools/race_intro_test.c src/race_intro.c src/race_intro.h src/race_intro_motion.h src/nis_flyover.c src/nis_anim.c src/nis_char.c src/nis_skel.c src/nis_char.h src/nis_skel.h src/nis_bank.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Isrc tools/race_intro_test.c src/race_intro.c src/nis_flyover.c src/nis_anim.c src/nis_char.c src/nis_skel.c -o build/scratch/race_intro_test -lz -lm
 	./build/scratch/race_intro_test "$(OPENUG2_DATA)"
@@ -2119,7 +2602,7 @@ car-lamp-socket-test: tools/car_lamp_socket_test.c src/fe_showroom_car.h src/nfs
 .PHONY: tests
 tests: fe-boot-prompt-test fe-menu-session-test
 
-tests: fe-sponsor-test fe-shoproom-test fe-showroom-camera-test car-lamp-socket-test lamp-flare-math-test nis-anim-test flyover-test car-lighting-test car-rating-test hud-race-test hud-minimap-test hud-host-map-test gps-marker-test \
+tests: fe-sponsor-test fe-shoproom-test fe-showroom-camera-test car-lamp-socket-test lamp-flare-math-test nis-anim-test flyover-test car-lighting-test car-rating-test hud-race-test race-notices-test hud-minimap-test hud-host-map-test gps-marker-test \
        career-test career-data-test race-drag-rules-test race-drift-rules-test garage-test fe-garage-test fe-lot-test postrace-test \
        fe-track-test fe-screens-check race-series-rules-test race-options-test race-rewards-test drag-physics-test controls-test \
        fe-screen-test game-flow-test input-script-test touch-controls-test settings-test race-intro-test
@@ -2259,8 +2742,14 @@ street-flares-test: tools/street_flares_test.c src/street_flares.h
 
 tests: street-flares-test
 
-.PHONY: music-test
-music-test: tools/music_test.c src/music.c src/music.h third_party/minimp3/minimp3.h
+.PHONY: music-test music-open-test
+music-open-test: tools/music_open_test.c src/music.c src/music.h src/music_index.h third_party/minimp3/minimp3.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/music_open_test.c src/music.c -o build/scratch/music_open_test -lm
+	build/scratch/music_open_test
+tests: music-open-test
+
+music-test: tools/music_test.c src/music.c src/music.h src/music_index.h third_party/minimp3/minimp3.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Isrc tools/music_test.c src/music.c -o build/scratch/music_test -lm
 	build/scratch/music_test "$${OPENUG2_DATA:-$$HOME/nfsu2}"
@@ -2283,12 +2772,21 @@ music-trax-test: tools/music_trax_test.c src/music_trax.c src/music_trax.h src/s
 tests: music-trax-test
 
 .PHONY: music-player-test
+music-player-test music-city-test: src/city_ambience_catalog.h src/pe_image.h src/music_index.h
 music-player-test: tools/music_player_test.c src/music_player.c src/music_trax.c src/fe_trace.c src/fe_trace.h src/music_player.h src/music_mode.h src/game_flow.h src/music_trax.h src/music.h src/settings.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Isrc tools/music_player_test.c src/music_player.c src/music_trax.c src/fe_trace.c -o build/scratch/music_player_test
 	build/scratch/music_player_test
 
 tests: music-player-test
+
+.PHONY: music-city-test
+music-city-test: tools/music_city_test.c src/music_player.c src/music_trax.c src/fe_trace.c src/fe_trace.h src/music_player.h src/music_mode.h src/music_trax.h src/music.h src/settings.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Isrc tools/music_city_test.c src/music_trax.c src/fe_trace.c -o build/scratch/music_city_test -lm
+	build/scratch/music_city_test
+
+tests: music-city-test
 
 .PHONY: movie-pcm-test
 movie-pcm-test: tools/movie_pcm_test.c src/movie_pcm.h
@@ -2594,6 +3092,12 @@ build/scratch/lan_visual_assets_test: tools/lan_visual_assets_test.c src/lan.c s
 
 lan-test: build/scratch/lan_test
 	build/scratch/lan_test
+.PHONY: lan-fuzz-test
+lan-fuzz-test: build/scratch/lan_fuzz_test
+	build/scratch/lan_fuzz_test
+build/scratch/lan_fuzz_test: tools/lan_fuzz_test.c src/lan.c src/lan.h src/lan_visual.h src/garage.h src/career_data.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -DLAN_TEST -fsanitize=address,undefined -fno-sanitize-recover=all -Isrc tools/lan_fuzz_test.c src/lan.c -o $@ -lm
 .PHONY: lan-race-test
 lan-race-test: build/scratch/lan_race_test
 	build/scratch/lan_race_test
@@ -2658,9 +3162,9 @@ lan-outrun-test: tools/lan_outrun_test.c src/lan_outrun.h build/scratch/lan_outr
 lan-outrun-game-test: build/scratch/lan_outrun_game_test
 	build/scratch/lan_outrun_game_test
 
-build/scratch/lan_outrun_game_test: tools/lan_outrun_game_test.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan_race.h src/lan_outrun_game.h src/lan_outrun_world.h src/lan.c src/lan.h src/lan_outrun.h src/hud_race.c src/hud_race.h src/hud.h src/game_flow.c src/game_flow.h src/postrace.h src/world.h src/ai.h src/pause_menu.h
+build/scratch/lan_outrun_game_test: tools/lan_outrun_game_test.c tools/lan_peer_grid.h tools/lan_peer_outrun.h src/lan_race.h src/lan_outrun_game.h src/lan_outrun_world.h src/lan.c src/lan.h src/lan_outrun.h src/hud_race.c src/hud_race.h src/hud_asset.c src/hud_asset.h src/hud.h src/game_flow.c src/game_flow.h src/postrace.h src/world.h src/ai.h src/pause_menu.h
 	@mkdir -p build/scratch
-	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=undefined -fno-sanitize-recover=all $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc -Itools tools/lan_outrun_game_test.c src/lan.c src/hud_race.c src/game_flow.c -Wl,--gc-sections -o $@ -lm
+	$(CC) -O1 -g -std=c99 -Wall -Wextra -Werror -Wno-unused-function -fsanitize=undefined -fno-sanitize-recover=all $(SDL_CFLAGS) -DLAN_TEST -ffunction-sections -fdata-sections -Isrc -Itools tools/lan_outrun_game_test.c src/lan.c src/hud_race.c src/hud_asset.c src/game_flow.c -Wl,--gc-sections -o $@ -lm
 
 .PHONY: replay-host-test replay-audio-test
 replay-host-test: src/replay_director.c src/replay_camera.c tools/replay_host_test.c src/replay_host.c src/replay.c src/replay_fx.h src/replay_effects.h src/tire_marks.c
@@ -2780,6 +3284,77 @@ driving-sound-capture: tools/driving_sound_capture.c src/road_sound.h src/sfx_ga
 .PHONY: driving-sound-test driving-sound-capture
 tests: driving-sound-test
 
+# Rival engine demand and turbo envelope. Both controllers run once per sound update.
+rival-demand-test: tools/rival_demand_test.c src/rival_demand.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_demand_test.c -o build/scratch/rival_demand_test -lm
+	./build/scratch/rival_demand_test
+.PHONY: rival-demand-test
+tests: rival-demand-test
+
+rival-turbo-test: tools/rival_turbo_test.c src/rival_turbo.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_turbo_test.c -o build/scratch/rival_turbo_test -lm
+	./build/scratch/rival_turbo_test
+.PHONY: rival-turbo-test
+tests: rival-turbo-test
+
+rival-shift-test: tools/rival_shift_test.c src/rival_shift.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_shift_test.c -o build/scratch/rival_shift_test -lm
+	./build/scratch/rival_shift_test
+.PHONY: rival-shift-test
+tests: rival-shift-test
+
+rival-motor-test: tools/rival_motor_test.c src/rival_motor.h src/rival_demand.h src/rival_turbo.h src/rival_shift.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_motor_test.c -o build/scratch/rival_motor_test -lm
+	./build/scratch/rival_motor_test
+.PHONY: rival-motor-test
+tests: rival-motor-test
+
+rival-mix-test: tools/rival_mix_test.c src/rival_mix.h src/mix_levels.h src/opponent_sound.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_mix_test.c -o build/scratch/rival_mix_test -lm
+	@if [ -n "$(OPENUG2_DATA)" ]; then build/scratch/rival_mix_test "$(OPENUG2_DATA)"; else echo "rival-mix-test: SKIP (OPENUG2_DATA not set)"; fi
+.PHONY: rival-mix-test
+tests: rival-mix-test
+
+rival-tyre-test: tools/rival_tyre_test.c src/rival_tyre.h src/mix_levels.h src/opponent_sound.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_tyre_test.c -o build/scratch/rival_tyre_test -lm
+	./build/scratch/rival_tyre_test
+.PHONY: rival-tyre-test
+tests: rival-tyre-test
+
+rival-skid-test: tools/rival_skid_test.c src/rival_skid.h src/rival_tyre.h src/mix_levels.h src/opponent_sound.h
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_skid_test.c -o build/scratch/rival_skid_test -lm
+	./build/scratch/rival_skid_test
+.PHONY: rival-skid-test
+tests: rival-skid-test
+
+rival-wheel-test: tools/rival_wheel_test.c $(DRIVE_TEST_SRC) src/car_rating.c $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_wheel_test.c $(DRIVE_TEST_SRC) src/car_rating.c -o build/scratch/rival_wheel_test -lm
+	OPENUG2_DATA="$(OPENUG2_DATA)" ./build/scratch/rival_wheel_test
+.PHONY: rival-wheel-test
+tests: rival-wheel-test
+
+rival-reduced-test: tools/rival_reduced_test.c $(DRIVE_TEST_SRC) src/car_rating.c $(HDRS)
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_reduced_test.c $(DRIVE_TEST_SRC) src/car_rating.c -o build/scratch/rival_reduced_test -lm
+	OPENUG2_DATA="$(OPENUG2_DATA)" ./build/scratch/rival_reduced_test
+.PHONY: rival-reduced-test
+tests: rival-reduced-test
+
+rival-playback-test: tools/rival_playback_test.c src/rival_turbo.h src/rival_turbo_level.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c
+	@mkdir -p build/scratch
+	$(CC) $(CFLAGS) -Werror -Isrc tools/rival_playback_test.c src/sfx_play.c src/sfx_bank.c -o build/scratch/rival_playback_test -lm
+	@if [ -n "$(OPENUG2_DATA)" ]; then build/scratch/rival_playback_test "$(OPENUG2_DATA)"; else echo "rival-playback-test: SKIP (OPENUG2_DATA not set)"; fi
+.PHONY: rival-playback-test
+tests: rival-playback-test
+
 # Stereo device mix and per-car transmission recording selection, offline only.
 shift-sound-test: tools/shift_sound_test.c src/shift_sound.h src/sfx_game.c src/sfx_game.h src/sfx_play.c src/sfx_bank.c
 	@mkdir -p build/scratch
@@ -2845,14 +3420,15 @@ tests: race-ending-test
 # Civilian placement rules, plus optional installed-road point-driver census.
 TRAFFIC_PLACEMENT_TEST_SRC := tools/traffic_placement_test.c $(filter-out tools/career_roads_test.c,$(CAREER_ROADS_TEST_SRC))
 .PHONY: traffic-placement-test traffic-placement-data-test
-build/scratch/traffic_placement_test: $(TRAFFIC_PLACEMENT_TEST_SRC) $(HDRS) src/generated_shaders.h
+# Separate make processes can build the two checks at the same time.
+build/scratch/traffic_placement_test build/scratch/traffic_placement_data_test: $(TRAFFIC_PLACEMENT_TEST_SRC) $(HDRS) src/generated_shaders.h
 	@mkdir -p build/scratch
 	$(CC) $(CFLAGS) -Werror $(AI_ALLOC_GUARD_FLAGS) $(SDL_CFLAGS) -Isrc $(TRAFFIC_PLACEMENT_TEST_SRC) -o $@ $(SDL_LIBS) $(GL_LIBS) -lz -lm
 traffic-placement-test: build/scratch/traffic_placement_test
-	./build/scratch/traffic_placement_test
-traffic-placement-data-test: build/scratch/traffic_placement_test
+	./$<
+traffic-placement-data-test: build/scratch/traffic_placement_data_test
 	@test -n "$(OPENUG2_DATA)" || { echo 'OPENUG2_DATA is required' >&2; exit 1; }
-	./build/scratch/traffic_placement_test "$(OPENUG2_DATA)"
+	./$< "$(OPENUG2_DATA)"
 tests: traffic-placement-test
 
 .PHONY: language-test

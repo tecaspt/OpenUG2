@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "options_menu.h"
+#include "ios_scene_size.h"
 #include "gui_timing.h"
 
 static int g_checks, g_fail;
@@ -917,6 +918,47 @@ static void test_window_sizes(void) {
 }
 
 
+static void test_ios_scene_size(void) {
+    for(int ctx=0;ctx<2;ctx++) {
+        Fx f; fx_open(&f, ctx ? OM_CTX_INGAME : OM_CTX_FRONTEND, 0);
+        IosSceneSize size={0};float scale=ios_scene_init(&size,&f.store,0);
+        int retail=f.g.v[ST_GFX_RESOLUTION];f.cfg.resolution=&size.row;
+        om_open(&f.m,&f.cfg,&f.g,&f.caps,&f.store,0);
+        CHECK(scale==1 && !strcmp(om_row_value_text(&f.m,0,NULL),"100%"),"native default ctx %d",ctx);
+        om_input(&f.m,OM_IN_RIGHT);
+        CHECK(size.selected==2,"native upper clamp ctx %d",ctx);
+        om_input(&f.m,OM_IN_LEFT);
+        CHECK(!strcmp(om_row_value_text(&f.m,0,NULL),"75%") && ios_scene_set(&size,&f.store,&scale)==ST_OK && scale==.75f,"75 percent ctx %d",ctx);
+        om_input(&f.m,OM_IN_LEFT);
+        CHECK(!strcmp(om_row_value_text(&f.m,0,NULL),"50%") && ios_scene_set(&size,&f.store,&scale)==ST_OK && scale==.5f,"50 percent ctx %d",ctx);
+        om_input(&f.m,OM_IN_LEFT);
+        CHECK(size.selected==0 && f.g.v[ST_GFX_RESOLUTION]==retail,"lower clamp and legacy resolution ctx %d",ctx);
+        press(&f,OM_IN_DOWN,3);om_input(&f.m,OM_IN_ACCEPT);om_input(&f.m,OM_IN_LEFT);om_input(&f.m,OM_IN_ACCEPT);settle(&f);
+        CHECK(size.selected==0,"display reset preserves scene selection ctx %d",ctx);
+        IosSceneSize reopened={0};
+        CHECK(ios_scene_init(&reopened,&f.store,0)==.5f && reopened.selected==0,"persisted 50 percent ctx %d",ctx);
+        uint32_t saved=0;
+        IosSceneSize override={0};
+        CHECK(NEAR(ios_scene_init(&override,&f.store,.63f),.63f,1e-6) && !strcmp(override.text[override.selected].text,"63.00%"),"override selection ctx %d",ctx);
+        CHECK(ios_scene_set(&override,&f.store,&scale)==ST_OK && st_reg_get_dword(&f.store,IOS_SCENE_PERCENT,&saved) && saved==50,"override preserves saved value ctx %d",ctx);
+        const uint32_t invalid[]={0,63,101};
+        for(size_t i=0;i<sizeof invalid/sizeof invalid[0];i++) {
+            CHECK(st_reg_set_dword(&f.store,IOS_SCENE_PERCENT,invalid[i])==ST_OK,"write malformed preference");
+            IosSceneSize bad={0};CHECK(ios_scene_init(&bad,&f.store,0)==1 && bad.selected==2,"invalid preference falls back native ctx %d",ctx);
+        }
+        CHECK(st_reg_set_string(&f.store,IOS_SCENE_PERCENT,"invalid")==ST_OK,"write nonnumeric preference");
+        IosSceneSize bad={0};CHECK(ios_scene_init(&bad,&f.store,0)==1 && bad.selected==2,"nonnumeric preference falls back native ctx %d",ctx);
+        IosSceneSize custom = {0};
+        CHECK(ios_scene_init(&custom,&f.store,.875f)==.875f && custom.selected==2 &&
+              custom.row.ntext==4 && !strcmp(custom.text[2].text,"87.50%"),"override above 75 ctx %d",ctx);
+        custom.selected=3;
+        CHECK(ios_scene_set(&custom,&f.store,&scale)==ST_OK && scale==1 &&
+              st_reg_get_dword(&f.store,IOS_SCENE_PERCENT,&saved) && saved==100,"restore native ctx %d",ctx);
+        fx_close(&f);
+    }
+}
+
+
 int main(int argc, char **argv) {
     if (argc > 1) g_dir = argv[1];
     test_tvg01();
@@ -931,6 +973,7 @@ int main(int argc, char **argv) {
     test_mouse_look_setting();
     test_host_rows();
     test_window_sizes();
+    test_ios_scene_size();
     printf("options_menu_test: %d checks, %d failed -> %s\n", g_checks, g_fail, g_fail ? "FAIL" : "PASS");
     return g_fail ? 1 : 0;
 }

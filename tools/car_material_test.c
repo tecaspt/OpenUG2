@@ -68,6 +68,7 @@ static void physics_attr_test(void) {
         fabsf(a.gearbox[0].forward[0]-3.2f)<1e-6f&&
         fabsf(a.gearbox[3].final_drive-3.8f)<1e-6f&&
         fabsf(a.torque_gain[3][8]-.27f)<1e-6f);
+    chk("primary torque alone has no secondary curve", !a.has_secondary_torque);
     /* Synthetic secondary samples: a zero upgrade state must still include
        every stock knot. Unrelated upgrade curves must remain untouched. */
     Buf stock=root;
@@ -77,6 +78,7 @@ static void physics_attr_test(void) {
     }
     chk("stock secondary engine curve decodes without upgrades",
         n2_global_physics_attr(root.b,root.n,"TESTCAR",&a));
+    chk("positive secondary samples are reported",a.has_secondary_torque);
     int complete=1;
     for(int i=0;i<9;i++) {
         float expected=(.12f+i*.01f)+(i+1)*.125f;
@@ -92,6 +94,13 @@ static void physics_attr_test(void) {
         if(n2_global_physics_attr(root.b,root.n,"TESTCAR",&a))rejects=0;
     }
     chk("invalid secondary engine samples are rejected",rejects);
+    root=stock;
+    {
+        float one=.125f; memcpy(root.b+24+0x334+8*4,&one,4);
+        chk("one positive secondary sample is reported",
+            n2_global_physics_attr(root.b,root.n,"TESTCAR",&a)&&a.has_secondary_torque&&
+            fabsf(a.torque[8]-.325f)<1e-6f);
+    }
     root=stock;
     chk("all wheel dimensions and inertia retain source values and offset",
         n2_global_car_shape(root.b,root.n,"TESTCAR",&shape)&&shape.record_offset==24&&
@@ -157,7 +166,7 @@ static void real_car_table_test(const char *file) {
         char name[33];memcpy(name,d+at,32);name[32]=0;
         N2CarShapeAttr a;N2PhysicsAttr p;N2WheelAttr w;
         int ok=n2_global_car_shape(d,len,name,&a)&&a.record_offset==at&&
-               n2_global_physics_attr(d,len,name,&p)&&p.mass_tonnes==a.mass_tonnes&&
+               n2_global_physics_attr(d,len,name,&p)&&p.mass_tonnes==a.mass_tonnes&&p.yaw_inertia==a.inertia[2]&&
                n2_global_wheel_attr(d,len,name,&w)&&w.front_axle==a.wheel[0].x&&
                w.rear_axle==a.wheel[2].x;
         if(ok) {
@@ -860,7 +869,8 @@ int texture_record_tests(void) {
             chk("T1 alpha not retained (fully opaque source)", tex.alpha == NULL);
             free(tex.rgb); free(tex.alpha); free(tex.dxt);
         }
-            }
+        free(t.blk);
+    }
 
     /* T2: complete cutout DXT1 record, usage=1, c0<=c1 (1-bit alpha mode),
        with at least one pixel forced to index 3 (transparent). */
@@ -880,7 +890,8 @@ int texture_record_tests(void) {
                 "not renormalised)", tex.alpha != NULL && tex.alpha[1] == 255);
             free(tex.rgb); free(tex.alpha); free(tex.dxt);
         }
-            }
+        free(t.blk);
+    }
 
     /* T3: complete blended record, usage=2 blend=1 -> N2_DRAW_BLEND. */
     {
@@ -892,7 +903,8 @@ int texture_record_tests(void) {
         chk("T3 complete blended record decodes", ok == 1);
         if (ok) { chk("T3 n2_tex_mode reports N2_DRAW_BLEND", n2_tex_mode(&tex) == N2_DRAW_BLEND);
                  free(tex.rgb); free(tex.alpha); free(tex.dxt); }
-            }
+        free(t.blk);
+    }
 
     /* T4: complete additive record, blend=2 -> N2_DRAW_ADD. */
     {
@@ -904,7 +916,8 @@ int texture_record_tests(void) {
         chk("T4 complete additive record decodes", ok == 1);
         if (ok) { chk("T4 n2_tex_mode reports N2_DRAW_ADD", n2_tex_mode(&tex) == N2_DRAW_ADD);
                  free(tex.rgb); free(tex.alpha); free(tex.dxt); }
-            }
+        free(t.blk);
+    }
 
     /* T5: truncated record header -- the record ends before +0x4c (the last
        field, wz, is at +0x4b). order/usage/blend/wz must stay at their
@@ -934,7 +947,8 @@ int texture_record_tests(void) {
         if (ok) { chk("T5 falls back to N2_DRAW_OPAQUE (order/usage/blend/wz unset)",
                       n2_tex_mode(&tex) == N2_DRAW_OPAQUE);
                  free(tex.rgb); free(tex.alpha); free(tex.dxt); }
-            }
+        free(t.blk);
+    }
 
     /* T6: invalid/oversized data offset -- must fail the decode, not read
        past the buffer. */
@@ -956,7 +970,8 @@ int texture_record_tests(void) {
         const N2Tex empty = {0};
         chk("T6 failed decode transfers no pointers or metadata",
             memcmp(&tex, &empty, sizeof tex) == 0);
-            }
+        free(t.blk);
+    }
 
     /* T7: DXT1 dimensions not divisible by 4 (13x13) -- ceil-to-4 block
        count is 4x4 blocks = 128 bytes; must succeed with exactly that much
@@ -988,6 +1003,7 @@ int texture_record_tests(void) {
         N2Tex tex2; int ok2 = n2_tpk_decode(tpk2.b, tpk2.n, t2, 0x1008u, &tex2);
         chk("T7b one byte short of the required DXT1 block length is rejected",
             ok2 == 0);
+        free(t.blk); free(t2.blk);
     }
 
     /* T8: DXT3 dimensions not divisible by 4 (6x6) -- ceil-to-4 is 2x2
@@ -1023,7 +1039,8 @@ int texture_record_tests(void) {
         N2Tex tex3; int ok3 = n2_tpk_decode(tpk3.b, tpk3.n, t3, 0x100Au, &tex3);
         chk("T8b the old w*h/2 estimate (18 B) is correctly rejected for DXT3 "
             "(needs 64 B) -- this was a latent OOB read before M135", ok3 == 0);
-            }
+        free(t.blk); free(t3.blk);
+    }
 
     /* T9: P8 palette with meaningful, non-uniform authored alpha. */
     {
@@ -1105,7 +1122,8 @@ int texture_record_tests(void) {
         if (ok) { chk("T10 alpha plane freed (fully opaque, unchanged M132-R2 rule)",
                       tex.alpha == NULL);
                  free(tex.rgb); free(tex.alpha); free(tex.dxt); }
-            }
+        free(t.blk);
+    }
 
     /* T11: unknown format tag (M135-R) -- not one of the three proven values
        (0x08 P8, 0x22 DXT1, 0x24 DXT3), and not one of the two named-but-
@@ -1118,6 +1136,7 @@ int texture_record_tests(void) {
         N2Tpk t = build_tpk(&tpk, &r, 1);
         N2Tex tex; int ok = n2_tpk_decode(tpk.b, tpk.n, t, 0x100Du, &tex);
         chk("T11 unknown format tag (0x99) rejected, not guessed at", ok == 0);
+        free(t.blk);
     }
 
     /* T12: contradictory tag -- claims DXT1 (0x22) but carries a real 1024-
@@ -1135,6 +1154,7 @@ int texture_record_tests(void) {
         N2Tex tex; int ok = n2_tpk_decode(tpk.b, tpk.n, t, 0x100Eu, &tex);
         chk("T12 DXT1 tag contradicted by a real P8-sized palette: rejected",
             ok == 0);
+        free(t.blk);
     }
 
     /* T13: the reverse contradiction -- tagged P8 (0x08) but PaletteSize is
@@ -1148,6 +1168,7 @@ int texture_record_tests(void) {
         N2Tpk t = build_tpk(&tpk, &r, 1);
         N2Tex tex; int ok = n2_tpk_decode(tpk.b, tpk.n, t, 0x100Fu, &tex);
         chk("T13 P8 tag contradicted by PaletteSize=0: rejected", ok == 0);
+        free(t.blk);
     }
 
     return FAIL;

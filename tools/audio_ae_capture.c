@@ -47,10 +47,10 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[2],"grain") || !strcmp(argv[2],"coast-grain")) {
             GinsuSweep *sw=!strcmp(argv[2],"coast-grain") ? &g_engine.gin.decel_sweep : &g_engine.gin.accel_sweep;
             if(!sweeps)return 5;
-            float pos=gin_pos_at(sw,g_engine.target_rpm);int j=0;
+            float pos=esw_position(sw,g_engine.target_rpm);int j=0;
             while(j+1<sw->n_grain && sw->grain[j+1]<=pos)j++;
             uint32_t start=sw->grain[j],count=sw->grain[j+1]-start;
-            fprintf(stderr,"grain=%d start=%u end=%u recorded_rpm=%.3f\n",j,start,start+count,gin_rpm_at(sw,start+count*.5f));
+            fprintf(stderr,"grain=%d start=%u end=%u recorded_rpm=%.3f\n",j,start,start+count,120.f*sw->sample_rate/esw_period(sw,j+.5f));
             FILE *f=fopen(argv[5],"wb");if(!f)return 7;
             int ok=fwrite(sw->samples+start,2,count,f)==count && !fclose(f);
             SDL_CloseAudioDevice(dev);SDL_Quit();return ok?0:8;

@@ -11,6 +11,9 @@ float crat_shift_score(const struct DrvCar *car, float drag);
 float crat_top_speed(const struct DrvCar *car, float drag, float governor_mph);
 /* Stock raw performance score normalized to the comparison's 0–1 scale. */
 int crat_stock_opponent_score(const CratData *d, const char *name, float *out);
+/* Same normalization for an already computed shift score and an in-memory
+ * GLOBALB image. No catalogue or package tables need to be constructed. */
+int crat_normalize_opponent_score(const unsigned char *buf, size_t len, float score, float *out);
 /* Reads root/GLOBAL/GLOBALB.BUN. Returns 1 on success. */
 int crat_load(CratData **out, const char *root);
 /* Parses an in-memory GLOBALB.BUN image (copied; buffer may be freed). Returns 1 on success. */

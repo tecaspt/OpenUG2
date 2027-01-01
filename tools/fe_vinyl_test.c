@@ -109,6 +109,7 @@ int main(void) {
  CK(v.page==FVT_PAGE_LAYER && !strcmp(v.shop.current,"FLAME_002"));
  fvt_preview(&v,tok,sizeof tok,col);
  CK(!strcmp(tok,"FLAME_002") && col[0]==0x101u);           /* the owned colour stays selected */
+ CK(!col[1] && !col[2]);  /* Merely viewing a layer cannot fill unset channels. */
  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.confirm && v.msg==FVT_MSG_CONFIRM);
  CK(fvt_input(&v,FES_IN_BACK)==FVT_EV_PAGE && v.page==FVT_PAGE_DESIGN && !v.confirm);
  CK(v.nrows==3);                                           /* "change it": the list is open */
@@ -156,13 +157,38 @@ int main(void) {
  CK(v.page==FVT_PAGE_DESIGN && !strcmp(fvt_selected(&v)->token,"FLAME_003") && !fvt_question(&v));
  fvt_open(&v,&shop);fvt_input(&v,FES_IN_RIGHT);fvt_input(&v,FES_IN_RIGHT);
  CK(!v.shop.current[0] && !v.shop.design[2].owned);
- /* A design with its own palette on all four layers asks before it takes the others off. */
- shop.design[4].full=1;shop.design[4].colors=0;
- fvt_open(&v,&shop);fvt_input(&v,FES_IN_ACCEPT);fvt_input(&v,FVT_IN_PREV_TAB);fvt_input(&v,FES_IN_ACCEPT);
- CK(v.page==FVT_PAGE_COLOR && fvt_question(&v)==0xec8616fdu);
- fvt_decline(&v);CK(v.page==FVT_PAGE_DESIGN && !v.req.token[0]);
+ /* A full, zero-colour candidate asks the same question over empty or worn layers.
+  * Both decline paths keep the browser and choice, and a second Accept buys it. */
+ for(int worn=0;worn<2;worn++) {
+  fill(&shop);shop.design[4].full=1;shop.design[4].colors=0;
+  if(worn)strcpy(shop.worn[1],"FLAME_003");
+  fvt_open(&v,&shop);fvt_input(&v,FES_IN_ACCEPT);goto_cat(&v,26);
+  int cat=v.cat_sel,sel=v.sel;
+  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.page==FVT_PAGE_DESIGN);
+  CK(!strcmp(fvt_package(&v),"UI_GenericParts_Browser.fng") && fvt_question(&v)==0x31fbc167u);
+  CK(!strcmp(v.req.token,"SKYLINE_ART_F_1") && !v.req.colour[0] && !v.req.colour[1] && !v.req.colour[2]);
+  fvt_decline(&v);
+  CK(!v.confirm && !v.req.token[0] && v.page==FVT_PAGE_DESIGN && v.cat_sel==cat && v.sel==sel);
+  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.confirm);
+  CK(fvt_input(&v,FES_IN_BACK)==FVT_EV_PAGE && !v.confirm && !v.req.token[0]);
+  CK(v.page==FVT_PAGE_DESIGN && v.cat_sel==cat && v.sel==sel && !strcmp(fvt_package(&v),"UI_GenericParts_Browser.fng"));
+  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.confirm);
+  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_BUY && !strcmp(v.req.token,"SKYLINE_ART_F_1"));
+  CK(v.page==FVT_PAGE_DESIGN && !v.req.colour[0] && !v.req.colour[1] && !v.req.colour[2]);
+  CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && v.confirm);
+  fvt_input(&v,FVT_IN_PREV_TAB);
+  CK(!v.confirm && !v.req.token[0] && v.page==FVT_PAGE_DESIGN);
+ }
  shop.full_worn=1;for(int i=0;i<4;i++)strcpy(shop.worn[i],"SKYLINE_ART_F_1");strcpy(shop.current,shop.worn[0]);
  fvt_open(&v,&shop);fvt_input(&v,FES_IN_ACCEPT);CK(fvt_question(&v)==0x80c151d5u);
+
+ /* A saved reward can outlive its picture. Change has nothing to browse,
+  * but Remove still clears the installed layer without a purchase. */
+ shop.ndesign=0;
+ fvt_open(&v,&shop);CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && fvt_question(&v)==0x80c151d5u);
+ fvt_change(&v);CK(!v.confirm && v.page==FVT_PAGE_LAYER && !v.req.remove);
+ CK(fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_PAGE && fvt_input(&v,FES_IN_ACCEPT)==FVT_EV_REMOVE);
+ CK(v.req.remove && !v.req.token[0]);
 
  /* Nothing to browse at all: the layer row reports the category as locked. */
  fill(&shop);shop.ndesign=0;
@@ -197,6 +223,16 @@ int main(void) {
  CK(!fem_vinyl_preview(m) && fem_vinyl_preview_layer(m)==0);   /* empty layer previews nothing,
                                                              * but the layer row still names
                                                              * the layer under editing */
+ fill(&shop);
+ strcpy(shop.design[0].token,"EXAMPLE_LONG_CAR_VINYL_DESIGN_1");
+ strcpy(shop.current,shop.design[0].token);
+ strcpy(shop.worn[0],shop.current);
+ fem_open_vinyl(m,&shop);
+ CK(!fem_vinyl_preview(m));   /* The installed stack already drives the layer page. */
+ key(m,SDLK_RETURN);
+ key(m,SDLK_ESCAPE);
+ const char *preview=fem_vinyl_preview(m);
+ CK(preview && !strcmp(preview,shop.current));
  fem_destroy(m);
  fprintf(stderr,"fe_vinyl_test: checks=%d fails=%d\n",checks,fails);
  return fails!=0;

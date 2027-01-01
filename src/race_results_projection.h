@@ -19,6 +19,8 @@ int race_results_projection_init(RaceResultsProjection *projection,const char *t
                                  const char *region,int event,int reverse,int point_to_point,int laps,int count);
 void race_results_projection_start(RaceResultsProjection *projection);
 int race_results_projection_step(RaceResultsProjection *projection,const float xy[RR_MAX_CARS][2]);
+/* Query the next unnormalised route station without changing the tracker. */
+int race_results_station_at(const RaceResultsProjection *projection,int player,const float xy[2],float *station);
 int race_results_capture(RaceResultsSnapshot *snapshot,const RrRound *round,
                          const RaceResultsProjection *projection);
 int race_results_project(const RaceResultsSnapshot *snapshot,int laps,RrRound *out);

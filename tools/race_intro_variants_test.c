@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 static int failures, selections, loaded, absent, examples, unflashed_cuts;
 static unsigned char seen[100][10];
+static unsigned char path_checked[100];
 static RaceIntro pick, scene;
 #define CHECK(x) do { if(!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); failures++; } } while(0)
 static int finish(RaceIntro *r) {
@@ -43,6 +44,24 @@ static void inspect(const char *root,int event,int type,int cars,int slot,const 
     CHECK(race_intro_load_players(&scene,root,event,type,cars,slot,ctx,1,seed)); if(!scene.ready)return;
     CHECK(scene.scene==pick.scene && scene.track==pick.track);
     CHECK(scene.npath>=scene.cars && scene.camera.ticks==2*scene.c); clocks(&scene); loaded++;
+    if(scene.scene==14 || scene.scene==22 || scene.scene==24 || scene.scene==26) {
+        int extra=scene.scene!=14;
+        CHECK(scene.cars==2 && scene.npath==(extra?4:2));
+        race_intro_start(&scene,1);
+        float pos[4][3]={{0}},yaw[4]={0};
+        int count=extra?4:2;
+        for(int i=0;i<count;i++) {
+            int ok=race_intro_car_pose(&scene,i,pos[i],&yaw[i]); CHECK(ok);
+            if(ok) {
+                CHECK(isfinite(yaw[i]));
+                for(int k=0;k<3;k++) CHECK(isfinite(pos[i][k]));
+                for(int j=0;j<i;j++) CHECK(fabsf(pos[i][0]-pos[j][0])+fabsf(pos[i][1]-pos[j][1])+fabsf(pos[i][2]-pos[j][2])>.01f);
+            }
+        }
+        float unused[3],heading;
+        CHECK(!race_intro_car_pose(&scene,count,unused,&heading));
+        path_checked[scene.scene]=1;
+    }
     char path[1024]; long length=0;
     snprintf(path,sizeof path,"%s/NIS/Scene_IntroNis%02d_EvtTrk.txt",root,scene.scene);
     unsigned char *text=n2_read_file(path,&length); CHECK(text && length>0);
@@ -144,6 +163,7 @@ int main(int argc,char **argv) {
         context(root,common,(size_t)length,r->heat[h].track,info.intro_type,r->nai+1,1,r->suv,r->heat[h].dir); events++;
     }
     for(int type=0;type<=7;type++)for(int cars=1;cars<=RACE_INTRO_CARS;cars++)context(root,common,(size_t)length,0,type,cars,0,0,0);
+    CHECK(path_checked[14] && path_checked[22] && path_checked[24] && path_checked[26]);
     N2Leaf candidates; int tables=0;
     n2_find_leaves(common,0,length,0x37070u,&candidates,&tables,1);
     CHECK(tables==1); if(tables==1)CHECK(loaded==(int)n2_u32(common+candidates.off));

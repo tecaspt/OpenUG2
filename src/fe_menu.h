@@ -232,7 +232,7 @@ int fem_open_sms_message(FeMenu *, const CareerData *, const CareerState *, int 
 /* M6: the Garage hub opened from career free roam; leaving it returns FEM_REQ_CAREER_ROAM, not Main. */
 void fem_open_career_garage(FeMenu *);
 void fem_open_career_shop(FeMenu *,int type,uint32_t slots,
-                         int (*save)(void *,const char *,const GarageConfig *),void *user);
+                         int (*save)(void *,const char *,const GarageRequest *),void *user);
 /* Task S: copied bounded snapshot of available career races/open shops. World XY;
  * heading radians. Accept requests a destination; Back requests CAREER_ROAM. */
 void fem_open_world_map(FeMenu *, const FeMapIcon *icons, int n,
@@ -267,7 +267,8 @@ int fem_garage_current(FeMenu *,const char *car,const GarageConfig *);
 void fem_set_gauge_car(FeMenu *,float limiter,float redline,int imperial);
 int fem_visual_preview(const FeMenu *,unsigned *slot,uint32_t *key);
 int fem_garage_take(FeMenu *,GarageRequest *);
-void fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
+/* Returns true when the matching request was applied, including any Keep save. */
+int fem_garage_ack(FeMenu *,uint32_t serial,int success,const char *error);
 int fem_open_slot(const FeMenu *);   /* slot whose panels stand open */
 int fem_panel_slot(const FeMenu *);
 /* Slot whose parts or colours are open, for the part view; -1 on the category

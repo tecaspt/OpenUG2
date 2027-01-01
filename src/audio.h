@@ -4,6 +4,8 @@
 #ifndef OPENUG2_AUDIO_H
 #define OPENUG2_AUDIO_H
 
+#include "engine_sweep.h"
+#include "engine_revs.h"
 #include "speech.h"
 #include "opponent_sound.h"
 #include "traffic_sound.h"
@@ -38,29 +40,10 @@ typedef struct {
     float volume;           /* rpm-weight * accel/decel mix (audio thread) */
 } AudioSampleBand;
 
-/* A decoded Gnsu20 RPM sweep (SOUND/ENGINE/GIN_*.gin): one continuous
- * recording of the engine revving rpm_min -> rpm_max, with the file's own
- * rpm->sample-position curve and cycle-aligned grain (loop point) table. */
-typedef struct {
-    int16_t *samples;
-    uint32_t total_samples;
-    float rpm_min, rpm_max;
-    uint32_t sample_rate;
-    uint32_t *rpm_pos;      /* n_rpm+1 sample positions at evenly spaced RPMs */
-    int n_rpm;
-    uint32_t *grain;        /* n_grain+1 ascending cycle-aligned loop points */
-    int n_grain;
-} GinsuSweep;
-
+/* The decoded Gnsu20 recordings (SOUND/ENGINE/GIN_*.gin) and where each one plays: 0 closed throttle, 1 open. */
 typedef struct {
     GinsuSweep accel_sweep, decel_sweep;
-    float play_cursor[2];   /* per-sweep looping cursor (accel, decel) */
-    int   grain_idx[2];     /* per-sweep current grain window */
-    float grain_rpm[2];     /* recorded rpm at the current grain (cached) */
-    /* sub-grain crossfade: a secondary cursor sprouts at the rpm-target
-       grain and fades in over ~12ms, then becomes the primary */
-    int   xf_on[2], xf_grain[2];
-    float xf_cursor[2], xf_rpm[2], xf_t[2];
+    EngineSweepVoice voice[2];
     int   decel_is_alias;   /* decel_sweep shares accel's buffers (no _DCL file) */
     int   has_gin_data;
 } Ginsu20State;
@@ -75,6 +58,7 @@ typedef struct {
     AudioSampleBand decel_bands[3]; /* .abk Ginsu loops on coast */
     AudioSampleBand idle_band;      /* stationary loop, blended out by ~2200rpm */
     AudioSampleBand redline_band;   /* the bank's last loop: the engine on its limiter */
+    struct EngineRules *rules;      /* the bank's own mixing rules (engine_program.h); NULL = the plain crossfade */
     Ginsu20State gin;               /* native Gnsu20 sweeps (preferred) */
     int sample_mode;                /* 1 = .abk loops loaded, 0 = synth fallback */
     volatile float master_volume;   /* main thread writes */
@@ -104,6 +88,7 @@ extern struct SfxGame *volatile g_sfx_game;   /* M8 retail effects (sfx_game.h);
 extern volatile int g_sfx_shift_bank;
 extern volatile int g_audio_spatial_enabled;
 extern volatile int g_sfx_gear;                /* current gear for shift sounds */
+extern volatile int g_sfx_gearbox;             /* transmission level 0..3, for how the engine note changes gear */
 extern volatile float g_sfx_master;            /* FE master volume for effects */
 struct SfxFe;
 extern struct SfxFe *volatile g_sfx_fe;        /* task AQ menu sounds (sfx_fe.h); the callback drains its ring */
@@ -111,13 +96,18 @@ extern struct SfxFe *volatile g_sfx_fe;        /* task AQ menu sounds (sfx_fe.h)
 extern Speech *g_speech[SPEECH_CUE_COUNT];
 extern volatile float g_speech_volume;
 /* A mask of 1u << SpeechCue lets a scene start layered cues on the same callback. */
-/* In-game music (music_player.c): the callback adds fn(user, out, frames, gain) with the menu or
- * the in-game gain. Set user before fn; NULL fn = no music. */
-extern void (*volatile g_music_render)(void *user, int16_t *out, int frames, float gain);
-extern void (*volatile g_music_render_stereo)(void *user, int16_t *out, int frames, float gain);
+/* The shared stream callback returns 1 for city audio with its own gain,
+ * or 0 for normal music routing. Install under the device lock. */
+typedef int (*AudioStreamRender)(void *user, int16_t *out, int frames, float gain);
+extern AudioStreamRender volatile g_music_render;
+extern AudioStreamRender volatile g_music_render_stereo;
 extern void *volatile g_music_user;
 extern volatile float g_music_gain_menu, g_music_gain_game;
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues);
+/* Main thread. The world speech lane excludes intro and ending effects. */
+int audio_speech_playing(SDL_AudioDeviceID device);
+struct CityAmbienceMix;
+const struct CityAmbienceMix *audio_city_mix(void);
 /* The caller keeps a requested clip alive until the device is closed. */
 void audio_speech_clip(SDL_AudioDeviceID device, Speech *clip);
 /* Takes ownership of clip; NULL stops and frees the previous owned clip. */
@@ -183,7 +173,7 @@ int audio_load_ginsu_sweeps(const char *dataroot, const char *carname);
 typedef struct {
     int bank;                       /* CAR_nn bank */
     char gin[48], dgin[48];
-    int has_decel;
+    int has_decel, pedal;           /* pedal: row for pulling away, -1 unknown */
     float rpm_max, rpm_min;         /* sound rpm 10000 and 1000 map here */
     int aems_vol, gin_vol, cutoff;  /* cutoff: off-throttle filter, records without decel only */
     float span, hi[2], lo[2], steady[2];
@@ -201,14 +191,38 @@ int audio_engine_record(const char *dataroot, int index, EngineRecord *out);
  * voices. set: targets for one voice; revs and load 0..1, pitch 1 = none, cutoff in Hz. Voices
  * fall silent when set is no longer called. */
 const OpsMix *audio_opponent_mix(const char *dataroot);
-/* Levels of the in-game buses relative to the player's engine, from the user's mix map (mix_levels.h).
- * Read once; the built-in levels serve until then and when the file is missing. */
+const OpsMix *audio_opponent_nitrous_mix(void);
+const OpsMix *audio_opponent_turbo_mix(void);
+const OpsMix *audio_opponent_tyre_mix(void);
+struct RivalMotion;
+struct RivalTyrePose;
+/* Called under the device lock once per game sound frame. A missing motion clears that slot. */
+void audio_opponent_turbos(const struct RivalMotion *motion, const float *distance_gain, int count, float dt);
+void audio_opponent_tyre(int k, const struct RivalTyrePose *pose, int drift, float distance_gain, float dt);
+/* Static mix maps in the order at 0x7ede4c. Load before playback.
+ * Missing race profiles fall back to the normal map. */
+typedef enum {
+    AUDIO_MIX_ROAD, AUDIO_MIX_DRIFT, AUDIO_MIX_DRAG, AUDIO_MIX_URL, AUDIO_MIX_COUNT
+} AudioMixProfile;
 void audio_mix_levels_load(const char *dataroot);
+void audio_mix_select(SDL_AudioDeviceID device, AudioMixProfile profile);
 /* Echo on the player's engine (echo.h). track: the loaded TRACKS/<stem>.BUN; call when the track changes.
  * audio_echo: one simulation tick with the player's car at x,y,z. */
 void audio_echo_track(SDL_AudioDeviceID adev, const char *dataroot, const char *stem, const unsigned char *track, long size);
 void audio_echo(float x, float y, float z, float dt);
+/* Pass NULL for a paused or absent listener. Reset only for a new drive. */
+void audio_wind_frame(SDL_AudioDeviceID device, const float position[3], float mps, int view, int reset);
+/* Uses the listener, speed and echo zone published by audio_wind_frame. */
+void audio_rain_frame(SDL_AudioDeviceID device,float intensity,float dt,float master,float effects,float engine);
+struct TrafficSoundFrame;
+void audio_traffic_effects_frame(SDL_AudioDeviceID device,const struct TrafficSoundFrame *frame,float dt,int reset);
+typedef struct { int status[4]; unsigned force; } HydraulicSoundStep;
+/* One entry per advancing physics tick. No listener parks the live voices. */
+void audio_hydraulic_frame(SDL_AudioDeviceID device,const struct TrafficSoundFrame *frame,
+                           const HydraulicSoundStep *steps,int count,int reset);
 int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const char *const *cars, int n);
+/* Call before audio_opponent_set. near: the distance gain alone, 0..1. */
+void audio_opponent_nitrous(int k, int active, int strong, float near_);
 void audio_opponent_set(int voice, float revs, float load, float gain, float pitch, float cutoff);
 void audio_opponent_pan(int voice, float bearing);
 /* Traffic engines (traffic_sound.h). open reads the bank once and returns its curves; loaded = 0 without it.
@@ -281,8 +295,9 @@ extern volatile long g_audio_sink_peak;
  * bookkeeping a movie host paces its last frames against). */
 Sint64 audio_produced_frames(void);
 
-/* Load additional curves once before playback. Returns zero when unavailable. */
-int audio_nis_engine_load(const char *dataroot);
+/* One startup read for scene curves and city sound references. Caller frees the image. */
+unsigned char *audio_read_reference_image(const char *dataroot, size_t *size);
+int audio_nis_engine_load_image(const unsigned char *data, size_t size);
 int audio_nis_engine_available(unsigned pattern);
 
 /* Game-thread NIS engine controls for event 13 patterns 3-15.
@@ -296,6 +311,19 @@ int audio_nis_engine_sample(unsigned pattern, unsigned update, float *rpm, float
 /* Takes ownership of the race-intro stream and starts it; NULL stops and frees the current one. */
 struct Speech;
 void audio_intro_speech(SDL_AudioDeviceID device, struct Speech *s);
+
+/* Game-thread state. Only the single prepared take is decoded. Values in
+ * recent[] are one-based so an empty history is all zeroes. */
+typedef struct AudioDragFailure {
+    Speech *clip;
+    uint32_t rng;
+    unsigned take, recent[2];
+    float gain;
+} AudioDragFailure;
+/* NULL root releases an unused take. Keep the two last plays across retries. */
+void audio_drag_prepare(AudioDragFailure *cue, const char *root);
+/* Transfers the prepared take only when the shared scene stream is free. */
+int audio_drag_failure(SDL_AudioDeviceID device, AudioDragFailure *cue);
 
 void audio_selftest(void);   /* band crossfade, gearbox and wall sound controls */
 

@@ -1,10 +1,22 @@
 #include "data_path.h"
 /* audio.c — OpenUG2 Audio module implementation. */
 #include "audio.h"
+#include "engine_program.h"
 #include "echo.h"
 #include "audio_pan.h"
 #include "pe_image.h"
 #include "sfx_game.h"
+#include "rival_mix.h"
+#include "rival_motor.h"
+#include "rival_skid.h"
+#include "rival_tyre.h"
+#include "wind_mix.h"
+#include "rain_mix.h"
+#include "horn_mix.h"
+#include "pass_mix.h"
+#include "traffic_effects.h"
+#include "hydraulic_mix.h"
+#include "city_ambience_mix.h"
 #include "sfx_fe.h"
 #include <assert.h>
 #include <math.h>
@@ -46,7 +58,7 @@ void audio_tyres(int car, const TyreNoise *noise, float mps) {
 }
 volatile float g_scrape = 0.0f;
 SfxGame *volatile g_sfx_game = NULL;   /* M8: retail effects; NULL = synthesized effects only */
-volatile int g_sfx_gear = 0;
+volatile int g_sfx_gear = 0, g_sfx_gearbox = 0;
 volatile int g_sfx_shift_bank = 0;
 volatile int g_audio_spatial_enabled = 0;
 static int output_channels = 1;
@@ -57,7 +69,9 @@ Speech *g_speech[SPEECH_CUE_COUNT];
 volatile float g_speech_volume = 1.0f;
 static unsigned speech_pending;
 static Speech *speech_clip_pending, *speech_clip_active, *speech_clip_owned;
-static Speech *speech_intro;   /* race-intro start stream; silent (held) while a menu owns the mix */
+static Speech *speech_intro;   /* shared scene stream, held while a menu owns the mix */
+static int scene_effect;
+static float scene_effect_gain;
 
 void audio_intro_speech(SDL_AudioDeviceID device, Speech *s)
 {
@@ -66,9 +80,71 @@ void audio_intro_speech(SDL_AudioDeviceID device, Speech *s)
     old = speech_intro;
     speech_stop(old);
     speech_intro = s;
+    scene_effect = 0;
     speech_play(s, g_speech_volume);
     if (device) SDL_UnlockAudioDevice(device);
     speech_destroy(old);
+}
+
+/* SoundFX_Select draws one of four matching rows. Avoid the last two
+ * ordinals for this event, for at most 32 draws (0x738860). This host has
+ * its own game-thread sequence, independent of the callback's random state. */
+static unsigned drag_failure_take(AudioDragFailure *cue)
+{
+    unsigned take = 0;
+    for (int attempt = 0; attempt < 32; ++attempt) {
+        cue->rng = cue->rng * 1664525u + 1013904223u;
+        take = cue->rng >> 30;
+        if (take + 1 != cue->recent[0] && take + 1 != cue->recent[1]) break;
+    }
+    return take;
+}
+
+/* This file is small. Load it with the cue, never in the callback. */
+static unsigned char *read_small(const char *path, long *size);
+static float drag_failure_gain(const char *root)
+{
+    char path[1200];
+    float gain = 1;
+    int n = snprintf(path, sizeof path, "%s/SOUND/MIXMAPS/MAPOUTPUTDRG.mxb", root);
+    if (n > 0 && n < (int)sizeof path) {
+        long size = 0;
+        unsigned char *map = read_small(path, &size);
+        if (map) mix_blown_engine_gain(map, (size_t)size, &gain);
+        free(map);
+    }
+    return gain;
+}
+
+void audio_drag_prepare(AudioDragFailure *cue, const char *root)
+{
+    speech_destroy(cue->clip);
+    cue->clip = NULL;
+    if (root) {
+        cue->take = drag_failure_take(cue);
+        cue->clip = speech_load_blown_engine(root, cue->take);
+        if (cue->clip) cue->gain = drag_failure_gain(root);
+    }
+}
+
+int audio_drag_failure(SDL_AudioDeviceID device, AudioDragFailure *cue)
+{
+    if (!device || !cue->clip) return 0;
+    SDL_LockAudioDevice(device);
+    Speech *old = speech_intro;
+    if (speech_voice(old) || !speech_play(cue->clip, 1)) {
+        SDL_UnlockAudioDevice(device);
+        return 0;
+    }
+    speech_intro = cue->clip;
+    scene_effect = 1;
+    scene_effect_gain = cue->gain;
+    cue->clip = NULL;
+    SDL_UnlockAudioDevice(device);
+    speech_destroy(old);
+    cue->recent[1] = cue->recent[0];
+    cue->recent[0] = cue->take + 1;
+    return 1;
 }
 
 void audio_speech_request(SDL_AudioDeviceID device, unsigned cues)
@@ -111,16 +187,21 @@ void audio_speech_stop(SDL_AudioDeviceID device, unsigned cues)
     SDL_UnlockAudioDevice(device);
 }
 
-void (*volatile g_music_render)(void *user, int16_t *out, int frames, float gain) = NULL;
-void *volatile g_music_user = NULL;
-void (*volatile g_music_render_stereo)(void *user, int16_t *out, int frames, float gain) = NULL;
-volatile float g_music_gain_menu = 1.0f, g_music_gain_game = 1.0f;
-
-static void audio_music_mix(int16_t *out, int frames, int menu)
+int audio_speech_playing(SDL_AudioDeviceID device)
 {
-    void (*fn)(void *, int16_t *, int, float) = g_music_render;
-    if (fn) fn(g_music_user, out, frames, menu ? g_music_gain_menu : g_music_gain_game);
+    if (!device) return 0;
+    SDL_LockAudioDevice(device);
+    int active = speech_voice(speech_clip_active) != 0;
+    for (int cue = 0; !active && cue < SPEECH_CUE_COUNT; cue++)
+        active = speech_voice(g_speech[cue]) != 0;
+    SDL_UnlockAudioDevice(device);
+    return active;
 }
+
+AudioStreamRender volatile g_music_render = NULL;
+void *volatile g_music_user = NULL;
+AudioStreamRender volatile g_music_render_stereo = NULL;
+volatile float g_music_gain_menu = 1.0f, g_music_gain_game = 1.0f;
 
 static void audio_speech_mix(int16_t *out, int frames)
 {
@@ -132,6 +213,7 @@ static void audio_speech_mix(int16_t *out, int frames)
 /* While a menu is open (front end, pause, SMS) the device keeps running but only the menu sounds
  * play; pausing the device here would also silence them. */
 static volatile int g_audio_menu_only = 0;
+static void reset_rival_effects(void);
 void audio_nitrous_input(SDL_AudioDeviceID device, int active, int variant, int blocked) {
     if (!device) return;
     SDL_LockAudioDevice(device);
@@ -143,7 +225,12 @@ void audio_nitrous_input(SDL_AudioDeviceID device, int active, int variant, int 
 void audio_menu_only(SDL_AudioDeviceID adev, int on) {
     if (!adev) return;
     SDL_LockAudioDevice(adev);
-    if (on && !g_audio_menu_only) { g_nitrous_active=0; sfg_nitrous_reset(g_sfx_game); }
+    if (on && !g_audio_menu_only) {
+        g_nitrous_active=0;
+        sfg_nitrous_reset(g_sfx_game);
+        sfg_rain_pause(g_sfx_game);
+        reset_rival_effects();
+    }
     g_audio_menu_only = on != 0;
     SDL_UnlockAudioDevice(adev);
 }
@@ -159,6 +246,7 @@ void audio_attach_sink(SDL_AudioDeviceID adev, const AudioSink *sink) {
     SDL_LockAudioDevice(adev);
     if (sink) {
         g_nitrous_active=0; sfg_nitrous_reset(g_sfx_game);
+        reset_rival_effects();
         g_audio_sink.user = sink->user; g_audio_sink.fill = sink->fill;
     }
     else g_audio_sink.fill = NULL;
@@ -215,7 +303,7 @@ int audio_collision(SDL_AudioDeviceID device, int contact_class, float momentum_
 typedef struct { uint64_t key; float quiet, scrape, speed; int fired, seen; } AudioContactLife;
 static AudioContactLife contact_life[64];
 static float contact_scrape_level,contact_scrape_gain;
-static int contact_replay;
+static int replay_active;
 
 void audio_contacts_reset(SDL_AudioDeviceID device) {
     if (device) SDL_LockAudioDevice(device);
@@ -467,7 +555,13 @@ static int nis_knots_read(const unsigned char *data, NisEngineKnot *knots, size_
     return 1;
 }
 
-static int nis_engine_load_image(const unsigned char *data, size_t size) {
+static int audio_image_header_ok(const unsigned char *data, size_t size) {
+    if (!data || size < 64 || data[0] != 'M' || data[1] != 'Z') return 0;
+    size_t pe = pe_u32(data + 60);
+    return pe <= size - 4 && !memcmp(data + pe, "PE\0\0", 4);
+}
+
+int audio_nis_engine_load_image(const unsigned char *data, size_t size) {
     const size_t count8 = sizeof nis_engine_8 / sizeof *nis_engine_8;
     const size_t count10 = sizeof nis_engine_10 / sizeof *nis_engine_10;
     const size_t count12 = sizeof nis_engine_12 / sizeof *nis_engine_12;
@@ -479,9 +573,7 @@ static int nis_engine_load_image(const unsigned char *data, size_t size) {
     unsigned matches8 = 0, matches12 = 0;
 
     nis_engine_extra_loaded = 0;
-    if (size < 64 || data[0] != 'M' || data[1] != 'Z') return 0;
-    size_t pe = pe_u32(data + 60);
-    if (pe > size - 4 || memcmp(data + pe, "PE\0\0", 4)) return 0;
+    if (!audio_image_header_ok(data, size)) return 0;
     for (size_t i = 0; i + count8 * 4 <= size; i += 4) {
         if (nis_knots_match(data + i, nis_engine_8, count8)) { anchor8 = i; matches8++; }
     }
@@ -781,35 +873,6 @@ static int gin_load(const char *path, GinsuSweep *s) {
     return 1;
 }
 
-/* rpm at a sample position, from the sweep's marker curve (works for the
- * descending decel curves too) */
-static float gin_rpm_at(const GinsuSweep *s, float pos) {
-    float step = (s->rpm_max - s->rpm_min) / (float)s->n_rpm;
-    for (int i = 0; i < s->n_rpm; i++) {
-        float a = (float)s->rpm_pos[i], b = (float)s->rpm_pos[i+1];
-        if ((pos >= a && pos <= b) || (pos >= b && pos <= a)) {
-            float t = (b != a) ? (pos - a) / (b - a) : 0.0f;
-            return s->rpm_min + ((float)i + t) * step;
-        }
-    }
-    /* Deceleration markers descend in sample position as RPM increases.
-     * Their endpoint grains can extend past the marker curve: clamp to the
-     * RPM at that end, rather than reversing the low/high recording RPM. */
-    if (s->rpm_pos[0] > s->rpm_pos[s->n_rpm])
-        return pos >= (float)s->rpm_pos[0] ? s->rpm_min : s->rpm_max;
-    return pos <= (float)s->rpm_pos[0] ? s->rpm_min : s->rpm_max;
-}
-
-/* sample position for an rpm (clamped to the sweep's range) */
-static float gin_pos_at(const GinsuSweep *s, float rpm) {
-    float t = (rpm - s->rpm_min) / (s->rpm_max - s->rpm_min);
-    if (t < 0) { t = 0; } if (t > 1) t = 1;
-    float fi = t * (float)s->n_rpm;
-    int i = (int)fi; if (i >= s->n_rpm) i = s->n_rpm - 1;
-    return (float)s->rpm_pos[i] + (fi - (float)i) *
-           ((float)s->rpm_pos[i+1] - (float)s->rpm_pos[i]);
-}
-
 /* Native engine recordings, one row per playable car model.
  *
  * The retail data ships 84 Gnsu20 recordings and no car -> recording table:
@@ -872,13 +935,7 @@ static int load_ginsu_sweeps(Ginsu20State *g, const char *dataroot, const char *
         if (gin_load(path, &g->decel_sweep)) n = 2;
     }
     if (n == 1) { g->decel_sweep = g->accel_sweep; g->decel_is_alias = 1; }
-    for (int a = 0; a < 2; a++) {   /* same indexing as the callback: 1=accel */
-        GinsuSweep *sw = a ? &g->accel_sweep : &g->decel_sweep;
-        g->play_cursor[a] = (float)sw->grain[0];
-        g->grain_rpm[a] = gin_rpm_at(sw,
-            0.5f*((float)sw->grain[0] + (float)sw->grain[1]));
-        if (g->grain_rpm[a] < 1.0f) g->grain_rpm[a] = sw->rpm_min;
-    }
+    memset(g->voice, 0, sizeof g->voice);
     g->has_gin_data = 1;
     return n;
 }
@@ -899,12 +956,37 @@ static void free_band(AudioSampleBand *sb) {
     free(sb->samples); memset(sb, 0, sizeof *sb);
 }
 
-static int load_bank(const char *dataroot, int carbank, AudioSampleBand *idle,
-                     AudioSampleBand accel[3], AudioSampleBand decel[3], AudioSampleBand *redline) {
+/* The mixing rules of a loaded bank and where one engine is in them. */
+struct EngineRules {
+    const EngineProgram *program;
+    EngineProgramState state;
+    int wait;                       /* samples until the next step */
+    int on[7]; float pitch[7], volume[7], heard[7];
+};
+
+static struct EngineRules *rules_new(const EngineProgram *p) {
+    struct EngineRules *r = p ? (struct EngineRules *)calloc(1, sizeof *r) : NULL;
+    if (r) { r->program = p; ep_reset(&r->state, p); }
+    return r;
+}
+/* `owner`: also drops the program, which opponents share. */
+static void rules_free(struct EngineRules **r, int owner) {
+    if (*r && owner) ep_free((EngineProgram *)(*r)->program);
+    free(*r); *r = NULL;
+}
+
+/* `other`: the second file of the pair, which the game gives to the opponents; the recordings are the
+ * same, the mixing rules differ. */
+static int load_bank(const char *dataroot, int carbank, int other, AudioSampleBand *idle,
+                     AudioSampleBand accel[3], AudioSampleBand decel[3], AudioSampleBand *redline, EngineProgram **rules) {
     AUDIO_LOAD_PROBE();
     char path[512];
-    snprintf(path, sizeof path, "%s/SOUND/ENGINE/CAR_%02d_ENG_MB_SPU.abk", dataroot, carbank);
+    snprintf(path, sizeof path, "%s/SOUND/ENGINE/CAR_%02d_ENG_MB_%s.abk", dataroot, carbank, other ? "SPU" : "EE");
     FILE *f = n2_data_fopen(path, "rb");
+    if (!f) {
+        snprintf(path, sizeof path, "%s/SOUND/ENGINE/CAR_%02d_ENG_MB_%s.abk", dataroot, carbank, other ? "EE" : "SPU");
+        f = n2_data_fopen(path, "rb");
+    }
     if (!f) return 0;
     fseek(f, 0, SEEK_END); long len = ftell(f); fseek(f, 0, SEEK_SET);
     unsigned char *d = (unsigned char *)malloc((size_t)len);
@@ -932,16 +1014,15 @@ static int load_bank(const char *dataroot, int carbank, AudioSampleBand *idle,
         if (count && off) { st[nst].off = off; st[nst].count = count; st[nst].rate = rate; nst++; }
         p += 0x20;
     }
-    /* Ginsu engine bank layout: [0]=idle, [1..3]=accel L/M/H, [4..6]=decel
-       L/M/H, last = the limiter loop. One installed bank (CAR_02) has seven
-       streams; its last one serves as both [inferred]. */
+    /* Recordings in every installed bank: idle, three on a closed throttle, three on an open one (low,
+       middle, high revs), then the limiter. CAR_02 has no idle and starts with the closed three. */
     if (nst < 7) { free(d); return 0; }
-    int loaded = 0;
+    int first = nst == 7 ? -1 : 0, loaded = 0;
     for (int b = 0; b < (redline ? 8 : 7); b++) {
-        /* stream 0 = idle, 1..3 = accel L/M/H, 4..6 = decel L/M/H, last = redline */
-        AudioSampleBand *sb = b == 0 ? idle : b < 4 ? &accel[b-1] : b < 7 ? &decel[b-4] : redline;
-        uint32_t si = (uint32_t)(b < nst ? b : nst - 1);
-        if (boff + st[si].off >= len) continue;
+        AudioSampleBand *sb = b == 0 ? idle : b < 4 ? &decel[b-1] : b < 7 ? &accel[b-4] : redline;
+        int si = b == 7 ? nst - 1 : b + first;
+        if (si < 0) { loaded++; continue; }
+        if (boff + (long)st[si].off >= len) continue;
         sb->samples = (int16_t *)malloc(st[si].count * sizeof(int16_t));
         if (!sb->samples) continue;
         eaxa_decode(d + boff + st[si].off, sb->samples, st[si].count);
@@ -951,42 +1032,56 @@ static int load_bank(const char *dataroot, int carbank, AudioSampleBand *idle,
         sb->playback_index = 0; sb->volume = 0;
         loaded += b < 7;
     }
+    if (rules && loaded == 7) *rules = ep_load(d, len);
     free(d);
     return loaded == 7 ? loaded : 0;
+}
+
+static int load_player_bank(const char *dataroot, int carbank, EngineSynthState *e) {
+    EngineProgram *program = NULL;
+    int n = load_bank(dataroot, carbank, 0, &e->idle_band, e->accel_bands, e->decel_bands, &e->redline_band, &program);
+    e->rules = rules_new(program);
+    if (!e->rules) ep_free(program);
+    return n;
 }
 
 int audio_load_engine_bank(const char *dataroot, int carbank) {
     for (int b = 0; b < 3; b++) { free_band(&g_engine.accel_bands[b]); free_band(&g_engine.decel_bands[b]); }
     free_band(&g_engine.idle_band); free_band(&g_engine.redline_band);
-    int n = load_bank(dataroot, carbank, &g_engine.idle_band, g_engine.accel_bands, g_engine.decel_bands, &g_engine.redline_band);
+    rules_free(&g_engine.rules, 1);
+    int n = load_player_bank(dataroot, carbank, &g_engine);
     g_engine.sample_mode = n != 0;
     return n;
 }
 
 /* ---- retail player engine: records and layers (SFXCTL_HybridMotor) ----
  * Car group 0x459240 and engine level (0x4594b2) index table 0x7f2230; these are its record
- * numbers for levels 0..3. The class (0x458f00) picks the list of records opponents may use. */
-static const struct { const char *cars; signed char rec[4], sound_class; } ENG_CARS[] = {
-    { "PEUGOT PEUGOT106 MIATA", {23, 36, 37, 37}, 0 },
-    { "FOCUS CORSA",            {31, 32, 36, 37}, 0 },
-    { "COROLLA",                {18,  2, 19, 19}, 0 },
-    { "240SX",                  {18,  2, 20, 20}, 0 },
-    { "CIVIC",                  {22,  4,  5,  0}, 0 },
-    { "HUMMER",                 {38, 13, 41, 42}, 2 },
-    { "NAVIGATOR ESCALADE",     {39, 13, 41, 41}, 2 },
-    { "TIBURON TT",             {28, 30,  7,  0}, 1 },
-    { "SENTRA",                 {33, 34, 37, 37}, 0 },
-    { "CELICA",                 {22,  2, 19, 19}, 0 },
-    { "IS300 SUPRA",            {26,  9, 27,  1}, 1 },
-    { "GOLF A3",                {29, 21, 24, 24}, 0 },
-    { "RSX",                    { 4, 40, 20, 20}, 0 },
-    { "ECLIPSE 3000GT",         { 6,  7,  8,  8}, 1 },
-    { "RX7 RX8",                {10, 11, 11,  1}, 0 },
-    { "350Z G35",               {25, 26, 27, 27}, 1 },
-    { "GTO MUSTANGGT",          {14, 12, 12, 35}, 2 },
-    { "SKYLINE",                { 9, 27,  1,  1}, 1 },
-    { "LANCEREVO8",             {22, 40,  5,  0}, 0 },
-    { "IMPREZAWRX",             {15, 16, 17, 17}, 1 },
+ * numbers for levels 0..3. The class (0x458f00) picks the list of records opponents may use. The same table gives
+ * the gear change row (engine_revs.h) for transmission levels 0..3, 0x45c376. */
+static const struct { const char *cars; signed char rec[4], sound_class, shift[4]; } ENG_CARS[] = {
+    { "PEUGOT PEUGOT106 MIATA",{23, 36, 37, 37}, 0, {0, 1, 2, 3} },
+    { "FOCUS CORSA",           {31, 32, 36, 37}, 0, {0, 1, 2, 3} },
+    { "COROLLA",               {18,  2, 19, 19}, 0, {0, 1, 2, 3} },
+    { "240SX",                 {18,  2, 20, 20}, 0, {0, 1, 2, 3} },
+    { "CIVIC",                 {22,  4,  5,  0}, 0, {0, 1, 2, 3} },
+    { "HUMMER",                {38, 13, 41, 42}, 2, {12, 13, 14, 15} },
+    { "NAVIGATOR ESCALADE",    {39, 13, 41, 41}, 2, {12, 13, 14, 15} },
+    { "TIBURON",               {28, 30,  7,  0}, 1, {4, 5, 6, 7} },
+    { "TT",                    {28, 30,  7,  0}, 1, {5, 5, 6, 7} },
+    { "SENTRA",                {33, 34, 37, 37}, 0, {0, 1, 2, 3} },
+    { "CELICA",                {22,  2, 19, 19}, 0, {0, 1, 2, 3} },
+    { "IS300",                 {26,  9, 27,  1}, 1, {4, 5, 6, 7} },
+    { "SUPRA",                 {26,  9, 27,  1}, 1, {5, 6, 7, 11} },
+    { "GOLF A3",               {29, 21, 24, 24}, 0, {0, 1, 2, 3} },
+    { "RSX",                   { 4, 40, 20, 20}, 0, {0, 1, 2, 3} },
+    { "ECLIPSE 3000GT",        { 6,  7,  8,  8}, 1, {4, 5, 6, 7} },
+    { "RX7 RX8",               {10, 11, 11,  1}, 0, {1, 1, 2, 3} },
+    { "350Z",                  {25, 26, 27, 27}, 1, {5, 5, 6, 7} },
+    { "G35",                   {25, 26, 27, 27}, 1, {4, 5, 6, 7} },
+    { "GTO MUSTANGGT",         {14, 12, 12, 35}, 2, {8, 9, 10, 11} },
+    { "SKYLINE",               { 9, 27,  1,  1}, 1, {5, 6, 6, 7} },
+    { "LANCEREVO8",            {22, 40,  5,  0}, 0, {0, 1, 2, 3} },
+    { "IMPREZAWRX",            {15, 16, 17, 17}, 1, {1, 2, 3, 3} },
 };
 
 static int engine_car_row(const char *carname) {
@@ -1010,10 +1105,15 @@ int audio_engine_record_index(const char *carname, int level) {
     return row < 0 ? -1 : ENG_CARS[row].rec[level];
 }
 
+static int engine_shift_row(const char *carname, int level) {
+    int row = engine_car_row(carname);
+    return row < 0 ? level : ENG_CARS[row].shift[level];
+}
+
 #define ENG_RECORDS 43
 #define ENG_DECELS  37
 typedef struct {
-    int has_decel, decel; float rpm_max, rpm_min; int aems_vol, gin_vol; float span, hi[2], lo[2], steady[2]; int cutoff;
+    int has_decel, decel, pedal; float rpm_max, rpm_min; int aems_vol, gin_vol; float span, hi[2], lo[2], steady[2]; int cutoff;
 } EngNum;
 typedef struct {
     struct { int aems, gin, lo, hi; float top, bottom, span, mix_hi[2], mix_lo[2]; } n;
@@ -1055,7 +1155,7 @@ static int engine_record_parse(const unsigned char *p, size_t n, const unsigned 
     const unsigned char *e = eng + ENG_STRIDE*index;
     if (!pe_name(p, n, rd32(e + 4), "CAR_", ".abk", spu, sizeof spu)) return 0;
     r.bank = atoi(spu + 4); gin_va = rd32(e + 0xc);
-    num.has_decel = (int)rd32(e + 0x10); num.decel = (int)rd32(e + 0x14);
+    num.has_decel = (int)rd32(e + 0x10); num.decel = (int)rd32(e + 0x14); num.pedal = (int)rd32(e + 0x18);
     num.rpm_max = rdf(e + 0x1c); num.rpm_min = rdf(e + 0x20);
     num.aems_vol = (int)rd32(e + 0x24); num.gin_vol = (int)rd32(e + 0x28);
     num.span = rdf(e + 0x2c);
@@ -1075,7 +1175,7 @@ static int engine_record_parse(const unsigned char *p, size_t n, const unsigned 
     }
     if (!pe_name(p, n, gin_va, "GIN_", ".gin", r.gin, sizeof r.gin) ||
         !pe_name(p, n, dgin_va, "GIN_", ".gin", r.dgin, sizeof r.dgin)) return 0;
-    r.has_decel = num.has_decel != 0; r.rpm_max = num.rpm_max; r.rpm_min = num.rpm_min;
+    r.has_decel = num.has_decel != 0; r.pedal = num.pedal; r.rpm_max = num.rpm_max; r.rpm_min = num.rpm_min;
     r.aems_vol = num.aems_vol; r.gin_vol = num.gin_vol; r.span = num.span; r.cutoff = num.cutoff;
     r.dec_aems = dec.n.aems; r.dec_gin = dec.n.gin; r.fade_lo = dec.n.lo; r.fade_hi = dec.n.hi;
     r.fade_top = dec.n.top; r.fade_bottom = dec.n.bottom; r.dec_span = dec.n.span;
@@ -1152,7 +1252,7 @@ static int gin_range(const char *dataroot, const char *name, float *lo, float *h
  * user's recordings, the levels are one common mix for all cars (this project's own round values). */
 int audio_engine_record_builtin(const char *dataroot, int index, EngineRecord *out) {
     if (index < 0 || index >= ENG_RECORDS) return 0;
-    EngineRecord r = { .bank = index < 41 ? index : index == 41 ? 14 : 12, .aems_vol = 18000, .gin_vol = 28000,
+    EngineRecord r = { .bank = index < 41 ? index : index == 41 ? 14 : 12, .pedal = -1, .aems_vol = 18000, .gin_vol = 28000,
         .span = 150, .hi = {.15f, .9f}, .lo = {.85f, .2f}, .steady = {.75f, .15f}, .cutoff = 300,
         .dec_aems = 12000, .dec_gin = 18000, .dec_span = 150, .dec_hi = {.3f, .75f}, .dec_lo = {.8f, .15f},
         .fade_top = .05f, .fade_bottom = .3f };
@@ -1187,15 +1287,24 @@ static unsigned char *read_exe(const char *dataroot, size_t *size) {
     return read_exe_path(path, size);
 }
 
-int audio_nis_engine_load(const char *dataroot) {
-    const char *path = getenv("OPENUG2_NIS_EXE");
-    size_t size = 0;
-    unsigned char *data = path && *path ? read_exe_path(path, &size) : read_exe(dataroot, &size);
-    nis_engine_extra_loaded = 0;
-    if (!data) return 0;
-    int loaded = nis_engine_load_image(data, size);
-    free(data);
-    return loaded;
+/* A readable companion can coexist with the installed program. Only
+ * the two startup readers use this choice. Neither file is executed. */
+static unsigned char *read_audio_reference(const char *dataroot, const char *override, size_t *size) {
+    *size = 0;
+    if (override && *override) return read_exe_path(override, size);
+    char path[1024];
+    int n = snprintf(path, sizeof path, "%s/speed2.nocd12.exe", dataroot);
+    if (n > 0 && (size_t)n < sizeof path) {
+        unsigned char *data = read_exe_path(path, size);
+        if (audio_image_header_ok(data, *size)) return data;
+        free(data);
+        *size = 0;
+    }
+    return read_exe(dataroot, size);
+}
+
+unsigned char *audio_read_reference_image(const char *dataroot, size_t *size) {
+    return read_audio_reference(dataroot, getenv("OPENUG2_NIS_EXE"), size);
 }
 
 /* ---- echo of the surroundings (echo.h) ----
@@ -1203,6 +1312,7 @@ int audio_nis_engine_load(const char *dataroot) {
 static EchoGraph echo_graph[ECHO_PLACES];
 static EchoMemory echo_memory;
 static EchoMap echo_map;
+static int echo_disabled;
 static EchoFade echo_fade = {.places = ECHO_PLACES_BUILTIN};
 static volatile int echo_place = -1;
 static volatile float echo_level;
@@ -1222,7 +1332,9 @@ static unsigned char *read_small(const char *path, long *size) {
 void audio_echo_track(SDL_AudioDeviceID adev, const char *dataroot, const char *stem, const unsigned char *track, long size) {
     static int tried;
     char path[1200]; long len = 0;
-    if (!tried) {
+    /* Wind uses the same path polygons even with the engine echo disabled. */
+    echo_disabled=getenv("OPENUG2_NO_ECHO")!=NULL;
+    if (!tried && !echo_disabled) {
         EchoGraph graph[ECHO_PLACES]; int found = 0;
         tried = 1;
         for (int i = 0; i < ECHO_PLACES; i++) {
@@ -1245,12 +1357,27 @@ void audio_echo_track(SDL_AudioDeviceID adev, const char *dataroot, const char *
     echo_map_load(&echo_map, track, size, paths, len);
     free(paths);
     echo_fade.started = 0; echo_level = 0;
+    if (echo_disabled) echo_place=-1;
     printf("echo: %s has %d zones, %d map cells\n", stem, echo_map.zones, echo_map.rows);
 }
 void audio_echo(float x, float y, float z, float dt) {
-    if (!echo_map.rows && !echo_map.zones) return;
+    if (echo_disabled || (!echo_map.rows && !echo_map.zones)) return;
     echo_fade_tick(&echo_fade, &echo_map, x, y, z, dt);
     echo_place = echo_fade.place; echo_level = echo_fade.level;
+}
+
+void audio_wind_frame(SDL_AudioDeviceID device, const float position[3], float mps, int view, int reset) {
+    if (!device) return;
+    int zone=WIND_OPEN;
+    /* The track belongs to the game thread. Publish only the resolved zone. */
+    if (position) switch (echo_zone_at(&echo_map,position[0],position[1],position[2])) {
+        case ECHO_TUNNEL: zone=WIND_TUNNEL; break;
+        case ECHO_TUNNEL_SMALL: zone=WIND_OVERPASS; break;
+        case ECHO_GARAGE: zone=WIND_GARAGE; break;
+    }
+    SDL_LockAudioDevice(device);
+    sfg_wind_update(g_sfx_game,position!=NULL,mps,view,zone,reset);
+    SDL_UnlockAudioDevice(device);
 }
 
 static int engine_record_exact(const char *dataroot, int index, EngineRecord *out) {
@@ -1317,7 +1444,8 @@ void audio_engine_mix(const EngineRecord *r, float throttle, float delta, float 
 typedef struct {
     EngineRecord rec;
     int tick, started;
-    float prev, hist[4], mix[2], gain[3], want[3], lp_a, lp;
+    EngineRevs revs; ShiftFeel shift[4]; PedalFeel pedal;
+    float hist[4], mix[2], gain[3], want[3], lp_a, lp;
     int limited, rising;            /* sound rpm over 9800; direction of the burble */
     float burble, normal, redline, redline_gain;   /* rpm taken off, layer envelopes, smoothed gain */
 } EngHybrid;
@@ -1327,10 +1455,10 @@ static EngHybrid g_hyb;
 static float eng_raw_sound_rpm(const EngineSynthState *e) {
     float idle = e->rpm_idle, red = e->rpm_redline;
     if (!(red > idle)) { idle = ENG_IDLE_RPM; red = ENG_REDLINE_RPM; }
-    return 1000.0f + 9000.0f * (e->current_rpm - idle) / (red - idle);
+    return 1000.0f + 9000.0f * (e->target_rpm - idle) / (red - idle);   /* the drivetrain's, without delay */
 }
-static float eng_sound_rpm(const EngineSynthState *e, const EngHybrid *h) {
-    return fminf(10000.0f, fmaxf(1000.0f, eng_raw_sound_rpm(e) - h->burble));
+static float eng_sound_rpm(const EngHybrid *h) {
+    return fminf(10000.0f, fmaxf(1000.0f, h->revs.revs - h->burble));
 }
 
 static float eng_toward(float v, float to, float step) { return v < to ? fminf(to, v + step) : fmaxf(to, v - step); }
@@ -1359,16 +1487,18 @@ static void eng_limiter_update(const EngineSynthState *e, EngHybrid *h, int gear
 
 /* Once per 735 samples (60 Hz). */
 static void eng_hybrid_update(const EngineSynthState *e, EngHybrid *h) {
+    int box = g_sfx_gearbox; box = box < 0 ? 0 : box > 3 ? 3 : box;
     eng_limiter_update(e, h, g_sfx_gear);
-    float s = eng_sound_rpm(e, h);
-    float d = h->started ? s - h->prev : 0.0f;
-    h->prev = s; h->started = 1;
-    h->hist[3] = h->hist[2]; h->hist[2] = h->hist[1]; h->hist[1] = h->hist[0]; h->hist[0] = d;
+    h->started = 1;
+    engine_revs_step(&h->revs, &h->shift[box], &h->pedal, eng_raw_sound_rpm(e), e->load, g_sfx_gear, g_road_mps, 1000.0f / 60.0f);
+    float s = eng_sound_rpm(h), load = h->revs.load;
+    h->hist[3] = h->hist[2]; h->hist[2] = h->hist[1]; h->hist[1] = h->hist[0]; h->hist[0] = h->revs.change;
+    if (h->revs.change_now) h->hist[1] = h->hist[2] = h->hist[3] = h->revs.change;
     float mean = 0.25f * (h->hist[0] + h->hist[1] + h->hist[2] + h->hist[3]);
     float rpm = h->rec.rpm_min + (s - 1000.0f) / 9000.0f * (h->rec.rpm_max - h->rec.rpm_min);
-    audio_engine_mix(&h->rec, e->current_load, mean, rpm, h->mix, h->want);
+    audio_engine_mix(&h->rec, load, mean, rpm, h->mix, h->want);
     for (int k = 0; k < 3; k++) h->want[k] *= h->normal;
-    float T = fminf(1.0f, fmaxf(0.0f, e->current_load));
+    float T = load;
     float fc = h->rec.has_decel ? 24000.0f : T * (24000.0f - (float)h->rec.cutoff) + (float)h->rec.cutoff;
     h->lp_a = fc >= 20000.0f ? 1.0f : 1.0f - expf(-6.2831853f * fc / 44100.0f);
 }
@@ -1383,17 +1513,26 @@ static void free_engine_sound(EngineSynthState *e) {
     memset(g, 0, sizeof *g);
     for (int b = 0; b < 3; b++) { free_band(&e->accel_bands[b]); free_band(&e->decel_bands[b]); }
     free_band(&e->idle_band); free_band(&e->redline_band);
+    rules_free(&e->rules, 1);
     e->sample_mode = 0; e->hybrid = 0;
 }
 
 static void gin_start(Ginsu20State *g) {
-    for (int a = 0; a < 2; a++) {
-        GinsuSweep *sw = a ? &g->accel_sweep : &g->decel_sweep;
-        g->play_cursor[a] = (float)sw->grain[0];
-        g->grain_rpm[a] = gin_rpm_at(sw, 0.5f*((float)sw->grain[0] + (float)sw->grain[1]));
-        if (g->grain_rpm[a] < 1.0f) g->grain_rpm[a] = sw->rpm_min;
-    }
+    memset(g->voice, 0, sizeof g->voice);
     g->has_gin_data = 1;
+}
+
+/* How the revs move around a gear change, for each transmission level, and when pulling away (engine_revs.h). */
+static void engine_feel_load(EngHybrid *h, const char *dataroot, const char *carname) {
+    size_t n = 0; unsigned char *exe = read_exe(dataroot, &n);
+    for (int k = 0; k < 4; k++) {
+        h->shift[k] = shift_feel_builtin(k);
+        if (exe) shift_feel_read(pe_at(exe, n, 0x7f2860u + 96u * (unsigned)engine_shift_row(carname, k), 96), &h->shift[k]);
+    }
+    int row = h->rec.pedal;
+    h->pedal = pedal_feel_builtin(row < 0 ? 0 : row);
+    if (exe && row >= 0 && row < 12) pedal_feel_read(pe_at(exe, n, 0x7f3248u + 20u * (unsigned)row, 20), &h->pedal);
+    free(exe);
 }
 
 static int load_hybrid(EngineSynthState *e, EngHybrid *h, const char *dataroot, const char *carname, int level) {
@@ -1407,11 +1546,12 @@ static int load_hybrid(EngineSynthState *e, EngHybrid *h, const char *dataroot, 
     if (!r.has_decel) { g->decel_sweep = g->accel_sweep; g->decel_is_alias = 1; }
     else if (!gin_load(path, &g->decel_sweep)) { free_sweep(&g->accel_sweep); return 0; }
     gin_start(g);
-    if (!load_bank(dataroot, r.bank, &e->idle_band, e->accel_bands, e->decel_bands, &e->redline_band)) {
+    if (!load_player_bank(dataroot, r.bank, e)) {
         free_engine_sound(e); return 0;
     }
     e->sample_mode = 1; e->hybrid = 1;
     memset(h, 0, sizeof *h); h->rec = r; h->lp_a = 1.0f;
+    engine_feel_load(h, dataroot, carname);
     return 1;
 }
 
@@ -1429,10 +1569,10 @@ int audio_engine_select(SDL_AudioDeviceID adev, const char *dataroot, const char
         next = load_ginsu_sweeps(&staged.gin, dataroot, carname) != 0;
         if (!next) {
             int bank = audio_bank_for_car(carname);
-            next = load_bank(dataroot, bank, &staged.idle_band, staged.accel_bands, staged.decel_bands, &staged.redline_band) != 0;
+            next = load_player_bank(dataroot, bank, &staged) != 0;
             if (!next) {
                 free_engine_sound(&staged);
-                next = load_bank(dataroot, 0, &staged.idle_band, staged.accel_bands, staged.decel_bands, &staged.redline_band) != 0;
+                next = load_player_bank(dataroot, 0, &staged) != 0;
             }
             staged.sample_mode = next;
         }
@@ -1443,7 +1583,7 @@ int audio_engine_select(SDL_AudioDeviceID adev, const char *dataroot, const char
         return 0;
     }
     if (adev) SDL_LockAudioDevice(adev);
-    old.gin = g_engine.gin;
+    old.gin = g_engine.gin; old.rules = g_engine.rules; g_engine.rules = staged.rules;
     old.idle_band = g_engine.idle_band; old.redline_band = g_engine.redline_band;
     memcpy(old.accel_bands, g_engine.accel_bands, sizeof old.accel_bands);
     memcpy(old.decel_bands, g_engine.decel_bands, sizeof old.decel_bands);
@@ -1461,55 +1601,9 @@ int audio_engine_select(SDL_AudioDeviceID adev, const char *dataroot, const char
     return result;
 }
 
-/* One sample of a native sweep (a: 1=accel, 0=decel) at `rpm`, advancing its cursors. */
+/* One sample of a native sweep (a: 1=accel, 0=decel) at `rpm`. */
 static float gin_voice(Ginsu20State *g, int a, float rpm) {
-    /* Loop the cycle-aligned grain matching the current rpm, pitch-corrected by the grain's
-     * recorded rpm. When rpm moves >6% off the playing grain, a secondary cursor sprouts at the
-     * target grain and crossfades in over ~12ms. */
-    GinsuSweep *sw = a ? &g->accel_sweep : &g->decel_sweep;
-    float rate = (float)sw->sample_rate / 44100.0f;
-    int j = g->grain_idx[a];
-    if (g->play_cursor[a] >= (float)sw->grain[j+1])   /* loop own grain */
-        g->play_cursor[a] -= (float)(sw->grain[j+1] - sw->grain[j]);
-    if (g->play_cursor[a] < (float)sw->grain[j])
-        g->play_cursor[a] = (float)sw->grain[j];
-    if (!g->xf_on[a] &&
-        fabsf(rpm - g->grain_rpm[a]) > 0.06f * g->grain_rpm[a]) {
-        float pos = gin_pos_at(sw, rpm);
-        int lo = 0, hi = sw->n_grain - 1;
-        while (lo < hi) {
-            int mid = (lo + hi) / 2;
-            if (pos >= (float)sw->grain[mid+1]) lo = mid + 1; else hi = mid;
-        }
-        if (lo != j) {
-            g->xf_on[a] = 1; g->xf_grain[a] = lo; g->xf_t[a] = 0.0f;
-            g->xf_cursor[a] = (float)sw->grain[lo];
-            g->xf_rpm[a] = gin_rpm_at(sw,
-                0.5f*((float)sw->grain[lo] + (float)sw->grain[lo+1]));
-            if (g->xf_rpm[a] < 1.0f) g->xf_rpm[a] = sw->rpm_min;
-        }
-    }
-    uint32_t i0 = (uint32_t)g->play_cursor[a];
-    float fr = g->play_cursor[a] - (float)i0;
-    float s = (sw->samples[i0]*(1.0f-fr) + sw->samples[i0+1]*fr) / 32768.0f;
-    g->play_cursor[a] += (rpm / g->grain_rpm[a]) * rate;
-    if (g->xf_on[a]) {
-        int k = g->xf_grain[a];
-        if (g->xf_cursor[a] >= (float)sw->grain[k+1])
-            g->xf_cursor[a] -= (float)(sw->grain[k+1] - sw->grain[k]);
-        uint32_t i1 = (uint32_t)g->xf_cursor[a];
-        float f1 = g->xf_cursor[a] - (float)i1;
-        float s2 = (sw->samples[i1]*(1.0f-f1) + sw->samples[i1+1]*f1) / 32768.0f;
-        float t = g->xf_t[a];
-        s = s*(1.0f-t) + s2*t;
-        g->xf_cursor[a] += (rpm / g->xf_rpm[a]) * rate;
-        g->xf_t[a] += 1.0f / (0.012f * 44100.0f);
-        if (g->xf_t[a] >= 1.0f) {   /* promote secondary to primary */
-            g->grain_idx[a] = k; g->play_cursor[a] = g->xf_cursor[a];
-            g->grain_rpm[a] = g->xf_rpm[a]; g->xf_on[a] = 0;
-        }
-    }
-    return s;
+    return esw_sample(&g->voice[a], a ? &g->accel_sweep : &g->decel_sweep, rpm, 44100);
 }
 
 /* One sample of a loop at `ratio` times its recorded pitch. */
@@ -1522,13 +1616,42 @@ static float loop_voice(AudioSampleBand *b, float ratio) {
     return (b->samples[i0]*(1.0f-fr) + b->samples[i1]*fr) / 32768.0f;
 }
 
+/* The recordings mixed by the bank's own rules, which take a step 50 times a second. */
+static float rules_voice(EngineSynthState *e, float rpm, float load) {
+    struct EngineRules *r = e->rules;
+    AudioSampleBand *band[7] = { &e->idle_band, &e->decel_bands[0], &e->decel_bands[1], &e->decel_bands[2],
+                                 &e->accel_bands[0], &e->accel_bands[1], &e->accel_bands[2] };
+    if (r->wait-- <= 0) {
+        r->wait = 44100 / 50 - 1;
+        ep_input(&r->state, r->program, EP_IN_REVS, (int32_t)lrintf(fminf(20000.0f, fmaxf(0.0f, rpm))));
+        ep_input(&r->state, r->program, EP_IN_LOAD, (int32_t)lrintf(1024.0f * fminf(1.0f, fmaxf(0.0f, load))));
+        ep_tick(&r->state, r->program);
+        for (int k = 0; k < r->program->voices; k++) {
+            EpVoice v = ep_voice(&r->state, r->program, k);
+            if (v.recording < 0 || v.recording > 6) continue;     /* 8, the limiter, has its own rule */
+            if (v.on && !r->on[v.recording]) band[v.recording]->playback_index = 0;
+            r->on[v.recording] = v.on; r->pitch[v.recording] = v.pitch;
+            r->volume[v.recording] = v.on ? v.volume : 0;
+        }
+    }
+    float eng = 0.0f;
+    for (int k = 0; k < 7; k++) {
+        r->heard[k] += (r->volume[k] - r->heard[k]) * 0.005f;    /* no steps */
+        band[k]->volume = r->heard[k];
+        if (r->heard[k] > 1e-4f) eng += loop_voice(band[k], r->pitch[k]) * r->heard[k];
+    }
+    return eng;
+}
+
 /* One sample of the .abk loops at `rpm`, accel/decel weighted by `load`. */
 static float bank_voice(EngineSynthState *e, float rpm, float load, float master) {
+    if (e->rules) return rules_voice(e, rpm, load) * master;
     float w[3]; eng_band_weights(rpm, w);
     float eng = 0.0f;
     float wi = (2200.0f - rpm) / 1200.0f;   /* 1 at idle, 0 by 2200 */
     if (wi < 0) { wi = 0; } if (wi > 1) wi = 1;
     AudioSampleBand *ib = &e->idle_band;
+    if (!ib->sample_count) wi = 0;
     ib->playback_index += (rpm / ENG_IDLE_RPM) * (ib->srate / 44100.0f);
     while (ib->playback_index >= (float)ib->sample_count)
         ib->playback_index -= (float)ib->sample_count;
@@ -1562,42 +1685,182 @@ static float bank_voice(EngineSynthState *e, float rpm, float load, float master
 /* ---- opponent engines (opponent_sound.h) ----
  * Up to three banks are shared; each voice has its own cursors into one of them. The main thread
  * writes the targets, the callback owns the rest. */
-typedef struct { EngineRecord rec; AudioSampleBand idle, accel[3], decel[3]; } OpponentBank;
+typedef struct { EngineRecord rec; AudioSampleBand idle, accel[3], decel[3]; EngineProgram *program; } OpponentBank;
 typedef struct {
     EngineSynthState bands;
     float rpm_min, rpm_max, detune;
     volatile float revs, load, gain, pitch, cutoff;
     volatile float pan_left, pan_right;
     float cur_revs, cur_load, cur_gain, cur_pitch, lp;
+    volatile int burning, strong; volatile float near_;
+    int turbo_bank, sound_class;
+    RivalMotor motor;
+    RivalSurface surface;
+    RivalSkid skid;
 } OpponentVoice;
 static OpponentBank opp_bank[OPS_RECORDS];
 static OpponentVoice opp_voice[OPS_VOICES];
 static int opp_voices;
 static volatile int opp_fresh;          /* samples the last update stays valid for */
-static MixLevels g_levels = MIX_LEVELS_BUILTIN;
-
-/* Mix map of one sound-car class from the user's MAPOUTPUT.mxb, read once. */
-static const OpsMix *class_mix(const char *dataroot, unsigned map) {
-    static OpsMix mix[4]; static int tried;
-    if (tried || !dataroot) return &mix[map];
-    tried = 1;
-    char path[1024];
-    if (snprintf(path, sizeof path, "%s/SOUND/MIXMAPS/MAPOUTPUT.mxb", dataroot) >= (int)sizeof path) return &mix[map];
-    FILE *f = n2_data_fopen(path, "rb");
-    if (!f) return &mix[map];
-    static unsigned char d[64 * 1024];
-    size_t n = fread(d, 1, sizeof d, f);
-    fclose(f);
-    for (unsigned m = 2; m < 4; m++) if (!ops_mix_parse(d, n, m, &mix[m])) memset(&mix[m], 0, sizeof mix[m]);
-    mix_levels_parse(d, n, &g_levels);
-    /* The buses count for every class, as in g_levels: the player's engine has one, theirs have none. */
-    float player, other;
-    for (unsigned m = 2; m < 4; m++)
-        if (mix[m].loaded && mix_output_db(d, n, 1, 0, &player) && mix_output_db(d, n, m, 0, &other)) mix[m].level_db = other - player;
-    return &mix[map];
+static void reset_rival_effects(void) {
+    for (int k = 0; k < opp_voices; k++) {
+        opp_voice[k].motor = (RivalMotor){0};
+        opp_voice[k].surface = (RivalSurface){0};
+        opp_voice[k].skid = (RivalSkid){0};
+    }
+    sfg_rivals_reset(g_sfx_game);
 }
-const OpsMix *audio_opponent_mix(const char *dataroot) { return class_mix(dataroot, 2); }
-const OpsMix *audio_traffic_mix(const char *dataroot) { return class_mix(dataroot, 3); }
+/* Install all profiles before starting the audio device. After that the
+ * game thread swaps one pointer, only when the race changes the profile. */
+typedef struct {
+    MixLevels levels;
+    OpsMix car[4], rival_nos;
+    RivalMix rival_turbo, rival_tyres;
+    WindMix wind;
+    float wind_reference;
+    RainMix rain;
+    float rain_reference;
+    HornMix horn;
+    PassMix passing;
+    float traffic_reference;
+    HydraulicMix hydraulic;
+    float hydraulic_reference;
+    CityAmbienceMix city;
+} GameplayMix;
+static GameplayMix game_profiles[AUDIO_MIX_COUNT] = {
+    [AUDIO_MIX_ROAD] = {.levels = MIX_LEVELS_BUILTIN}
+};
+static const GameplayMix *game_mix = &game_profiles[AUDIO_MIX_ROAD];
+static int mix_available[AUDIO_MIX_COUNT];
+
+static int parse_game_mix(GameplayMix *out, const unsigned char *data, size_t n) {
+    *out = (GameplayMix){.levels = MIX_LEVELS_BUILTIN};
+    if (!data) return 0;
+    int complete = mix_levels_parse(data, n, &out->levels);
+    /* Each effect references its own distance law. A missing effect leaves the engine profile usable. */
+    rival_mix_parse(data, n, 1, &out->rival_turbo);
+    ops_output_distance_parse(data, n, 2, 2, &out->rival_nos);
+    rival_mix_parse(data, n, 3, &out->rival_tyres);
+    if (wind_mix_parse(data,n,&out->wind))
+        out->wind_reference=powf(10.f,-out->wind.engine_db/20.f);
+    if (rain_mix_parse(data,n,&out->rain))
+        out->rain_reference=powf(10.f,-out->rain.engine_db/20.f);
+    int horn=horn_mix_parse(data,n,&out->horn);
+    int passing=pass_mix_parse(data,n,&out->passing);
+    if (horn || passing) {
+        float engine_db=horn ? out->horn.engine_db : out->passing.engine_db;
+        out->traffic_reference=powf(10.f,-engine_db/20.f);
+    }
+    city_ambience_mix_parse(data,n,&out->city);
+    if (hydraulic_mix_parse(data,n,&out->hydraulic))
+        out->hydraulic_reference=powf(10.f,-out->hydraulic.engine_db/20.f);
+    /* The normal map can supply individual classes as before. Switch to
+     * a race profile only if all four classes and tyre inputs are usable. */
+    for (unsigned k = 0; k < 3; k++) {
+        float gain;
+        if (!mix_voice_gain(data, n, 1, 6, k, &gain) || !(gain > 0)) complete = 0;
+    }
+    for (unsigned m = 2; m <= 3; m++) {
+        float player, other;
+        if (!ops_mix_parse(data, n, m, &out->car[m]) ||
+            !mix_output_db(data, n, 1, 0, &player) || !mix_output_db(data, n, m, 0, &other)) {
+            complete = 0;
+            continue;
+        }
+        out->car[m].level_db = other - player;
+    }
+    return complete;
+}
+
+static int read_game_mix(GameplayMix *out, const char *root, const char *name) {
+    char path[1024];
+    int written = snprintf(path, sizeof path, "%s/SOUND/MIXMAPS/%s", root, name);
+    if (written < 0 || written >= (int)sizeof path) return 0;
+    FILE *f = n2_data_fopen(path, "rb");
+    if (!f) return 0;
+    static unsigned char data[64 * 1024];
+    size_t n = fread(data, 1, sizeof data, f);
+    int ok = (n < sizeof data || fgetc(f) == EOF) && !ferror(f);
+    fclose(f);
+    return ok && parse_game_mix(out, data, n);
+}
+
+void audio_mix_levels_load(const char *dataroot) {
+    static int tried;
+    if (tried || !dataroot) return;
+    tried = 1;
+    static const char *const files[AUDIO_MIX_COUNT] = {
+        [AUDIO_MIX_ROAD] = "MAPOUTPUT.mxb", [AUDIO_MIX_DRIFT] = "MAPOUTPUTDFT.mxb",
+        [AUDIO_MIX_DRAG] = "MAPOUTPUTDRG.mxb", [AUDIO_MIX_URL] = "MAPOUTPUTURL.mxb"
+    };
+    for (unsigned i = 0; i < AUDIO_MIX_COUNT; ++i)
+        mix_available[i] = read_game_mix(&game_profiles[i], dataroot, files[i]);
+}
+
+void audio_mix_select(SDL_AudioDeviceID device, AudioMixProfile profile) {
+    if ((unsigned)profile >= AUDIO_MIX_COUNT || !mix_available[profile]) profile = AUDIO_MIX_ROAD;
+    const GameplayMix *next = &game_profiles[profile];
+    if (game_mix == next) return;
+    if (device) SDL_LockAudioDevice(device);
+    game_mix = next;
+    sfg_wind_update(g_sfx_game,0,0,0,WIND_OPEN,1);
+    sfg_traffic_update(g_sfx_game,NULL,NULL,NULL,0,1);
+    sfg_hydraulic_update(g_sfx_game,NULL,0,0,1);
+    if (device) SDL_UnlockAudioDevice(device);
+}
+
+static int boosted_environment(void) {
+    return game_mix==&game_profiles[AUDIO_MIX_DRAG] || game_mix==&game_profiles[AUDIO_MIX_DRIFT];
+}
+
+void audio_rain_frame(SDL_AudioDeviceID device,float intensity,float dt,float master,float effects,float engine) {
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    sfg_rain_update(g_sfx_game,&game_mix->rain,boosted_environment(),master,effects,engine,intensity,dt);
+    SDL_UnlockAudioDevice(device);
+}
+
+void audio_traffic_effects_frame(SDL_AudioDeviceID device,const struct TrafficSoundFrame *frame,float dt,int reset) {
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    sfg_traffic_update(g_sfx_game,frame,&game_mix->horn,&game_mix->passing,dt,reset);
+    SDL_UnlockAudioDevice(device);
+}
+
+void audio_hydraulic_frame(SDL_AudioDeviceID device,const struct TrafficSoundFrame *frame,
+                           const HydraulicSoundStep *steps,int count,int reset) {
+    if (!device) return;
+    SDL_LockAudioDevice(device);
+    if (!frame || !steps || !game_mix->hydraulic.distance.loaded) {
+        sfg_hydraulic_update(g_sfx_game,NULL,0,0,reset);
+    } else if (count>0) {
+        const float *car=frame->local[0].pos;
+        TrafficPosition p=traffic_position(car[0]-frame->eye[0],car[1]-frame->eye[1],
+            frame->look[0]-frame->eye[0],frame->look[1]-frame->eye[1]);
+        int level=hydraulic_level(&game_mix->hydraulic,p,frame->master,frame->effects);
+        /* A display frame can contain several driving ticks. Consume every
+         * transition in order, even a bounce that ends before the last tick. */
+        for (int i=0;i<count;i++)
+            sfg_hydraulic_update(g_sfx_game,steps[i].status,steps[i].force,level,reset && !i);
+    } else if (reset) {
+        sfg_hydraulic_update(g_sfx_game,NULL,0,0,1);
+    }
+    SDL_UnlockAudioDevice(device);
+}
+
+const CityAmbienceMix *audio_city_mix(void) { return &game_mix->city; }
+
+const OpsMix *audio_opponent_mix(const char *dataroot) {
+    audio_mix_levels_load(dataroot);
+    return &game_mix->car[2];
+}
+const OpsMix *audio_opponent_nitrous_mix(void) { return &game_mix->rival_nos; }
+const OpsMix *audio_opponent_turbo_mix(void) { return &game_mix->rival_turbo.distance; }
+const OpsMix *audio_opponent_tyre_mix(void) { return &game_mix->rival_tyres.distance; }
+const OpsMix *audio_traffic_mix(const char *dataroot) {
+    audio_mix_levels_load(dataroot);
+    return &game_mix->car[3];
+}
 
 static const OpsLists *opponent_lists(const char *dataroot) {
     static OpsLists lists; static int tried;
@@ -1613,12 +1876,12 @@ static const OpsLists *opponent_lists(const char *dataroot) {
     free(d);
     return &lists;
 }
-void audio_mix_levels_load(const char *dataroot) { audio_opponent_mix(dataroot); }
 
 static void free_opponent_banks(OpponentBank *b) {
     for (int i = 0; i < OPS_RECORDS; i++) {
         free_band(&b[i].idle);
         for (int k = 0; k < 3; k++) { free_band(&b[i].accel[k]); free_band(&b[i].decel[k]); }
+        ep_free(b[i].program); b[i].program = NULL;
     }
 }
 
@@ -1635,7 +1898,9 @@ int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const c
     memset(voice, 0, sizeof voice); memset(bank, 0, sizeof bank);
     for (int k = 0; k < n; k++) {
         own[k] = audio_engine_record_index(cars[k], 0);   /* opponents are drawn and driven stock */
+        voice[k].turbo_bank = turbo_sound_select(cars[k], 0); /* own model, even with a shared engine recording */
         cls[k] = own[k] < 0 ? 0 : ENG_CARS[engine_car_row(cars[k])].sound_class;
+        voice[k].sound_class = cls[k];
         snprintf(key[k], sizeof key[k], "%s", cars[k]);
     }
     keyed = n;
@@ -1646,21 +1911,26 @@ int audio_opponents_select(SDL_AudioDeviceID adev, const char *dataroot, const c
     int ok[OPS_RECORDS] = {0};
     for (int i = 0; i < count; i++)
         ok[i] = audio_engine_record(dataroot, record[i], &bank[i].rec) &&
-                load_bank(dataroot, bank[i].rec.bank, &bank[i].idle, bank[i].accel, bank[i].decel, NULL);
+                load_bank(dataroot, bank[i].rec.bank, 1, &bank[i].idle, bank[i].accel, bank[i].decel, NULL, &bank[i].program);
     for (int k = 0; k < n; k++) {
         if (use[k] < 0 || !ok[use[k]]) continue;
         OpponentVoice *v = &voice[k]; OpponentBank *b = &bank[use[k]];
         v->bands.idle_band = b->idle; v->bands.sample_mode = 1;
         memcpy(v->bands.accel_bands, b->accel, sizeof b->accel);
         memcpy(v->bands.decel_bands, b->decel, sizeof b->decel);
+        v->bands.rules = rules_new(b->program);
         v->rpm_min = b->rec.rpm_min; v->rpm_max = b->rec.rpm_max; v->detune = ops_detune(k);
         v->pitch = v->cur_pitch = 1; v->cutoff = OPS_CUTOFF_OPEN;
     }
+    struct EngineRules *rules[OPS_VOICES];
     if (adev) SDL_LockAudioDevice(adev);
+    sfg_rivals_reset(g_sfx_game);
+    for (int k = 0; k < OPS_VOICES; k++) rules[k] = opp_voice[k].bands.rules;
     memcpy(old, opp_bank, sizeof old); memcpy(opp_bank, bank, sizeof bank);
     memcpy(opp_voice, voice, sizeof opp_voice);
     opp_voices = n; opp_fresh = 0;
     if (adev) SDL_UnlockAudioDevice(adev);
+    for (int k = 0; k < OPS_VOICES; k++) rules_free(&rules[k], 0);
     free_opponent_banks(old);
     return n;
 }
@@ -1669,6 +1939,59 @@ void audio_opponent_pan(int k, float bearing) {
     if (k < 0 || k >= opp_voices) return;
     float left, right; audio_pan_gains(bearing, &left, &right);
     opp_voice[k].pan_left = left; opp_voice[k].pan_right = right;
+}
+
+void audio_opponent_nitrous(int k, int active, int strong, float near_) {
+    if (k < 0 || k >= opp_voices) return;
+    opp_voice[k].burning = active != 0; opp_voice[k].strong = strong; opp_voice[k].near_ = near_;
+}
+
+void audio_opponent_turbos(const RivalMotion *motion, const float *distance_gain, int count, float dt) {
+    if (!opp_voices || !(dt > 0)) return;
+    SfxGame *g = g_sfx_game;
+    const RivalMix *mix = &game_mix->rival_turbo;
+    if (!g || g_audio_menu_only || g_audio_sink.fill || replay_active) {
+        reset_rival_effects();
+    } else for (int k = 0; k < opp_voices; k++) {
+        OpponentVoice *v = &opp_voice[k];
+        RivalMotorFrame frame;
+        if (!mix->distance.loaded || k >= count || !motion || !distance_gain || v->turbo_bank < 0 ||
+            !rival_motor_step(&v->motor, &motion[k], dt, &frame)) {
+            v->motor = (RivalMotor){0};
+            sfg_rival_update(g, k, NULL);
+            continue;
+        }
+        SfgRivalInput in = {.enabled=1, .bank=v->turbo_bank, .rpm=frame.rpm, .shifting=frame.phase!=0,
+                            .torque=frame.torque, .demand=frame.demand, .dt=dt};
+        for (int j = 0; j < 3; j++)
+            in.gain[j] = g_engine.master_volume * distance_gain[k] * mix->gain[j];
+        sfg_rival_update(g, k, &in);
+    }
+}
+
+void audio_opponent_tyre(int k, const RivalTyrePose *p, int drift, float distance_gain, float dt) {
+    if (k < 0 || k >= opp_voices) return;
+    OpponentVoice *v = &opp_voice[k];
+    SfxGame *g = g_sfx_game;
+    const RivalMix *mix = &game_mix->rival_tyres;
+    if (!p || !g || !mix->distance.loaded || g_audio_menu_only || g_audio_sink.fill || replay_active) {
+        v->surface = (RivalSurface){0};
+        v->skid = (RivalSkid){0};
+        sfg_rival_tyre_update(g,k,NULL);
+        return;
+    }
+    int material = rival_tyre_surface(&v->surface,p->ground);
+    float ground = rival_tyre_ground_gain(p->contact_mask & 5u,material);
+    float gain = g_sfx_master * g_tire_gain * distance_gain * ground;
+    /* A rival publishes whole mph. The common tyre graph takes metres per second. */
+    RivalSkidInput empty = {0};
+    int tune = tyre_tune_pick(drift,v->sound_class==2);
+    RivalSkidLevel level = rival_skid_step(&v->skid,p,p->wheels ? p->wheels : &empty,tune,dt);
+    SfgRivalTyreInput in = {.bank=tys_select(v->sound_class,drift), .loose=rival_tyre_loose(v->surface.id[0]),
+                           .speed=truncf(p->speed*2.237f)/2.237f, .spin=level.spin/1024.f,
+                           .limit=level.limit/1024.f, .side=level.drag/1024.f};
+    for (int j=0;j<3;j++) in.gain[j] = gain * mix->gain[j];
+    sfg_rival_tyre_update(g,k,&in);
 }
 
 void audio_opponent_set(int k, float revs, float load, float gain, float pitch, float cutoff) {
@@ -1807,6 +2130,30 @@ static void traffic_render(float *mix, int n, float master) {
 static float g_mix[MIX_CAP * 2];
 static int16_t g_bus[MIX_CAP * 2];
 
+/* Each continuous pair follows the engine's bearing. Valve releases are centered.
+ * The two mono scratch buffers fit the same space as one stereo bus. */
+static void mix_rival_effects(SfxGame *g, int n) {
+    int fresh = opp_fresh;
+    if (!g || !opp_voices || fresh <= 0) return;
+    int frames = fresh < n ? fresh : n;
+    int16_t *pan = g_bus, *center = g_bus + frames;
+    memset(g_bus, 0, (size_t)frames * 2 * sizeof *g_bus);
+    for (int k = 0; k < opp_voices; k++) {
+        if (!sfg_rival_render(g, k, pan, center, frames)) continue;
+        float left = g_audio_spatial_enabled ? opp_voice[k].pan_left : 1;
+        float right = g_audio_spatial_enabled ? opp_voice[k].pan_right : 1;
+        if (left == 0 && right == 0) left = right = 1;
+        for (int i = 0; i < frames; i++) {
+            if (output_channels == 2) {
+                g_mix[2*i] += .707f * (pan[i] * left + center[i]);
+                g_mix[2*i+1] += .707f * (pan[i] * right + center[i]);
+            } else g_mix[i] += .707f * (pan[i] + center[i]);
+            pan[i] = center[i] = 0;
+        }
+    }
+    if (fresh <= n) reset_rival_effects();
+}
+
 /* The replay gameplay bus runs at one quarter of the output rate in Slow.
  * Endpoints and phase live on the callback thread; the mode is published without
  * taking the audio-device lock from the render thread. */
@@ -1830,22 +2177,26 @@ static void mix_stereo_bus(int n, float gain) {
     for (int i = 0; i < 2 * n; i++) { g_mix[i] += g_bus[i] * gain; g_bus[i] = 0; }
 }
 static void mix_music(int n, int menu, float gain) {
-    if (output_channels == 2 && g_music_render_stereo) {
-        g_music_render_stereo(g_music_user, g_bus, n, menu ? g_music_gain_menu : g_music_gain_game);
-        mix_stereo_bus(n, gain);
-    } else { audio_music_mix(g_bus, n, menu); mix_bus_at(n, gain); }
+    int stereo = output_channels == 2 && g_music_render_stereo;
+    AudioStreamRender render = stereo ? g_music_render_stereo : g_music_render;
+    if (render && render(g_music_user, g_bus, n, menu ? g_music_gain_menu : g_music_gain_game)) gain = 1;
+    if (stereo) mix_stereo_bus(n, gain);
+    else mix_bus_at(n, gain);
 }
 static void mix_speech(int n, int intro) {
+    /* Keep a live failure at its current position during replay. */
+    if (intro && scene_effect && replay_active) return;
+    float gain = intro && scene_effect ? g_sfx_master * scene_effect_gain : 1;
     if (output_channels == 2) {
         if (intro) speech_render_stereo(speech_intro, g_bus, n);
         else {
             for (int cue = 0; cue < SPEECH_CUE_COUNT; cue++) speech_render_stereo(g_speech[cue], g_bus, n);
             speech_render_stereo(speech_clip_active, g_bus, n);
         }
-        mix_stereo_bus(n, 1);
+        mix_stereo_bus(n, gain);
     } else {
         if (intro) speech_render(speech_intro, g_bus, n); else audio_speech_mix(g_bus, n);
-        mix_bus(n);
+        mix_bus_at(n, gain);
     }
 }
 
@@ -1872,12 +2223,19 @@ static void mix_out(int16_t *out, int n, float trim) {
 
 typedef struct { float hit, lp, hit_lp, scrape, scrape_lp, hp; double sq; } RoadAudio;
 static RoadAudio road_audio;
+/* The bank rules sit behind pointers the copies below share, so their contents are kept as well. */
+static void rules_keep(struct EngineRules *kept, int back) {
+    for (int k = 0; k <= OPS_VOICES; k++) {
+        struct EngineRules *r = k ? opp_voice[k - 1].bands.rules : g_engine.rules;
+        if (r && back) *r = kept[k]; else if (r) kept[k] = *r;
+    }
+}
 /* The paused live mixer retains its voices; replay uses the same banks with another voice pool. */
 void audio_replay(SDL_AudioDeviceID device, int mode) {
-    static int active;
     static EngineSynthState engine;
     static EngHybrid hybrid;
     static OpponentVoice opponents[OPS_VOICES];
+    static struct EngineRules rules[OPS_VOICES + 1];
     static TrafficVoice traffic[TRS_VOICES];
     static int opponent_fresh, traffic_fresh;
     static unsigned random;
@@ -1891,7 +2249,8 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
     replay_rate_reset();
     if (!mode) audio_replay_slow(0);
     if (mode) g_audio_spatial_enabled=0;
-    if (mode == 1 && !active) {
+    if (mode == 1 && !replay_active) {
+        rules_keep(rules, 0);
         engine = g_engine; hybrid = g_hyb; aux = g_aux; road = road_audio;
         memcpy(opponents,opp_voice,sizeof opponents);memcpy(traffic,trf_voice,sizeof traffic);
         opponent_fresh=opp_fresh;traffic_fresh=trf_fresh;random=g_rng;
@@ -1903,20 +2262,21 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
         saved_turbo=g_turbo_present; saved_nos=g_nitrous_active; saved_variant=g_nitrous_variant;
         effects=g_sfx_game;
         if (!sfg_replay(effects, 1)) g_sfx_game=NULL;
-        active = 1;
-        contact_replay=1;
+        replay_active = 1;
     }
-    if (active && mode) {
+    if (replay_active && mode) {
         sfg_replay(g_sfx_game, 2);
+        reset_rival_effects();
         memset(&g_aux, 0, sizeof g_aux); memset(&road_audio, 0, sizeof road_audio);
         g_hit = g_skid = g_scrape = 0; audio_tyres(0, NULL, 0); audio_tyres(1, NULL, 0);
         contact_scrape_level=contact_scrape_gain=0;
         g_road_surface_valid=0; g_nitrous_active=0;
     }
-    if (!mode && active) {
+    if (!mode && replay_active) {
         sfg_replay(effects, 0);g_sfx_game=effects;
         g_engine = engine; g_hyb = hybrid; g_aux = aux; road_audio = road;
         memcpy(opp_voice,opponents,sizeof opponents);memcpy(trf_voice,traffic,sizeof traffic);
+        rules_keep(rules, 1);
         opp_fresh=opponent_fresh;trf_fresh=traffic_fresh;g_rng=random;
         g_hit = saved[0]; g_skid = saved[1]; g_scrape = saved[2];
         g_road_vol = saved[3]; g_road_mps = saved[4]; g_sfx_gear = (int)saved[5];
@@ -1924,14 +2284,14 @@ void audio_replay(SDL_AudioDeviceID device, int mode) {
         for (int i = 0; i < 12; i++) g_tyre[i/6][i/3%2][i%3] = saved_tyre[i/6][i/3%2][i%3];
         g_road_surface_valid=saved_surface_valid; g_road_surface[0]=saved_surface[0]; g_road_surface[1]=saved_surface[1];
         g_turbo_present=saved_turbo; g_nitrous_active=saved_nos; g_nitrous_variant=saved_variant;
-        active = 0;
-        contact_replay=0;
+        replay_active = 0;
     }
     SDL_UnlockAudioDevice(device);
 }
 
 /* Render the complete game bus before menu, music and speech are added. */
 static void audio_game_mix(int n) {
+    const MixLevels *levels = &game_mix->levels;
     float hit = road_audio.hit, lp = road_audio.lp, hit_lp = road_audio.hit_lp;
     float scrape = road_audio.scrape, scrape_lp = road_audio.scrape_lp;
     float hp = road_audio.hp; double sq = road_audio.sq;
@@ -1948,7 +2308,7 @@ static void audio_game_mix(int n) {
         for (int i = 0; i < 2; i++) { sfx_in.tyre_mps[i] = g_tyre_mps[i]; sfx_in.tyre_bank[i] = g_tyre_bank[i]; }
         for (int i = 0; i < 2; i++) { sfx_in.tyre_ground[0][i] = g_road_surface_valid ? g_road_surface[i] : -1; sfx_in.tyre_ground[1][i] = g_tyre_ground[1][i]; }
         sfx_in.tyre_sides = g_tyre_sides;
-        for (int i = 0; i < 3; i++) sfx_in.tyre_level[i] = g_levels.tyre[i];
+        for (int i = 0; i < 3; i++) sfx_in.tyre_level[i] = levels->tyre[i];
         sfx_in.shift_bank = g_sfx_shift_bank;
         sfx_in.turbo_present=g_turbo_present; sfx_in.turbo_bank=g_sfx_turbo_bank;
         sfx_in.turbo_rpm=e->current_rpm; sfx_in.turbo_load=e->load;
@@ -1957,9 +2317,13 @@ static void audio_game_mix(int n) {
         sfx_in.speed = g_road_mps;
         sfx_in.road_surface_valid=g_road_surface_valid; sfx_in.road_surface[0]=g_road_surface[0]; sfx_in.road_surface[1]=g_road_surface[1];
         sfx_in.nitrous_active=g_nitrous_active; sfx_in.nitrous_variant=g_nitrous_variant;
-        sfx_in.skid_gain = g_levels.skid * g_tire_gain; sfx_in.road_gain = g_levels.road * g_tire_gain;
-        sfx_in.scrape=contact_replay?sfg_scrape_level(sg,fmaxf(0,g_scrape)*200):contact_scrape_level;
-        sfx_in.scrape_gain=contact_replay?(g_scrape>0?1:0):contact_scrape_gain;
+        for (int k = 0; k < opp_voices && k < SFG_RIVALS && opp_fresh > 0; k++) {
+            sfx_in.rival_nos[k].active = opp_voice[k].burning; sfx_in.rival_nos[k].variant = opp_voice[k].strong;
+            sfx_in.rival_nos[k].gain = opp_voice[k].near_;
+        }
+        sfx_in.skid_gain = levels->skid * g_tire_gain; sfx_in.road_gain = levels->road * g_tire_gain;
+        sfx_in.scrape=replay_active?sfg_scrape_level(sg,fmaxf(0,g_scrape)*200):contact_scrape_level;
+        sfx_in.scrape_gain=replay_active?(g_scrape>0?1:0):contact_scrape_gain;
         if (gr & SFG_HAS_IMPACT) { g_hit = 0.0f; } else sfx_in.hit = 0.0f;
         if (gr & SFG_HAS_SKID) skid = 0.0f;
         if (gr & SFG_HAS_ROAD) road = 0.0f;
@@ -1970,7 +2334,7 @@ static void audio_game_mix(int n) {
     if (g_hit > hit) { hit = g_hit; } g_hit = 0.0f;   /* latch a new collision */
     if (echo_place != echo_running) { echo_running = echo_place; echo_send = 0; memset(&echo_memory, 0, sizeof echo_memory); }
     const EchoGraph *echo = echo_running >= 0 && echo_graph[echo_running].nodes ? &echo_graph[echo_running] : NULL;
-    float send_to = echo_level * g_levels.engine / 0.707f, send_step = (send_to - echo_send) / (float)n;   /* before the pan */
+    float send_to = echo_level * levels->engine * (100 / 127.0f) / 0.707f, send_step = (send_to - echo_send) / (float)n;   /* before the pan; percent to 127 steps */
     for (int i = 0; i < n; i++) {
         /* engine inertia: revs chase the target (~110ms), load a bit faster */
         e->current_rpm  += (target - e->current_rpm)  * 0.0002f;
@@ -1981,11 +2345,11 @@ static void audio_game_mix(int n) {
             if (h->tick <= 0) { eng_hybrid_update(e, h); h->tick = 735; }
             h->tick--;
             for (int k = 0; k < 3; k++) h->gain[k] += (h->want[k] - h->gain[k]) * 0.005f;   /* no steps */
-            float rpm = h->rec.rpm_min + (eng_sound_rpm(e, h) - 1000.0f) / 9000.0f *
+            float rpm = h->rec.rpm_min + (eng_sound_rpm(h) - 1000.0f) / 9000.0f *
                         (h->rec.rpm_max - h->rec.rpm_min);
             float acc = gin_voice(&e->gin, 1, rpm);
             h->lp += (acc - h->lp) * h->lp_a;
-            eng = bank_voice(e, rpm, e->current_load, 1.0f) * h->gain[0] + h->lp * h->gain[1];
+            eng = bank_voice(e, e->gin.voice[1].revs, h->revs.load, 1.0f) * h->gain[0] + h->lp * h->gain[1];
             if (h->rec.has_decel) eng += gin_voice(&e->gin, 0, rpm) * h->gain[2];
             h->redline_gain += (h->redline * (float)h->rec.aems_vol / 32767.0f - h->redline_gain) * 0.005f;
             if (h->redline_gain > 1e-4f) eng += loop_voice(&e->redline_band, 1.0f) * h->redline_gain;
@@ -2082,8 +2446,19 @@ static void audio_game_mix(int n) {
         else g_mix[i] = sample + (left + right) * .5f;
     }
     road_audio = (RoadAudio){hit, lp, hit_lp, scrape, scrape_lp, hp, sq};
+    mix_rival_effects(sg, n);
     opponents_render(g_mix, n, master);
     traffic_render(g_mix, n, master);
+    /* Traffic, hydraulics and rain already include master and effects volume. Retain
+     * the immediate global mute used when leaving gameplay. */
+    if (sg && game_mix->traffic_reference>0)
+        sfg_traffic_render(sg,g_mix,n,output_channels,g_sfx_master>0 ? game_mix->traffic_reference : 0);
+    if (sg && game_mix->hydraulic_reference>0)
+        sfg_hydraulic_render(sg,g_mix,n,output_channels,g_sfx_master>0 ? game_mix->hydraulic_reference : 0);
+    if (sg && game_mix->rain_reference>0)
+        sfg_rain_render(sg,g_mix,n,output_channels,g_sfx_master>0 ? game_mix->rain_reference : 0);
+    if (sg && game_mix->wind_reference>0)
+        sfg_wind_render(sg,&game_mix->wind,boosted_environment(),g_mix,n,output_channels,g_sfx_master*game_mix->wind_reference);
     memset(g_bus, 0, (size_t)n * output_channels * sizeof *g_bus);
     if (sg) { sfg_render(sg, &sfx_in, g_bus, n); mix_bus(n); }
 }
@@ -2156,6 +2531,8 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     }
     if (g_audio_menu_only) {
         memset(g_mix, 0, (size_t)n * output_channels * sizeof *g_mix);
+        /* A pause silences rain but its pitch cycles keep running. */
+        sfg_rain_render(g_sfx_game,g_mix,n,output_channels,0);
         memset(g_bus, 0, (size_t)n * output_channels * sizeof *g_bus);
         mix_music(n, 1, 1);
         if (g_sfx_fe) { sfx_fe_render(g_sfx_fe, g_bus, n); mix_bus(n); }
@@ -2166,7 +2543,7 @@ static void audio_cb(void *ud, Uint8 *stream, int len) {
     int slow = SDL_AtomicGet(&replay_slow_requested);
     if (slow != replay_rate.slow) { replay_rate_reset(); replay_rate.slow = slow; }
     if (slow) audio_game_mix_slow(n); else audio_game_mix(n);
-    mix_music(n, 0, g_levels.music);
+    mix_music(n, 0, game_mix->levels.music);
     if (g_sfx_fe) { sfx_fe_render(g_sfx_fe, g_bus, n); mix_bus(n); }   /* AQ: drains the menu-event ring */
     mix_speech(n, 0);
     mix_speech(n, 1);

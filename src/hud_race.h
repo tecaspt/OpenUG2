@@ -11,9 +11,10 @@ enum { HR_POSITION, HR_ORDINAL, HR_CARS, HR_LAP_LABEL, HR_LAP, HR_LAPS,
        HR_SHIFT_GRADE,      /* M9: HUD_Drag "Perfect Shift!" slot, host caption while feedback runs */
        HR_DRIFT_MULTIPLIER, /* M9: HUD_Drift "X5" slot beside the chain score */
        HR_COUNT,            /* 3, 2, 1, GO! of a race without a start scene */
+       HR_DRIFT_TITLE, HR_DRIFT_BEST, HR_DRIFT_BEST_LABEL, HR_DRIFT_NEXT, HR_DRIFT_GAIN, HR_DRIFT_COMMENT,
        HR_FIELD_COUNT };
 #define HUD_COUNT_SECONDS 0.9   /* each of 3, 2, 1 and GO! */
-typedef struct { int event, phase, active; double elapsed; } HudRaceClock;
+typedef struct { int event, phase, active, lap; double elapsed, lap_start; } HudRaceClock;
 const char *hud_race_package(int kind);
 int hud_race_package_read(const unsigned char *data, size_t len,
                           const char *name, HaPackage *out);
@@ -21,6 +22,7 @@ typedef void (*HudPackageVisitor)(const unsigned char *, size_t, void *);
 int hud_race_package_visit(const unsigned char *data, size_t len, const char *name,
                            HaPackage *out, HudPackageVisitor visit, void *context);
 void hud_race_clock_step(HudRaceClock *clock, int event, int phase, double dt);
+void hud_race_clock_lap(HudRaceClock *clock, int lap);
 /* 3, 2, 1, 4 = GO!, 0 = nothing to show; phase runs 0..1 within each. */
 int hud_race_count(const HudState *state, float *phase);
 int hud_race_time(double seconds, char out[64]);
@@ -38,13 +40,19 @@ typedef struct {
 } HudRaceGaps;
 void hud_race_gaps_step(HudRaceGaps *gaps,const HudState *state);
 int hud_race_gap(const HudRaceGaps *gaps,int car,double *seconds);
+int hud_race_clock_format(double seconds,char out[64]);   /* 8.15, 1:01.72, 4h:36:10 */
 int hud_race_gap_format(double seconds,char out[64]);
+/* Gap history for the Leader split notice, one per local player (that car
+ * first). `seconds` follows the notice: T(other) - T(player). */
+void hud_race_notice_gaps(HudRaceGaps gaps[RN_PLAYERS],const RnInput *in,double seconds);
+int hud_race_notice_gap(void *gaps,int player,int me,int other,double *seconds);
 void hud_race_leaderboard_text(const HudRaceGaps *gaps,const HudState *state,int car,char out[64]);
 /* Retail track-time profile: each rate covers 1/256 of a lap. */
 typedef struct { float lap_time, rate[256], elapsed[256]; } HudTrackTime;
 int hud_race_track_time(const HudTrackTime *profile,double progress,double *seconds);
 int hud_race_text(const HudState *state, int field, char out[64]);
 uint32_t hud_race_field_key(int kind, int field);
+uint32_t hud_drift_field_key(int field);
 
 /* Project a world point into the displayed authored map (logical pixels). */
 int hud_race_map_point(const HaMapFrame *frame,double x,double y,double out[2]);

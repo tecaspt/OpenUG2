@@ -2265,11 +2265,12 @@ void rhi_cmd_discard_main(void) {
     glBindFramebuffer(GL_FRAMEBUFFER, main_fbo());
     glViewport(0, 0, g_rhi.frame_w, g_rhi.frame_h);
     set_cap(GL_SCISSOR_TEST, 0);
-    if (g_discard) {
-        const GLenum all[3] = {
-            main_fbo() ? GL_COLOR_ATTACHMENT0 : 0x1800 /* COLOR */,
-            main_fbo() ? GL_DEPTH_ATTACHMENT : 0x1801 /* DEPTH */,
-            main_fbo() ? GL_STENCIL_ATTACHMENT : 0x1802 /* STENCIL */
+    /* On V3D, invalidating both depth and stencil on framebuffer zero
+     * loses opaque draws after the next clear. A full clear also lets the
+     * tile load be skipped. Keep discards for named targets, including iOS. */
+    if (g_discard && main_fbo()) {
+        static const GLenum all[3] = {
+            GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT
         };
         discard_attachments(GL_FRAMEBUFFER, 3, all);
     } else {

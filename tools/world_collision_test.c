@@ -20,6 +20,68 @@ static int contact(const N2Mesh *m,float x,float z) {
     float bb[]={-.8f,-.4f,0,.8f,.4f,1.4f};
     return collide_body_mesh_wall(pos,vel,0,bb,z+.05f,z+1.4f,&s,0,.30f,INFINITY,NULL);
 }
+typedef struct { int count; PhysWallContact first; float pos[2],vel[2]; } WallSeen;
+static void record_wall(void *user,const PhysWallContact *c,const float pos[2],const float vel[2]) {
+    WallSeen *seen=user;if(!seen->count){seen->first=*c;memcpy(seen->pos,pos,sizeof seen->pos);memcpy(seen->vel,vel,sizeof seen->vel);}seen->count++;
+}
+static int prop_result;
+static int test_prop(const N2Scene *s,int mesh,const float velocity[2],float nx,float ny) {
+    (void)s;(void)mesh;(void)velocity;(void)nx;(void)ny;return prop_result;
+}
+static void observed_walls(void) {
+    N2Mesh m=mesh(1,1,0,0);N2Scene scene={&m,1,1};
+    float obst[1][4]={{0,-4,0,4}},z[1][2]={{0,1}};int src[1]={0};
+    const float bb[6]={-.8f,-.4f,0,.8f,.4f,1.4f};
+    float p[3]={-.5f,0,0},q[3]={-.5f,0,0},v[2]={.1f,.05f},w[2]={.1f,.05f};
+    WallSeen seen={0};PhysWallObserver observer={record_wall,&seen};
+    int a=collide_body_walls(p,v,0,bb,obst,z,1,0,1.4f,&scene,src,NULL,0);
+    int b=collide_body_walls_observed(q,w,0,bb,obst,z,1,0,1.4f,&scene,src,NULL,0,&observer);
+    assert(a==1 && b==a && seen.count==1 && !memcmp(p,q,sizeof p) && !memcmp(v,w,sizeof v));
+    assert(seen.first.mesh==0 && seen.first.nx<-.99f && fabsf(seen.first.ny)<.01f);
+    assert(seen.pos[0]==-.5f && seen.vel[0]==.1f && seen.vel[1]==.05f);
+    assert(fabsf(seen.first.incoming_mps-.1f*PHYS_TICKRATE)<1e-4f);
+    assert(fabsf(seen.first.tangent_mps-.05f*PHYS_TICKRATE)<1e-4f);
+    /* Both perpendicular responses reach the observer even with a one-entry log. */
+    N2Mesh corner[2]={m,mesh(3,3,0,0)};
+    for(int i=0;i<corner[1].nverts;i++) {
+        float x=corner[1].verts[i*5],y=corner[1].verts[i*5+1];
+        corner[1].verts[i*5]=y;corner[1].verts[i*5+1]=x;
+    }
+    N2Scene cs={corner,2,2};float co[2][4]={{0,-4,0,4},{-4,0,4,0}};
+    float cz[2][2]={{0,1},{0,1}};int ci[2]={0,1};PhysWallContact log[1];
+    float cp[3]={-.5f,-.2f,0},cv[2]={.1f,.05f};seen.count=0;
+    assert(collide_body_walls_observed(cp,cv,0,bb,co,cz,2,0,1.4f,&cs,ci,log,1,&observer)==2);
+    assert(seen.count==2 && seen.first.mesh==log[0].mesh);
+    free(corner[1].verts);free(corner[1].idx);
+    /* The prop hook owns its first response, including when no log is supplied. */
+    m.prop_id=1;g_phys_prop_impact_hook=test_prop;prop_result=1;seen.count=0;
+    float pp[3]={-.5f,0,0},pv[2]={.1f,.05f};
+    assert(collide_body_walls_observed(pp,pv,0,bb,obst,z,1,0,1.4f,&scene,src,NULL,0,&observer)==1);
+    assert(seen.count==1 && seen.first.first_prop_hit);
+    prop_result=2;seen.count=0;pp[0]=-.5f;pv[0]=.1f;
+    assert(!collide_body_walls_observed(pp,pv,0,bb,obst,z,1,0,1.4f,&scene,src,NULL,0,&observer) && !seen.count);
+    g_phys_prop_impact_hook=NULL;m.prop_id=0;
+    seen.count=0;pp[0]=-10;pv[0]=.1f;
+    assert(!collide_body_walls_observed(pp,pv,0,bb,obst,z,1,0,1.4f,&scene,src,NULL,0,&observer) && !seen.count);
+    pp[0]=-.5f;assert(collide_body_walls_preview(pp,pv,0,bb,obst,z,1,0,1.4f,&scene,src)==1 && !seen.count);
+    pp[0]=-.5f;pv[0]=.1f;
+    assert(collide_body_walls_observed(pp,pv,0,bb,obst,z,1,0,1.4f,NULL,NULL,NULL,0,&observer)==1 && !seen.count);
+    free(m.verts);free(m.idx);
+
+    /* Terrain walls pass through the rail solver, including a swept move. */
+    m=mesh(2,2,0,1);scene=(N2Scene){&m,1,1};
+    float bounds[1][4]={{-5,-5,5,5}};WGroundGrid grid={0};
+    assert(world_ground_grid_build(&grid,&scene,(const float (*)[4])bounds));world_ground_grid_activate(&grid);
+    float old[3]={-2,0,0},end[3]={1,0,0},end2[3]={1,0,0};
+    float v1[2]={.1f,.05f},v2[2]={.1f,.05f};int rails1=0,rails2=0;
+    a=world_body_walls_move(&scene,old,end,v1,0,bb,0,1.4f,0,NULL,NULL,0,NULL,NULL,0,NULL,&rails1);
+    seen.count=0;
+    b=world_body_walls_move_observed(&scene,old,end2,v2,0,bb,0,1.4f,0,NULL,NULL,0,NULL,NULL,0,NULL,&rails2,&observer);
+    assert(a==b && rails1==rails2 && rails2>0 && seen.count>=rails2);
+    assert(!memcmp(end,end2,sizeof end) && !memcmp(v1,v2,sizeof v1));
+    assert(seen.first.mesh==0 && seen.first.incoming_mps>0 && seen.first.nx<-.99f);
+    world_ground_grid_activate(NULL);world_ground_grid_free(&grid);free(m.verts);free(m.idx);
+}
 static void roadside(void) {
     const char *names[]={"TRN_TEST_ROAD","TRN_TEST_TERRAIN","XB_TEST_BUILDING",
         "XO_TEST_TREE","XO_TEST_CONTAINER","PAN_OCEAN","TRN_TEST_WATERFALL",
@@ -609,7 +671,26 @@ static void fixture_duplicate_polygon(void) {
            result[0][0],result[0][1],result[1][0],result[1][1]);
     for(int i=0;i<4;i++)assert(fabsf(result[0][i]-result[1][i])<1e-5f);
 }
+static void companion_paths(void) {
+    char root[1024], name[64], path[WORLD_BUN_PATH];
+    assert(world_companion_path(path,sizeof path,"TRACKS","STREAML4RA"));
+    assert(!strcmp(path,"TRACKS/L4RA.BUN"));
+    assert(world_companion_path(path,sizeof path,"TRACKS","L4RA"));
+    assert(!strcmp(path,"TRACKS/L4RA.BUN"));
+    memset(root,'r',sizeof root-1); root[sizeof root-1]=0;
+    memset(name,'n',sizeof name-1); name[sizeof name-1]=0;
+    assert(world_companion_path(path,sizeof path,root,name));
+    assert(strlen(path)==sizeof path-1 && path[1023]=='/');
+    assert(!strcmp(path+sizeof path-5,".BUN"));
+    assert(!world_companion_path(path,sizeof path-1,root,name) && !path[0]);
+    assert(!world_companion_path(path,sizeof path,NULL,name) && !path[0]);
+    assert(!world_companion_path(path,sizeof path,root,NULL) && !path[0]);
+    assert(!world_companion_path(NULL,0,root,name));
+}
+
 int main(void) {
+    companion_paths();
+    observed_walls();
     bun_walls();bun_event_walls();
     fixture_rotated_concave_building();fixture_curbs_and_guardrails();fixture_guardrail_seams();
     fixture_slope();fixture_vertical_overlap();fixture_duplicate_polygon();

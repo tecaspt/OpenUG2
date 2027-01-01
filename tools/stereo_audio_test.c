@@ -21,18 +21,47 @@ static void test_pause(SDL_AudioDeviceID device, int pause) { (void)device; (voi
 #include "../src/sfx_game.c"
 #include <assert.h>
 
-static void mono_music(void *unused, int16_t *out, int frames, float gain)
+static int mono_music(void *unused, int16_t *out, int frames, float gain)
 {
     (void)unused;
     for (int i = 0; i < frames; i++) out[i] = (int16_t)((i % 127 - 63) * 120 * gain);
+    return 0;
 }
-static void stereo_music(void *unused, int16_t *out, int frames, float gain)
+static int stereo_music(void *unused, int16_t *out, int frames, float gain)
 {
     (void)unused;
     for (int i = 0; i < frames; i++) {
         out[2*i] = (int16_t)((i % 127 - 63) * 120 * gain);
         out[2*i+1] = out[2*i];
     }
+    return 0;
+}
+static int city_sound(void *unused, int16_t *out, int frames, float gain)
+{
+    (void)unused;
+    assert(gain == 0);
+    for (int i = 0; i < frames * output_channels; i++) out[i] = (int16_t)(1000 + i);
+    return 1;
+}
+static void test_stream_gain(void)
+{
+    for (int c = 1; c <= 2; c++) {
+        output_channels = c;
+        g_music_render = city_sound;
+        g_music_render_stereo = city_sound;
+        g_music_gain_game = 0;
+        memset(g_mix, 0, sizeof g_mix);
+        mix_music(8, 0, .25f);
+        for (int j = 0; j < 8 * c; j++) assert(g_mix[j] == 1000 + j && g_bus[j] == 0);
+        g_music_render = mono_music;
+        g_music_render_stereo = stereo_music;
+        g_music_gain_game = .5f;
+        mix_music(8, 0, .25f);
+        for (int j = 0; j < 8 * c; j++)
+            assert(g_mix[j] == 1000 + j + (j / c - 63) * 15 && g_bus[j] == 0);
+    }
+    g_music_render = g_music_render_stereo = NULL;
+    g_music_gain_game = 1;
 }
 static void test_pan(void)
 {
@@ -156,7 +185,7 @@ static void test_limited_center(void)
 
 int main(void)
 {
-    test_pan(); test_center(); test_guard(); test_limited_center(); test_voice_routes(); test_negotiation(); test_sink();
+    test_pan(); test_center(); test_stream_gain(); test_guard(); test_limited_center(); test_voice_routes(); test_negotiation(); test_sink();
     puts("stereo audio: angular pan, centre fold-down, voice routes, negotiation, sink and shared peak guard: PASS");
     return 0;
 }

@@ -514,6 +514,67 @@ const CdVisualPart *cd_mirror_part(const CareerData *cd, const char *car, uint32
     return NULL;
 }
 
+/* Part identity is independent of translated names and model aliases. These
+ * indices are permanent within a car's outer radius. Never reorder brands. */
+static const char *const rim_brands[] = {
+    "5ZIGEN", "ADVAN", "AVUS", "BBS", "DAVIN", "DONZ", "ENKEI", "FOXX",
+    "GIANELLE", "GIOVANNA", "KAIZER", "KONIG", "LEXANI", "LOWENHART", "MOMO", "NFSU",
+    "OASIS", "OZ", "RACINGHART", "ROTA", "SPINNER", "VOLK", "WELDWHEEL", "WORK"
+};
+typedef char CdRimIndexFits[(sizeof rim_brands / sizeof *rim_brands * 16 * 3 == CD_RIM_COUNT) ? 1 : -1];
+
+static int rim_inner(int outer, int size)
+{
+    if (outer >= 23 && outer <= 26) return outer - 8 + size;
+    if (outer == 32) return 20 + 2 * size;
+    if (outer == 34 && !size) return 26;
+    return 0;
+}
+
+int cd_rim_for_index(int outer, int index, CdRimIdentity *out)
+{
+    if (!out || index < 0 || index >= CD_RIM_COUNT) return 0;
+    int inner = rim_inner(outer, index % 3);
+    if (!inner) return 0;
+    const char *brand = rim_brands[index / 48];
+    int style = (index / 3) % 16 + 1;
+    char name[64];
+    snprintf(name, sizeof name, "%s_STYLE%02d_%d_%d", brand, style, inner, outer);
+    *out = (CdRimIdentity){brand, style, index, inner, cd_hash(name)};
+    return 1;
+}
+
+int cd_rim_identity(const CdVisualPart *part, CdRimIdentity *out)
+{
+    if (!part || !out || part->slot != 28 || !part->key || part->level < 1 ||
+        part->level > 4 || !part->inner_radius) return 0;
+    int size = 0;
+    while (size < 3 && rim_inner(part->outer_radius, size) != part->inner_radius) ++size;
+    if (size == 3) return 0;
+    for (unsigned b = 0; b < sizeof rim_brands / sizeof *rim_brands; ++b) {
+        if (part->group != cd_hash(rim_brands[b])) continue;
+        for (int style = 0; style < 16; ++style) {
+            CdRimIdentity rim;
+            if (cd_rim_for_index(part->outer_radius, ((int)b * 16 + style) * 3 + size, &rim) &&
+                part->key == rim.key) {
+                *out = rim;
+                return 1;
+            }
+        }
+        break;
+    }
+    return 0;
+}
+
+int cd_rim_outer(const CareerData *cd, const char *car)
+{
+    if (!cd || !car || !*car) return 0;
+    uint32_t key = cd_hash(car);
+    for (int i = 0; i < cd->nstock_paint && i < 64; ++i)
+        if (cd->stock_paint[i].car == key) return cd->stock_paint[i].outer_radius;
+    return 0;
+}
+
 /* 0x634994–0x634a43 joins part +12 to a 36-byte descriptor. Each
  * object has four LOD words. The draw path uses A for the showroom. */
 static uint32_t visual_model_a(const uint8_t *model, unsigned piece,
@@ -549,6 +610,7 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
             int at = cd->nstock_paint++;
             cd->stock_paint[at].car = cd_hash(model);
             cd->stock_paint[at].type = (uint8_t)((i-8)/0x890);
+            cd->stock_paint[at].outer_radius = row[0xdc];
             cd->stock_paint[at].suspension[0] = rdf(row + 0x714);
             cd->stock_paint[at].suspension[1] = rdf(row + 0x718);
             cd->stock_paint[at].paint = rd32(row + 0x84c);
@@ -640,7 +702,9 @@ static void parse_visual_parts(CareerData *cd, const uint8_t *buf, size_t len,
                 if (row[4] == 50 && key == cd_hash("REMAP")) remap = value != 0;
                 if (row[4] == 50 && key == cd_hash("NUMREMAPCOLOURS") && value <= 3) part.colours = (uint8_t)value;
                 if (row[4] == 50 && key == cd_hash("NUMCOLOURS")) part.full = value == 64;   /* 0x50ef10 */
-                if (row[4] == 50 && key == cd_hash("LANGUAGEHASH")) part.language = value;
+                if ((row[4] == 50 || row[4] == 28) && key == cd_hash("LANGUAGEHASH")) part.language = value;
+                if (row[4] == 28 && key == 0xeb0101e2u) part.inner_radius = value <= 255 ? (uint8_t)value : 0;
+                if (row[4] == 28 && key == 0xce7d8db5u) part.outer_radius = value <= 255 ? (uint8_t)value : 0;
                 if (row[4] == 28 && key == 0x10c98090u) part.texture = value;
                 if (row[4] == 28 && key == 0x931ff82eu) part.spinner_texture = value;
                 if (row[4] != 50 || key != 0xfd35fe70u || value >= ss / 4) continue;

@@ -3,8 +3,9 @@
 #include "../src/audio.c"
 #include "../src/sfx_game.c"
 #include "audio_capture_mono.h"
-static void count_music(void *user, int16_t *out, int frames, float gain) {
+static int count_music(void *user, int16_t *out, int frames, float gain) {
     (void)out; (void)gain; *(int *)user += frames;
+    return 0;
 }
 
 /* The same synthetic game stream must be independent of callback boundaries. */
@@ -40,6 +41,25 @@ static void nitrous_sample_test(void) {
     assert(audio_nitrous_live_sample(&fresh,0,1,1));
     assert(audio_nitrous_live_sample(&fresh,0,0,1));
 }
+static void rival_host_test(SDL_AudioDeviceID device) {
+    SfxGame g={0}; g.rate=44100; g.mix=sfx_player_create(g.rate); assert(g.mix);
+    g_sfx_game=&g; opp_voices=1; opp_fresh=3072;
+    g.rival_turbo[0].enabled=1; opp_voice[0].motor.gear=4;
+    audio_replay(device,1);
+    assert(!g.rival_turbo[0].enabled && !opp_voice[0].motor.gear);
+    opp_voice[0].motor.gear=3; audio_replay(device,2);
+    assert(!opp_voice[0].motor.gear);
+    audio_replay(device,0);
+    assert(g.rival_turbo[0].enabled && opp_voice[0].motor.gear==4 && opp_fresh==3072);
+    audio_menu_only(device,1);
+    assert(!g.rival_turbo[0].enabled && !opp_voice[0].motor.gear);
+    audio_menu_only(device,0);
+    g.rival_turbo[0].enabled=1; opp_voice[0].motor.gear=2;
+    AudioSink sink={silent_sink,NULL}; audio_attach_sink(device,&sink);
+    assert(!g.rival_turbo[0].enabled && !opp_voice[0].motor.gear);
+    audio_attach_sink(device,NULL);
+    g_sfx_game=NULL; opp_voices=opp_fresh=0; sfx_player_destroy(g.mix);
+}
 static void nitrous_host_test(SDL_AudioDeviceID device) {
     int16_t pcm[4096],out[128];for(int i=0;i<4096;i++)pcm[i]=4000;
     SfxGame g={0};g.rate=44100;g.mix=sfx_player_create(g.rate);assert(g.mix);g.nos_bus=1;
@@ -56,29 +76,29 @@ static void nitrous_host_test(SDL_AudioDeviceID device) {
     audio_nitrous_input(device,1,1,0);
     assert(g_nitrous_active && g_nitrous_variant);
     for(int i=0;i<8;i++){memset(out,0,sizeof out);sfg_render(&g,&in,out,128);}
-    assert(g.nos_on && g.nos_bank==1);
+    assert(g.burn[0].on && g.burn[0].bank==1);
     audio_nitrous_input(device,1,1,1);
-    assert(!g_nitrous_active && !g.nos_dirty && sfx_active(g.mix,keep));
+    assert(!g_nitrous_active && !g.burn[0].dirty && sfx_active(g.mix,keep));
     in.nitrous_active=0;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(!g.nos_fading && sfx_active(g.mix,keep));
+    assert(!g.burn[0].fading && sfx_active(g.mix,keep));
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
     audio_menu_only(device,1);
-    assert(!g_nitrous_active && !g.nos_dirty && sfx_active(g.mix,keep));
+    assert(!g_nitrous_active && !g.burn[0].dirty && sfx_active(g.mix,keep));
     audio_menu_only(device,0);
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
     AudioSink sink={silent_sink,NULL};audio_attach_sink(device,&sink);
-    assert(!g_nitrous_active && !g.nos_dirty && sfx_active(g.mix,keep));
+    assert(!g_nitrous_active && !g.burn[0].dirty && sfx_active(g.mix,keep));
     audio_attach_sink(device,NULL);
     audio_nitrous_input(device,1,1,0);
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
     SfxGame live=g;
-    audio_replay(device,1);assert(g.present && !g.nos_dirty);
+    audio_replay(device,1);assert(g.present && !g.burn[0].dirty);
     in.nitrous_variant=0;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(g.nos_on && g.nos_bank==0);
-    audio_menu_only(device,1);assert(!g.nos_dirty && !g.nos_on);
-    audio_menu_only(device,0);audio_replay(device,2);assert(!g.nos_on);
+    assert(g.burn[0].on && g.burn[0].bank==0);
+    audio_menu_only(device,1);assert(!g.burn[0].dirty && !g.burn[0].on);
+    audio_menu_only(device,0);audio_replay(device,2);assert(!g.burn[0].on);
     audio_replay(device,0);
-    assert(!memcmp(&g,&live,sizeof g) && g.nos_bank==1 && sfx_active(g.mix,keep));
+    assert(!memcmp(&g,&live,sizeof g) && g.burn[0].bank==1 && sfx_active(g.mix,keep));
     sfg_nitrous_reset(&g);sfx_player_destroy(g.mix);g_sfx_game=NULL;
 }
 int main(void) {
@@ -130,7 +150,7 @@ int main(void) {
     /* Event capture cannot race with callback consumption. */
     audio_tick_impact();audio_impact(.3f);g_hit=0;assert(audio_tick_impact()==.3f && audio_tick_impact()==0);
     g_sfx_game=NULL;sfx_player_destroy(sg.mix);
-    nitrous_sample_test();nitrous_host_test(device);
+    nitrous_sample_test();nitrous_host_test(device);rival_host_test(device);
     SDL_CloseAudioDevice(device);SDL_Quit();
     puts("replay-audio-test: Slow bus timing/partitions, music, seek reset, pause and live voices: ok");
     return 0;

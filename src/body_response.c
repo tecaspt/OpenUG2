@@ -12,7 +12,7 @@ int body_selection(int state,unsigned selector){return (state==0||state==2)&&sel
 void body_select(BodyMotion*m,const BodyCar*c,int selected){if(m->adjusted&&!selected)m->angular_momentum[2]/=c->yaw_scale;m->adjusted=selected;}
 float body_inverse_yaw(const BodyMotion*m,const BodyCar*c){float yaw=m->adjusted?(float)((double)c->inertia[2]*c->yaw_scale):c->inertia[2];return (float)(1/(double)yaw);}
 BodyMode body_mode(int state,int session_status,float throttle,int contacts,float fz){int enabled=state==0||state==2;return (BodyMode){.curve=enabled,.stabilize=enabled&&!(session_status==4&&(throttle>.3f||(contacts==4&&fabsf(fz)>.15f)))};}
-float body_torque_limit(int role,const float limits[2],float speed,float sigma,float Lz){float limit=limits[role!=0];if(role&&limit==0){if(speed<1)sigma=0;if((double)sigma*Lz<0&&fabsf(sigma)>.1f)limit=20;}return limit;}
+float body_torque_limit(int stability_off,const float limits[2],float speed,float sigma,float Lz){float limit=limits[stability_off!=0];if(stability_off&&limit==0){if(speed<1)sigma=0;if((double)sigma*Lz<0&&fabsf(sigma)>.1f)limit=20;}return limit;}
 float body_damping(float w){static const float y[6]={.05f,.05f,.25f,.7f,2,5};if(w<=0)return y[0];if(w>=10)return y[5];int k=(int)(w/2);double t=((double)w-2*k)/2;return (float)(y[k]+t*((double)y[k+1]-y[k]));}
 void body_angular_derivative(const float L[3],const float T[3],float w,float z,const BodyMode*mode,float out[3]){
  double damping=(mode->curve?body_damping(w):0)+(mode->stabilize?2*(double)z:0);for(int k=0;k<3;k++)out[k]=(float)(T[k]-damping*L[k]);
@@ -35,8 +35,9 @@ void body_opposing(ResBody*b,const BodyMotion*m,int state,int contact_count){flo
 
 /* Rest classifier 0x5992b0, applied by 0x5a5e20 after every substep (0x5b04d0): awake above 0.7 m/s or
  * rad/s (0x7a1a60/64), on a slope whose axis z exceeds 0.15 (0x7a1a68), with throttle above 0.3 in gear
- * (0x78758c) or while the placement timer runs (0x5ebfa0); below that it settles by 0.95 per substep
- * (0x7a1a5c) and sleeps under 0.25 (0x7a1a70/74). Not ported: hydraulics and the attached-wheel count. */
+ * (0x78758c) or while placement or hydraulic motion holds it awake (caller).
+ * Below that it settles by 0.95 per substep (0x7a1a5c) and sleeps under 0.25
+ * (0x7a1a70/74). The attached-wheel count remains a host input. */
 BodyRest body_rest_state(const float v[3],const float w[3],const ResBasis*b,int contacts,float throttle,int neutral,int held_awake,BodyRest previous){
  double speed=magnitude(v),spin=magnitude(w);
  if(throttle>.3f&&!neutral&&contacts>0)return BODY_AWAKE;

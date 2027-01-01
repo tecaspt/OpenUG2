@@ -1,10 +1,20 @@
 /* sfx_game.c -- see sfx_game.h. */
 #include "sfx_game.h"
+#include "stitch_events.h"
+#include "data_path.h"
 #include "sfx_play.h"
 #include "pe_image.h"
 #include "traffic_sound.h"
 #include "mix_levels.h"
 #include "road_sound.h"
+#include "rival_turbo.h"
+#include "rival_turbo_level.h"
+#include "wind_audio.h"
+#include "rain_host.h"
+#include "horn_audio.h"
+#include "hydraulic_audio.h"
+#include "pass_audio.h"
+#include "traffic_effects.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,6 +25,11 @@
 #define SFG_BANK_SKID   "SOUND/SKIDS/SKID_PAV_MB.abk"              /* 5 loops (start rms == end rms) */
 #define SFG_BANK_ROAD   "SOUND/IG_GLOBAL/ROADNOISE_00_MB.abk"      /* loops 0,1,4,5,6; one-shot bumps 7..13 */
 #define SFG_BANK_SCRAPE "SOUND/IG_GLOBAL/FX_Misc_MB.abk"
+#define SFG_BANK_RAIN   "SOUND/IG_GLOBAL/FX_Rain_MB.abk"
+#define SFG_BANK_WIND   "SOUND/IG_GLOBAL/WIND_00_MB.abk"
+#define SFG_BANK_HORN   "SOUND/IG_GLOBAL/ENV_COMMON_MB.abk"
+#define SFG_BANK_PASS   "SOUND/IG_GLOBAL/MB_Stitch_Whoosh.abk"
+#define SFG_BANK_HYDRAULIC "SOUND/NOS/Hydraulics_00_MB.abk"
 #define SFG_SKID_LOOP   0      /* [inferred] plain pavement slide */
 #define SFG_ROAD_LOOP   4      /* [inferred] the quietest steady loop = smooth asphalt */
 #define SFG_SHIFT_UP    0      /* [inferred] */
@@ -29,7 +44,7 @@
 #define SFG_IMPACT_GAP  0.08f  /* seconds between two impact one-shots */
 #define SFG_MAX_IMPACTS 128
 
-#define SFG_EVENTS 289
+#define SFG_EVENTS STITCH_COLLISION_COUNT
 #define SFG_PENDING 96
 #define SFG_PAIRS 128
 
@@ -72,10 +87,43 @@ typedef struct {
 enum { TC_SPOOL_RPM_GAIN, TC_PRESSURE_PITCH, TC_PRESSURE_GAIN, TC_INPUT_GAIN,
        TC_STATE_GAIN, TC_RELEASE_JITTER, TC_RELEASE_PITCH, TC_SPOOL_PITCH, TC_BLEND };
 
+/* One car's burning bottle. */
+typedef struct {
+    int on, bank, voice[2], fading, dirty;
+    uint64_t elapsed, released;
+} SfgBurn;
+
+typedef struct {
+    SfxPlayer *pan, *center;
+    RivalTurbo turbo;
+    int bank, enabled, voice[2], release, release_index;
+    float release_pitch, release_jitter;
+    RivalSustain sustain;
+    unsigned seed;
+} SfgRivalTurbo;
+
+typedef struct {
+    int enabled;
+    SfgRivalTyreInput input;
+    TysSide side;
+    int voice[TYS_LAYERS], quiet[TYS_LAYERS];
+} SfgRivalTyre;
+
 struct SfxGame {
     SfxPlayer *mix;
     struct SfxGame *present;
     uint32_t rate;
+    WindAudio wind;
+    RainAudio rain;
+    RainHost rain_host;
+    HornAudio horn;
+    HydraulicAudio hydraulic;
+    int hydraulic_on,hydraulic_started;
+    PassAudio pass;
+    TrafficEffects traffic;
+    int traffic_on;
+    float wind_mps;
+    int wind_on, wind_view, wind_zone;
     SfxBank bimpact, bskid, broad, bscrape;
     int have_impact, have_skid, have_road, have_shift, have_scrape;
     SfxClip impact[SFG_MAX_IMPACTS]; int nimpact;
@@ -88,11 +136,13 @@ struct SfxGame {
     int have_road_map, vroad_side[2], road_side_index[2];
     SfgNitrous nos[2];
     SfgTurbo turbo[TURBO_COUNT];
+    SfgRivalTurbo rival_turbo[SFG_RIVALS];
+    SfgRivalTyre rival_tyre[SFG_RIVALS];
     int turbo_voice[2], turbo_release[4], turbo_bank, turbo_on;
     float turbo_hiload, turbo_previous_pressure;
-    float nos_bus;
-    int nos_on, nos_bank, nos_voice[2], nos_fading, nos_dirty;
-    uint64_t nos_elapsed, nos_release_elapsed;
+    float nos_bus, turbo_bus[3]; /* steady, ordinary release, high release */
+    float rival_nos_bus;
+    SfgBurn burn[1 + SFG_RIVALS];   /* the player's bottle, then the opponents' */
     TrsCurve scrape_volume, scrape_pitch, scrape_wander_pitch, scrape_wander_gain;
     SfgWander wander_pitch, wander_gain;
     float scrape_static_gain;
@@ -101,14 +151,110 @@ struct SfxGame {
     TysSide tyre_side[2][2]; int vtyre[2][2][TYS_LAYERS], tyre_quiet[2][2][TYS_LAYERS], tyre_playing[2];
     int vskid[2], vroad, vscrape, last_gear, skid_quiet[2];
     uint32_t since_impact, seed;
-    SfgEvent event[SFG_EVENTS];
+    SfgEvent event[SFG_EVENTS], pass_event[STITCH_PASS_COUNT];
     SfgPending pending[SFG_PENDING];
     unsigned variant[9];
     SfgRouting routing;
     int builtin, builtin_event[2][4][4];
     SfgPair pair[SFG_PAIRS];
-    int have_events;
+    int have_events, have_pass_events;
 };
+
+/* A rival has a positional bus for continuous sounds and a centered release.
+ * Each pool borrows the same decoded clips. Failed allocations silence only their slot. */
+static void rival_players_create(SfxGame *g) {
+    memset(g->rival_turbo, 0, sizeof g->rival_turbo);
+    memset(g->rival_tyre, 0, sizeof g->rival_tyre);
+    for (int i=0;i<SFG_RIVALS;i++) {
+        g->rival_turbo[i].pan=sfx_player_create(g->rate);
+        g->rival_turbo[i].center=sfx_player_create(g->rate);
+    }
+}
+static void rival_players_destroy(SfxGame *g) {
+    for (int i=0;i<SFG_RIVALS;i++) {
+        sfx_player_destroy(g->rival_turbo[i].pan);
+        sfx_player_destroy(g->rival_turbo[i].center);
+    }
+}
+
+void sfg_wind_update(SfxGame *g, int active, float mps, int view, int zone, int reset) {
+    if (!g) return;
+    if (reset && g->wind.clock_started) wind_audio_reset(&g->wind);
+    if (reset) rain_host_reset(&g->rain_host,&g->rain);
+    g->wind_on=active;
+    g->wind_mps=mps;
+    g->wind_view=view;
+    g->wind_zone=zone;
+}
+
+void sfg_wind_render(SfxGame *g, const WindMix *map, int boosted, float *out, int frames, int channels, float gain) {
+    if (!g || !g->wind_on) return;
+    g->wind.control.traffic_db=g->traffic_on ? g->traffic.wind_db : 0;
+    wind_audio_render(&g->wind,map,g->wind_mps,g->wind_view,boosted,g->wind_zone,out,frames,channels,gain);
+}
+
+void sfg_rain_pause(SfxGame *g) {
+    if (g) rain_host_pause(&g->rain);
+}
+
+void sfg_rain_update(SfxGame *g,const RainMix *map,int boosted,float master,float effects,
+                     float engine,float intensity,float dt) {
+    if (!g) return;
+    if (!g->wind_on) { rain_host_pause(&g->rain); return; }
+    RainMixInput in={.speed_mps=g->wind_mps,.master=master,.effects=effects,.engine=engine,
+                     .boosted=boosted,.zone=g->wind_zone};
+    rain_host_tick(&g->rain_host,&g->rain,map,in,g->wind_view,intensity,dt);
+}
+
+void sfg_rain_render(SfxGame *g,float *out,int frames,int channels,float gain) {
+    if (!g) return;
+    rain_audio_render(&g->rain,out,frames,channels,g->wind_on ? gain : 0);
+}
+
+void sfg_traffic_update(SfxGame *g,const TrafficSoundFrame *frame,const HornMix *horn,
+                        const PassMix *passing,float dt,int reset) {
+    if (!g || g->present) return;
+    if (reset && g->traffic.initialized) {
+        horn_audio_reset(&g->horn);
+        pass_audio_reset(&g->pass);
+        /* The shared six-way sequence continues across race changes. */
+        g->traffic=(TrafficEffects){.variants=g->traffic.variants};
+    }
+    if (!horn || !horn->distance.loaded || !g->horn.rate) horn=NULL;
+    if (!passing || !passing->distance.loaded || !g->pass.rate) passing=NULL;
+    g->traffic_on=(horn || passing) && traffic_frame_valid(frame,dt);
+    if (g->traffic_on) {
+        traffic_effects_tick(&g->traffic,frame,horn,passing,dt);
+        pass_audio_update(&g->pass,g->traffic.pass);
+    }
+}
+
+void sfg_traffic_render(SfxGame *g,float *out,int frames,int channels,float gain) {
+    if (!g || !g->traffic_on) return;
+    horn_audio_render(&g->horn,g->traffic.request,out,frames,channels,gain);
+    pass_audio_render(&g->pass,g->traffic.pass,out,frames,channels,gain);
+}
+
+void sfg_hydraulic_update(SfxGame *g,const int status[4],unsigned force,int level,int reset) {
+    if (!g || g->present || !g->hydraulic.rate) return;
+    if (reset && g->hydraulic_started) {
+        hydraulic_audio_reset(&g->hydraulic);
+        g->hydraulic_started=0;
+    }
+    g->hydraulic_on=status!=NULL;
+    if (status) {
+        g->hydraulic_started=1;
+        hydraulic_audio_update(&g->hydraulic,status,force,level);
+    }
+}
+
+void sfg_hydraulic_render(SfxGame *g,float *out,int frames,int channels,float gain) {
+    if (!g || g->present || !g->hydraulic_on || !g->hydraulic.rate) return;
+    int active=g->hydraulic.bouncing;
+    for (int i=0;i<HYD_INSTANCES && !active;i++)
+        active=g->hydraulic.motion[i].graph.direction!=0;
+    if (active) hydraulic_audio_render(&g->hydraulic,out,frames,channels,gain);
+}
 
 int sfg_replay(SfxGame *g, int mode) {
     if (!g) return 1;
@@ -117,15 +263,28 @@ int sfg_replay(SfxGame *g, int mode) {
         SfxPlayer *mix = sfx_player_create(g->rate);
         if (!save || !mix) { free(save); sfx_player_destroy(mix); return 0; }
         *save = *g; g->present = save; g->mix = mix;
+        rival_players_create(g);
+        wind_audio_replay(&g->wind,g->rate);
+        rain_audio_replay(&g->rain,g->rate);
+        g->rain_host=(RainHost){0};
+        /* Replays have no traffic or hydraulic events. Leave the live players and their
+         * cursors in the saved game until the race resumes. */
+        memset(&g->hydraulic,0,sizeof g->hydraulic);
+        g->hydraulic_on=g->hydraulic_started=0;
+        memset(&g->horn,0,sizeof g->horn);
+        memset(&g->pass,0,sizeof g->pass);
+        memset(&g->traffic,0,sizeof g->traffic);
+        g->traffic_on=0;
     }
     if (mode && g->present) {
+        sfg_rivals_reset(g);
+        sfg_wind_update(g,0,0,0,WIND_OPEN,1);
         sfx_stop_all(g->mix); g->vskid[0] = g->vskid[1] = g->vroad = g->vscrape = g->last_gear = 0;
         g->skid_quiet[0] = g->skid_quiet[1] = 0; g->since_impact = g->rate;
         memset(g->vtyre, 0, sizeof g->vtyre); memset(g->tyre_quiet, 0, sizeof g->tyre_quiet); memset(g->tyre_side, 0, sizeof g->tyre_side);
         g->vroad_side[0]=g->vroad_side[1]=0;
         g->road_side_index[0]=g->road_side_index[1]=-1;
-        g->nos_on=g->nos_fading=g->nos_dirty=g->nos_voice[0]=g->nos_voice[1]=0;
-        g->nos_elapsed=g->nos_release_elapsed=0;
+        memset(g->burn,0,sizeof g->burn);
         g->turbo_voice[0]=g->turbo_voice[1]=g->turbo_on=0;
         memset(g->turbo_release,0,sizeof g->turbo_release);
         g->turbo_hiload=g->turbo_previous_pressure=0;
@@ -137,6 +296,9 @@ int sfg_replay(SfxGame *g, int mode) {
     }
     if (!mode && g->present) {
         SfxGame *save = g->present;
+        rival_players_destroy(g);
+        wind_audio_replay_end(&g->wind);
+        rain_audio_destroy(&g->rain);
         sfx_player_destroy(g->mix); *g = *save; free(save);
     }
     return 1;
@@ -257,44 +419,73 @@ static int turbo_parse(SfgTurbo *v, const SfxBank *bank)
     return 1;
 }
 
-static int nitrous_mix_parse(const unsigned char *d,size_t n,float *gain)
+/* Player map, relative to its engine. Voice IDs need not be consecutive or
+ * stored in playback order. Only publish a complete, unambiguous entry. */
+static int player_mix_gain(const unsigned char *d,size_t n,unsigned output,unsigned voice,float *gain)
 {
-    float engine,output;
-    if (!d || n<0x18 || !mix_output_db(d,n,1,0,&engine) || !mix_output_db(d,n,1,4,&output)) return 0;
-    size_t base=pe_u32(d+0x14);
-    if (base>n || n-base<24) return 0;
+    float engine,level;
+    if (!d || !gain || n<0x34 || output>15 || voice>255) return 0;
+    size_t base=pe_u32(d+0x14), next=pe_u32(d+0x18);
+    if (next && (next<=base || next>n)) return 0;
+    if (next) n=next;
+    if (base>n || n-base<32) return 0;
+    if (!mix_output_db(d,n,1,0,&engine) || !mix_output_db(d,n,1,output,&level)) return 0;
     size_t at=pe_u32(d+base+20);
     if (at>n-base) return 0;
     size_t pos=base+at;
-    while (pos<=n && n-pos>=4) {
+    while (n-pos>=4) {
         uint32_t rec=pe_u32(d+pos),count=rec&15u;
         if (rec>>28!=0xe || (rec>>16&255)!=1 || count>(n-pos-4)/4) return 0;
-        if ((rec>>8&15)==4) {
+        if ((rec>>8&15)==output) {
+            int found=0;
+            float relative=0;
             for (unsigned i=0;i<count;i++) {
                 uint32_t slot=pe_u32(d+pos+4+i*4);
                 if (slot>>28!=0xe) return 0;
-                if ((slot>>16&255)==0) {
-                    *gain=powf(10.0f,(output-engine+(float)(int16_t)slot/100.0f)/20.0f);
-                    return isfinite(*gain) && *gain>=0 && *gain<=2;
-                }
+                if ((slot>>16&255)!=voice) continue;
+                if (found) return 0;
+                found=1;
+                relative=level-engine+(float)(int16_t)slot/100.0f;
             }
-            return 0;
+            if (!found) return 0;
+            float value=powf(10.0f,relative/20.0f);
+            if (!isfinite(value) || value>2) return 0;
+            *gain=value;
+            return 1;
         }
         pos+=4*(count+1);
     }
     return 0;
 }
-static int load_nitrous_mix(SfxGame *g,const char *root)
+
+/* A missing turbo route keeps the old unity input. The nitrous bank has its
+ * own availability rule and does not depend on the three turbo slots. */
+static int player_mix_apply(SfxGame *g,const unsigned char *data,size_t len)
+{
+    float turbo[3];
+    if (player_mix_gain(data,len,3,0,&turbo[0]) &&
+        player_mix_gain(data,len,3,1,&turbo[1]) &&
+        player_mix_gain(data,len,3,2,&turbo[2]))
+        memcpy(g->turbo_bus,turbo,sizeof turbo);
+    /* The opponents' map lists their sounds as engine, turbo, nitrous, tyres, stereo: one voice in output 2. */
+    float engine,level,voice;
+    if (mix_output_db(data,len,1,0,&engine) && mix_output_db(data,len,2,2,&level) && mix_destination_gain(data,len,2,2,0,&voice))
+        g->rival_nos_bus=fminf(1,powf(10,(level-engine)/20)*voice);
+    return player_mix_gain(data,len,4,0,&g->nos_bus);
+}
+
+static int load_player_mix(SfxGame *g,const char *root)
 {
     char path[1024];
+    for (int i=0;i<3;i++) g->turbo_bus[i]=1;
     if (snprintf(path,sizeof path,"%s/SOUND/MIXMAPS/MAPOUTPUT.mxb",root)>=(int)sizeof path) return 0;
-    FILE *f=fopen(path,"rb");if (!f) return 0;
+    FILE *f=n2_data_fopen(path,"rb");if (!f) return 0;
     if (fseek(f,0,SEEK_END)) { fclose(f);return 0; }
     long len=ftell(f);
     if (len<64 || len>1024*1024 || fseek(f,0,SEEK_SET)) { fclose(f);return 0; }
     unsigned char *data=malloc((size_t)len);if (!data) { fclose(f);return 0; }
-    int ok=fread(data,1,(size_t)len,f)==(size_t)len && nitrous_mix_parse(data,(size_t)len,&g->nos_bus);
-    free(data);fclose(f);return ok;
+    int have_nos=fread(data,1,(size_t)len,f)==(size_t)len && player_mix_apply(g,data,(size_t)len);
+    free(data);fclose(f);return have_nos;
 }
 
 /* Seven graph references identify the scrape volume, pitch and player.
@@ -379,53 +570,16 @@ static int load_scrape_mix(SfxGame *g, const char *root)
 
 static uint32_t rnd(SfxGame *g) { g->seed = g->seed * 1664525u + 1013904223u; return g->seed >> 8; }
 
-static unsigned le16(const unsigned char *p) { return p[0] | (unsigned)p[1] << 8; }
-static uint32_t le32(const unsigned char *p) { return le16(p) | (uint32_t)le16(p + 2) << 16; }
-
-/* The two top-level 0x8003b500 containers hold collision and whoosh events.
- * Validate the complete chunk before publishing any collision definitions. */
-static int load_events(SfxGame *g, const char *root)
+static unsigned load_events(SfxGame *g,const char *root)
 {
-    char path[1024]; unsigned char header[8], event[20], layer[16];
-    if (snprintf(path, sizeof path, "%s/GLOBAL/InGameCommon.bun", root) >= (int)sizeof path) return 0;
-    FILE *f = fopen(path, "rb");
+    char path[1024];
+    int n=snprintf(path,sizeof path,"%s/GLOBAL/InGameCommon.bun",root);
+    if (n<0 || (size_t)n>=sizeof path) return 0;
+    FILE *f=fopen(path,"rb");
     if (!f) return 0;
-    int count = 0, ok = 1;
-    while (fread(header, 1, 8, f) == 8) {
-        uint32_t type = le32(header), size = le32(header + 4);
-        if (size > 64u * 1024u * 1024u) { ok = 0; break; }
-        if (type != 0x8003b500u) {
-            if (fseek(f, (long)size, SEEK_CUR)) { ok = 0; break; }
-            continue;
-        }
-        uint32_t remain = size;
-        while (remain) {
-            if (remain < 36 || fread(header, 1, 8, f) != 8 || le32(header) != 0x3b502u || le32(header + 4) != 20 ||
-                fread(event, 1, 20, f) != 20 || fread(header, 1, 8, f) != 8) { ok = 0; break; }
-            remain -= 36;
-            unsigned id = le16(event + 6), kind = event[8], n = event[9];
-            uint32_t bytes = le32(header + 4);
-            if (le32(header) != 0x3b503u || n > SFG_EVENT_LAYERS || bytes != n * 16u || bytes > remain ||
-                (kind == 0 && (id >= SFG_EVENTS || g->event[id].valid))) { ok = 0; break; }
-            SfgEvent parsed = {0}; parsed.name_hash=le32(event); parsed.volume = le16(event + 4); parsed.count = (uint8_t)n; parsed.valid = 1;
-            for (unsigned i = 0; i < n; i++) {
-                if (fread(layer, 1, 16, f) != 16) { ok = 0; break; }
-                SfgLayer *l = &parsed.layer[i];
-                l->sample = layer[0]; l->bank = layer[1]; l->gain = (uint16_t)le16(layer + 2);
-                l->pitch = (uint16_t)le16(layer + 4); l->delay = (uint16_t)le16(layer + 6);
-                l->angle = (uint16_t)le16(layer + 8); l->gain_variance = (uint16_t)le16(layer + 10);
-                l->pitch_variance = (int16_t)le16(layer + 12); l->flags[0] = layer[14]; l->flags[1] = layer[15];
-            }
-            if (!ok) break;
-            remain -= bytes;
-            if (kind == 0) { g->event[id] = parsed; count++; }
-        }
-        if (!ok) break;
-    }
-    if (ferror(f)) ok = 0;
+    unsigned flags=stitch_read(f,g->event,g->pass_event);
     fclose(f);
-    if (!ok || count != SFG_EVENTS) { memset(g->event, 0, sizeof g->event); return 0; }
-    return 1;
+    return flags;
 }
 
 int sfg_wall_class(float forward_normal_dot)
@@ -600,15 +754,6 @@ int sfg_collision_event(const SfxGame *g, int id, SfgEvent *out)
     *out = g->event[id]; return 1;
 }
 
-/* The original random primitive divides its current state before advancing it. */
-static unsigned collision_random(SfxGame *g, unsigned limit)
-{
-    if (!limit) return 0;
-    unsigned r = g->seed % limit, x = g->seed ^ 0x1d872b41u, y = (x >> 5) ^ x;
-    g->seed = (y << 27) ^ y ^ x;
-    return r;
-}
-
 static int collision_play(SfxGame *g, int cls, int material, float momentum)
 {
     if (!g || !g->have_impact || !g->have_events || cls < 0 || cls >= 9) return 0;
@@ -623,9 +768,8 @@ static int collision_play(SfxGame *g, int cls, int material, float momentum)
     for (unsigned i = 0; i < ev->count; i++) {
         const SfgLayer *l = &ev->layer[i];
         if (l->bank != 0 || l->sample >= g->nimpact || !g->impact[l->sample].pcm) continue;
-        int gain = (int)l->gain - (int)collision_random(g, l->gain_variance);
-        int pv = l->pitch_variance; if (pv < 0) pv = -pv;
-        int pitch = (int)l->pitch - (int)collision_random(g, (unsigned)pv);
+        int gain, pitch;
+        stitch_variation(&g->seed,l,&gain,&pitch);
         gain = gain > 0 ? (int)(((int64_t)parent_gain * gain) >> 15) : 0;
         if (gain > 32767) gain = 32767;
         if (pitch < 0) pitch = 0;
@@ -669,6 +813,7 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate)
     g->road_side_index[0]=g->road_side_index[1]=-1;
     g->mix = sfx_player_create(out_rate);
     if (!g->mix) { free(g); return NULL; }
+    rival_players_create(g);
     if (open_bank(&g->bimpact, dataroot, SFG_BANK_IMPACT)) {
         g->have_impact = 1;
         for (int i = 0; i < g->bimpact.count && g->nimpact < SFG_MAX_IMPACTS; i++) {
@@ -687,7 +832,34 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate)
     }
     if (open_bank(&g->bscrape, dataroot, SFG_BANK_SCRAPE))
         g->have_scrape=scrape_graph(g) && load_scrape_mix(g,dataroot);
-    g->have_events = load_events(g, dataroot);
+    SfxBank wind={0};
+    if (open_bank(&wind,dataroot,SFG_BANK_WIND)) {
+        wind_audio_create(&g->wind,&wind,out_rate);
+        sfx_bank_close(&wind);
+    }
+    SfxBank rain={0};
+    if (open_bank(&rain,dataroot,SFG_BANK_RAIN)) {
+        rain_audio_create(&g->rain,&rain,out_rate);
+        sfx_bank_close(&rain);
+    }
+    SfxBank environment={0};
+    if (open_bank(&environment,dataroot,SFG_BANK_HORN)) {
+        horn_audio_create(&g->horn,&environment,out_rate);
+        sfx_bank_close(&environment);
+    }
+    SfxBank hydraulic={0};
+    if (open_bank(&hydraulic,dataroot,SFG_BANK_HYDRAULIC)) {
+        hydraulic_audio_create(&g->hydraulic,&hydraulic,out_rate);
+        sfx_bank_close(&hydraulic);
+    }
+    unsigned events=load_events(g,dataroot);
+    g->have_events=(events&STITCH_COLLISIONS)!=0;
+    g->have_pass_events=(events&STITCH_PASSES)!=0;
+    SfxBank passing={0};
+    if (g->have_pass_events && open_bank(&passing,dataroot,SFG_BANK_PASS)) {
+        pass_audio_create(&g->pass,&passing,g->pass_event,out_rate);
+        sfx_bank_close(&passing);
+    }
     builtin_rules(g);
     if (open_bank(&g->bskid, dataroot, SFG_BANK_SKID))
         g->have_skid = sfx_clip_from_bank(&g->skid, &g->bskid, SFG_SKID_LOOP);
@@ -707,7 +879,7 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate)
                 if (!sfx_clip_from_bank(&g->road_clips[i],&g->broad,g->road_map.sample[i])) g->have_road_map=0;
         }
     }
-    if (load_nitrous_mix(g,dataroot)) {
+    if (load_player_mix(g,dataroot)) {
         const char *path[2]={"SOUND/NOS/Nitrous_00_MB.abk","SOUND/NOS/Nitrous_01_MB.abk"};
         for (int i=0;i<2;i++) if (open_bank(&g->nos[i].bank,dataroot,path[i])) nitrous_parse(&g->nos[i]);
     }
@@ -749,6 +921,12 @@ void sfg_destroy(SfxGame *g)
 {
     if (!g) return;
     sfg_replay(g, 0);
+    rival_players_destroy(g);
+    wind_audio_destroy(&g->wind);
+    rain_audio_destroy(&g->rain);
+    horn_audio_destroy(&g->horn);
+    hydraulic_audio_destroy(&g->hydraulic);
+    pass_audio_destroy(&g->pass);
     sfx_player_destroy(g->mix);   /* voices first: they borrow the clips */
     for (int i = 0; i < g->nimpact; i++) sfx_clip_free(&g->impact[i]);
     sfx_clip_free(&g->skid); sfx_clip_free(&g->road);
@@ -771,7 +949,11 @@ unsigned sfg_groups(const SfxGame *g)
     if (!g) return 0;
     return (g->have_impact ? SFG_HAS_IMPACT : 0u) | (g->have_skid ? SFG_HAS_SKID : 0u) |
            (g->have_road ? SFG_HAS_ROAD : 0u) | (g->have_shift ? SFG_HAS_SHIFT : 0u) |
-           (g->have_scrape && rules_available(g) ? SFG_HAS_SCRAPE : 0u);
+           (g->have_scrape && rules_available(g) ? SFG_HAS_SCRAPE : 0u) |
+           (g->wind.dry_loaded || g->wind.weather_loaded ? SFG_HAS_WIND : 0u) |
+           (g->horn.rate ? SFG_HAS_HORN : 0u) | (g->pass.rate ? SFG_HAS_PASS : 0u) |
+           (g->hydraulic.rate ? SFG_HAS_HYDRAULIC : 0u) |
+           (g->rain.rate ? SFG_HAS_RAIN : 0u);
 }
 
 int sfg_turbo_available(const SfxGame *g, int bank)
@@ -789,64 +971,196 @@ static float nitrous_gain(float setting,float authored,float envelope,float samp
 }
 void sfg_nitrous_reset(SfxGame *g)
 {
-    if (!g || !g->nos_dirty) return;
+    int dirty=0;
+    for (int k=0;g && k<=SFG_RIVALS;k++) dirty|=g->burn[k].dirty;
+    if (!dirty) return;
     for (int bank=0;bank<2;bank++)
         for (int clip=0;clip<4;clip++) sfx_stop_clip(g->mix,&g->nos[bank].clip[clip]);
-    g->nos_on=g->nos_fading=g->nos_dirty=g->nos_voice[0]=g->nos_voice[1]=0;
-    g->nos_elapsed=g->nos_release_elapsed=0;
+    memset(g->burn,0,sizeof g->burn);
 }
-static void nitrous_update(SfxGame *g,const SfgInput *in,int frames,float master)
+/* k: 0 the player, 1.. an opponent. */
+static int burn_wanted(const SfgInput *in,int k)
 {
-    int requested=in->nitrous_variant!=0;
-    int on=in->nitrous_active && g->nos[requested].loaded;
-    if (on && (!g->nos_on || requested!=g->nos_bank)) {
-        g->nos_dirty=1;
-        for (int i=0;i<2;i++) { sfx_stop(g->mix,g->nos_voice[i]);g->nos_voice[i]=0; }
-        g->nos_bank=requested;g->nos_elapsed=g->nos_release_elapsed=0;g->nos_fading=0;
+    return k?in->rival_nos[k-1].active && in->rival_nos[k-1].gain>0:in->nitrous_active;
+}
+static void nitrous_update(SfxGame *g,const SfgInput *in,int k,int frames,float master)
+{
+    SfgBurn *b=&g->burn[k];
+    int requested=k?in->rival_nos[k-1].variant!=0:in->nitrous_variant!=0;
+    int on=burn_wanted(in,k) && g->nos[requested].loaded;
+    float setting=clamp01(master*(k?g->rival_nos_bus*clamp01(in->rival_nos[k-1].gain):g->nos_bus));
+    if (on && (!b->on || requested!=b->bank)) {
+        b->dirty=1;
+        for (int i=0;i<2;i++) { sfx_stop(g->mix,b->voice[i]);b->voice[i]=0; }
+        b->bank=requested;b->elapsed=b->released=0;b->fading=0;
         SfgNitrous *v=&g->nos[requested];
-        float setting=clamp01(master*g->nos_bus);
         sfx_play(g->mix,&v->clip[0],nitrous_gain(setting,v->gain[0],1,v->sample_gain[0]),1,0);
-    } else if (!on && g->nos_on) {
-        SfgNitrous *v=&g->nos[g->nos_bank];
-        float setting=clamp01(master*g->nos_bus);
+    } else if (!on && b->on) {
+        SfgNitrous *v=&g->nos[b->bank];
         sfx_play(g->mix,&v->clip[1],nitrous_gain(setting,v->gain[1],1,v->sample_gain[1]),1,0);
-        g->nos_fading=1;g->nos_release_elapsed=0;
+        b->fading=1;b->released=0;
     }
-    g->nos_on=on;
-    if (!on && !g->nos_fading) return;
-    SfgNitrous *v=&g->nos[g->nos_bank];
+    b->on=on;
+    if (!on && !b->fading) return;
+    SfgNitrous *v=&g->nos[b->bank];
     uint64_t delay=(uint64_t)v->delay_ms*g->rate/1000;
     uint64_t env=(uint64_t)v->envelope_ms*g->rate/1000;
     uint64_t pitchspan=(uint64_t)v->pitch_ms*g->rate/1000;
-    float setting=clamp01(master*g->nos_bus);
     for (int i=0;i<2;i++) {
         uint64_t lag=i?delay:0;
-        if (g->nos_elapsed<lag) continue;
-        uint64_t age=g->nos_elapsed-lag;
+        if (b->elapsed<lag) continue;
+        uint64_t age=b->elapsed-lag;
         float a=clamp01((float)age/(float)env);
-        if (!on && g->nos_release_elapsed>lag) {
-            uint64_t held=g->nos_elapsed-g->nos_release_elapsed;
+        if (!on && b->released>lag) {
+            uint64_t held=b->elapsed-b->released;
             a=clamp01((float)held/(float)env) *
-              (1.0f-clamp01((float)(g->nos_release_elapsed-lag)/(float)env));
+              (1.0f-clamp01((float)(b->released-lag)/(float)env));
         }
         float pitch=v->pitch_base+v->pitch_target*clamp01((float)age/(float)pitchspan)+(i?v->pitch_offset:0);
-        if (!sfx_active(g->mix,g->nos_voice[i]) && (on || a>0))
-            g->nos_voice[i]=sfx_play(g->mix,&v->clip[i+2],0,pitch,1);
-        sfx_set(g->mix,g->nos_voice[i],nitrous_gain(setting,v->gain[2],a,v->sample_gain[i+2]),pitch);
+        if (!sfx_active(g->mix,b->voice[i]) && (on || a>0))
+            b->voice[i]=sfx_play(g->mix,&v->clip[i+2],0,pitch,1);
+        sfx_set(g->mix,b->voice[i],nitrous_gain(setting,v->gain[2],a,v->sample_gain[i+2]),pitch);
     }
-    g->nos_elapsed+=(unsigned)frames;
+    b->elapsed+=(unsigned)frames;
     if (!on) {
-        g->nos_release_elapsed+=(unsigned)frames;
-        if (g->nos_release_elapsed>=env+delay) {
-            for (int i=0;i<2;i++) { sfx_stop(g->mix,g->nos_voice[i]);g->nos_voice[i]=0; }
-            g->nos_fading=0;
+        b->released+=(unsigned)frames;
+        if (b->released>=env+delay) {
+            for (int i=0;i<2;i++) { sfx_stop(g->mix,b->voice[i]);b->voice[i]=0; }
+            b->fading=0;
         }
     }
 }
 
-/* The graph inputs are evaluated once per audio block. Outer pressure and
- * gain still use the host's existing approximation; curves and samples are
- * from the selected bank. A release uses the pressure just before lift-off. */
+/* Bank input and pressure curves shared by steady and release voices. */
+static float turbo_graph_base(const SfgTurbo *v, int state, float setting, float pressure) {
+    float base=trs_curve(&v->curve[TC_STATE_GAIN],state)*trs_curve(&v->curve[TC_INPUT_GAIN],setting)/32767.0f;
+    base*=trs_curve(&v->curve[TC_PRESSURE_GAIN],pressure)/32767.0f;
+    return base;
+}
+static float turbo_graph_release(const SfgTurbo *v, int state, float setting, float pressure) {
+    float release=trs_curve(&v->curve[TC_STATE_GAIN],state)*
+        trs_curve(&v->curve[TC_INPUT_GAIN],setting)/32767.0f;
+    release*=trs_curve(&v->curve[TC_PRESSURE_GAIN],pressure)/(32767.0f*32767.0f);
+    return release;
+}
+static void turbo_spool(SfxPlayer *mix, int voice[2], const SfgTurbo *v, float setting, float p, float rpm) {
+    float base=turbo_graph_base(v,0,setting,p);
+    float gain=base*trs_curve(&v->curve[TC_SPOOL_RPM_GAIN],rpm)/(32767.0f*32767.0f);
+    float pitch=(4096.0f+trs_curve(&v->curve[TC_SPOOL_PITCH],rpm)+trs_curve(&v->curve[TC_PRESSURE_PITCH],p))/4096.0f;
+    float blend=clamp01(trs_curve(&v->curve[TC_BLEND],rpm*v->blend_scale)/32767.0f);
+    for (int i=0;i<2;i++) {
+        int k=i?4:0;
+        float level=gain*(i?1-blend:blend)*v->sample_gain[k];
+        if (!sfx_active(mix,voice[i])) voice[i]=sfx_play(mix,&v->clip[k],0,pitch,1);
+        sfx_set(mix,voice[i],level,pitch);
+    }
+}
+
+static void rival_clear(SfgRivalTurbo *r) {
+    if (!r->enabled) return;
+    SfxPlayer *pan=r->pan, *center=r->center;
+    if (pan) for (int i=0;i<2;i++) sfx_stop(pan,r->voice[i]);
+    if (center) sfx_stop(center,r->release);
+    memset(r,0,sizeof *r); r->pan=pan; r->center=center;
+}
+static void rival_tyre_clear(SfxGame *g, int k) {
+    SfgRivalTyre *t=&g->rival_tyre[k];
+    if (!t->enabled) return;
+    SfxPlayer *pan=g->rival_turbo[k].pan;
+    for (int i=0;i<TYS_LAYERS;i++) sfx_stop(pan,t->voice[i]);
+    memset(t,0,sizeof *t);
+}
+void sfg_rivals_reset(SfxGame *g) {
+    if (!g) return;
+    for (int i=0;i<SFG_RIVALS;i++) { rival_clear(&g->rival_turbo[i]); rival_tyre_clear(g,i); }
+}
+void sfg_rival_tyre_update(SfxGame *g, int k, const SfgRivalTyreInput *in) {
+    if (!g || k<0 || k>=SFG_RIVALS) return;
+    if (!in || !g->rival_turbo[k].pan || in->bank<0 || in->bank>=TYS_BANKS ||
+        !g->tyre_bank[in->bank].loaded || (in->loose!=0 && in->loose!=1) ||
+        !isfinite(in->spin) || in->spin<0 || in->spin>1 ||
+        !isfinite(in->limit) || in->limit<0 || in->limit>1 ||
+        !isfinite(in->side) || in->side<0 || in->side>1 ||
+        !isfinite(in->speed) || in->speed<0 ||
+        !isfinite(in->gain[0]) || !isfinite(in->gain[1]) || !isfinite(in->gain[2]) ||
+        in->gain[0]<0 || in->gain[1]<0 || in->gain[2]<0) { rival_tyre_clear(g,k); return; }
+    SfgRivalTyre *t=&g->rival_tyre[k];
+    if (t->enabled && t->input.bank!=in->bank) rival_tyre_clear(g,k);
+    t->enabled=1; t->input=*in;
+}
+void sfg_rival_update(SfxGame *g, int k, const SfgRivalInput *in) {
+    if (!g || k<0 || k>=SFG_RIVALS) return;
+    SfgRivalTurbo *r=&g->rival_turbo[k];
+    if (!in || !in->enabled || !sfg_turbo_available(g,in->bank) || !r->pan || !r->center ||
+        !(rival_turbo_level(in->bank,0)>0) ||
+        !isfinite(in->torque) || in->torque<0 || in->torque>100 || !isfinite(in->demand) ||
+        in->demand<0 || in->demand>100 || !isfinite(in->dt) || in->dt<=0 || in->rpm<0 ||
+        (in->shifting!=0 && in->shifting!=1) ||
+        !isfinite(in->gain[0]) || !isfinite(in->gain[1]) || !isfinite(in->gain[2]) ||
+        in->gain[0]<0 || in->gain[1]<0 || in->gain[2]<0) { rival_clear(r); return; }
+    if (r->enabled && r->bank!=in->bank) rival_clear(r);
+    if (!r->enabled) { r->bank=in->bank; r->enabled=1; r->seed=0x5f3759dfu+(unsigned)k; }
+    RivalTurboFrame f;
+    int done=r->turbo.state==2 && !sfx_active(r->center,r->release);
+    if (!rival_turbo_step(&r->turbo,in->torque,in->rpm,in->demand,in->shifting,done,in->dt,&f)) { rival_clear(r); return; }
+    SfgTurbo *v=&g->turbo[r->bank]; float rpm=fminf(10000,(float)in->rpm);
+    float p=(float)(int)(f.share*1024.f);
+    float sustain=rival_turbo_sustain(&r->sustain,f.share,in->dt);
+    float setting=clamp01(in->gain[0]*rival_turbo_level(r->bank,0)*f.share*sustain)*32767.f;
+    if (setting>0 || r->voice[0] || r->voice[1])
+        turbo_spool(r->pan,r->voice,v,setting,p,rpm);
+    if (f.release_start) {
+        sfx_stop(r->center,r->release); r->release=0;
+        r->seed=r->seed*1664525u+1013904223u; unsigned random=(r->seed>>8)%31u;
+        r->seed=r->seed*1664525u+1013904223u;
+        r->release_index=f.high_release?2+(int)((r->seed>>8)%2u):1;
+        r->release_jitter=(100u-random)/100.f;
+        r->release_pitch=(trs_curve(&v->curve[TC_RELEASE_PITCH],(float)f.held_rpm)+trs_curve(&v->curve[TC_RELEASE_JITTER],(float)random))/4096.f;
+    }
+    if (f.release_start || sfx_active(r->center,r->release)) {
+        int state=r->release_index==1?1:2;
+        float held=f.held_share, hp=(float)(int)(held*1024.f);
+        float lift=clamp01(in->gain[state]*rival_turbo_level(r->bank,state)*held*f.envelope)*32767.f;
+        float level=turbo_graph_release(v,state,lift,hp)*r->release_jitter*v->sample_gain[r->release_index];
+        if (f.release_start && in->gain[state]>0)
+            r->release=sfx_play(r->center,&v->clip[r->release_index],level,r->release_pitch,0);
+        else if (!f.release_start) sfx_set(r->center,r->release,level,r->release_pitch);
+    }
+}
+int sfg_rival_render(SfxGame *g, int k, int16_t *pan, int16_t *center, int n) {
+    if (!g || k<0 || k>=SFG_RIVALS || n<=0) return 0;
+    SfgRivalTurbo *r=&g->rival_turbo[k]; SfgRivalTyre *t=&g->rival_tyre[k];
+    if (t->enabled && pan && r->pan && g->rate) {
+        const TysBank *bank=&g->tyre_bank[t->input.bank];
+        TyreControls controls={t->input.spin,t->input.limit,t->input.side};
+        TysOut layer[TYS_LAYERS];
+        tys_step(bank,&t->side,&controls,t->input.speed,t->input.loose,0,(float)n/g->rate,layer);
+        for (int i=0;i<TYS_LAYERS;i++) {
+            int *voice=&t->voice[i];
+            if (layer[i].on) {
+                const TysLayer *l=&bank->r->layer[i];
+                float level=t->input.gain[l->input]*layer[i].gain;
+                if (level>0 && !sfx_active(r->pan,*voice))
+                    *voice=sfx_play(r->pan,&g->tyre_clip[t->input.bank][l->sample],0,layer[i].pitch,1);
+                if (sfx_active(r->pan,*voice)) sfx_set(r->pan,*voice,level,layer[i].pitch);
+                t->quiet[i]=0;
+            } else if (sfx_active(r->pan,*voice)) {
+                if (t->quiet[i]++==0) sfx_set(r->pan,*voice,0,1);
+                else { sfx_stop(r->pan,*voice); *voice=0; }
+            }
+        }
+    }
+    int active=r->enabled && (r->voice[0] || r->voice[1] || sfx_active(r->center,r->release));
+    if (t->enabled) for (int i=0;i<TYS_LAYERS && !active;i++) active=sfx_active(r->pan,t->voice[i]);
+    if (!active) return 0;
+    if (pan && r->pan) sfx_mix_s16(r->pan,pan,n);
+    if (center && r->center) sfx_mix_s16(r->center,center,n);
+    return 1;
+}
+
+/* The continuous input scales with live pressure. The two release slots
+ * use pressure held before lift-off. These gains precede the bank's input
+ * curve, separate from its pressure curve. Pressure timing is approximate. */
 static void turbo_update(SfxGame *g, const SfgInput *in, int frames)
 {
     int on=in->turbo_present && sfg_turbo_available(g,in->turbo_bank);
@@ -860,27 +1174,18 @@ static void turbo_update(SfxGame *g, const SfgInput *in, int frames)
     g->turbo_bank=in->turbo_bank;g->turbo_on=1;
     SfgTurbo *v=&g->turbo[g->turbo_bank];
     float rpm=fminf(10000,fmaxf(0,in->turbo_rpm));
-    float setting=clamp01(in->turbo_gain)*32767.0f;
+    float volume=clamp01(in->turbo_gain);
+    float setting=clamp01(volume*g->turbo_bus[0]*pressure)*32767.0f;
     float p=pressure*1024.0f;
-    float base=trs_curve(&v->curve[TC_STATE_GAIN],0)*trs_curve(&v->curve[TC_INPUT_GAIN],setting)/32767.0f;
-    base*=trs_curve(&v->curve[TC_PRESSURE_GAIN],p)/32767.0f;
-    float gain=base*trs_curve(&v->curve[TC_SPOOL_RPM_GAIN],rpm)/(32767.0f*32767.0f);
-    float pitch=(4096.0f+trs_curve(&v->curve[TC_SPOOL_PITCH],rpm)+trs_curve(&v->curve[TC_PRESSURE_PITCH],p))/4096.0f;
-    float blend=clamp01(trs_curve(&v->curve[TC_BLEND],rpm*v->blend_scale)/32767.0f);
-    for (int i=0;i<2;i++) {
-        int k=i?4:0;
-        float level=gain*(i?1-blend:blend)*v->sample_gain[k];
-        if (!sfx_active(g->mix,g->turbo_voice[i])) g->turbo_voice[i]=sfx_play(g->mix,&v->clip[k],0,pitch,1);
-        sfx_set(g->mix,g->turbo_voice[i],level,pitch);
-    }
+    turbo_spool(g->mix,g->turbo_voice,v,setting,p,rpm);
     g->turbo_hiload=fmaxf(load,g->turbo_hiload-4.5f*(float)frames/g->rate);
     if (g->turbo_hiload>.7f && load<.15f && rpm>2400) {
         float held=g->turbo_previous_pressure;
         unsigned random=rnd(g)%31u;
         int index=held>.75f ? 2+(int)(rnd(g)%2u) : 1;
-        float release=trs_curve(&v->curve[TC_STATE_GAIN],index==1?1:2)*
-            trs_curve(&v->curve[TC_INPUT_GAIN],setting)/32767.0f;
-        release*=trs_curve(&v->curve[TC_PRESSURE_GAIN],held*1024.0f)/(32767.0f*32767.0f);
+        int state=index==1?1:2;
+        float lift=clamp01(volume*g->turbo_bus[state]*held)*32767.0f;
+        float release=turbo_graph_release(v,state,lift,held*1024.0f);
         release*=((float)(100u-random)/100.0f)*v->sample_gain[index];
         float release_pitch=(trs_curve(&v->curve[TC_RELEASE_PITCH],rpm)+
                              trs_curve(&v->curve[TC_RELEASE_JITTER],(float)random))/4096.0f;
@@ -1056,15 +1361,17 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
     int offset = 0;
     while (offset < n) {
         unsigned span = (unsigned)(n - offset);
-        if (master>0 && (in->nitrous_active || g->nos_on || g->nos_fading)) {
-            unsigned step=64u-(unsigned)(g->nos_elapsed%64u);
+        for (int k=0;k<=SFG_RIVALS && master>0;k++) {
+            const SfgBurn *b=&g->burn[k];
+            if (!burn_wanted(in,k) && !b->on && !b->fading) continue;
+            unsigned step=64u-(unsigned)(b->elapsed%64u);
             if (span>step) span=step;
-            if (g->nos_on || g->nos_fading) {
-                const SfgNitrous *v=&g->nos[g->nos_bank];
+            if (b->on || b->fading) {
+                const SfgNitrous *v=&g->nos[b->bank];
                 uint64_t delay=(uint64_t)v->delay_ms*g->rate/1000;
-                if (g->nos_elapsed<delay && span>delay-g->nos_elapsed) span=(unsigned)(delay-g->nos_elapsed);
-                if (!in->nitrous_active && g->nos_fading && g->nos_release_elapsed<delay && span>delay-g->nos_release_elapsed)
-                    span=(unsigned)(delay-g->nos_release_elapsed);
+                if (b->elapsed<delay && span>delay-b->elapsed) span=(unsigned)(delay-b->elapsed);
+                if (!burn_wanted(in,k) && b->fading && b->released<delay && span>delay-b->released)
+                    span=(unsigned)(delay-b->released);
             }
         }
         for (int i = 0; i < SFG_PENDING; i++) if (g->pending[i].used) {
@@ -1085,7 +1392,7 @@ void sfg_render(SfxGame *g, const SfgInput *in, int16_t *out, int n)
             float pitch=(trs_curve(&g->scrape_pitch,graph)+wander_value(wp))/4096.0f;
             sfx_set(g->mix,g->vscrape,master*scrape_gain*g->scrape_static_gain*volume*wander_gain,pitch);
         }
-        if (master>0) nitrous_update(g,in,(int)span,master);
+        for (int k=0;k<=SFG_RIVALS && master>0;k++) nitrous_update(g,in,k,(int)span,master);
         sfx_mix_s16(g->mix, out + offset, (int)span);
         if (sfx_active(g->mix,g->vscrape)) {
             wander_advance(g,&g->wander_pitch,&g->scrape_wander_pitch,span);
@@ -1104,5 +1411,5 @@ int sfg_tyre_voices(const SfxGame *g)
 }
 int sfg_voices(const SfxGame *g)
 {
-    return g ? (sfg_tyre_voices(g) + sfx_active(g->mix, g->vskid[0]) + sfx_active(g->mix, g->vskid[1]) + sfx_active(g->mix, g->vroad) + sfx_active(g->mix,g->vroad_side[0]) + sfx_active(g->mix,g->vroad_side[1]) + sfx_active(g->mix,g->nos_voice[0]) + sfx_active(g->mix,g->nos_voice[1]) + sfx_active(g->mix, g->vscrape)) : 0;
+    return g ? (sfg_tyre_voices(g) + sfx_active(g->mix, g->vskid[0]) + sfx_active(g->mix, g->vskid[1]) + sfx_active(g->mix, g->vroad) + sfx_active(g->mix,g->vroad_side[0]) + sfx_active(g->mix,g->vroad_side[1]) + sfx_active(g->mix,g->burn[0].voice[0]) + sfx_active(g->mix,g->burn[0].voice[1]) + sfx_active(g->mix, g->vscrape)) : 0;
 }

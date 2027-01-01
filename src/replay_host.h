@@ -14,6 +14,7 @@ typedef struct {
     AiCar *cars; int count;                     /* the other cars, in the caller's slots */
     int braking, nitrous, lights;               /* the player's */
     ReplayFx fx;
+    float spinner_phase[4];                    /* player hubs, unwrapped radians */
     float rpm, load, nitro_glow; int gear;                  /* the player's engine, for its sound */
 } ReplayPose;
 ReplayHost *rh_create(const char *data_root);

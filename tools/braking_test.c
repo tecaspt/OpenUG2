@@ -116,9 +116,18 @@ static void boundaries(void) {
     drv_frame_begin(&d,&pedal,.016f,-1);
     eq("engine deadzone","engine",d.throttle,0);eq("engine deadzone","brake",d.brake,.1f);
     eq("engine deadzone","front request",d.brakes.frame.service[0],.3f);
-    /* Newly locked player rear wheels use pre-decision kv for sliding, then
+    /* Stability off selects the rear speed multiplier independently of driver. */
+    for(int player=0;player<=1;player++)for(int off=0;off<=1;off++){
+        d=fixture();d.tune.is_player=player;d.tune.stability_off=off;
+        d.wheel[2].omega=0;env=d.env;drv_couple(&d,&env,NULL,NULL);
+        eq("stability setting","rear cap",d.force_long[2],off?-3.4:-4);
+    }
+    d=fixture();d.tune=(DrvTune){0};d.tune.grip_q=1;
+    d.wheel[2].omega=0;env=d.env;drv_couple(&d,&env,NULL,NULL);
+    eq("zeroed tune stability on","rear cap",d.force_long[2],-4);
+    /* Newly locked rear wheels use pre-decision kv for sliding, then
      * current lock/spin for the independent final cap. */
-    d=fixture();d.tune.is_player=1;d.brakes.car.rear_share=1;
+    d=fixture();d.tune.stability_off=1;d.brakes.car.rear_share=1;
     pedal=(DrvInput){.brake=1,.gear_cmd=1};drv_frame_begin(&d,&pedal,.016f,-1);
     d.wheel[2].omega=2;d.wheel[2].w_long=2;env=d.env;
     drv_couple(&d,&env,NULL,NULL);
@@ -127,7 +136,7 @@ static void boundaries(void) {
     eq("new rear lock","final cap uses new lock",d.force_long[2],-4);
     /* Conversely an incoming lock can release while its sliding force uses
      * the incoming multiplier; the final cap uses the unlocked multiplier. */
-    d=fixture();d.tune.is_player=1;
+    d=fixture();d.tune.stability_off=1;
     assert(drv_brakes_supply(&d,&d.brakes.car,4,0,1)==0);
     d.wheel[2].omega=0;env=d.env;drv_couple(&d,&env,NULL,NULL);
     exact("rear release","unlocked",d.brakes.locked[2],0);

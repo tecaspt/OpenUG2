@@ -5,9 +5,22 @@
 #define OPENUG2_OPPONENT_AUDIO_H
 #include "ai.h"
 #include "audio.h"
+#include "rival_motor.h"
+#include "rival_tyre.h"
+
+/* A slot can be zero on direct entry to Free Run, or left over from a
+ * previous race. Only a second car on the current grid shares the mix. */
+static inline int opponent_spatial(int racing, int count, int second_slot, int replay) {
+    return !replay && !(racing && second_slot >= 0 && second_slot < count);
+}
 
 /* transmitted: real remote drivetrain targets, with the usual opponent spatial mix. */
-typedef struct { const char *name; const AiCar *car; int present, transmitted; float revs, load; } OpponentCar;
+typedef struct {
+    const char *name; const AiCar *car;
+    int present, transmitted;
+    float revs, load;
+    const RivalTyrePose *tyres;
+} OpponentCar;
 /* Split screen: cars[index] is player two's own car. It is heard as a player's engine: at the player's level, without
  * distance, and with the revs and load of its real drivetrain. NULL or index -1 = no second player. */
 typedef struct { int index; float revs, load, skid; const TyreNoise *tyres; float mps; } OpponentLocal;
@@ -25,10 +38,25 @@ static inline float opponent_revs(OpsDrive *d, const AiCar *c, float dt) {
     float f = ops_drive_step(d, top, gears, c->spd * PHYS_TICKRATE, c->braking, dt);
     return fmaxf(0, (f - idle) / (1 - idle));
 }
-/* look: the camera's view direction. player: the player's car position. */
+/* Use the change over the last physics step, including contacts. */
+static inline RivalMotion opponent_motion(const AiCar *c, int mode, int staged) {
+    float vx = c->vel[0] * PHYS_TICKRATE, vy = c->vel[1] * PHYS_TICKRATE, vz = c->ride.vz;
+    float speed = sqrtf(vx*vx + vy*vy + vz*vz);
+    const float *p = c->previous_mps;
+    float change = speed - sqrtf(p[0]*p[0] + p[1]*p[1] + p[2]*p[2]);
+    /* The host steers by yaw per tick. Infer the front angle from curvature.
+     * Both forward travel and yaw use the same tick, so their ratio needs no time scale. */
+    float base = c->support.ax[0] - c->support.ax[2];
+    float steer = c->spd && base > 0 ? atanf(base * c->turn_rate / c->spd) * (180 / 3.14159265f) : 0;
+    return (RivalMotion){.speed=speed, .change=change, .steering=steer, .top_mps=c->sound_reference_mps,
+                         .gears=c->powertrain.gearbox[0].gear_count, .mode=mode, .staged=staged,
+                         .nitrous=!staged && c->nos.active};
+}
+/* look: the camera's view direction. player: the player's car position.
+ * A negative mode suppresses live motion effects in replay and scripted scenes. */
 static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *dataroot, const OpponentCar *cars, int n,
                                         const float cam[3], const float look[3], const float player[3], float dt,
-                                        const OpponentLocal *local) {
+                                        const OpponentLocal *local, int mode, int staged) {
     static OpsDrive drive[OPS_VOICES];
     g_skid2 = local && local->index >= 0 && dt > 0 ? local->skid : 0;
     g_tyre_sides = local && local->index >= 0 ? 1 : 2;
@@ -38,21 +66,33 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
     for (int k = 0; k < n; k++) name[k] = cars[k].name;
     n = audio_opponents_select(adev, dataroot, name, n);
     const OpsMix *mix = audio_opponent_mix(dataroot);
+    const OpsMix *nos = audio_opponent_nitrous_mix();
+    const OpsMix *turbo = audio_opponent_turbo_mix();
+    const OpsMix *tyres = audio_opponent_tyre_mix();
+    RivalMotion motion[OPS_VOICES] = {0};
+    float boost[OPS_VOICES] = {0};
     float level = powf(10, mix->level_db / 20);
+    /* Publish the bearing, engine, bottle and live effects as a single frame.
+     * Bank selection and file reads have already finished. */
+    if (adev) SDL_LockAudioDevice(adev);
     for (int k = 0; k < n; k++) {
         const AiCar *c = cars[k].car;
         if (!cars[k].present || !(dt > 0)) {
-            if (!cars[k].present) { drive[k] = (OpsDrive){0}; audio_opponent_pan(k, 0); audio_opponent_set(k, 0, 0, 0, 1, OPS_CUTOFF_OPEN); }
+            if (!cars[k].present) audio_opponent_tyre(k,NULL,0,0,dt);
+            if (!cars[k].present) { drive[k] = (OpsDrive){0}; audio_opponent_pan(k, 0); audio_opponent_nitrous(k, 0, 0, 0); audio_opponent_set(k, 0, 0, 0, 1, OPS_CUTOFF_OPEN); }
             continue;
         }
         if (local && local->index == k) {
             drive[k] = (OpsDrive){0};
+            audio_opponent_tyre(k,NULL,0,0,dt);
             audio_opponent_pan(k, 0);
+            audio_opponent_nitrous(k, 0, 0, 0);
             audio_opponent_set(k, fminf(1, fmaxf(0, local->revs)), local->load, 1, 1, OPS_CUTOFF_OPEN);
             continue;
         }
         float dx = c->pos[0] - cam[0], dy = c->pos[1] - cam[1], camera_m = hypotf(dx, dy);
-        float from = mix->from_player ? hypotf(c->pos[0] - player[0], c->pos[1] - player[1]) : camera_m;
+        float player_m = hypotf(c->pos[0] - player[0], c->pos[1] - player[1]);
+        float from = mix->from_player ? player_m : camera_m;
         float bearing = atan2f(look[0] * dy - look[1] * dx, look[0] * dx + look[1] * dy);
         /* View right is cross(forward, world up), so positive cross is left. */
         audio_opponent_pan(k, g_audio_spatial_enabled ? -bearing : 0);
@@ -62,9 +102,22 @@ static inline void opponent_audio_frame(SDL_AudioDeviceID adev, const char *data
         float load = cars[k].transmitted ? cars[k].load : drive[k].load;
         if (cars[k].transmitted) drive[k].started = 1;
         drive[k].last_m = camera_m;
-        audio_opponent_set(k, revs, load, level * ops_distance_gain(mix, from, fabsf(bearing)),
+        float near_ = ops_distance_gain(mix, from, fabsf(bearing));
+        audio_opponent_nitrous(k, c->nos.active && !cars[k].transmitted, c->nos.strong,
+                               ops_distance_gain(nos, nos->from_player ? player_m : camera_m, bearing));
+        const RivalTyrePose *pose = mode >= 0 && !staged && !cars[k].transmitted ? cars[k].tyres : NULL;
+        audio_opponent_tyre(k,pose,mode==RIVAL_DRIFT,
+                            ops_distance_gain(tyres,tyres->from_player ? player_m : camera_m,bearing),dt);
+        if (mode >= 0 && !cars[k].transmitted && c->has_powertrain && c->powertrain.has_secondary_torque &&
+            c->sound_reference_mps > 0) {
+            motion[k] = opponent_motion(c, mode, staged);
+            boost[k] = ops_distance_gain(turbo, turbo->from_player ? player_m : camera_m, bearing);
+        }
+        audio_opponent_set(k, revs, load, level * near_,
                            ops_doppler(drive[k].opening), ops_cutoff(camera_m));
     }
+    audio_opponent_turbos(motion, boost, n, dt);
+    if (adev) SDL_UnlockAudioDevice(adev);
 }
 /* cars: every traffic slot, always in the same order; look and player as above. */
 static inline void traffic_audio_frame(SDL_AudioDeviceID adev, const char *dataroot, const OpponentCar *cars, int n,

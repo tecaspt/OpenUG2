@@ -131,9 +131,13 @@ int main(void) {
     g_career.st.config[1].car.body_kit = 4;
     source = FEM_CAR_STOCK;
     assert(!selected_car_baseline("MIATA") && !selected_car_loan("MIATA"));
-    out = custom; selected_car_visual("MIATA", &out);
+    GarageRequest request = {.action = GAR_PREVIEW, .slot = N2_PART_FRONT, .config = custom};
+    cr_visual_request_config(selected_car_career("MIATA"), &g_career.cd, &request, &out);
     assert(out.car.body_kit == 1);
+    /* A stock lookup must leave the caller's custom configuration alone. */
+    memcpy(&out, &custom, sizeof out);
     assert(car_look_saved(NULL, "MIATA", &out) == ST_E_NOTFOUND);
+    assert(!memcmp(&out, &custom, sizeof out));
     assert(!selected_car_career("MIATA") && !career_drv_upgrade("MIATA", &upgrade));
     source = FEM_CAR_CUSTOM;
     assert(!selected_car_baseline("MIATA") && !selected_car_loan("MIATA"));

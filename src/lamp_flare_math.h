@@ -46,10 +46,15 @@ static inline LampGains lamp_flare_gains(int type3, int headlights, int brake) {
     return g;
 }
 
+/* Player brake lamps use the processed service brake and grid hold. */
+static inline int lamp_player_braking(float service_brake, int grid_held) {
+    return grid_held || service_brake > 0.05f;
+}
+
 /* Brake-lamp state from brake input, 0x5f62b0-0x5f6343: on above 0.05;
    object types 2 and 4 hold it 0.5 s after the last press. */
 static inline int lamp_flare_brake_on(float brake, float now, float *last_press, int hold_type) {
-    if (brake > 0.05f) { *last_press = now; return 1; }
+    if (lamp_player_braking(brake, 0)) { *last_press = now; return 1; }
     return hold_type && *last_press >= 0.0f && now - *last_press <= 0.5f;
 }
 #endif

@@ -22,6 +22,8 @@ typedef struct SfxSample {
     uint32_t sample_volume; /* tag 0x0e; default 127 */
     uint32_t data_off;    /* tag 0x88, relative to the bank */
     int      decodable;   /* 1 if this library can decode it */
+    uint32_t loop_start, loop_end; /* inclusive sample indices when both tags are present */
+    unsigned loop_tags;   /* bit 0 start, bit 1 end, bit 2 duplicate */
 } SfxSample;
 
 typedef struct SfxBank {

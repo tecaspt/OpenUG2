@@ -441,15 +441,69 @@ static void test_car_costs(void) {
     for (int i = 0; i < 3; i++) {
         uint8_t row[0x890] = {0};
         snprintf((char *)row, 32, "CAR_%d", i);
+        row[0xdc]=(uint8_t)(i==0?25:0);
         uint32_t cost = i == 0 ? 18000 : i == 1 ? 10000000 : UINT32_MAX;
         for (int k = 0; k < 4; k++) row[0x87c + k] = (uint8_t)(cost >> (8 * k));
         put(&b, row, sizeof row);
     }
     end(&b, chunk);
+    size_t db=begin(&b,0x80034602u), c=begin(&b,0x34604);
+    for(int i=0;i<4;i++) {
+        u32(&b,100+i);u8(&b,i==2?29:28);u8(&b,32);u8(&b,0);u8(&b,0);
+        u16(&b,0);u16(&b,i==3?0xffff:i==1?4:0);u16(&b,0);
+    }
+    end(&b,c);c=begin(&b,0x34606);pad(&b,4);end(&b,c);
+    c=begin(&b,0x3460c);u16(&b,3);u16(&b,0);u16(&b,1);u16(&b,2);
+    u16(&b,3);u16(&b,3);u16(&b,4);u16(&b,2);end(&b,c);
+    c=begin(&b,0x34605);
+    u32(&b,0xeb0101e2u);u32(&b,18);u32(&b,0xce7d8db5u);u32(&b,25);
+    u32(&b,hs("LANGUAGEHASH"));u32(&b,0x12345678);
+    u32(&b,0xeb0101e2u);u32(&b,256);u32(&b,0xce7d8db5u);u32(&b,999);end(&b,c);
+    c=begin(&b,0x3460a);u8(&b,0);pad(&b,3);u32(&b,0x98765432);pad(&b,12);u32(&b,0xffffffffu);pad(&b,12);end(&b,c);
+    end(&b,db);
     CHECK(cd_parse_globalb(&cd, b.p, b.n) == 3);
     CHECK(cd.nstock_paint == 3 && cd.stock_paint[0].car == hs("CAR_0"));
     CHECK(cd.stock_paint[0].price == 18000 && cd.stock_paint[1].price == 0 && cd.stock_paint[2].price == 0);
+    CHECK(cd.stock_paint[0].outer_radius == 25 && cd.stock_paint[1].outer_radius == 0);
+    CHECK(cd_rim_outer(&cd,"CAR_0")==25 && !cd_rim_outer(&cd,"CAR_1") && !cd_rim_outer(&cd,"UNKNOWN"));
+    CHECK(!cd_rim_outer(NULL,"CAR_0") && !cd_rim_outer(&cd,NULL) && !cd_rim_outer(&cd,""));
+    const CdVisualPart *a=cd_visual_part(&cd,100),*bad=cd_visual_part(&cd,101),*other=cd_visual_part(&cd,102);
+    CHECK(a && a->inner_radius==18 && a->outer_radius==25 && a->language==0x12345678 && a->model_a[0]==0x98765432);
+    CHECK(bad && !bad->inner_radius && !bad->outer_radius && bad->language==0x12345678);
+    CHECK(other && !other->inner_radius && !other->outer_radius && !other->language);
+    const CdVisualPart *missing=cd_visual_part(&cd,103);
+    CHECK(missing && !missing->inner_radius && !missing->outer_radius && !missing->language);
     free(b.p);
+}
+
+static void test_rim_identity(void) {
+    CdVisualPart p={.slot=28,.level=1,.group=hs("BBS"),.outer_radius=23};
+    CdRimIdentity out={"unchanged",-1,-1,0,0};char name[64];
+    CHECK(!cd_rim_for_index(0,0,&out) && !cd_rim_for_index(24,0,NULL));
+    CHECK(!cd_rim_for_index(34,1,&out) && !cd_rim_for_index(34,2,&out));
+    CHECK(!cd_rim_for_index(24,-1,&out) && !cd_rim_for_index(25,CD_RIM_COUNT,&out));
+    CHECK(cd_rim_for_index(24,CD_RIM_COUNT-1,&out) && out.key==hs("WORK_STYLE16_18_24"));
+    for(int i=0;i<3;i++) {
+        p.inner_radius=(uint8_t)(15+i);
+        snprintf(name,sizeof name,"BBS_STYLE02_%d_23",p.inner_radius);p.key=hs(name);
+        CHECK(cd_rim_identity(&p,&out) && !strcmp(out.brand,"BBS") && out.style==2 && out.index==(3*16+1)*3+i);
+    }
+    p.outer_radius=32;
+    for(int i=0;i<3;i++) {
+        p.inner_radius=(uint8_t)(20+2*i);snprintf(name,sizeof name,"BBS_STYLE16_%d_32",p.inner_radius);p.key=hs(name);
+        CHECK(cd_rim_identity(&p,&out) && out.style==16 && out.index==(3*16+15)*3+i);
+    }
+    p.outer_radius=34;p.inner_radius=26;p.group=hs("SPINNER");p.key=hs("SPINNER_STYLE01_26_34");
+    CHECK(cd_rim_identity(&p,&out) && !strcmp(out.brand,"SPINNER") && out.index==20*16*3);
+    CdRimIdentity saved=out;
+    CHECK(out.key==p.key && out.inner==26 && cd_rim_for_index(34,out.index,&out) && out.key==p.key);
+    p.inner_radius=25;CHECK(!cd_rim_identity(&p,&out) && !memcmp(&out,&saved,sizeof out));
+    p.inner_radius=26;p.key=hs("SPINNER_STYLE17_26_34");CHECK(!cd_rim_identity(&p,&out));
+    p.key=hs("SPINNER_STYLE01_26_34");p.group=hs("UNKNOWN");CHECK(!cd_rim_identity(&p,&out));
+    p.group=hs("SPINNER");p.slot=29;CHECK(!cd_rim_identity(&p,&out));
+    p.slot=28;p.level=0;CHECK(!cd_rim_identity(&p,&out));p.level=5;CHECK(!cd_rim_identity(&p,&out));
+    p.level=1;p.key=0;CHECK(!cd_rim_identity(&p,&out));
+    CHECK(!cd_rim_identity(NULL,&out) && !cd_rim_identity(&p,NULL) && !memcmp(&out,&saved,sizeof out));
 }
 
 static void test_empty_race_row(void) {
@@ -475,6 +529,7 @@ int main(void) {
     test_good();
     test_empty_race_row();
     test_car_costs();
+    test_rim_identity();
     test_errors();
     test_tune_desc();
     test_hoods_synthetic();

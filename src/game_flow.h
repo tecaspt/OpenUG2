@@ -31,12 +31,12 @@ typedef enum {
     GF_CMD_STOP_RACE, GF_CMD_CLOSE_MENU, GF_CMD_OPEN_MAIN, GF_CMD_OPEN_RESULTS, GF_CMD_ERROR
 } GfCmdKind;
 
-typedef struct GfCommand { GfCmdKind kind; char name[32]; int event_id, laps, difficulty; char message[96]; int drive_ready; } GfCommand;
+typedef struct GfCommand { GfCmdKind kind; char name[32]; int event_id, laps, difficulty; char message[96]; int drive_ready, restart; } GfCommand;
 
 /* state values (GameFlow.state) */
 enum {
     GF_IDLE = 0, GF_LOADING, GF_TRACK, GF_CAR, GF_FREE_STOP, GF_ARM, GF_ARM_CHECK, GF_CLOSE, GF_WAIT_RACE,
-    GF_RUNNING, GF_RESULTS, GF_QUIT_MAIN, GF_QUIT_STOP, GF_QUIT_READY, GF_QR_TRACK
+    GF_RUNNING, GF_RESULTS, GF_QUIT_MAIN, GF_QUIT_STOP, GF_QUIT_READY, GF_QR_TRACK, GF_RESTART
 };
 
 typedef struct GameFlow { int enabled, state; GfLaunch launch, last; float timer; int frames, drive_ready; } GameFlow;

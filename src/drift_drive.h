@@ -1,4 +1,4 @@
-/* Drift-only resources from the user's executable. No embedded handling tables. */
+/* Drift-only resources from the user's executable, or this project's own values when it cannot be read. */
 #ifndef OPENUG2_DRIFT_DRIVE_H
 #define OPENUG2_DRIFT_DRIVE_H
 #include <math.h>
@@ -52,8 +52,31 @@ static inline int drift_drive_parse(const unsigned char *exe,size_t n,DriftDrive
     }
     d.loaded=1;*out=d;return 1;
 }
-static inline float drift_yaw_curve(const DriftDriveData *d,int player,float x) {
-    const float (*p)[2]=d->yaw_curve[!!player];
+/* For a protected executable. These are our own round numbers, not the original's: one set for rear drive and
+ * one for the rest, fitted to how two cars slide in the running game (docs/parity/DRIFT-DRIVE.md).
+ * Upgrades do not change them. */
+static inline void drift_drive_builtin(DriftDriveData *out) {
+    DriftDriveData d={0};
+    for(int k=0;k<3;k++) {
+        const int rear=k==2;                  /* DRV_CLASS_C */
+        const float front_grip=1.05f,rear_grip=rear?1.06f:.96f,slide=1.07f;
+        for(int e=0;e<2;e++) {
+            float *p=d.profile[k]+11*e;
+            p[1]=rear?0:.04f;                 /* drive moved to the rear */
+            p[2]=p[3]=p[5]=1;p[4]=.94f;       /* aero, mass, turning inertia */
+            p[7]=front_grip;p[8]=rear_grip;p[9]=front_grip*slide;p[10]=rear_grip*slide;
+        }
+        for(int e=0;e<3;e++)d.yaw[k][e]=.25f;
+        d.rear_scale[k]=1;
+    }
+    static const float bump[7]={0,.5f,.87f,1,.87f,.5f,0};
+    for(int k=0;k<2;k++)for(int i=0;i<7;i++){d.yaw_curve[k][i][0]=i/6.0f;d.yaw_curve[k][i][1]=bump[i];}
+    d.rate_scale=148;
+    d.counter=d.rear=(DriftCurve){.count=2,.step=1,.value={1,1}};
+    d.loaded=1;*out=d;
+}
+static inline float drift_yaw_curve(const DriftDriveData *d,int type_two,float x) {
+    const float (*p)[2]=d->yaw_curve[!!type_two];
     if(x<=p[0][0])return p[0][1];
     for(int i=1;i<7;i++)if(x<p[i][0])return p[i-1][1]+(p[i][1]-p[i-1][1])*(x-p[i-1][0])/(p[i][0]-p[i-1][0]);
     return p[6][1];

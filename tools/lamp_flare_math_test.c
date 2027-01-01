@@ -21,7 +21,14 @@ int main(void) {
     assert(near(g.front,2)&&near(g.rear,16.85f)&&near(g.centre,8.425f)&&g.front_present);
     g=lamp_flare_gains(1,1,0);
     assert(near(g.front,1)&&near(g.rear,.85f));
+    assert(!lamp_player_braking(0,0));
+    assert(!lamp_player_braking(.05f,0));
+    assert(lamp_player_braking(nextafterf(.05f,1),0));
+    assert(lamp_player_braking(0,1));
+    assert(!lamp_player_braking(0,0)); /* grid released */
     float last=-1;
+    assert(!lamp_flare_brake_on(.05f,0,&last,1) && last<0);
+
     assert(lamp_flare_brake_on(.06f,1,&last,0)&&near(last,1));
     assert(!lamp_flare_brake_on(0,1.2f,&last,0));
     assert(lamp_flare_brake_on(0,1.4f,&last,1));

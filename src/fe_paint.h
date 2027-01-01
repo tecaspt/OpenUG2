@@ -9,6 +9,7 @@ typedef enum { FPT_MSG_NONE, FPT_MSG_CONFIRM, FPT_MSG_NO_FUNDS, FPT_MSG_LOCKED, 
 typedef enum { FPT_EV_NONE, FPT_EV_PAGE, FPT_EV_BUY, FPT_EV_LEAVE, FPT_EV_VISUAL, FPT_EV_VINYL } FptEvent;
 typedef struct FePaint {
  FePaintShop shop;
+ int body_finish;
  int page, root_sel, cats[CD_PAINT_GROUPS + 5], ncats, cat_sel, rows[60], nrows, sel, confirm, buy_index;
  FptMsg msg;
  int asked;   /* the host shows msg in a dialog */

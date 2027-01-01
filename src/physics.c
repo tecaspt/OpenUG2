@@ -34,10 +34,69 @@ const PhysSurface PHYS_SURF_TERRAIN = { 0.55f, 0.50f, 0.99800f,     0.89f,     0
 
 static float pv_clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+#define STEER_APPLY 0.14f
 float phys_steer_response(float current, float target) {
     target=pv_clamp(target,-1.0f,1.0f);
-    float k=fabsf(target)<0.001f ? 0.18f : 0.14f;
+    float k=fabsf(target)<0.001f ? 0.18f : STEER_APPLY;
     return current+(target-current)*k;
+}
+
+/* This chassis uses a normalized yaw command, not the original car's
+ * wheel angle. For the indicated aim point solve for a constant command
+ * over the time to reach it. At small angles, a unit of steering adds
+ * lock radians per tick. The two successive first-order responses are
+ * steering smoothing and lateral tyre retention. Integrating both also
+ * accounts for a car which is already sliding as the road turns. */
+float phys_drag_steer(const float pos[3],const float vel[2],float heading,
+                      float current,const float target[2],const PhysDragLane *lane,
+                      const PhysSurface *sf,const PhysVehicle *vh) {
+    double x=target[0]-pos[0],y=target[1]-pos[1],distance=hypot(x,y);
+    double pace=hypot(vel[0],vel[1]);
+    if(!(distance>0) || !(pace>0))return 0;
+    double hx=cos(heading),hy=sin(heading);
+    /* The aim is ahead. During a rebound the chassis reverses its yaw
+     * response, so let steering unwind until forward travel resumes. */
+    if(!(hx*vel[0]+hy*vel[1]>0))return 0;
+    double angle=atan2(hx*y-hy*x,hx*x+hy*y);
+    double slip=(hx*vel[1]-hy*vel[0])/pace;
+    double lock=PHYS_TURN*g_phys_tune.turn*fmin(1,pace/(PHYS_MAXSPD*TURN_RAMP_FRAC))*
+                (1-TURN_HISPD_DROP*fmin(1,pace/PHYS_MAXSPD))*sf->steer*vh->steer;
+    if(!(lock>0))return 0;
+
+    /* Sum the two geometric series in closed form so the work is bounded
+     * even at the grid. The mixed sum has a finite limit at equal rates. */
+    double n=fmax(1,distance/pace);
+    double a=1.-STEER_APPLY,b=pv_clamp(sf->lat*vh->lat,.5f,.99f);
+    double an=pow(a,n),bn=pow(b,n);
+    double steer_tail=a*(1-an)/(1-a),slide_tail=b*(1-bn)/(1-b);
+    double mixed=fabs(a-b)<1e-7?n*a*an:a*b*(an-bn)/(a-b);
+    double yaw_sum=n*(n+1)*.5-b*(n-slide_tail)/(1-b);
+    double stored=a*(n-steer_tail-slide_tail+mixed)/(1-a);
+    double response=lock*(yaw_sum-stored);
+    if(!(response>0))return 0;
+    double command=(n*angle-slip*slide_tail-lock*current*stored)/response;
+    if(lane && lane->room>0) {
+        /* Leave enough road to straighten the car before the next
+         * selection boundary. At steady heading q relative to the lane,
+         * the steering filter and lateral scrub carry us for their two
+         * response tails. Returning to parallel at full lock consumes
+         * another q^2/(2*lock) ticks of integrated angle. Solve
+         *     pace * (tail*q + q*q/(2*lock)) = room
+         * and include the steering already stored in the filter.
+         * This bounds yaw, never position, speed or slot selection. */
+        double tx=lane->tangent[0],ty=lane->tangent[1];
+        double q=atan2(tx*hy-ty*hx,tx*hx+ty*hy);
+        double tail=a/(1-a)+b/(1-b);
+        double pending=q+lock*current*a/(1-a);
+        double turn=pending+lock*command;
+        /* Once past the target centre there is less room to straighten.
+         * Left yaw consumes positive lateral error, right yaw negative. */
+        double error=turn>0?lane->offset_error:-lane->offset_error;
+        double room=fmax(0,lane->room+fmin(0,error))/pace;
+        double limit=2*room/(sqrt(tail*tail+2*room/lock)+tail);
+        if(fabs(turn)>limit)command=(copysign(limit,turn)-pending)/lock;
+    }
+    return isfinite(command)?(float)fmax(-1,fmin(1,command)):0;
 }
 
 /* ---- sprung ride / four-wheel contact (M130) ------------------------------ */
@@ -169,6 +228,7 @@ void phys_ride_step(PhysRideState *r, const PhysRideSupport *s, float dt) {
            crest. An unloaded wheel also supplies no steering/braking grip. */
         if(force[k]>0)mask |= 1u << k;
     }
+    memcpy(r->support_accel,force,sizeof force);
     r->contact_mask = mask;
     if(mask && (mask & (mask-1))) {
         pitch_limit=fmaxf(pitch_limit,s->pitch_limit);
@@ -1233,7 +1293,7 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
                   const float obz[][2], float r, float cz0, float cz1,
                   const N2Scene *scene, const int *src,
                   PhysWallContact *log, int maxlog, const int *hits,
-                  float ax,float ay,float bx,float by,int preview) {
+                  float ax,float ay,float bx,float by,int preview,const PhysWallObserver *observer) {
         if(preview && scene && src && src[o]>=0 && src[o]<scene->count &&
            scene->meshes[src[o]].prop_id)return 0;
         if(g_phys_pass_closures && scene && src && src[o]>=0 && src[o]<scene->count &&
@@ -1249,6 +1309,7 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
             if (!cw_shape_feature(scene, src[o], pos[0]+ax, pos[1]+ay,
                                   pos[0]+bx,pos[1]+by,r,cz0,cz1,0,INFINITY,&c))
                 return 0;
+            float before_pos[2]={pos[0],pos[1]},before_vel[2]={vel[0],vel[1]};
             float vn = vel[0]*c.nx + vel[1]*c.ny;
             c.incoming_mps=fmaxf(0,-vn*PHYS_TICKRATE);
             c.tangent_mps=fabsf((vel[0]*c.ny-vel[1]*c.nx)*PHYS_TICKRATE);
@@ -1260,6 +1321,7 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
                     c.first_prop_hit=1;
                     vel[0]*=.9f;vel[1]*=.9f;
                     if(log && *hits<maxlog)log[*hits]=c;
+                    if(observer && observer->contact)observer->contact(observer->user,&c,before_pos,before_vel);
                     return 1;
                 }
             }
@@ -1269,6 +1331,7 @@ static int cw_resolve_one(int o, float *pos, float *vel, const float obst[][4],
             if (c.pen > 0.0f) { pos[0] += c.nx * c.pen; pos[1] += c.ny * c.pen; }
             if (vn < 0) { vel[0] -= vn*c.nx; vel[1] -= vn*c.ny; }  /* keep tangent */
             if (log && *hits < maxlog) log[*hits] = c;
+            if(!preview && observer && observer->contact)observer->contact(observer->user,&c,before_pos,before_vel);
             return 1;
         }
         /* legacy AABB-only path, for callers with no scene to resolve against */
@@ -1343,7 +1406,7 @@ static int cw_resolve(float *pos, float *vel, const float obst[][4],
                   const float obz[][2], int nobst, float r, float cz0, float cz1,
                   const N2Scene *scene, const int *src,
                   PhysWallContact *log, int maxlog,
-                  float ax,float ay,float bx,float by,int preview) {
+                  float ax,float ay,float bx,float by,int preview,const PhysWallObserver *observer) {
     int hits = 0, from = 0;
     if (g_cwi.start && (const float (*)[4])obst == g_cwi.obst &&
         (const float (*)[2])obz == g_cwi.obz && nobst == g_cwi.n) {
@@ -1367,14 +1430,14 @@ static int cw_resolve(float *pos, float *vel, const float obst[][4],
         from = nobst;                        /* no linear tail unless pushed far */
         for (int k=0;k<nc;k++) {
             int o=g_cwi.cand[k];
-            if (!cw_resolve_one(o,pos,vel,obst,obz,r,cz0,cz1,scene,src,log,maxlog,&hits,ax,ay,bx,by,preview))
+            if (!cw_resolve_one(o,pos,vel,obst,obz,r,cz0,cz1,scene,src,log,maxlog,&hits,ax,ay,bx,by,preview,observer))
                 continue;
             hits++;
             if (fabsf(pos[0]-sx) >= CWI_MARGIN || fabsf(pos[1]-sy) >= CWI_MARGIN) { from=o+1; break; }
         }
     }
     for (int o = from; o < nobst; o++)
-        if (cw_resolve_one(o,pos,vel,obst,obz,r,cz0,cz1,scene,src,log,maxlog,&hits,ax,ay,bx,by,preview))
+        if (cw_resolve_one(o,pos,vel,obst,obz,r,cz0,cz1,scene,src,log,maxlog,&hits,ax,ay,bx,by,preview,observer))
             hits++;
     return hits;
 }
@@ -1382,16 +1445,22 @@ static int cw_resolve(float *pos, float *vel, const float obst[][4],
 int collide_walls(float *pos,float *vel,const float obst[][4],
         const float obz[][2],int nobst,float r,float z0,float z1,
         const N2Scene *scene,const int *src,PhysWallContact *log,int maxlog) {
-    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,log,maxlog,0,0,0,0,0);
+    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,log,maxlog,0,0,0,0,0,NULL);
+}
+
+int collide_body_walls_observed(float *pos,float *vel,float heading,const float bb[6],
+        const float obst[][4],const float obz[][2],int nobst,float z0,float z1,
+        const N2Scene *scene,const int *src,PhysWallContact *log,int maxlog,const PhysWallObserver *observer) {
+    float r,ax,ay,bx,by;
+    if(!scene || !src || !cw_body_shape(heading,bb,&r,&ax,&ay,&bx,&by))
+        return cw_resolve(pos,vel,obst,obz,nobst,1.3f,z0,z1,scene,src,log,maxlog,0,0,0,0,0,observer);
+    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,log,maxlog,ax,ay,bx,by,0,observer);
 }
 
 int collide_body_walls(float *pos,float *vel,float heading,const float bb[6],
         const float obst[][4],const float obz[][2],int nobst,float z0,float z1,
         const N2Scene *scene,const int *src,PhysWallContact *log,int maxlog) {
-    float r,ax,ay,bx,by;
-    if(!scene || !src || !cw_body_shape(heading,bb,&r,&ax,&ay,&bx,&by))
-        return collide_walls(pos,vel,obst,obz,nobst,1.3f,z0,z1,scene,src,log,maxlog);
-    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,log,maxlog,ax,ay,bx,by,0);
+    return collide_body_walls_observed(pos,vel,heading,bb,obst,obz,nobst,z0,z1,scene,src,log,maxlog,NULL);
 }
 
 int collide_body_walls_preview(float *pos,float *vel,float heading,const float bb[6],
@@ -1399,8 +1468,8 @@ int collide_body_walls_preview(float *pos,float *vel,float heading,const float b
         const N2Scene *scene,const int *src) {
     float r,ax,ay,bx,by;
     if(!scene || !src || !cw_body_shape(heading,bb,&r,&ax,&ay,&bx,&by))
-        return cw_resolve(pos,vel,obst,obz,nobst,1.3f,z0,z1,scene,src,NULL,0,0,0,0,0,1);
-    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,NULL,0,ax,ay,bx,by,1);
+        return cw_resolve(pos,vel,obst,obz,nobst,1.3f,z0,z1,scene,src,NULL,0,0,0,0,0,1,NULL);
+    return cw_resolve(pos,vel,obst,obz,nobst,r,z0,z1,scene,src,NULL,0,ax,ay,bx,by,1,NULL);
 }
 
 int phys_body_mesh_observe(const float pos[3],const float vel[2],float heading,

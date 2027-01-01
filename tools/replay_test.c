@@ -31,15 +31,21 @@ int main(void) {
                 .flags=(uint8_t)(w+3),.utilisation=255,.width=57};
             fx->origin[w%3]=(int16_t)(-500*w);fx->velocity[w%3]=(int16_t)(60*w);
         }
+        for(int w=0;w<4;w++) f.spinner_phase[w]=(w%2?-1.f:1.f)*(w+1)*i*8.f;
         f.time = i; f.nitro_glow = i * .1f; f.cars[0].pos[0] = (float)i; assert(replay_push(&r, &f)); }
+    assert(replay_tick(&r,0,&out));
+    for(int w=0;w<4;w++) assert(out.spinner_phase[w]==(w%2?-1.f:1.f)*(w+1)*16.f);
     assert(replay_tick(&r,3,&out)); assert(!memcmp(&out.cars[0].fx,&f.cars[0].fx,sizeof(ReplayFx)));
+    for(int w=0;w<4;w++) assert(out.spinner_phase[w]==f.spinner_phase[w]);
     assert(!replay_tick(&r,4,&out));
     assert(replay_count(&r) == 4 && replay_range(&r,&a,&b) && a == 2 && b == 5);
     assert(replay_seek(&r, 3)); assert(replay_sample(&r, .5f, &out)); assert(fabsf(out.cars[0].pos[0] - 3.5f) < .001f);
+    for(int w=0;w<4;w++) assert(out.spinner_phase[w]==(w%2?-1.f:1.f)*(w+1)*28.f);
     assert(out.cars[0].fx.flame == .75f && out.cars[0].fx.wheel[2].slip == 5);
     assert(fabsf(out.nitro_glow - .35f) < .00001f);
     assert(replay_tick(&r, 3, &out) && fabsf(out.nitro_glow-.5f)<.00001f);
     assert(replay_seek(&r, 4) && replay_sample(&r, 0, &out) && fabsf(out.nitro_glow-.4f)<.00001f);
+    for(int w=0;w<4;w++) assert(out.spinner_phase[w]==(w%2?-1.f:1.f)*(w+1)*32.f);
     replay_play(&r, 0); assert(replay_sample(&r, replay_fraction(&r, .8f), &out) && fabsf(out.nitro_glow-.4f)<.00001f);
     replay_tail_flame(&r,0,.9f);assert(replay_tick(&r,3,&out) && out.cars[0].fx.flame==.9f);
     replay_clear(&r); f.time = 0; f.cars[0].pos[0] = 0; f.cars[0].heading = 3.1f; assert(replay_push(&r, &f)); f.time = 1; f.cars[0].pos[0] = 10; f.cars[0].heading = -3.1f; assert(replay_push(&r, &f));

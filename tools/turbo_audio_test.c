@@ -15,6 +15,37 @@ int main(int argc,char **argv)
     int16_t out[1024];
     audio_cb(NULL,(Uint8 *)out,sizeof out);
     assert(g->turbo_on && g_aux.turbo_phase==0 && g_aux.bov_env==0);
+    /* Hold the driving mixer during a frontend visit. Returning with a
+     * different bank must retire the old loops and both prior handles. */
+    int first=g_sfx_turbo_bank;
+    int old[2]={g->turbo_voice[0],g->turbo_voice[1]};
+    assert(old[0]!=old[1] && sfx_active(g->mix,old[0]) && sfx_active(g->mix,old[1]));
+    g_audio_menu_only=1;
+    for(int i=0;i<100;i++)audio_cb(NULL,(Uint8 *)out,sizeof out);
+    for(int i=0;i<2;i++)assert(g->turbo_voice[i]==old[i] && sfx_active(g->mix,old[i]));
+    g_audio_menu_only=0;audio_cb(NULL,(Uint8 *)out,sizeof out);
+    for(int i=0;i<2;i++)assert(g->turbo_voice[i]==old[i] && sfx_active(g->mix,old[i]));
+    int second=-1;
+    for(int i=0;i<TURBO_COUNT;i++)if(i!=g_sfx_turbo_bank && sfg_turbo_available(g,i)){second=i;break;}
+    assert(second>=0);
+    g_audio_menu_only=1;g_sfx_turbo_bank=second;
+    audio_cb(NULL,(Uint8 *)out,sizeof out);
+    g_audio_menu_only=0;audio_cb(NULL,(Uint8 *)out,sizeof out);
+    int fresh[2]={g->turbo_voice[0],g->turbo_voice[1]};
+    assert(fresh[0]!=fresh[1]);
+    for(int i=0;i<2;i++) {
+        assert(!sfx_active(g->mix,old[i]));
+        assert(fresh[i] && sfx_active(g->mix,fresh[i]));
+    }
+    for(int i=0;i<2;i++)sfx_stop(g->mix,old[i]);
+    for(int i=0;i<2;i++)assert(sfx_active(g->mix,fresh[i]));
+    g_audio_menu_only=1;
+    for(int i=0;i<100;i++)audio_cb(NULL,(Uint8 *)out,sizeof out);
+    for(int i=0;i<2;i++)assert(g->turbo_voice[i]==fresh[i] && sfx_active(g->mix,fresh[i]));
+    g_turbo_present=0;g_audio_menu_only=0;
+    audio_cb(NULL,(Uint8 *)out,sizeof out);
+    for(int i=0;i<2;i++)assert(!g->turbo_voice[i] && !sfx_active(g->mix,fresh[i]));
+    g_sfx_turbo_bank=first;g_turbo_present=1;audio_cb(NULL,(Uint8 *)out,sizeof out);
     unsigned seed=g->seed;g_engine.load=.1f;
     audio_cb(NULL,(Uint8 *)out,sizeof out);
     assert(g->seed!=seed && sfx_active(g->mix,g->turbo_release[0]));
@@ -25,6 +56,6 @@ int main(int argc,char **argv)
     audio_cb(NULL,(Uint8 *)out,sizeof out);
     assert(!g->turbo_on && g_aux.turbo_phase>0);
     g_sfx_game=NULL;sfg_destroy(g);
-    puts("turbo callback: recorded ownership, unfitted stop, procedural fallback PASS");
+    puts("turbo callback: recorded ownership, menu return, bank change, unfitted stop, procedural fallback PASS");
     return 0;
 }

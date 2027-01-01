@@ -61,10 +61,25 @@ float ct_bottom(float closing,float mass){return closing<0?0:(float)((double)(fl
 static void cap(float v[3],float limit){double length=sqrt(res_dot(v,v));if(length>limit)for(int k=0;k<3;k++)v[k]=(float)(v[k]*limit/length);}
 void ct_impulse(const float n[3],const float arm[3],float request,float lc,float ac,int suppress,float linear[3],float angular[3]){for(int k=0;k<3;k++)linear[k]=suppress?0:request*n[k];cap(linear,lc);cross(arm,linear,angular);cap(angular,ac);}
 float ct_blend(float hb,float old,float dt){return (float)(hb<.5f?fmin(1,(double)old+dt):fmax(.5,(double)old-20*dt));}
-float ct_eta(float hb,int role,float v,float sigma,float vm){if(v<1)sigma=0;return (float)(hb+((hb>.2f&&(role==0||(fabsf(sigma)>.3f&&vm<80)))?.5:0));}
-CtGrip ct_grip(int role,float eta,float sigma,float speed,float tilt,float blend,float b0,float b1,float event,float q,float X,float v0,float s0){double g=q*(role==0?(double).85f:1)*(1-(1-(double).975f)*X),f=1+fabs(tilt);if(!(eta>.5f&&fabs(sigma)<(double)20.0f*.01745329238474369f)){double c=b0+(double)b1*(role==0?1:event),s=s0+(1-(double)s0)*(speed-(double)v0)/(30-(double)v0);f+=fmin(.35f,c*s*fabs(sigma));}return (CtGrip){(float)f,(float)g,(float)(g*(1+(f-1)*blend))};}
+float ct_eta(float hb,int stability_off,float v,float sigma,float vm){if(v<1)sigma=0;return (float)(hb+((hb>.2f&&(stability_off==0||(fabsf(sigma)>.3f&&vm<80)))?.5:0));}
+CtGrip ct_grip(int stability_off,float eta,float sigma,float speed,float tilt,float blend,float b0,float b1,float event,float q,float X,float v0,float s0){double g=q*(stability_off==0?(double).85f:1)*(1-(1-(double).975f)*X),f=1+fabs(tilt);if(!(eta>.5f&&fabs(sigma)<(double)20.0f*.01745329238474369f)){double c=b0+(double)b1*(stability_off==0?1:event),s=s0+(1-(double)s0)*(speed-(double)v0)/(30-(double)v0);f+=fmin(.35f,c*s*fabs(sigma));}return (CtGrip){(float)f,(float)g,(float)(g*(1+(f-1)*blend))};}
 float ct_mph(float v){return (float)((double)v*2.236999988555908f);}
-void ct_init(CtState*s,const CtCar*c){memset(s,0,sizeof *s);s->car=*c;s->blend=s->grip_front=s->grip_rear=1;for(int i=0;i<4;i++)for(int k=0;k<3;k++)s->mount[i][k]=c->mount[i][k]-c->centre[k];}
+void ct_init(CtState*s,const CtCar*c){
+ memset(s,0,sizeof *s);
+ s->car=*c;
+ s->blend=s->grip_front=s->grip_rear=1;
+ s->paired_surface[0]=s->paired_surface[1]=CT_SURFACE_ID_INVALID;
+ for(int i=0;i<4;i++)for(int k=0;k<3;k++)s->mount[i][k]=c->mount[i][k]-c->centre[k];
+}
+
+void ct_update_paired_surfaces(CtState *s){
+ /* 0x45bfb0 pairs authored indices 0/3 and 1/2. Ground queries supply
+  * the material even off the ground. Contact gates the skid separately. */
+ for(int side=0;side<2;side++){
+  int id=s->exported_surface[side];
+  if(id==s->exported_surface[3-side])s->paired_surface[side]=ct_surface_id(id);
+ }
+}
 void ct_frame(CtState*s,const ResCar*a,float previous,int enabled,const float offset[4]){CtPreload p=ct_preload(s->car.mass,s->car.centre[0],s->car.mount[0][0],s->car.mount[3][0],enabled,a,s->car.aero_preload,s->exported_forward,previous);for(int i=0;i<4;i++){s->preload[i]=i<2?p.front:p.rear;for(int k=0;k<3;k++)s->mount[i][k]=s->car.mount[i][k]-s->car.centre[k]-(k==2&&offset?offset[i]:0);}s->frame_refreshes++;}
 void ct_wheel_axes(const ResBasis*b,float angle,ResBasis*w){float c=cosf(angle),s=sinf(angle);for(int k=0;k<3;k++){w->forward[k]=c*b->forward[k]+s*b->lateral[k];w->lateral[k]=-s*b->forward[k]+c*b->lateral[k];w->up[k]=b->up[k];}}
 unsigned ct_post(CtState*s,const CtPose*p,const float steering[4],float h,CtQuery query,void*user){unsigned upper=0;s->post_sweeps++;if(h==0)s->zero_sweeps++;for(int i=0;i<4;i++){CtWheel*w=s->wheel+i;float q[3],r[3];transform(&p->axes,s->mount[i],r);for(int k=0;k<3;k++)q[k]=p->position[k]+r[k];CtGround g=query(user,q,i);const CtSurface*sf=ct_surface(g.surface);float bump=ct_bump(q[0],q[1],sf->frequency,sf->amplitude);float distance=ct_ground_distance(q,p->axes.up,&g,bump,&w->surface);memcpy(w->normal,g.normal,sizeof w->normal);ct_spring(w,&s->car.axle[i/2],distance+s->car.radius[i],s->wheel[i^1].travel,s->preload[i],h);if(w->travel==s->car.axle[i/2].upper)upper|=1u<<i;memcpy(r,s->mount[i],sizeof r);r[2]+=w->travel;transform(&p->axes,r,w->arm);for(int k=0;k<3;k++){w->centre[k]=p->position[k]+w->arm[k];if(w->contact)w->point[k]=w->centre[k]-s->car.radius[i]*w->normal[k];}ResBasis axes;ct_wheel_axes(&p->axes,steering[i],&axes);w->load=ct_align(w->scalar,axes.lateral,w->normal);}return upper;}

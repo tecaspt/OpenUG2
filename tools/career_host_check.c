@@ -358,7 +358,19 @@ int main(int argc, char **argv)
             PresetCar raw;
             int raw_ok = pc_load(ch.dataroot, "DDAY_PLAYER_CAR", &raw);
             CHECK(look && raw_ok, "loan preset available");
+            CHECK(ch.st.nowned == 0 && look, "prologue loan look applies without an owned car");
+            CHECK(!ch_loan_look(&ch, "GOLF"), "other model does not get the loan look");
             if (look && raw_ok) {
+                int populated = 0;
+                for (int i = 0; i < CR_VINYL_LAYERS; i++) {
+                    populated += raw.vinyl[i].design != 0;
+                    CHECK(look->vinyl[i].design == raw.vinyl[i].design,
+                          "loan vinyl design %d matches player preset", i);
+                    for (int c = 0; c < CR_VINYL_COLORS; c++)
+                        CHECK(look->vinyl[i].colour[c] == raw.vinyl[i].colour[c],
+                              "loan vinyl colour %d/%d matches player preset", i, c);
+                }
+                CHECK(populated > 0, "player preset has a populated vinyl slot");
                 CHECK(look->nslot == raw.nslot, "all preset words retained");
                 for (int i = 0; i < look->nslot && i < raw.nslot; i++)
                     CHECK(look->slot[i].off == raw.slot[i].off && look->slot[i].hash == raw.slot[i].hash,
@@ -402,6 +414,17 @@ int main(int argc, char **argv)
         CHECK(ch.lot_pending, "the hand-over queues the must-buy lot");
         CHECK(!ch_intro_pending(&ch) && ch.st.intro_done && !cr_owns(&ch.st, "350Z") && !strcmp(ch.st.car, "350Z"),
               "the post-prologue career drives the scripted car without owning it (it is lent)");
+        CHECK(ch.st.nowned == 0 && ch_loan_look(&ch, "350Z"),
+              "handover loan look applies without an owned car");
+        CHECK(!ch_loan_look(&ch, "GOLF"), "handover loan look excludes another model");
+        {
+            static CareerState before_owned;
+            before_owned = ch.st;
+            cr_new(&ch.st, &ch.cd, "350Z");
+            CHECK(cr_owns(&ch.st, "350Z") && !ch_loan_look(&ch, "350Z"),
+                  "loan look ends when the same model is owned");
+            ch.st = before_owned;
+        }
         CHECK(ch_take_spawn(&ch, dp), "the hand-over spawn is offered");
         ax = dp[0]; ay = dp[1];
         CHECK(marker_of(&ch, "CC_CAR_LOT_1", &lx, &ly) && marker_of(&ch, "CRIB_1", &sx, &sy), "lot / crib markers");
@@ -574,18 +597,76 @@ int main(int argc, char **argv)
     }
     int body = cd_find_shop(&ch.cd,cd_hash("CC_BODYSHOP_1"));
     ch.at_shop = body;
-    GarageConfig installed = {0};installed.car.body_kit=1;
-    CHECK(ch_shop_install(&ch,"FOCUS",&installed)==ST_OK,"body installation saved");
-    CHECK(ch_shop_install(&ch,"OTHER",&installed)==ST_E_ARG,"wrong car refused");
-    installed.car.parts[N2_PART_AUDIO]=1;
-    CHECK(ch_shop_install(&ch,"FOCUS",&installed)==ST_E_ARG,"body cannot install specialty part");
+    GarageRequest request = {.action=GAR_KEEP,.slot=GARAGE_KIT};
+    request.config.car.body_kit=1;
+    /* The Focus kit selects two bumpers and skirts even with zero overrides. */
+    int64_t start_cash=ch.st.bank;
+    ch.st.bank+=1000;
+    CHECK(cr_body_cost(&ch.st,&ch.cd,&request.config)==1000,"first kit price");
+    CHECK(ch_shop_install(&ch,"FOCUS",&request)==ST_OK && ch.st.bank==start_cash,"body installation saved");
+    CHECK(ch_shop_install(&ch,"OTHER",&request)==ST_E_ARG,"wrong car refused");
+    request.config.car.parts[N2_PART_AUDIO]=1;
+    CHECK(ch_shop_install(&ch,"FOCUS",&request)==ST_E_ARG,"body cannot install specialty part");
     CareerState loaded;
-    CHECK(cr_load_file(argv[2],"CAREERT",&loaded)==ST_OK&&loaded.config[0].car.body_kit==1,"installation survives load");
+    CHECK(cr_load_file(argv[2],"CAREERT",&loaded)==ST_OK && loaded.config[0].car.body_kit==1 &&
+          loaded.bank==start_cash && !memcmp(loaded.body_bought,ch.st.body_bought,sizeof loaded.body_bought),
+          "installation, balance and purchases survive load");
     char saved_root[256];snprintf(saved_root,sizeof saved_root,"%s",ch.root);
     snprintf(ch.root,sizeof ch.root,"%s/nonexistent",argv[2]);
-    installed=ch.st.config[0];installed.car.body_kit=2;
-    CHECK(ch_shop_install(&ch,"FOCUS",&installed)!=ST_OK&&ch.st.config[0].car.body_kit==1,"save failure rolls back state");
+    request.config=ch.st.config[0];request.config.car.body_kit=2;
+    ch.st.bank+=1000;
+    CHECK(cr_body_cost(&ch.st,&ch.cd,&request.config)==1000,"second kit affordable before save failure");
+    CHECK(ch_shop_install(&ch,"FOCUS",&request)!=ST_OK && ch.st.config[0].car.body_kit==1 &&
+          ch.st.bank==start_cash+1000 && !memcmp(loaded.body_bought,ch.st.body_bought,sizeof loaded.body_bought),
+          "save failure rolls back the second kit, payment and ownership");
+    ch.st.bank=start_cash;
     snprintf(ch.root,sizeof ch.root,"%s",saved_root);
+
+    {
+        CareerState before=ch.st;
+        GarageConfig baseline=ch.st.config[0];
+        int64_t bank=ch.st.bank;
+        CrVisualOffer offers[CR_VIS_MAX_OFFERS];
+        int count=cr_visual_offers(&ch.st,&ch.cd,CR_VIS_CARBON,9,offers);
+        uint32_t hood=0;
+        /* Seed the fitted part directly. The first district need not offer it for sale yet. */
+        for(int i=0;i<count;i++)if(offers[i].part && offers[i].part->carbon && offers[i].part->level==1) {
+            hood=offers[i].part->key;break;
+        }
+        CHECK(hood!=0,"compatible carbon hood available");
+        if(hood) {
+            CHECK(cr_install_visual_part(&ch.st,&ch.cd,9,hood)==ST_OK && ch.st.extra_visual[0][9]==hood,
+                  "install temporary carbon hood");
+            GarageConfig stock=baseline;
+            stock.car.parts[N2_PART_HOOD]=1; /* Explicit KIT00 even with a kit preset. */
+            request=(GarageRequest){.action=GAR_KEEP,.slot=N2_PART_HOOD,.config=stock};
+            snprintf(ch.root,sizeof ch.root,"%s/nonexistent",argv[2]);
+            CHECK(ch_shop_install(&ch,"FOCUS",&request)!=ST_OK && ch.st.extra_visual[0][9]==hood &&
+                  ch.st.bank==bank && !memcmp(&ch.st.config[0],&baseline,sizeof baseline),
+                  "failed hood save preserves hood, balance and configuration");
+            CHECK(!memcmp(ch.st.body_bought,before.body_bought,sizeof before.body_bought),
+                  "failed save does not credit the displaced hood");
+            snprintf(ch.root,sizeof ch.root,"%s",saved_root);
+            request.slot=GARAGE_KIT;request.config=baseline;
+            CHECK(ch_shop_install(&ch,"FOCUS",&request)==ST_OK && ch.st.extra_visual[0][9]==hood,
+                  "unrelated kit keep preserves hood");
+            request.slot=N2_PART_HOOD;request.action=GAR_PREVIEW;request.config=stock;
+            CHECK(ch_shop_install(&ch,"FOCUS",&request)!=ST_OK && ch.st.extra_visual[0][9]==hood,
+                  "hood preview cannot commit");
+            request.action=GAR_KEEP;
+            CHECK(ch_shop_install(&ch,"FOCUS",&request)==ST_OK && !ch.st.extra_visual[0][9] &&
+                  ch.st.bank==bank && !memcmp(&ch.st.config[0],&stock,sizeof stock),
+                  "explicit hood keep clears carbon hood without charge");
+            CHECK(cr_load_file(argv[2],"CAREERT",&loaded)==ST_OK && !loaded.extra_visual[0][9] &&
+                  loaded.bank==bank && !memcmp(&loaded.config[0],&stock,sizeof stock),
+                  "hood removal survives load");
+            CHECK(memcmp(loaded.body_bought[0],before.body_bought[0],sizeof before.body_bought[0]) &&
+                  !memcmp(loaded.body_bought,ch.st.body_bought,sizeof loaded.body_bought),
+                  "old carbon purchase retained when refitting stock");
+        }
+        ch.st=before;
+        CHECK(cr_save_file(ch.root,ch.profile,&ch.st)==ST_OK,"restore career after hood check");
+    }
 
     int list[CD_MAX_RACES], n = cr_list(&ch.st, &ch.cd, list, CD_MAX_RACES), done = 0;
     CHECK(n == 5, "stage 1 available %d", n);

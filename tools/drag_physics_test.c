@@ -86,8 +86,74 @@ static void shift_boost(void) {
     PhysManual m={.gear=3,.shift_point_rpm=6500,.shift_window_rpm=400};N2PhysicsAttr s=motor();
     phys_manual_step(&m,&s,0,0,.3f,.3f,1,-1,1/PHYS_TICKRATE);assert(m.gear==2 && phys_shift_boost(&m)==1);   /* down: nothing */
 }
+/* Match wheel speed and controls on every tick so only the boost differs. */
+static void paired_shift_pull(void) {
+    const float samples[]={6050,6250,6450,6600};
+    const int quality[]={RR_SHIFT_EARLY,RR_SHIFT_GOOD,RR_SHIFT_PERFECT,RR_SHIFT_LATE};
+    N2PhysicsAttr a=motor();PhysDragConfig c={&a,.3f,.0005f,0,0};
+    for(int test=0;test<4;test++) {
+        float speed=samples[test]*6.283185307f*.3f/(PHYS_TICKRATE*60*a.gearbox[0].forward[1]*a.gearbox[0].final_drive);
+        PhysManual boosted={.gear=2,.shift_point_rpm=6500,.shift_window_rpm=400};
+        int calls=0;gearbox_tick(&boosted,&c,speed,1,&calls);
+        assert(boosted.gear==3 && boosted.shift_quality==quality[test]);
+        PhysManual control=boosted;control.boost_strength=0;
+        float delta=0;int usable=0;
+        for(int tick=0;tick<60;tick++) {
+            float pa[3]={0},pb[3]={0},va[2]={speed,0},vb[2]={speed,0};
+            float ha=0,hb=0,sa=speed,sb=speed;
+            phys_drag_step(&boosted,&c,pa,va,&ha,&sa,1,0,0,0,NULL,NULL,NULL);
+            phys_drag_step(&control,&c,pb,vb,&hb,&sb,1,0,0,0,NULL,NULL,NULL);
+            assert(boosted.gear==control.gear && boosted.rpm==control.rpm && boosted.shift==control.shift && boosted.boost_seconds==control.boost_seconds);
+            if(boosted.shift<=0 && phys_shift_boost(&boosted)>1)usable++;
+            delta+=PHYS_KMH(sa-sb);
+        }
+        if(test==1 || test==2)assert(usable>0 && delta>0);
+        else assert(!usable && delta==0);
+        assert(phys_shift_boost(&boosted)==1 && phys_shift_boost(&control)==1);
+        fprintf(stderr,"paired shift %d: delta %.3f km/h, %d usable ticks\n",quality[test],delta,usable);
+    }
+}
+static void drag_steering(void) {
+    const float p[3]={0},straight[2]={25,0},left[2]={25,3},right[2]={25,-3};
+    const PhysVehicle car={1,1,1,1,1,1};
+    const PhysSurface *sf=&PHYS_SURF_ROAD;
+    float v[2]={0};
+    assert(phys_drag_steer(p,v,0,0,left,NULL,sf,&car)==0);
+    /* After an impact, the chassis reverses its steering response while
+     * rolling backwards. Wait for forward travel before aiming again. */
+    v[0]=-.6f;
+    assert(phys_drag_steer(p,v,0,0,left,NULL,sf,&car)==0);
+    v[0]=0;v[1]=.4f;
+    assert(phys_drag_steer(p,v,0,0,left,NULL,sf,&car)==0);
+    v[0]=.3f;v[1]=-.4f;
+    assert(phys_drag_steer(p,v,1.57f,0,left,NULL,sf,&car)==0);
+    v[0]=.6f;v[1]=0;
+    assert(phys_drag_steer(p,v,0,0,p,NULL,sf,&car)==0);
+    assert(phys_drag_steer(p,v,0,0,straight,NULL,sf,&car)==0);
+    float turn=phys_drag_steer(p,v,0,0,left,NULL,sf,&car);
+    assert(turn>0 && turn<=1 && fabsf(turn+phys_drag_steer(p,v,0,0,right,NULL,sf,&car))<1e-5f);
+    assert(phys_drag_steer(p,v,0,.2f,left,NULL,sf,&car)<turn);
+    v[1]=.1f;
+    assert(phys_drag_steer(p,v,0,0,straight,NULL,sf,&car)<0);
+    /* Hold a small command in the actual chassis for one aim interval.
+     * Solving from the resulting bearing should recover that command even
+     * when the rates of tyre and steering decay coincide. */
+    for(int k=0;k<3;k++) {
+        PhysSurface road=*sf;
+        road.lat=k==0?.86f:k==1?.946f:.72f;
+        float here[3]={0},velocity[2]={.625f,0},heading=0,speed=.625f,current=-.02f;
+        for(int i=0;i<40;i++) {
+            current=phys_steer_response(current,.08f);
+            phys_stage1_chassis_step(here,velocity,&heading,&speed,current,0,&road,&car);
+        }
+        const float initial[2]={.625f,0};
+        float result=phys_drag_steer(p,initial,0,-.02f,here,NULL,&road,&car);
+        assert(fabsf(result-.08f)<.001f);
+    }
+}
 int main(void) {
-    gearbox_regression();shift_boost();
+    drag_steering();
+    gearbox_regression();shift_boost();paired_shift_pull();
     N2PhysicsAttr a=motor();PhysDragConfig c={&a,.3f,.0005f,0,0};assert(phys_drag_config_valid(&c));
     float before=pull(&c,0),after=pull(&c,1);
     fprintf(stderr,"synthetic speed legacy=%.3f dimensional=%.3f km/h\n",before,after);

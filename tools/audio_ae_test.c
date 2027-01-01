@@ -85,28 +85,26 @@ static void test_rpm_endpoints(void) {
     GinsuSweep s;memset(&s,0,sizeof s);
     s.rpm_min=1000;s.rpm_max=7000;s.n_rpm=2;
     s.rpm_pos=ascending;
-    assert(gin_rpm_at(&s,50)==1000);assert(gin_rpm_at(&s,1050)==7000);
-    assert(gin_rpm_at(&s,300)==2500);assert(gin_rpm_at(&s,750)==5500);
+    assert(esw_position(&s,500)==100);assert(esw_position(&s,9000)==1000);
+    assert(esw_position(&s,2500)==300);assert(esw_position(&s,5500)==750);
     s.rpm_pos=descending;
-    assert(gin_rpm_at(&s,50)==7000);assert(gin_rpm_at(&s,1050)==1000);
-    assert(gin_rpm_at(&s,750)==2500);assert(gin_rpm_at(&s,300)==5500);
+    assert(esw_position(&s,500)==1000);assert(esw_position(&s,9000)==100);
+    assert(esw_position(&s,2500)==750);assert(esw_position(&s,5500)==300);
     puts("RPM curve: ascending/descending interpolation and endpoint clamping: PASS");
 }
 static void test_sine(float rpm,float load,float hz,unsigned rate) {
-    /* Coherent tones through the native grain mixer, measured at 44.1 kHz.
-       DFT separates the existing auxiliary turbo tone from the test signal. */
-    int16_t src[321],out[44100];uint32_t count=rate/100;
-    uint32_t grain[2]={0,count},positions[3]={100,90,80};
-    for(unsigned i=0;i<=count;i++)src[i]=(int16_t)(10000*sin(6.283185307179586*hz*i/rate));
-    Ginsu20State *g=&g_engine.gin;
+    /* Coherent tones through the native player, measured at 44.1 kHz: every cycle of the made-up
+       recording holds whole waves, so its jumps cannot be heard and the pitch stays the recorded one. */
+    static int16_t src[64001];static uint32_t grain[201];int16_t out[44100];uint32_t count=rate/100;
+    uint32_t positions[3]={count*50,count*60,count*70};
+    for(uint32_t i=0;i<=count*200;i++)src[i]=(int16_t)(10000*sin(6.283185307179586*hz*(i%rate)/rate));
+    for(uint32_t i=0;i<=200;i++)grain[i]=i*count;
+    Ginsu20State *g=&g_engine.gin;memset(g,0,sizeof *g);
     for(int a=0;a<2;a++) {
         GinsuSweep *sw=a?&g->accel_sweep:&g->decel_sweep;
-        sw->samples=src;sw->total_samples=count+1;sw->sample_rate=rate;
-        sw->n_grain=1;sw->grain=grain;
+        sw->samples=src;sw->total_samples=count*200+1;sw->sample_rate=rate;
+        sw->n_grain=200;sw->grain=grain;
         sw->rpm_min=1000;sw->rpm_max=7000;sw->n_rpm=2;sw->rpm_pos=positions;
-        /* At coast the grain midpoint extends beyond the descending RPM
-         * curve. The old clamp pitched this 1 kHz input down to 143 Hz. */
-        g->grain_rpm[a]=load ? 3000 : gin_rpm_at(sw,count*.5f);
     }
     g->has_gin_data=1;
     g_engine.current_rpm=g_engine.target_rpm=rpm;
@@ -278,13 +276,13 @@ static void test_hybrid_mix(void) {
     assert(audio_engine_record_index("GOLF",0)==29 && audio_engine_record_index("A3",1)==21);
     assert(audio_engine_record_index("MUSTANGGT",3)==35 && audio_engine_record_index("RX",0)==-1);
     g_engine.rpm_idle=1000;g_engine.rpm_redline=10000;
-    float keep=g_engine.current_rpm;
+    float keep=g_engine.target_rpm;
     const float in[3]={1000,5500,10000},want[3]={1526,4281.5f,7037};
     for(int i=0;i<3;i++) {
-        g_engine.current_rpm=in[i];
-        NEAR(r.rpm_min+(eng_sound_rpm(&g_engine,&g_hyb)-1000)/9000*(r.rpm_max-r.rpm_min),want[i]);
+        g_engine.target_rpm=in[i];
+        NEAR(r.rpm_min+(eng_raw_sound_rpm(&g_engine)-1000)/9000*(r.rpm_max-r.rpm_min),want[i]);
     }
-    g_engine.current_rpm=keep;g_engine.rpm_idle=ENG_IDLE_RPM;g_engine.rpm_redline=ENG_REDLINE_RPM;
+    g_engine.target_rpm=keep;g_engine.rpm_idle=ENG_IDLE_RPM;g_engine.rpm_redline=ENG_REDLINE_RPM;
     puts("layered engine: record 18 mix fixtures, car records, rpm remap: PASS");
 }
 
@@ -292,11 +290,11 @@ static void test_hybrid_mix(void) {
  * gear change or without the loop. */
 static void test_limiter(void) {
     static int16_t loop[64];
-    EngineSynthState e={.rpm_idle=1000,.rpm_redline=10000,.current_rpm=9700,.current_load=1};
+    EngineSynthState e={.rpm_idle=1000,.rpm_redline=10000,.target_rpm=9700,.current_load=1};
     EngHybrid h={.started=1,.normal=1};
     for(int i=0;i<60;i++)eng_limiter_update(&e,&h,1);
     assert(!h.limited && h.normal==1 && h.redline==0 && h.burble==0);
-    e.current_rpm=11000;
+    e.target_rpm=11000;
     for(int i=0;i<60;i++)eng_limiter_update(&e,&h,1);
     assert(!h.limited && h.normal==1);                                  /* a bank without the loop */
     e.redline_band=(AudioSampleBand){.samples=loop,.sample_count=64,.srate=22050};

@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "race_intro.h"
+#include "race_intro_motion.h"
 #include "nfsu2.h"
 
 static int fails;
@@ -56,6 +57,70 @@ static void machine(void) {
     memset(&ri,0,sizeof ri);
     race_intro_start(&ri,0); CHECK(!race_intro_cinematic(&ri) && hold(&ri)==162);
     race_intro_start(&ri,1); CHECK(hold(&ri)==162);
+}
+static void motion(void) {
+    const float tau=6.2831853071795864769f;
+    float p[3]={0,0,0},r[4]={1,2,1,1}; RaceIntroMotion m={0};
+    race_intro_motion_step(&m,0,p,0,1,r,0,0);
+    CHECK(m.valid && m.delta[0]==0);
+    p[0]=2; race_intro_motion_step(&m,1,p,0,1,r,0,0);
+    CHECK(fabsf(m.delta[0]-2)<0.0001f && fabsf(m.delta[1]-1)<0.0001f);
+    CHECK(fabsf(race_intro_motion_sample(&m,0,0.5f)-1)<0.0001f);
+    p[0]=1; race_intro_motion_step(&m,2,p,0,1,r,0,0);
+    CHECK(fabsf(m.delta[0]+1)<0.0001f);
+    p[1]=1; race_intro_motion_step(&m,3,p,0,1,r,0,0);
+    CHECK(m.delta[0]==0);
+    p[0]+=0.05f; race_intro_motion_step(&m,4,p,0,1,r,0,0);
+    CHECK(m.delta[0]==0);
+    p[0]=0; race_intro_motion_step(&m,5,p,0,1,r,0,0);
+    p[0]=0.1f; race_intro_motion_step(&m,6,p,0,1,r,0,0);
+    CHECK(fabsf(m.delta[0]-0.1f)<0.00001f);
+    p[0]=10; race_intro_motion_step(&m,6,p,0,1,r,0,1);
+    CHECK(m.delta[0]==0);
+    p[0]=20; race_intro_motion_step(&m,8,p,0,1,r,0,1);
+    CHECK(m.delta[0]==0);
+    race_intro_motion_step(&m,9,p,0,1,r,0,1);
+    CHECK(fabsf(m.delta[0]-tau)<0.0001f && m.delta[2]==0 && fabsf(m.phase[0])<tau);
+    CHECK(fabsf(m.slip[0]+tau)<.0001f && fabsf(m.slip[1]+tau*2)<.0001f && !m.slip[2] && !m.slip[3]);
+    race_intro_motion_step(&m,10,p,0,1,r,1,1);
+    CHECK(m.delta[0]==0 && fabsf(m.delta[2]-tau)<0.0001f);
+    CHECK(!m.slip[0] && !m.slip[1] && fabsf(m.slip[2]+tau)<.0001f && m.slip[2]==m.slip[3]);
+    race_intro_motion_step(&m,11,p,0,1,r,0.5f,1);
+    CHECK(m.delta[0]==0 && m.delta[2]==0);
+    CHECK(!m.slip[0] && !m.slip[2]);
+    p[0]++; race_intro_motion_step(&m,12,p,0,1,r,0.5f,1);
+    CHECK(fabsf(m.delta[0]-(1+tau))<0.0001f && fabsf(m.delta[2]-(1+tau))<0.0001f);
+    CHECK(fabsf(m.slip[0]+tau)<.0001f && m.slip[0]==m.slip[2]);
+    p[0]++; race_intro_motion_step(&m,13,p,0,1,r,NAN,1);
+    CHECK(fabsf(m.delta[0]-1)<0.0001f);
+    p[0]++; race_intro_motion_step(&m,14,p,0,1,r,-1,1);
+    CHECK(fabsf(m.delta[0]-1)<0.0001f);
+    r[0]=0; r[1]=NAN; p[0]++; race_intro_motion_step(&m,15,p,0,1,r,0,NAN);
+    CHECK(m.delta[0]==0 && m.delta[1]==0 && fabsf(m.delta[2]-1)<0.0001f);
+    r[0]=1; r[1]=2;
+    p[0]++; race_intro_motion_step(&m,16,p,0,1,r,0.2f,1);
+    CHECK(fabsf(m.delta[0]-(1+tau))<0.0001f && fabsf(m.delta[2]-(1+tau))<0.0001f);
+    p[0]++; race_intro_motion_step(&m,17,p,0,1,r,0.8f,1);
+    CHECK(fabsf(m.delta[0]-(1+tau))<0.0001f && fabsf(m.delta[2]-(1+tau))<0.0001f);
+    p[0]--; race_intro_motion_step(&m,18,p,0,1,r,0.5f,1);
+    CHECK(fabsf(m.delta[0]+1)<0.0001f && fabsf(m.delta[2]+1)<0.0001f);
+    race_intro_motion_step(&m,19,p,0,0,r,0,1); CHECK(!m.valid && m.delta[2]==0);
+    p[0]=NAN; race_intro_motion_step(&m,20,p,0,1,r,0,1); CHECK(!m.valid);
+    p[0]=100; race_intro_motion_step(&m,21,p,0,1,r,0,1); CHECK(m.valid && m.delta[2]==0);
+    race_intro_motion_step(&m,22,p,0,.25f,r,1,-1);
+    CHECK(m.delta[0]==0 && fabsf(m.delta[3]+tau*.25f)<.0001f && fabsf(m.slip[3]-tau)<.0001f);
+    float old=m.phase[0];
+    p[0]+=7; race_intro_motion_step(&m,23,p,0,1,r,1,0);
+    CHECK(fabsf(m.delta[0]-7)<.0001f && fabsf(m.phase[0])<tau);
+    CHECK(!m.slip[0] && !m.slip[2]);
+    float mid=race_intro_motion_sample(&m,0,.5f);
+    CHECK(fabsf(sinf(mid)-sinf(old+3.5f))<.0001f && fabsf(cosf(mid)-cosf(old+3.5f))<.0001f);
+    race_intro_motion_step(&m,24,p,0,.1f,r,0,1);
+    old=m.phase[0];CHECK(m.slip[0]!=0);
+    race_intro_motion_hold(&m);
+    CHECK(!m.valid && !m.delta[0] && !m.slip[0] && race_intro_motion_sample(&m,0,.25f)==old);
+    p[0]+=100;race_intro_motion_step(&m,25,p,0,1,r,1,0);
+    CHECK(m.delta[0]==0 && m.phase[0]==old);
 }
 static void anchors(const char *root) {
     static const struct { int ev; float x,y,z,yaw; } a[2]={
@@ -194,6 +259,7 @@ static void cue_clock(void) {
 }
 int main(int argc,char **argv) {
     machine();
+    motion();
     cue_clock();
     if(argc>1 && argv[1][0]) { anchors(argv[1]); scenes(argv[1]); selector_filters(argv[1]); }
     else printf("race_intro_test: no data root, data checks skipped\n");

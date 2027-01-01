@@ -29,6 +29,7 @@ typedef struct {
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include "race_clock.h"
 #include <strings.h>
 #include <math.h>
 #include <limits.h>
@@ -76,6 +77,10 @@ struct Hud {
  HaPackage package;
  UgFngPackage script_package;
  HudAnimation drag_pulse,drag_redline,drag_caption;
+ HudAnimation drift_gain,drift_bank,drift_total_label;
+ int drift_points;
+ int split_node,lap_title,lap_text;   /* SplitTimeText, Lap_Time_Title, Lap_Time_Text */
+ HudAnimation split_animation;
  HudAnimation neighbourhood;
  int neighbourhood_node;
  HudAnimation lead;                 /* Out_Run_Message */
@@ -449,8 +454,13 @@ static int node_resource(Hud*h,const char*s){for(size_t i=0;i<h->package.count;i
 static int skin_resource(const char*r);
 static int race_image(Hud*h,int i){
  const char*r=resource_name(h,h->package.nodes+i);if(!r)return 0;
- return !strcmp(r,"3rdperson_BoxCorner.tga")||(!strcmp(r,"3rdperson_BoxTime.tga")&&h->layout_mode!=3)||
+ return !strcmp(r,"3rdperson_BoxCorner.tga")||(!strcmp(r,"3rdperson_BoxTime.tga")&&(h->layout_mode!=3||h->split_slot<0))||
    !strncmp(r,"Drag_Position_Backing_",22);
+}
+static int drift_panel_image(Hud *h,int i){
+ if(h->layout_mode!=3 || h->split_slot>=0)return 0;
+ uint32_t key=h->package.nodes[i].name;
+ return key==0x8a210955u || key==0x11eb99d7u || key==0xa92f77e9u;
 }
 static int drag_gauge(Hud*h,int i){
  const char*r=resource_name(h,h->package.nodes+i);
@@ -471,9 +481,9 @@ static int fit_eligible(Hud*h,int i){
      (n->name>=0x2af89fd7u && n->name<0x2af89fdbu) ||
      (n->name>=0xfa3d7b71u && n->name<0xfa3d7b75u) ||
      (n->name>=0x4fddd64cu && n->name<0x4fddd650u)))return 1;
- if(n->kind==HA_KIND_TEXT){for(int k=0;k<HR_FIELD_COUNT;k++)if(i==h->race_nodes[k])return 1;return i==h->getaway_meters||i==h->getaway_value||i==h->speed||i==h->gear||i==h->unit||i==h->bank_label||i==h->bank_value;}
+ if(n->kind==HA_KIND_TEXT){for(int k=0;k<HR_FIELD_COUNT;k++)if(i==h->race_nodes[k])return 1;return i==h->split_node||i==h->lap_title||i==h->lap_text||i==h->drift_points||i==h->getaway_meters||i==h->getaway_value||i==h->speed||i==h->gear||i==h->unit||i==h->bank_label||i==h->bank_value;}
  if(n->kind!=HA_KIND_IMAGE)return 0;
- if(race_image(h,i)||drag_gauge(h,i))return 1;
+ if(race_image(h,i)||drag_gauge(h,i)||drift_panel_image(h,i))return 1;
  if(i==h->drift_angle_left||i==h->drift_angle_right||i==h->drift_angle_compact||
     i==h->drift_turbo_fill||i==h->drift_turbo_lines||i==h->drift_turbo_dial||
     i==h->drift_turbo_red[0]||i==h->drift_turbo_red[1])return 1;
@@ -770,6 +780,9 @@ static void release_layout(Hud*h){
  free(h->textures);h->textures=NULL;free(h->mask_alpha);h->mask_alpha=NULL;h->mask_width=h->mask_height=0;
  ug_fng_free(&h->script_package);
  h->drag_pulse=(HudAnimation){0};h->drag_redline=(HudAnimation){0};h->drag_caption=(HudAnimation){0};
+ h->drift_points=-1;
+ h->split_node=h->lap_title=h->lap_text=-1;h->split_animation=(HudAnimation){0};
+ h->drift_gain=(HudAnimation){0};h->drift_bank=(HudAnimation){0};h->drift_total_label=(HudAnimation){0};
  h->neighbourhood=(HudAnimation){0};h->neighbourhood_node=-1;hud_reset_neighbourhood(h);
  h->lead=(HudAnimation){0};h->lead_node=-1;h->lead_serial=0;h->lead_clock=NAN;
  h->result=(HudAnimation){0};h->result_visible=0;h->result_clock=NAN;
@@ -934,7 +947,22 @@ static int load_layout(Hud*h,int mode){
   h->drift_turbo_red[0]=node_key(h,0x1a33cbb5,HA_KIND_IMAGE);
   h->drift_turbo_red[1]=node_key(h,0x1a33cbb6,HA_KIND_IMAGE);
  }
- for(int k=0;k<HR_FIELD_COUNT;k++)h->race_nodes[k]=mode?node_key(h,hud_race_field_key(kind,k),HA_KIND_TEXT):-1;
+ for(int k=0;k<HR_FIELD_COUNT;k++){
+  uint32_t key=k>=HR_DRIFT_TITLE?(mode==3&&!split?hud_drift_field_key(k):0):hud_race_field_key(kind,k);
+  h->race_nodes[k]=mode&&key?node_key(h,key,HA_KIND_TEXT):-1;
+ }
+ if(mode){
+  h->split_node=node_key(h,0xf59d909fu,HA_KIND_TEXT);
+  h->lap_title=node_key(h,0x22465e2bu,HA_KIND_TEXT);
+  h->lap_text=node_key(h,0x565f28aeu,HA_KIND_TEXT);
+  bind_animation(h,&h->split_animation,h->split_node);
+ }
+ if(mode==3&&!split){
+  h->drift_points=node_key(h,hud_drift_field_key(HR_DRIFT_CHAIN),HA_KIND_TEXT);
+  bind_animation(h,&h->drift_gain,h->race_nodes[HR_DRIFT_MULTIPLIER]);
+  bind_animation(h,&h->drift_bank,h->race_nodes[HR_DRIFT_TOTAL]);
+  bind_animation(h,&h->drift_total_label,h->race_nodes[HR_DRIFT_TOTAL_LABEL]);
+ }
  if(mode&&h->race_nodes[HR_COUNT]<0)h->race_nodes[HR_COUNT]=h->race_nodes[HR_BANNER];   /* most split-screen layouts have no place for the count */
  bind_animation(h,&h->result,h->race_nodes[HR_BANNER]);h->result_visible=0;
  h->leaderboard_root=node_key(h,0x5ed609a1,HA_KIND_GROUP);
@@ -1249,13 +1277,39 @@ static void satellite_text(Hud*h,int i,const char*s,int w,int height){
  }
  n->position[1]=saved;
 }
-/* Runtime event placement is project policy: the static rank/lap poses overlap.
- * Keep data anchors, combine the rank, and fit it into the supplied corner art. */
+static const char *rank_suffix(Hud *h,int position,const char *fallback){
+ static const char *keys[]={"ORDINAL_FIRST","ORDINAL_SECOND","ORDINAL_THIRD","ORDINAL_FOURTH","ORDINAL_FIFTH","ORDINAL_SIXTH"};
+ return position>=1&&position<=6?hud_label(h,ug_hash_upper(keys[position-1]),fallback):fallback;
+}
+/* Sample the authored Highlight at the age of the last scoring event.
+ * This keeps multiple renders of one simulation tick identical. */
+static void drift_highlight(Hud *h,HudAnimation *a,HaNode *n,float age){
+ if(!(age>=0))return;
+ const UgScript *sc=ug_player_find(&a->player,ug_hash_upper("Highlight"));
+ if(!sc||age>=sc->length)return;
+ UgProps props=a->props;
+ ug_script_apply(sc,age,&props);
+ hud_host_caption_pose(n,&props);
+ animation_tint(&props,h->tint_rgba);h->tint_on=1;
+}
+static void drift_field_style(Hud *h,const HudState *s,int k,HaNode *n){
+ if(k==HR_DRIFT_TITLE||k==HR_DRIFT_CHAIN){
+  int lost=s->drift_cancelled;
+  n->color[0]=lost?207:202;n->color[1]=lost?48:244;n->color[2]=lost?48:138;n->color[3]=255;
+ }else if(k==HR_DRIFT_NEXT&&!s->drift_next_bright){
+  n->color[0]=170;n->color[1]=128;n->color[2]=0;
+ }else if(k==HR_DRIFT_MULTIPLIER)drift_highlight(h,&h->drift_gain,n,s->drift_gain_age_ms);
+ else if(k==HR_DRIFT_TOTAL)drift_highlight(h,&h->drift_bank,n,s->drift_bank_age_ms);
+ else if(k==HR_DRIFT_TOTAL_LABEL)drift_highlight(h,&h->drift_total_label,n,s->drift_bank_age_ms);
+}
+/* Drag has distinct bottom-aligned anchors for the rank, suffix and field size.
+ * Other layouts retain the shared corner used to keep rank and lap text apart. */
 static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle){
  char buf[512];
+ int drag_rank=h->layout_mode==2 && h->race_nodes[HR_ORDINAL]>=0 && h->race_nodes[HR_CARS]>=0;
  for(int k=0;k<HR_FIELD_COUNT;k++){
-  int i=h->race_nodes[k];
-  if(i<0||k==HR_ORDINAL||k==HR_CARS)continue;
+  int i=s->drift_panel&&k==HR_DRIFT_CHAIN?h->drift_points:h->race_nodes[k];
+  if(i<0||(!drag_rank&&(k==HR_ORDINAL||k==HR_CARS)))continue;
   if(k==HR_SHIFT_GRADE){
    if(!h->drag_caption.player.running||!h->drag_caption_text)continue;
    HaNode *caption=&h->package.nodes[i];
@@ -1269,13 +1323,31 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    *caption=saved;
    continue;
   }
+  if(k==HR_DRIFT_COMMENT && s->drift_panel && !s->hide_score && s->drift_comment){
+   const char *comment=ug_strtab_get(&h->language,s->drift_comment);
+   if(comment&&*comment)text(h,i,comment,w,height);
+   continue;
+  }
   if(k==HR_BANNER && s->race_over_text && s->race_over_text[0])
    snprintf(buf,sizeof buf,"%s",s->race_over_text);
   else if(!hud_race_text(s,k,buf))continue;
   const char *caption=NULL;
   if(k==HR_LAP_LABEL&&s->circuit&&!s->network_outrun)caption=hud_label(h,0x0018b36fu,buf);
-  else if(k==HR_TIME_LABEL&&!s->network_outrun)caption=hud_label(h,0x32a2cd8eu,buf);
+  else if(k==HR_LAP_LABEL&&s->drift_panel)caption=hud_label(h,0xb1ee4ca9u,buf);
+  else if(k==HR_TIME_LABEL&&!s->network_outrun)caption=hud_label(h,s->drift_panel?0x001d380eu:0x32a2cd8eu,buf);
+  else if(k==HR_TIME&&s->drift_panel&&s->race_phase==HUD_RACE_COUNTDOWN)caption=hud_label(h,0x61c9b7a2u,buf);
   else if(k==HR_DRIFT_TOTAL_LABEL)caption=hud_label(h,0x86ffe723u,buf);
+  else if(k==HR_DRIFT_TITLE)caption=hud_label(h,0xa46aaea8u,buf);
+  else if(k==HR_DRIFT_BEST_LABEL)caption=hud_label(h,0x3298de8du,buf);
+  else if(k==HR_DRIFT_GAIN){
+   if(s->drift_multiplier>=5)caption=hud_label(h,0xcc62c8beu,buf);
+   else {
+    const char *label=ug_strtab_get(&h->language,0xe03ef7a4u);
+    const char *slot=label?strstr(label,"%d"):NULL;
+    if(slot && slot-label<256)
+     snprintf(buf,sizeof buf,"%.*s%d%s",(int)(slot-label),label,1+(int)fmaxf(1,s->drift_multiplier),slot+2);
+   }
+  }
   if(caption&&caption!=buf)snprintf(buf,sizeof buf,"%s",caption);
   if(k==HR_COUNT){
    if(h->localized&&!strcmp(buf,"GO!"))caption=hud_label(h,0x00000535u,buf);
@@ -1287,9 +1359,11 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    else if(!strcmp(buf,"FINISHED"))key=0xd4293449u;
    else if(!strcmp(buf,"ENGINE BLOWN"))key=0x7449d26du;
    if(key){const char *label=hud_label(h,key,buf);if(label!=buf)snprintf(buf,sizeof buf,"%s",label);}
-   else if(!strncmp(buf,"Winner!\nYour time: ",19)){
-    char time[sizeof buf];snprintf(time,sizeof time,"%s",buf+19);
-    int used=snprintf(buf,sizeof buf,"%s\n%s ",hud_label(h,0xe815bc6du,"Winner!"),hud_label(h,0xc2878ebcu,"Your time:"));
+   else if(strstr(buf,"Your time: ")){
+    char time[sizeof buf];snprintf(time,sizeof time,"%s",strstr(buf,"Your time: ")+11);
+    const char *place=!strncmp(buf,"Winner!",7)?hud_label(h,0xe815bc6du,"Winner!"):
+                      !strncmp(buf,"FINISHED",8)?hud_label(h,0xd4293449u,"FINISHED"):"";
+    int used=snprintf(buf,sizeof buf,"%s%s%s ",place,place[0]?"\n":"",hud_label(h,0xc2878ebcu,"Your time:"));
     if(used>=0&&(size_t)used<sizeof buf)snprintf(buf+used,sizeof buf-(size_t)used,"%s",time);
    }
    for(char *line=buf;*line;line++)if(*line=='^')*line='\n';
@@ -1302,15 +1376,20 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    hud_outcome_apply(buf,sizeof buf,label);
   }
   if(k==HR_DRIFT_ANGLE&&s->hide_gauge)continue;
-  HaNode*n=h->package.nodes+i;unsigned justification=n->justification;
-  if(k==HR_POSITION){
+  HaNode*n=h->package.nodes+i;HaNode saved=*n;
+  if(s->drift_panel)drift_field_style(h,s,k,n);
+  if(drag_rank&&(k==HR_POSITION||k==HR_ORDINAL||k==HR_CARS)){
+   if(k==HR_ORDINAL){
+    const char *suffix=rank_suffix(h,s->position,buf);
+    if(suffix!=buf)snprintf(buf,sizeof buf,"%s",suffix);
+   }
+   if(n->justification&8u){
+    Font *f=font_for(h,n);
+    if(f)n->position[1]-=(float)f->metrics.line*n->size[1];
+   }
+  }else if(k==HR_POSITION){
    char ordinal[64],cars[64];hud_race_text(s,HR_ORDINAL,ordinal);hud_race_text(s,HR_CARS,cars);
-   if(h->localized&&s->position>=1&&s->position<=6){
-    static const char *keys[]={"ORDINAL_FIRST","ORDINAL_SECOND","ORDINAL_THIRD","ORDINAL_FOURTH","ORDINAL_FIFTH","ORDINAL_SIXTH"};
-    const char *suffix=hud_label(h,ug_hash_upper(keys[s->position-1]),ordinal);
-    if(suffix!=ordinal)snprintf(ordinal,sizeof ordinal,"%s",suffix);
-    snprintf(buf,sizeof buf,"%d%.24s %.16s",s->position,ordinal,cars);
-   }else snprintf(buf,sizeof buf,"%d%.2s %.16s",s->position,ordinal,cars);
+   snprintf(buf,sizeof buf,"%d%.24s %.16s",s->position,rank_suffix(h,s->position,ordinal),cars);
    int corner=node_resource(h,h->layout_mode==2?"Drag_Position_Backing_01.tga":"3rdperson_BoxCorner.tga");
    int right=h->race_nodes[HR_TIME]>=0?h->race_nodes[HR_TIME]:h->race_nodes[HR_LAPS];
    if(corner>=0&&right>=0){float z[3]={0},p[3],c[3],r[3];ha_point(&h->package,i,z,p,0);ha_point(&h->package,corner,z,c,0);ha_point(&h->package,right,z,r,0);
@@ -1323,7 +1402,6 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
    h->text_offset[0]=compact[0]-split[0]+(float)(fit_shift(h,h->drift_angle_compact,w,height)-fit_shift(h,h->drift_angle_left,w,height));
    h->text_offset[1]=compact[1]-split[1];
   }
-  HaNode saved=*n;
   if(k==HR_BANNER){
    if(hud_outcome_mode(s) && h->result.player.cur){
     memcpy(n->size,h->result.props.w+UG_P_SIZE,sizeof n->size);
@@ -1340,7 +1418,28 @@ static void race_text(Hud*h,const HudState*s,int w,int height,int compact_angle)
   }
   if(k==HR_BANNER)text_lines(h,i,buf,w,height);
   else text(h,i,buf,w,height);
-  *n=saved;h->tint_on=0;n->justification=justification;h->text_offset[0]=h->text_offset[1]=0;
+  *n=saved;h->tint_on=0;h->text_offset[0]=h->text_offset[1]=0;
+ }
+}
+/* Split and lap notices. The colour and movement are the package's own scripts,
+ * sampled at the notice's age so that a paused picture does not move. */
+static void notice_text(Hud*h,const HudState*s,int w,int height){
+ const RnView *v=&s->notices;char buf[64];
+ if(v->split && h->split_node>=0 && race_split_text(v->split_seconds,buf)){
+  HaNode *n=h->package.nodes+h->split_node,saved=*n;
+  UgPlayer player=h->split_animation.player;UgProps props=h->split_animation.props;
+  if(ug_player_start(&player,ug_hash_upper(v->split_red?"ZoominRed":"ZoominGreen"),&props)){
+   ug_player_update(&player,(float)(v->split_age*1000),&props);
+   hud_host_caption_pose(n,&props);
+   memcpy(n->quaternion,props.w+UG_P_ROT,sizeof n->quaternion);
+   animation_tint(&props,h->tint_rgba);h->tint_on=1;
+  }
+  text(h,h->split_node,buf,w,height);*n=saved;h->tint_on=0;
+ }
+ if(v->lap && h->lap_text>=0 && hud_race_clock_format(v->lap_seconds,buf)){
+  const char *title=ug_strtab_get(&h->language,v->lap_best?0xa8247197u:0xfc1b498au);
+  if(title)text(h,h->lap_title,title,w,height);
+  text(h,h->lap_text,buf,w,height);
  }
 }
 /* Gap sampling is independent of the name/gap presentation cycle. */
@@ -1680,11 +1779,11 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
   h->leaderboard_root>=0&&descendant(h,i,h->leaderboard_root)&&
   ((n->name>=0xfa3d7b71u&&n->name<0xfa3d7b71u+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4))||
    (n->name>=0x4fddd64cu&&n->name<0x4fddd64cu+(unsigned)(s->leaderboard_count<4?s->leaderboard_count:4)));
- int race=s->racing&&race_image(h,i);
+ int race=s->racing&&(race_image(h,i)||(s->drift_panel&&!s->hide_score&&drift_panel_image(h,i)));
  if(race&&s->hide_position&&r&&(!strcmp(r,"3rdperson_BoxCorner.tga")||!strncmp(r,"Drag_Position_Backing_",22)))race=0;
  if(!gauge&&!map&&!extra&&!leaderboard&&!race)continue;
- /* Race intro, before GO: only the tachometer and what hangs from it. */
- if(s->gauge_only&&!gauge&&!(extra&&descendant(h,i,h->gauge_root)))continue;
+ /* Race intro, before GO: the tachometer, its children and Drag heat. */
+ if(s->gauge_only&&!gauge&&!heat&&!(extra&&descendant(h,i,h->gauge_root)))continue;
  h->tint_on=0;h->clip[3]=0;
  if(leaderboard)for(int row=0;row<4;row++)if(i==h->leaderboard_back[row]){
   int order[6],player_rank=1;hud_race_leaderboard_order(s,order);
@@ -1788,7 +1887,7 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
  float rect[]={-n->size[0]/2,-n->size[1]/2,n->size[0]/2,n->size[1]/2};
  float uv[4];memcpy(uv,n->uv,sizeof uv);
  if(heat||(h->layout_mode==2&&(i==h->nos_alpha||reserve))){
-  float crop=heat?1-fminf(1,fmaxf(0,s->engine_heat)):
+  float crop=heat?(float)ha_retail_drag_heat_crop(s->engine_heat,t.h,h->split_slot>=0):
    (float)ha_retail_drag_nos_crop(s->nitro_tank,reserve,t.h,h->split_slot>=0);
   rect[1]+=(rect[3]-rect[1])*crop;uv[1]+=(uv[3]-uv[1])*crop;
  }
@@ -1880,6 +1979,7 @@ void hud_draw(Hud*h,const RProg*rp,GpuMesh*unused,const HudState*s,int w,int hei
  }
  if(s->racing&&!s->gauge_only)race_text(h,s,w,height,compact_angle);
  if(s->racing&&!s->gauge_only)leaderboard_text(h,s,w,height);
+ if(s->racing&&!s->gauge_only)notice_text(h,s,w,height);
  if(!s->racing&&!s->nav_active&&!s->gauge_only&&h->split_slot<0&&s->gps_destination&&s->gps_state>=0&&s->gps_state<=2){
   satellite_text(h,h->satellite_heading,ug_strtab_get(&h->language,0x96d596bcu),w,height);
   uint32_t key=s->gps_state==1?0x155409e8u:s->gps_state==2?0x31139b65u:0;

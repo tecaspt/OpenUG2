@@ -215,6 +215,25 @@ static void test_two_samples(void) {
     CHECK(sfx_bank_open_mem(&b, file, len) == 1);
     CHECK(b.samples[0].priority == 0 && b.samples[0].sample_volume == 64);
     CHECK(b.samples[1].priority == 90 && b.samples[1].sample_volume == 127);
+    CHECK(!b.samples[0].loop_tags && !b.samples[1].loop_tags);
+    sfx_bank_close(&b);
+
+    /* A loop can start at zero. Keep presence separate from its value. */
+    file[BANK_OFF + PT0 + 4] = 0x86;
+    file[BANK_OFF + PT0 + 6] = 0;
+    CHECK(sfx_bank_open_mem(&b, file, len) == 1);
+    CHECK(b.samples[0].loop_tags == 1 && b.samples[0].loop_start == 0);
+    CHECK(!b.samples[1].loop_tags);
+    sfx_bank_close(&b);
+    file[BANK_OFF + PT0 + 7] = 0x87;
+    file[BANK_OFF + PT0 + 9] = 27;
+    CHECK(sfx_bank_open_mem(&b, file, len) == 1);
+    CHECK(b.samples[0].loop_tags == 3 && b.samples[0].loop_start == 0 && b.samples[0].loop_end == 27);
+    CHECK(!b.samples[1].loop_tags && b.samples[0].decodable);
+    sfx_bank_close(&b);
+    file[BANK_OFF + PT0 + 7] = 0x86;
+    CHECK(sfx_bank_open_mem(&b, file, len) == 1);
+    CHECK(b.samples[0].loop_tags == 5 && b.samples[0].decodable);
     sfx_bank_close(&b);
 }
 

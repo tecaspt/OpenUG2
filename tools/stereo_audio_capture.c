@@ -9,12 +9,12 @@
 #include CAP_SFX
 #include "../src/music_player.h"
 #include <time.h>
-static void song_mix(void *p, int16_t *out, int n, float gain) {
-    music_player_render(p, out, n, gain);
+static int song_mix(void *p, int16_t *out, int n, float gain) {
+    return music_player_render(p, out, n, gain);
 }
 #ifndef CAPTURE_BEFORE
-static void song_stereo(void *p, int16_t *out, int n, float gain) {
-    music_player_render_stereo(p, out, n, gain);
+static int song_stereo(void *p, int16_t *out, int n, float gain) {
+    return music_player_render_stereo(p, out, n, gain);
 }
 #endif
 static void controls(unsigned block) {

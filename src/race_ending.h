@@ -41,6 +41,10 @@ typedef struct {
 
 /* Returns 0 or 1 from the installed car record, -1 if data is unavailable. */
 int race_ending_suv(const char *root, const char *car);
+/* Offline single-player downhill events use the finish marker without an ending scene. */
+int race_ending_marker_only(int event_id);
+/* State 7 replaces XY and heading. Wheel placement still needs the old height. */
+int race_ending_stop_pose(const NisAnchor *marker, float height, float pos[3], float *heading);
 /* Load this region's start or finish marker at race setup. */
 int race_ending_anchor(const char *track_root, const char *region, int event_id, int reverse,
                        int point_to_point, NisAnchor *out);

@@ -37,6 +37,22 @@ static FemRequest tap(FeMenu *m,SDL_Window *win,int x,int y) {
     SDL_Event e={0};e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;e.button.which=SDL_TOUCH_MOUSEID;e.button.x=x;e.button.y=y;
     fem_event(m,&e,win);e.type=SDL_MOUSEBUTTONUP;fem_event(m,&e,win);return fem_update(m,.04f);
 }
+static void detail_rows(FeMenu *m,char rows[9][1024]) {
+    memset(rows,0,9*1024);
+    for(int i=0;i<9;i++) {
+        const char *text=fem_sponsor_bound_text(m,0xfcc58ddau+(uint32_t)i);
+        CK(text);snprintf(rows[i],1024,"%s",text?text:"");
+    }
+}
+static FemRequest drag(FeMenu *m,SDL_Window *win,int x0,int y0,int x1,int y1) {
+    SDL_Event e={0};e.type=SDL_MOUSEBUTTONDOWN;e.button.button=SDL_BUTTON_LEFT;
+    e.button.which=SDL_TOUCH_MOUSEID;e.button.x=x0;e.button.y=y0;fem_event(m,&e,win);
+    e=(SDL_Event){0};e.type=SDL_MOUSEMOTION;e.motion.which=SDL_TOUCH_MOUSEID;
+    e.motion.x=x1;e.motion.y=y1;fem_event(m,&e,win);
+    e=(SDL_Event){0};e.type=SDL_MOUSEBUTTONUP;e.button.button=SDL_BUTTON_LEFT;
+    e.button.which=SDL_TOUCH_MOUSEID;e.button.x=x1;e.button.y=y1;fem_event(m,&e,win);
+    return fem_update(m,.04f);
+}
 int main(int argc,char **argv) {
     CK(argc==3);CK(SDL_Init(SDL_INIT_VIDEO)==0);
     rhi_prepare_window(RHI_BACKEND_DEFAULT);
@@ -52,6 +68,34 @@ int main(int argc,char **argv) {
     FeMenu *menu=fem_create(argv[1],NULL,0);CK(menu);
     fem_open_sponsor(menu,&cd,&state);draw(menu,argv[2],"render-popup");
     CK(tap(menu,win,773,451).kind==FEM_REQ_NONE);draw(menu,argv[2],"render-choice");
+    /* Up/down arrows and rail use the real 960x720 pointer route. */
+    char first[9][1024],current[9][1024],next[9][1024];
+    detail_rows(menu,first);
+    CK(tap(menu,win,447,344).kind==FEM_REQ_NONE);detail_rows(menu,current);
+    CK(!memcmp(first,current,sizeof first));
+    CK(tap(menu,win,447,602).kind==FEM_REQ_NONE);detail_rows(menu,current);
+    CK(memcmp(first,current,sizeof first)!=0);
+    for(int i=0;i<8;i++)CK(!strcmp(first[i+1],current[i]));
+    CK(tap(menu,win,447,470).kind==FEM_REQ_NONE);detail_rows(menu,next);
+    CK(!memcmp(current,next,sizeof current));
+    CK(drag(menu,win,447,602,480,360).kind==FEM_REQ_NONE);detail_rows(menu,next);
+    CK(!memcmp(current,next,sizeof current));
+    CK(drag(menu,win,480,360,447,602).kind==FEM_REQ_NONE);detail_rows(menu,next);
+    CK(!memcmp(current,next,sizeof current));
+    int steps=1,clamped=0;
+    for(int i=0;i<100;i++) {
+        CK(tap(menu,win,447,602).kind==FEM_REQ_NONE);detail_rows(menu,next);
+        if(!memcmp(current,next,sizeof current)){clamped=1;break;}
+        for(int j=0;j<8;j++)CK(!strcmp(current[j+1],next[j]));
+        memcpy(current,next,sizeof current);steps++;
+    }
+    CK(clamped && steps>1);
+    CK(tap(menu,win,447,602).kind==FEM_REQ_NONE);detail_rows(menu,next);
+    CK(!memcmp(current,next,sizeof current));
+    while(steps-- > 0)CK(tap(menu,win,447,344).kind==FEM_REQ_NONE);
+    detail_rows(menu,current);CK(!memcmp(first,current,sizeof first));
+    CK(tap(menu,win,447,344).kind==FEM_REQ_NONE);detail_rows(menu,current);
+    CK(!memcmp(first,current,sizeof first));
     CK(tap(menu,win,780,360).kind==FEM_REQ_NONE); /* locked Eurolite */
     CK(tap(menu,win,480,360).kind==FEM_REQ_NONE);
     CK(tap(menu,win,180,360).kind==FEM_REQ_NONE); /* Streetglow */
@@ -67,6 +111,13 @@ int main(int argc,char **argv) {
     CK(purse && !strcmp(purse,"$900"));
     const char *description = fem_sponsor_bound_text(menu,0xf13cef3fu);
     CK(description && strstr(description,"Circuit"));
+    /* The same rail on the signed contract must not close the page. */
+    detail_rows(menu,first);
+    CK(tap(menu,win,447,602).kind==FEM_REQ_NONE);detail_rows(menu,current);
+    CK(memcmp(first,current,sizeof first)!=0);
+    for(int k=0;k<8;k++)CK(!strcmp(first[k+1],current[k]));
+    CK(tap(menu,win,447,344).kind==FEM_REQ_NONE);detail_rows(menu,current);
+    CK(!memcmp(first,current,sizeof first));
     CK(state.bank==2525);CK(tap(menu,win,480,360).kind==FEM_REQ_CAREER_ROAM);
     fem_destroy(menu);
     PostRace *post=pr_create(argv[1]);CK(post);

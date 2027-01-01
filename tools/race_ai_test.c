@@ -1,6 +1,7 @@
 /* Asset-free check: authored grid, shared gates and physics-driven opponents. */
 #include "ai.h"
 #include "world.h"
+#include "drag_impact.h"
 #include <assert.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -778,6 +779,9 @@ static void race_nitrous_test(void) {
     assert(ai_drive_init(&sd[0].drive,&path,base[0].pos,0));
     world.race_pace=-1;
     ai_race_step(boosted,bd,0,1,0,&world,NULL);ai_race_step(base,sd,0,1,0,&world,NULL);
+    /* Forecasts must not replace the live pre-movement speed. */
+    assert(fabsf(boosted[0].previous_mps[0]-15)<.0001f && fabsf(base[0].previous_mps[0]-15)<.0001f);
+    assert(boosted[0].previous_mps[1]==0 && base[0].previous_mps[1]==0);
     assert(boosted[0].nos.active && boosted[0].spd>base[0].spd);
     assert(fabsf(boosted[0].nos.left-(2-1/PHYS_TICKRATE))<.0001f);
     assert(boosted[0].spd<=boosted[0].target_speed);
@@ -1373,11 +1377,6 @@ static void race_testdrive_test(void) {
     scene.meshes=meshes;scene.count=scene.cap=2;float joined[][4]={{-20,-6,40,6},{40,-1.2f,600,1.2f}};
     world_ground_grid_free(&grid);assert(world_ground_grid_build(&grid,&scene,joined));world_ground_grid_activate(&grid);
     assert(ai_drag_lane_target(&world,&body,&line,4,lanes,3,0)==0);
-    /* A gentle vehicle touch fails drag, but never ends other race modes. */
-    AiCar other=body;other.pos[0]+=3.5f;AiCar *pair[]={&body,&other};
-    float touch=ai_car_contacts(pair,2,&world,&body);assert(touch>0);
-    assert(race_drag_failure(0,0,touch)==2 && !race_drag_failure(0,0,0));
-    assert(race_drag_failure(1,20,touch)==1 && race_drag_failure(0,9,0)==2);
     /* A faster racer must physically pass traffic, rather than queue behind it. */
     scene.meshes=&mesh;scene.count=scene.cap=1;floor[5]=floor[10]=600;bounds[0][2]=600;
     world_ground_grid_free(&grid);assert(world_ground_grid_build(&grid,&scene,bounds));world_ground_grid_activate(&grid);
@@ -2534,7 +2533,62 @@ static void crest_course_test(void) {
     }
 }
 
+static void drag_contacts(void) {
+    WRace race={.active=1,.kind=N2_RACE_DRAG};
+    AiTrafficWorld world={.race_player=&race};
+    const AiCar base={.half_length=2,.half_width=1,.height=1.5f,.mass=1.1f};
+    AiCar a=base,b=base;
+    AiCar *pair[]={&a,&b};
+    b.pos[0]=3.8f;
+    /* Overlap without closing speed still produces a thud for the audio path. */
+    assert(ai_car_contacts(pair,2,&world,&a)>0);
+    assert(a.drag_car_peak==0 && b.drag_car_peak==0);
+    assert(!race_drag_failure(0,a.drag_wall_peak,a.drag_car_peak));
+    for(int traffic=0;traffic<2;traffic++)for(int fast=0;fast<2;fast++) {
+        a=b=base;b.pos[0]=3.8f;b.traffic=traffic;
+        a.vel[0]=a.spd=(fast?30.f:29.f)/PHYS_TICKRATE;
+        AiCar plain_a=a,plain_b=b;
+        AiCar *plain[]={&plain_a,&plain_b};
+        float previous=ai_car_contacts(plain,2,NULL,&plain_a);
+        assert(previous>0 && ai_car_contacts(pair,2,&world,&a)==previous);
+        assert(!memcmp(a.vel,plain_a.vel,sizeof a.vel) && !memcmp(b.vel,plain_b.vel,sizeof b.vel));
+        assert(!memcmp(a.pos,plain_a.pos,sizeof a.pos) && !memcmp(b.pos,plain_b.pos,sizeof b.pos));
+        assert(plain_a.contact_impulse==a.contact_impulse && plain_b.contact_impulse==b.contact_impulse);
+        assert(plain_a.drag_car_peak==0 && plain_b.drag_car_peak==0);
+        float expected=1.1f*(fast?30:29)*1.85f/2;
+        assert(fabsf(a.drag_car_peak-expected)<1e-4f && b.drag_car_peak==a.drag_car_peak);
+        assert(race_drag_failure(0,0,a.drag_car_peak)==(fast?RR_FAIL_CRASH:RR_FAIL_NONE));
+        AiRace other={0};other.progress.kind=N2_RACE_DRAG;
+        ai_drag_impact(&b,&other);
+        assert(other.progress.failed==(fast?RR_FAIL_CRASH:RR_FAIL_NONE));
+        assert(other.drive.failed==fast && other.progress.finished==fast);
+        other=(AiRace){0};other.progress.kind=N2_RACE_CIRCUIT;
+        ai_drag_impact(&b,&other);assert(!other.progress.failed);
+        other.progress.kind=N2_RACE_DRAG;other.progress.finished=1;
+        ai_drag_impact(&b,&other);assert(!other.progress.failed);
+        ai_car_contacts(pair,2,&world,&a);assert(!a.drag_car_peak && !b.drag_car_peak);
+    }
+    DragImpact wall={.mass=1.1f,.yaw_inertia=2,.half_length=2,.half_width=1};
+    PhysWallContact hit={.nx=-1,.cx=2};
+    const float origin[3]={0};
+    float velocity[2]={9/PHYS_TICKRATE,55/PHYS_TICKRATE};
+    for(int k=0;k<8;k++)drag_wall_contact(&wall,&hit,origin,velocity);
+    assert(wall.peak>17 && wall.peak<18 && !race_drag_failure(0,wall.peak,0));
+    velocity[0]=16/PHYS_TICKRATE;velocity[1]=0;
+    hit.cy=1;drag_wall_contact(&wall,&hit,origin,velocity);
+    assert(wall.peak<30); /* the offset impulse can turn the car */
+    hit.cy=0;hit.first_prop_hit=1;drag_wall_contact(&wall,&hit,origin,velocity);
+    assert(wall.peak<30);
+    hit.first_prop_hit=0;drag_wall_contact(&wall,&hit,origin,velocity);
+    assert(fabsf(wall.peak-1.05f*16*1.85f)<1e-4f);
+    assert(race_drag_failure(0,wall.peak,0)==RR_FAIL_CRASH);
+    velocity[0]=-1;wall.peak=0;drag_wall_contact(&wall,&hit,origin,velocity);assert(wall.peak==0);
+    velocity[0]=2;drag_wall_contact(&wall,&hit,origin,velocity);assert(wall.peak==40);
+    puts("Drag contacts: individual wall and pair impulses, traffic and unchanged motion PASS");
+}
+
 int main(void) {
+    drag_contacts();
     corner_margin_test();
     fast_kink_pace_test();
     side_by_side_corner_test();

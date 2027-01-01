@@ -113,6 +113,7 @@ void rh_record(ReplayHost *h, int event, int tick, int lap, const ReplayPose *p,
     h->frame.time = tick / (double)TICKS; h->frame.race_state = (uint32_t)lap; h->frame.lap_marker = lap != h->lap;
     h->lap = lap;
     h->frame.nitro_glow = p->nitro_glow;
+    memcpy(h->frame.spinner_phase, p->spinner_phase, sizeof h->frame.spinner_phase);
     h->frame.cars[0] = from_body(p->body, &h->side);
     h->frame.cars[1] = from_car(p->player, 1);
     h->frame.cars[1].flags = (uint8_t)(REPLAY_PRESENT | (p->braking ? REPLAY_BRAKING : 0) | (p->nitrous ? REPLAY_NITROUS : 0) | (p->lights ? REPLAY_LIGHTS : 0));
@@ -294,6 +295,7 @@ int rh_pose(ReplayHost *h, int ahead, ReplayPose *p) {
     to_car(&r[1], p->player);
     p->braking = !!(r[1].flags & REPLAY_BRAKING); p->nitrous = !!(r[1].flags & REPLAY_NITROUS); p->lights = !!(r[1].flags & REPLAY_LIGHTS);
     p->nitro_glow = h->frame.nitro_glow;
+    memcpy(p->spinner_phase, h->frame.spinner_phase, sizeof p->spinner_phase);
     p->fx = r[1].fx;
     p->rpm = r[1].rpm; p->load = r[1].load / 10000.f; p->gear = r[1].gear;
     for (int k = 0; k < p->count && k + 2 < (int)h->rec.cars; k++) to_car(&r[k + 2], &p->cars[k]);

@@ -20,6 +20,8 @@
 #define CR_VINYL_LAYERS 4             /* [data] language keys VINYL_LAYER_1..4 exist and nothing beyond 4 */
 #define CR_VINYL_COLORS 3             /* [data] every design ships colour layers A/B/C with it (VINYLS.BIN names) */
 #define CR_ACTIVE_MAX 64
+#define CR_RIM_BOUGHT_BYTES (CD_RIM_COUNT / 8)
+#define CR_BODY_BOUGHT_BYTES 175  /* 14 stable groups of 100 part numbers, packed into bits */
 enum { CR_DECAL_FIRST = 97, CR_DECAL_ZONES = 7, CR_DECAL_SLOTS = 56 };
 enum { CR_REC_WON = 1, CR_REC_PAID = 2 };
 
@@ -48,6 +50,9 @@ typedef struct CareerState {
     /* schema 4 (TLV 7): per owned car, installed performance components (bit i = CareerData.perf_comp[i]) and paint */
     uint32_t perf[CR_MAX_OWNED][3];
     uint32_t perf_bought[CR_MAX_OWNED][3];   /* parts paid for, also when another one replaced them (0x590 of the car) */
+    uint8_t  rim_outer[CR_MAX_OWNED];       /* zero until an exact wheel purchase */
+    uint8_t  rim_bought[CR_MAX_OWNED][CR_RIM_BOUGHT_BYTES];
+    uint8_t  body_bought[CR_MAX_OWNED][CR_BODY_BOUGHT_BYTES];  /* v1 accessory purchase record */
     uint32_t paint[CR_MAX_OWNED][CR_PAINT_SLOTS];
     /* TLV 11: earned magazine bits in career order, earned DVD bits by star level,
      * and the current car rating. The migration flag is only used while loading. */
@@ -213,6 +218,8 @@ int cr_shop_slot(int type, int slot);
 /* Validates shop availability and changed categories before updating the active owned car.
  * Returns ST_OK / ST_E_ARG; the host saves transactionally after renderer acknowledgement. */
 int cr_shop_install(CareerState *, const CareerData *, int shop, const GarageConfig *);
+/* An explicit hood choice replaces an extra hood even when the underlying geometry matches. */
+int cr_shop_install_part(CareerState *, const CareerData *, int shop, const GarageConfig *, int slot);
 const GarageConfig *cr_car_config(const CareerState *);
 
 /* Saved tuning slot for a career event's retail type byte. */
@@ -292,10 +299,27 @@ typedef struct CrVisualOffer {
 enum { CR_VIS_E_SAVE = -5 };
 int cr_visual_menu(int group, CrVisualMenu out[CR_VIS_MAX_MENU]);
 int cr_visual_menu_state(int group, const CareerState *s, CrVisualMenu out[CR_VIS_MAX_MENU]);
+/* Resolve an old kit preset to its individual garage model, beneath any hood overlay. */
+int cr_body_model_value(const CareerState *, const CareerData *, int slot);
 /* Body shop entry: `value` is a garage menu value, or a rim style of `brand`. Fills price, gate and
  * catalogue row; returns 0 for stock and for values the parts table does not list (free, open). */
 int cr_body_offer(const CareerState *, const CareerData *, int slot, int value, const char *brand,
                   CrVisualOffer *out);
+/* Ordinary rim styles and sizes occupy different lists in the original.
+ * Empty brands remain in the menu. The final brand is always Stock. */
+#define CR_RIM_BRANDS 16
+typedef struct CrRimBrands {
+    int count, start[CR_RIM_BRANDS];
+    const char *name[CR_RIM_BRANDS];
+} CrRimBrands;
+int cr_rim_catalogue(const CareerState *, const CareerData *, GarageRims *, CrRimBrands *);
+/* The browser displays the nominal amount even when refitting is free. */
+int cr_rim_price(const CareerData *, const CdVisualPart *);
+int cr_spinner_catalogue(const CareerState *, const CareerData *, GarageRims *, CrRimBrands *);
+int cr_spinner_offer(const CareerState *, const CareerData *, unsigned rim_id, CrVisualOffer *out);
+int cr_rim_offer(const CareerState *, const CareerData *, unsigned rim_id, CrVisualOffer *out);
+/* Resolve a precise career choice for preview or driving, independent of price. */
+const CdVisualPart *cr_rim_part(const CareerData *, const char *car, const GarageConfig *);
 int cr_body_cost(const CareerState *, const CareerData *, const GarageConfig *);
 /* 0x539d00: the category shows the lock because nothing but its stock part is open. */
 int cr_visual_menu_locked(const CareerState *, const CareerData *, int group, unsigned slot);
@@ -313,6 +337,7 @@ const CdVisualPart *cr_visual_preview_part(const CareerState *,const CareerData 
 void cr_visual_preview_config(const CareerState *,const CareerData *,unsigned preview_slot,
                               uint32_t preview_key,N2CarConfig *);
 void cr_visual_config(const CareerState *, const CareerData *, GarageConfig *);
+void cr_visual_request_config(const CareerState *, const CareerData *, const GarageRequest *, GarageConfig *);
 int cr_visual_buy(CareerState *, const CareerData *, int shop, int group, unsigned slot, uint32_t key);
 int cr_install_visual_part(CareerState *s, const CareerData *cd, unsigned slot, uint32_t key);
 enum { CR_STAR_POINTS = 500 };   /* one star of the visual rating, 0x7fa230 */
@@ -375,6 +400,8 @@ int  cr_vinyl_shop_open(const CareerState *s, const CareerData *cd, int shop);
 int  cr_vinyl_full_layer(const CareerState *s, const CareerData *cd);
 /* Language key of why this car cannot wear the design (carbon parts), 0 = it can. */
 uint32_t cr_vinyl_refusal(const CareerState *s, const CareerData *cd, const char *design, const char *car);
+/* One notice upon entering the Hoods list, before selecting a part. */
+uint32_t cr_hood_warning(const CareerState *s, const CareerData *cd, int carbon);
 /* Language key of what fitting this visual part would take off the car, 0 = nothing. Slot 9 with key 0 is any plain hood.
  * CR_WARN_CARBON_KIT is itself the purchase question. */
 enum { CR_WARN_CARBON_KIT = (int)0xee2c85bbu };
@@ -419,6 +446,7 @@ int  cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, i
  * owned = {car} (none when car is empty), active 0, region CR_REGION_UNKNOWN. Schema > CR_SCHEMA -> INCOMPATIBLE.
  * TLV 8 = ordered SMS receipts (schema 5); TLV 11 = {u32 mag_mask, u32 dvd_mask, u32 stars, u32 0}.
  * Schema 8 stores earned masks. Optional TLV 17 = {u32 seed, u32 count, count x u32 race hash}.
+ * Optional TLV 0x4250 stores body purchases in garage order. See docs/parity/CAREER-SHOPS.md.
  * An absent active record is rebuilt by cr_load_sync or the host's Continue refresh using career data. */
 size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap);   /* 0 if cap too small */
 int  cr_parse(CareerState *s, const uint8_t *buf, size_t len);         /* ST_OK / ST_E_CORRUPT / ST_E_INCOMPATIBLE */

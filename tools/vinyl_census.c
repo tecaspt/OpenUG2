@@ -1,6 +1,6 @@
 /* What is actually inside CARS/<CAR>/VINYLS.BIN.
  *
- * Each slot is a "HUFF"-wrapped blob whose payload ends in a 144-byte record
+ * Slots use HUFF or JDLZ. Each payload ends in a 144-byte record
  * carrying the vinyl's own 24-byte NAME, its key, size and pixel format. The
  * names do not appear in `strings` because the record is inside the compressed
  * stream, which is why the archive looked like 1786 anonymous keys.

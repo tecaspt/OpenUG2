@@ -66,7 +66,7 @@ static void test_event_switch(void) {
     CHECK(c.kind == GF_CMD_SWITCH_CAR && strcmp(c.name, "NEW") == 0);
     h.car = "NEW";
     c = gf_step(&g, &h, 0.016f);
-    CHECK(c.kind == GF_CMD_ARM_EVENT && c.event_id == 42 && c.laps == 3 && c.difficulty == 1);
+    CHECK(c.kind == GF_CMD_ARM_EVENT && c.event_id == 42 && c.laps == 3 && c.difficulty == 1 && !c.restart);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_CLOSE_MENU);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_NONE);
     CHECK(g.state == GF_WAIT_RACE);
@@ -160,9 +160,22 @@ static void test_pause(void) {
 
     CHECK(gf_pause_action(&g, FE_ACTION_RESTART) == 1);
     c = gf_step(&g, &h, 0.016f);
-    CHECK(c.kind == GF_CMD_ARM_EVENT && c.event_id == 9 && c.laps == 3);
+    CHECK(c.kind == GF_CMD_ARM_EVENT && c.event_id == 9 && c.laps == 3 && c.restart);
 
+    h.race_active = 0;
+    h.race_error = "restart rejected";
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_ERROR && !c.restart);
     h.race_error = NULL;
+    gf_start(&g, &l);
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_SHOW_LOADING && !c.restart);
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_ARM_EVENT && c.event_id == 9 && !c.restart);
+    c = gf_step(&g, &h, 0.016f);
+    CHECK(c.kind == GF_CMD_CLOSE_MENU && !c.restart);
+
+    h.race_active = 1;
     CHECK(gf_pause_action(&g, FE_ACTION_QUIT) == 1);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_SHOW_LOADING);
     CHECK(gf_step(&g, &h, 0.016f).kind == GF_CMD_STOP_RACE);

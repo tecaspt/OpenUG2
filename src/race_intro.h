@@ -19,7 +19,7 @@ typedef struct {
     int running;            /* the hold before GO is in progress */
     int scene, track;       /* IntroNis number, camera track */
     int a, b, c;            /* scene record: end, GO, StartCountdown (frames) */
-    int cars;               /* cars the scene record is authored for */
+    int cars;               /* declared count at +0x24, which can be less than npath */
     int tick;               /* scene playhead in ticks */
     NisAnchor anchor;       /* start-line marker, set by the host */
     NisFlyoverTrack camera;

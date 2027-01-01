@@ -141,10 +141,24 @@ static void local_counts(const char *root) {
             World loaded={0};loaded.neighborhood.nreg=1;
             strcpy(loaded.neighborhood.rgn[0].name,"STREAML4RA");
             assert(world_load_nav(&loaded,path)==0); /* missing optional files */
-            assert(loaded.city.career_roads.count==0);world_city_free(&loaded.city);
+            assert(loaded.city.career_roads.count==0 && !loaded.city.shortcuts.bytes);
+            world_city_free(&loaded.city);
             char tracks[1024];snprintf(tracks,sizeof tracks,"%s/TRACKS",root);
             world_load_nav(&loaded,tracks);
-            assert(loaded.city.career_roads.count==r.count);world_city_free(&loaded.city);
+            assert(loaded.city.career_roads.count==r.count);
+            StyleShortcuts *shortcuts=&loaded.city.shortcuts;
+            assert(shortcuts->bytes==4*100 && shortcuts->records);
+            for(size_t at=0;at<shortcuts->bytes;at+=100) {
+                const unsigned char *zone=shortcuts->records+at;
+                assert(rr_drift_route_u16(zone+0x42)==100 && rr_drift_route_u16(zone+0x40)==4);
+                float point[2]={0};
+                for(int i=0;i<4;i++)for(int j=0;j<2;j++)
+                    point[j]+=.25f*rr_drift_route_f32(zone+0x44+8*i+4*j);
+                assert(style_shortcuts_claim(shortcuts,point));
+                assert(!style_shortcuts_claim(shortcuts,point));
+            }
+            world_city_free(&loaded.city);
+            assert(!shortcuts->records && !shortcuts->bytes);
             char companion_path[1024],stream_path[1024];long clen=0,slen=0;
             snprintf(companion_path,sizeof companion_path,"%s/TRACKS/L4RA.BUN",root);
             snprintf(stream_path,sizeof stream_path,"%s/TRACKS/STREAML4RA.BUN",root);

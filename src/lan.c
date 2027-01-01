@@ -176,12 +176,18 @@ static int open_socket(Lan *l, uint16_t port) {
     l->port = ntohs(a.sin_port);
     return 1;
 }
+/* Home networks, and 100.64/10 for private tunnels between a player's own machines. Everything else is the internet: not answered,
+ * not asked. */
+static int home_address(const unsigned char a[4]) {
+    return a[0] == 127 || a[0] == 10 || (a[0] == 192 && a[1] == 168) || (a[0] == 172 && (a[1] & 0xf0) == 16) ||
+        (a[0] == 169 && a[1] == 254) || (a[0] == 100 && (a[1] & 0xc0) == 64);
+}
 static void send_to(Lan *l, const Out *o, const unsigned char addr[4], uint16_t port) {
     struct sockaddr_in a;
     #ifdef LAN_TEST
     memcpy(l->sent,o->p,o->n);l->sent_len=o->n;l->sent_count++;
     #endif
-    if (l->sock < 0) return;
+    if (l->sock < 0 || !(home_address(addr) || (addr[0] & addr[1] & addr[2] & addr[3]) == 255)) return;
     memset(&a, 0, sizeof a); a.sin_family = AF_INET; memcpy(&a.sin_addr, addr, 4); a.sin_port = htons(port);
     (void)!sendto(l->sock, (const char *)o->p, o->n, 0, (struct sockaddr *)&a, sizeof a);     /* a lost packet is replaced by the next */
 }
@@ -811,7 +817,8 @@ void lan_update(Lan *l, double now) {
         long got = (long)recvfrom(l->sock, (char *)b, sizeof b, 0, (struct sockaddr *)&a, &n);
         if (got < 0) break;
         if (got > PACKET || a.sin_family != AF_INET) continue;
-        memcpy(addr, &a.sin_addr, 4); lan_receive(l, b, (size_t)got, addr, ntohs(a.sin_port), now);
+        memcpy(addr, &a.sin_addr, 4); if (!home_address(addr)) continue;
+        lan_receive(l, b, (size_t)got, addr, ntohs(a.sin_port), now);
     }
     if (l->state == LAN_SEARCHING) {
         if (now - l->last_ask >= 1) {

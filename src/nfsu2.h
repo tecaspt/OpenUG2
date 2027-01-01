@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <stdint.h>
 #include <math.h>
@@ -3631,8 +3632,10 @@ typedef struct {
     float mass_tonnes;
     float idle_rpm, redline_rpm, limiter_rpm;
     float torque[9], torque_gain[4][9];
+    int has_secondary_torque;
     N2GearboxAttr gearbox[4];
     float rear_drive, steer_ratio;
+    float yaw_inertia; /* Same stock Izz as N2CarShapeAttr, tonne m². */
 } N2PhysicsAttr;
 
 static int n2_global_physics_attr(const unsigned char *g,long glen,
@@ -3645,6 +3648,8 @@ static int n2_global_physics_attr(const unsigned char *g,long glen,
 #define N2_PA_F(dst,off) memcpy(&(dst),g+record+(off),4)
     memset(a,0,sizeof *a);
     N2_PA_F(a->mass_tonnes,0x220);
+    N2_PA_F(a->yaw_inertia,0x258);
+    if(!isfinite(a->yaw_inertia) || a->yaw_inertia<=0)a->yaw_inertia=0;
     N2_PA_F(a->idle_rpm,0x300);N2_PA_F(a->redline_rpm,0x304);
     N2_PA_F(a->limiter_rpm,0x308);
     /* Stock record composition includes the secondary curve even when no
@@ -3655,6 +3660,7 @@ static int n2_global_physics_attr(const unsigned char *g,long glen,
         memcpy(&secondary,g+record+0x334+4*i,4);
         if(!isfinite(primary)||primary<0||primary>5||
            !isfinite(secondary)||secondary<0||secondary>5)return 0;
+        if(secondary>0)a->has_secondary_torque=1;
         a->torque[i]=primary+secondary;
     }
     N2_PA_F(a->steer_ratio,0x380);
@@ -3783,23 +3789,35 @@ static void n2_dxt5(const unsigned char *src, int w, int h, unsigned char *out,
         }
 }
 
-/* JDLZ decompress (EA NFS). Writes up to out_cap bytes; returns bytes written. */
+/* JDLZ decompress (EA NFS). Accept only a complete stream that fits. */
 static int n2_jdlz(const unsigned char *s, int slen, unsigned char *out, int out_cap) {
-    if (slen < 16 || memcmp(s, "JDLZ", 4)) return 0;
-    int usize = (int)n2_u32(s + 8);
-    if (usize > out_cap) usize = out_cap;
+    if (!s || !out || slen < 16 || memcmp(s, "JDLZ", 4) || out_cap <= 0) return 0;
+    uint32_t size = n2_u32(s + 8);
+    if (!size || size > (uint32_t)out_cap) return 0;
+    int usize = (int)size;
     int op = 0, ip = 16, flags1 = 1, flags2 = 1;
-    while (ip < slen && op < usize) {
-        if (flags1 == 1) flags1 = s[ip++] | 0x100;
-        if (flags2 == 1) flags2 = s[ip++] | 0x100;
+    while (op < usize) {
+        if (flags1 == 1) {
+            if (ip >= slen) return 0;
+            flags1 = s[ip++] | 0x100;
+        }
+        if (flags2 == 1) {
+            if (ip >= slen) return 0;
+            flags2 = s[ip++] | 0x100;
+        }
         if (flags1 & 1) {
             int len, dist;
+            if (slen - ip < 2) return 0;
             if (flags2 & 1) { len = (s[ip+1] | ((s[ip] & 0xF0) << 4)) + 3; dist = (s[ip] & 0x0F) + 1; }
             else            { dist = (s[ip+1] | ((s[ip] & 0xE0) << 3)) + 17; len = (s[ip] & 0x1F) + 3; }
             ip += 2;
-            for (int k = 0; k < len && op < usize; k++) { out[op] = out[op - dist]; op++; }
+            if (dist > op || len > usize - op) return 0;
+            for (int k = 0; k < len; k++) { out[op] = out[op - dist]; op++; }
             flags2 >>= 1;
-        } else out[op++] = s[ip++];
+        } else {
+            if (ip >= slen) return 0;
+            out[op++] = s[ip++];
+        }
         flags1 >>= 1;
     }
     return op;
@@ -3980,13 +3998,28 @@ static int n2_car_dxt1(const unsigned char *src, N2Tex *t) {
     free(t->alpha);t->alpha=NULL;return 1;
 }
 
-/* The 24-byte NAME a car-pack slot carries in the 144-byte record at the end of
- * its HUFF payload. This is the whole vinyl catalogue: 1783 named designs per
- * car (SKYLINE_WILD_059_MASK, MIATA_FLAME_014_MASK, GOLF_AEM_SCORPION ...),
- * named exactly like the retail vinyl menu's own categories. It does not show up
- * in `strings` because the record is inside the compressed stream, which is why
- * VINYLS.BIN read as 1786 anonymous keys. Returns 0 and leaves `out` empty when
- * the slot is absent, is not HUFF-wrapped, or its record fails validation. */
+/* A single VINYLS.BIN can mix HUFF and JDLZ entries. As in the original
+ * wrapper dispatch at 0x574670, select the codec per payload. The image
+ * record and palette layout are independent of this choice. */
+static unsigned char *n2_car_slot_unpack(const unsigned char *d, long len,
+                                         const unsigned char *row, int *bytes) {
+    uint32_t off = n2_u32(row + 4), enc = n2_u32(row + 8), dec = n2_u32(row + 12);
+    if (len < 0 || (uint64_t)off + enc > (uint64_t)len || enc < 16 || enc > INT_MAX ||
+        !dec || dec > 256u * 1024 * 1024) return NULL;
+    const unsigned char *src = d + off;
+    int huff = enc >= 20 && !memcmp(src, "HUFF", 4);
+    if (!huff && memcmp(src, "JDLZ", 4)) return NULL;
+    unsigned char *raw = (unsigned char *)malloc(dec);
+    if (!raw) return NULL;
+    long got = huff ? n2_huff(src + 16, enc - 16, raw, dec) :
+                      n2_jdlz(src, (int)enc, raw, (int)dec);
+    if (got != (long)dec) { free(raw); return NULL; }
+    *bytes = (int)dec;
+    return raw;
+}
+
+/* The 24-byte name in the 144-byte record at the end of the unpacked
+ * payload. A failed slot or record check leaves the result empty. */
 static int n2_car_tex_name_by_key(const unsigned char *d, long len, uint32_t key,
                                   char *out, int cap) {
     if (cap > 0) out[0] = 0;
@@ -3994,14 +4027,10 @@ static int n2_car_tex_name_by_key(const unsigned char *d, long len, uint32_t key
     if (!p || cap < 25) return 0;
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18) {
         if (n2_u32(p + i) != key) continue;
-        int absoff = (int)n2_u32(p + i + 4), enc = (int)n2_u32(p + i + 8),
-            dec = (int)n2_u32(p + i + 12);
-        if (dec <= 144 || enc < 20 || absoff < 0 || (long)absoff + enc > len) return 0;
-        if (memcmp(d + absoff, "HUFF", 4)) return 0;
-        unsigned char *raw = (unsigned char *)malloc(dec);
+        int dec;
+        unsigned char *raw = n2_car_slot_unpack(d, len, p + i, &dec);
         if (!raw) return 0;
-        int ok = n2_huff(d + absoff + 16, enc - 16, raw, dec) == dec &&
-                 n2_u32(raw + dec - 144 + 0x18) == key;
+        int ok = dec > 144 && n2_u32(raw + dec - 144 + 0x18) == key;
         if (ok) {
             memcpy(out, raw + dec - 144, 24); out[24] = 0;
             for (int c = 0; c < 24; c++)
@@ -4014,14 +4043,8 @@ static int n2_car_tex_name_by_key(const unsigned char *d, long len, uint32_t key
     return 0;
 }
 
-/* Decode ONE car texture through its offset-slot table and embedded header. */
-/* One slot of a car TPK, decoded far enough to name it and classify it, without
-   converting a single pixel. Vinyl designs are 8-bit index images whose meaning
-   lives in the index numbers themselves (a shape layer plus one layer per colour
-   region), so the vinyl compositor needs the raw indices; the existing
-   n2_load_car_tex_by_key cannot supply them -- it collapses indices to a grey
-   ramp the moment it decodes. Returns 0 when the slot is missing, is not
-   HUFF-wrapped, or fails record validation. */
+/* Vinyl layers carry indices used for per-channel colour remapping.
+ * Read the record separately from the texture's RGB and alpha conversion. */
 typedef struct { uint32_t key; char name[25]; int w, h; int kind; long bytes;
                  unsigned char bg; int has_palette; unsigned char palette[1024]; } N2SlotHdr;
 static int n2_car_slot_header(const unsigned char *d, long len, uint32_t key, N2SlotHdr *o);
@@ -4067,28 +4090,18 @@ static int n2_load_car_tex_from_slots(const unsigned char *d,long len,
         const unsigned char *p,uint32_t sz,uint32_t key,N2Tex *t) {
     memset(t,0,sizeof *t);
     if(!p) return 0;
-    int absoff = 0, enc = 0, dec = 0; uint32_t hfe = 0;
+    const unsigned char *row = NULL;
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18)
-        if (n2_u32(p + i) == key) {
-            absoff = (int)n2_u32(p + i + 4); enc = (int)n2_u32(p + i + 8);
-            dec = (int)n2_u32(p + i + 12);
-            hfe = n2_u32(p + i + 16);   /* +0x10: header_from_end (was mis-read as RefCount) */
-            break;
-        }
-    if (dec <= 0 || dec > 256*1024*1024 || enc < 0 || absoff < 0 || (long)absoff + enc > len) return 0;
-    unsigned char *raw = (unsigned char *)malloc(dec);
+        if (n2_u32(p + i) == key) { row = p + i; break; }
+    if (!row) return 0;
+    int dec;
+    unsigned char *raw = n2_car_slot_unpack(d, len, row, &dec);
     if (!raw) return 0;
-    if (enc >= 20 && memcmp(d + absoff, "HUFF", 4) == 0) {
-        /* "HUFF"-wrapped blob (16-byte wrapper + EAC Huffman stream) — used
-           by every VINYLS.BIN slot and by some TEXTURES.BIN slots. If the
-           payload carries a vinyl record it's decoded here; otherwise it's
-           raw DXT and falls through to the square solver below. */
-        if (n2_huff(d + absoff + 16, enc - 16, raw, dec) != dec)
-            { free(raw); return 0; }
-        /* HUFF payload = pixel data (base level only) + a 144-byte trailing
-           record: name[24], key u32 @+0x18 (validates the slot), w,h u16s
-           @+0x38, format u32 @+0x84 — ASCII "DXT1"/"DXT3", or a code
-           (0x29 etc.) for P8-style palette indices (vinyls). */
+    uint32_t hfe = n2_u32(row + 16);
+    /* Keep existing DXT and BGRA texture metadata handling. Indexed
+       vinyls use the same trailing record under either wrapper. */
+    if (!memcmp(d + n2_u32(row + 4), "HUFF", 4) ||
+        (dec >= 144 && n2_u32(raw + dec - 144 + 0x84) == 0x29)) {
         if (dec >= 144) {
             const unsigned char *rec = raw + dec - 144;
             int w = rec[0x38] | rec[0x39] << 8, h = rec[0x3a] | rec[0x3b] << 8;
@@ -4132,8 +4145,6 @@ static int n2_load_car_tex_from_slots(const unsigned char *d,long len,
                 }
             }
         }
-    } else if (n2_jdlz(d + absoff, enc, raw, dec) != dec) {
-        free(raw); return 0;
     }
     /* Exact format from the embedded texture header (independent RE), replacing
        the old square-dimension size guess. The info header sits header_from_end
@@ -4200,7 +4211,7 @@ static int n2_load_car_tex_by_key(const unsigned char*d,long len,uint32_t key,N2
 
 /* ---- vinyl design layers (raw 8-bit indices) ----
  *
- * The 144-byte record at the tail of a slot's HUFF payload describes a w x h
+ * The 144-byte record at the tail of a decoded slot describes a w x h
  * 8-bit index image (format code 0x29) whose base block is exactly w*h bytes.
  * The trailing record gives the image-data size; a 64-byte header and the
  * indexed BGRA palette follow that block. Both are bounds-checked below. `kind` classifies the block without
@@ -4214,17 +4225,13 @@ static int n2_car_slot_header(const unsigned char *d, long len, uint32_t key, N2
     uint32_t sz; const unsigned char *p = n2_tpk_slots(d, len, &sz);
     memset(o, 0, sizeof *o);
     if (!p) return 0;
-    int absoff = -1, enc = 0, dec = 0;
+    const unsigned char *row = NULL;
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18)
-        if (n2_u32(p + i) == key) {
-            absoff = (int)n2_u32(p + i + 4); enc = (int)n2_u32(p + i + 8);
-            dec = (int)n2_u32(p + i + 12); break;
-        }
-    if (absoff < 0 || dec <= 144 || enc < 20 || (long)absoff + enc > len) return 0;
-    if (memcmp(d + absoff, "HUFF", 4)) return 0;
-    unsigned char *raw = (unsigned char *)malloc((size_t)dec);
-    if (!raw) return 0;
-    if (n2_huff(d + absoff + 16, enc - 16, raw, dec) != dec) { free(raw); return 0; }
+        if (n2_u32(p + i) == key) { row = p + i; break; }
+    if (!row) return 0;
+    int dec;
+    unsigned char *raw = n2_car_slot_unpack(d, len, row, &dec);
+    if (!raw || dec <= 144) { free(raw); return 0; }
     const unsigned char *rec = raw + dec - 144;
     int w = rec[0x38] | rec[0x39] << 8, h = rec[0x3a] | rec[0x3b] << 8;
     long n = (long)w * h;
@@ -4264,12 +4271,12 @@ static unsigned char *n2_car_slot_indices(const unsigned char *d, long len,
     if (!p || (hdr->kind != N2_SLOT_PAL && !hdr->has_palette) || n <= 0) return NULL;
     for (uint32_t i = 0; i + 0x18 <= sz; i += 0x18)
         if (n2_u32(p + i) == hdr->key) {
-            int absoff = (int)n2_u32(p + i + 4), enc = (int)n2_u32(p + i + 8),
-                dec = (int)n2_u32(p + i + 12);
-            if (absoff < 0 || enc < 20 || dec <= 144 || (long)absoff + enc > len) return NULL;
-            unsigned char *raw = (unsigned char *)malloc((size_t)dec);
-            if (!raw) return NULL;
-            if (n2_huff(d + absoff + 16, enc - 16, raw, dec) != dec) { free(raw); return NULL; }
+            int dec;
+            unsigned char *raw = n2_car_slot_unpack(d, len, p + i, &dec);
+            if (!raw || n > dec - 144 || n2_u32(raw + dec - 144 + 0x18) != hdr->key) {
+                free(raw);
+                return NULL;
+            }
             unsigned char *out = (unsigned char *)malloc((size_t)n);
             if (out) memcpy(out, raw, (size_t)n);
             free(raw);

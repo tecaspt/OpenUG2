@@ -518,7 +518,7 @@ int stage1_drive_init(Stage1Drive *s,const DrvCar *car,const ResCar *resistance,
     const float fields[]={resistance->drag,resistance->front,resistance->rear,resistance->limit_mph};
     for(unsigned k=0;k<sizeof fields/sizeof *fields;k++)if(!isfinite(fields[k])||fields[k]<0)return -1;
     Stage1Drive fresh={0};DrvTune tune;drv_tune_default(&tune);
-    tune.is_player=1;
+    tune.is_player=1;tune.stability_off=1;
     if(drv_init(&fresh.drivetrain,car,&tune))return -1;
     fresh.resistance_car=*resistance;
     fresh.resistance_input=(ResInput){.scale=1,.reduction=reduction,.enable=1,.surface=1,.stabilize=1};
@@ -542,6 +542,8 @@ void stage1_drive_reset(Stage1Drive *s,const float velocity[2],float heading) {
     /* Keep supplied tuning/environment while resetting dynamic state. */
     Stage1Drive previous=*s;
     stage1_drive_init(s,&previous.drivetrain.car,&previous.resistance_car,previous.resistance_input.reduction);
+    s->drivetrain.tune.stability_off=previous.drivetrain.tune.stability_off;
+    stage1_drive_class(s,previous.drivetrain.perf_class);
     if(previous.drivetrain.brakes.enabled)
         stage3_drive_brakes(s,&previous.drivetrain.brakes.car,previous.initial_lock_mask,previous.drivetrain.brakes.relief_disabled);
     if(previous.lateral_ready)stage4_drive_lateral(s,&previous.lateral_car,previous.inverse_yaw_inertia,previous.yaw_damping);
@@ -587,6 +589,8 @@ int stage1_drive_reconfigure(Stage1Drive *s,const DrvCar *car,const ResCar *resi
        stage4_drive_lateral(&fresh,lateral,1/lat_inertia(car->mass,lateral->dimensions),s->yaw_damping) ||
        (s->contact_ready && stage5_drive_contacts(&fresh,contacts,s->contact_query,s->contact_user)) ||
        (s->dynamic_body && stage5_drive_body(&fresh,body,s->inertia_selector,s->body_race,s->impulses_suppressed)))return -1;
+    fresh.drivetrain.tune.stability_off=s->drivetrain.tune.stability_off;
+    stage1_drive_class(&fresh,s->drivetrain.perf_class);
     fresh.session=s->session;fresh.body_gravity=s->body_gravity;
     fresh.body_observe=s->body_observe;fresh.body_observe_user=s->body_observe_user;
     fresh.contact_event=s->contact_event;fresh.contact_v0=s->contact_v0;fresh.contact_s0=s->contact_s0;
@@ -769,7 +773,8 @@ float stage1_drift_yaw(const Stage1Drive *s,float sigma,float steer) {
     float share=s->drivetrain.car.rear_share;
     int layout=drv_drive_class(share);
     int difficulty=s->drift_difficulty<0?0:s->drift_difficulty>2?2:s->drift_difficulty;
-    return drift_yaw_curve(d,s->drivetrain.tune.is_player,fabsf(sigma))*d->yaw[layout][difficulty]*steer;
+    /* 0x5ac34d selects curve 1 for type 2 opponents. Local drivers are type 1. */
+    return drift_yaw_curve(d,!s->drivetrain.tune.is_player,fabsf(sigma))*d->yaw[layout][difficulty]*steer;
 }
 int stage1_contact_curves(const char *root) {
     char path[1024];

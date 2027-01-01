@@ -7,7 +7,7 @@ int garage_config_valid(const GarageConfig *c) {
  c->car.body_kit<0||c->car.body_kit>99||c->car.hood_style<0||c->car.hood_style>999||
  c->car.spoiler_style<0||c->car.spoiler_style>999||c->car.wheel_style_id<0||c->car.wheel_style_id>999)return 0;
  for(const char *p=c->rim_brand;*p;p++)if(!((*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')||*p=='_'))return 0;
- if(!c->rim_brand[0]&&c->rim_style)return 0;
+ if(!c->rim_brand[0]&&(c->rim_style||c->rim_id))return 0;
  for(int i=0;i<N2_PART_COUNT;i++)if(c->car.parts[i]<0||c->car.parts[i]>5999)return 0;
  return 1;
 }
@@ -38,7 +38,7 @@ void garage_update(Garage *g,float dt){if(g&&isfinite(dt)&&dt>0)g->quiet=fminf(G
 int garage_take(Garage *g,GarageRequest *r) {
  if(!g||!r||!g->action||g->inflight||g->quiet+1e-6f<GARAGE_PREVIEW_SECONDS)return 0;
  g->serial++;if(!g->serial)g->serial++;
- g->flight=(GarageRequest){g->serial,g->action,g->pending};g->action=0;g->inflight=1;*r=g->flight;return 1;
+ g->flight=(GarageRequest){.serial=g->serial,.action=g->action,.slot=g->slot,.config=g->pending};g->action=0;g->inflight=1;*r=g->flight;return 1;
 }
 void garage_ack(Garage *g,uint32_t serial,int success,const char *error) {
  if(!g||!g->inflight||serial!=g->flight.serial)return;
@@ -65,6 +65,7 @@ int garage_select_rim(Garage *g,int index) {
  GarageConfig next=g->pending;
  memcpy(next.rim_brand,g->rims->options[index].brand,sizeof next.rim_brand);
  next.rim_style=g->rims->options[index].style;
+ next.rim_id=g->rims->options[index].rim_id;
  if(!garage_config_valid(&next))return 0;
  g->pending=next;g->quiet=0;g->action=GAR_PREVIEW;g->status[0]=0;return 1;
 }
@@ -132,7 +133,7 @@ int garage_store_get(const uint8_t *bytes,size_t len,const char *car,GarageConfi
  GarageConfig c;if(!gs_decode(v.b+at+8,&c))return ST_E_CORRUPT;*out=c;return ST_OK;
 }
 int garage_store_put(const uint8_t *bytes,size_t len,const char *car,const GarageConfig *cfg,uint8_t **out,size_t *outlen) {
- if(!gs_car(car)||!garage_config_valid(cfg)||!out||!outlen||(!bytes&&len)||(bytes&&!len))return ST_E_ARG;
+ if(!gs_car(car)||!garage_config_valid(cfg)||cfg->rim_id||!out||!outlen||(!bytes&&len)||(bytes&&!len))return ST_E_ARG;
  uint8_t a[8]={0};gs_wr(a,0x5241474fu);gs_wr(a+4,1);StContainerView v={a,NULL,8,0};size_t at=SIZE_MAX;
  if(bytes){int rc=gs_parse(bytes,len,car,&v,&at);if(rc!=ST_OK)return rc;}
  size_t extra=at==SIZE_MAX?128:0,total=ST_CONTAINER_HEADER+(size_t)v.size_a+v.size_b+extra;

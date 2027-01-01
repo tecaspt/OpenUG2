@@ -1,6 +1,8 @@
 #include "hud_asset.h"
 #include "hud_race.h"
+#include "race_clock.h"
 #include "race.h"
+#include "drift_panel.h"
 #include <assert.h>
 #include <math.h>
 #ifndef M_PI
@@ -47,6 +49,12 @@ static void timing(void) {
     hud_race_clock_step(&c,4083,1,.25);assert(c.elapsed==.25);
     hud_race_clock_step(&c,4084,1,.125);assert(c.elapsed==.125);
     hud_race_clock_step(&c,4084,1,NAN);assert(c.elapsed==.125);
+    hud_race_clock_lap(&c,0);assert(c.lap==1 && !c.lap_start);
+    hud_race_clock_step(&c,4084,1,.25);hud_race_clock_lap(&c,1);assert(!c.lap_start);
+    hud_race_clock_step(&c,4084,1,.25);hud_race_clock_lap(&c,2);assert(c.lap_start==.625);
+    hud_race_clock_step(&c,4084,1,.125);hud_race_clock_lap(&c,2);assert(c.elapsed-c.lap_start==.125);
+    hud_race_clock_step(&c,4084,2,.25);hud_race_clock_lap(&c,3);assert(c.lap==2 && c.elapsed==.75);
+    hud_race_clock_step(&c,4084,0,.25);assert(!c.lap && !c.lap_start && !c.elapsed);
     hud_race_clock_step(&c,-1,3,.1);assert(!c.active && c.elapsed==0);
     char out[64];assert(hud_race_time(123.45,out)&&!strcmp(out,"02:03.45"));
     assert(hud_race_time(0,out)&&!strcmp(out,"00:00.00"));
@@ -91,7 +99,7 @@ static void gaps(void) {
     assert(hud_race_gap_format(-1.77,out)&&!strcmp(out,"-1.77"));
     assert(hud_race_gap_format(0,out)&&!strcmp(out,"+0.00"));
     assert(hud_race_gap_format(62.349,out)&&!strcmp(out,"+1:02.34"));
-    assert(hud_race_gap_format(3602.349,out)&&!strcmp(out,"+1:00:02.34"));
+    assert(hud_race_gap_format(3602.349,out)&&!strcmp(out,"+1h:00:02"));
     assert(!hud_race_gap_format(NAN,out)&&!out[0]);
     assert(!hud_race_gap_format(360000,out));
     /* Restart, missing samples, same-event countdown reset and event change. */
@@ -162,6 +170,13 @@ static void fields(void) {
     s.race_phase=HUD_RACE_FINISHED;s.position=1;s.cars=4;
     s.elapsed_seconds=65.72;
     assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"Winner!\nYour time: 1:05.72"));
+    s.position=4;assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"FINISHED\nYour time: 1:05.72"));
+    s.position=s.cars=1;assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"Your time: 1:05.72"));
+    s.cars=4;
+    assert(race_split_text(7.13,out)&&!strcmp(out,"+7.13"));
+    assert(race_split_text(11.12,out)&&!strcmp(out,"+11.1"));
+    assert(race_split_text(-23.21,out)&&!strcmp(out,"-23.2"));
+    assert(race_split_text(62.5,out)&&!strcmp(out,"+1:02.50"));
     s.race_phase=HUD_RACE_FAILED;s.engine_failed=1;
     assert(hud_race_text(&s,HR_BANNER,out)&&!strcmp(out,"ENGINE BLOWN"));
     s.have_race_time=0;assert(!hud_race_text(&s,HR_TIME,out));
@@ -182,6 +197,55 @@ static void fields(void) {
     d.drift_multiplier=2;d.race_kind=N2_RACE_DRAG;assert(!hud_race_text(&d,HR_DRIFT_MULTIPLIER,out));
     assert(hud_race_field_key(N2_RACE_DRAG,HR_SHIFT_GRADE)==0x66842662u);
     assert(hud_race_field_key(N2_RACE_DRIFT,HR_DRIFT_MULTIPLIER)==0xe5d37182u);
+    const int panel_fields[]={HR_DRIFT_CHAIN,HR_DRIFT_TITLE,HR_DRIFT_BEST,HR_DRIFT_BEST_LABEL,HR_DRIFT_NEXT,HR_DRIFT_GAIN,HR_DRIFT_COMMENT};
+    const uint32_t panel_keys[]={0x39972fa3u,0x39dc75dbu,0x6fd8b266u,0x06e9a0feu,0x6a4beef0u,0x9a2d54c6u,0xd555b3abu};
+    for(size_t i=0;i<sizeof panel_fields/sizeof panel_fields[0];i++)assert(hud_drift_field_key(panel_fields[i])==panel_keys[i]);
+    assert(!hud_drift_field_key(HR_DRIFT_TOTAL) && hud_race_field_key(N2_RACE_DRIFT,HR_DRIFT_CHAIN)==0x6a4beef0u);
+    d=(HudState){0};d.racing=1;d.race_kind=N2_RACE_DRIFT;d.drift_panel=1;d.drift_multiplier=1;d.drift_next=200;
+    assert(hud_race_text(&d,HR_DRIFT_TOTAL,out)&&!strcmp(out,"0"));
+    assert(hud_race_text(&d,HR_DRIFT_BEST,out)&&!strcmp(out,"0"));
+    d.have_race_time=1;d.race_phase=HUD_RACE_COUNTDOWN;
+    assert(hud_race_text(&d,HR_TIME_LABEL,out)&&!strcmp(out,"Time:"));
+    assert(hud_race_text(&d,HR_TIME,out)&&!strcmp(out,"--:--.--"));
+    d.race_phase=HUD_RACE_RUNNING;d.elapsed_seconds=180;d.lap_seconds=3.109;
+    assert(hud_race_text(&d,HR_TIME,out)&&!strcmp(out,"3.10"));
+    d.lap_seconds=127.1;assert(hud_race_text(&d,HR_TIME,out)&&!strcmp(out,"2:07.10"));
+    d.sprint_progress=.559f;
+    assert(hud_race_text(&d,HR_LAP_LABEL,out)&&!strcmp(out,"Completed"));
+    assert(!hud_race_text(&d,HR_LAP,out)&&hud_race_text(&d,HR_LAPS,out)&&!strcmp(out," 55%"));
+    d.hide_laps=1;assert(!hud_race_text(&d,HR_LAPS,out)&&!hud_race_text(&d,HR_LAP_LABEL,out));
+    d.hide_laps=0;d.circuit=1;d.lap=2;d.laps=3;
+    assert(hud_race_text(&d,HR_LAP,out)&&!strcmp(out,"2"));
+    assert(hud_race_text(&d,HR_LAPS,out)&&!strcmp(out,"/3"));
+    d.drift_panel=0;assert(!hud_race_text(&d,HR_TIME,out)&&!hud_race_text(&d,HR_TIME_LABEL,out));
+    d.drift_panel=1;
+    assert(hud_race_text(&d,HR_DRIFT_BEST_LABEL,out)&&!strcmp(out,"Best:"));
+    assert(hud_race_text(&d,HR_DRIFT_MULTIPLIER,out)&&!strcmp(out,"X1"));
+    assert(hud_race_text(&d,HR_DRIFT_NEXT,out)&&!strcmp(out,"200"));
+    assert(hud_race_text(&d,HR_DRIFT_GAIN,out)&&!strcmp(out,"Gain 2X with:"));
+    assert(!hud_race_text(&d,HR_DRIFT_TITLE,out)&&!hud_race_text(&d,HR_DRIFT_CHAIN,out));
+    d.drift_chain=12345.9f;d.drift_score=1234567.9f;d.drift_best=9876.9f;d.drift_multiplier=2;d.drift_next=800;
+    assert(hud_race_text(&d,HR_DRIFT_TITLE,out)&&!strcmp(out,"DRIFT"));
+    assert(hud_race_text(&d,HR_DRIFT_CHAIN,out)&&!strcmp(out,"12,345"));
+    assert(hud_race_text(&d,HR_DRIFT_TOTAL,out)&&!strcmp(out,"1,234,567"));
+    assert(hud_race_text(&d,HR_DRIFT_BEST,out)&&!strcmp(out,"9,876"));
+    assert(hud_race_text(&d,HR_DRIFT_GAIN,out)&&!strcmp(out,"Gain 3X with:"));
+    d.drift_multiplier=3;d.drift_next=2400;
+    assert(hud_race_text(&d,HR_DRIFT_NEXT,out)&&!strcmp(out,"2,400"));
+    d.leaderboard_drift=1;d.leaderboard_name[1]="Other";d.leaderboard_sort_value[1]=9876.5f;
+    hud_race_leaderboard_text(NULL,&d,1,out);assert(!strcmp(out,"9,876"));
+    d.elapsed_seconds=10.5;
+    hud_race_leaderboard_text(NULL,&d,1,out);assert(!strcmp(out,"Other"));
+    d.drift_multiplier=5;assert(hud_race_text(&d,HR_DRIFT_GAIN,out)&&!strcmp(out,"MAX"));
+    assert(hud_race_text(&d,HR_DRIFT_NEXT,out)&&!strcmp(out,"----"));
+    d.drift_multiplier=NAN;assert(!hud_race_text(&d,HR_DRIFT_MULTIPLIER,out)&&!hud_race_text(&d,HR_DRIFT_GAIN,out));
+    d.drift_chain=NAN;d.drift_score=-1;d.drift_best=INFINITY;
+    assert(!hud_race_text(&d,HR_DRIFT_CHAIN,out)&&!hud_race_text(&d,HR_DRIFT_TOTAL,out)&&!hud_race_text(&d,HR_DRIFT_BEST,out));
+    d.drift_score=2e9f;assert(hud_race_text(&d,HR_DRIFT_TOTAL,out)&&!strcmp(out,"1,000,000,000"));
+    d.drift_multiplier=1;d.hide_score=1;
+    for(size_t i=0;i<sizeof panel_fields/sizeof panel_fields[0];i++)assert(!hud_race_text(&d,panel_fields[i],out));
+    assert(!hud_race_text(&d,HR_DRIFT_MULTIPLIER,out)&&!hud_race_text(&d,HR_DRIFT_TOTAL,out));
+    d.hide_score=0;d.race_kind=N2_RACE_DRAG;assert(!hud_race_text(&d,HR_DRIFT_BEST,out));
     assert(!hud_race_field_key(N2_RACE_DRIFT,HR_FIELD_COUNT));
 }
 static void put32(unsigned char*p,unsigned x){for(int i=0;i<4;i++)p[i]=(unsigned char)(x>>(8*i));}
@@ -357,4 +421,45 @@ static void nearmiss(void) {
  assert(!hud_popup_phase(1500,600,900,&t));
  assert(!hud_popup_phase(-1,600,900,&t));
 }
-int main(void) { powerslide();nearmiss();timing();gaps();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }
+static void drift_panel_lifetimes(void) {
+    DriftPanel p={0};
+    RrDrift d={.initialized=1,.state=RR_DRIFT_IDLE};
+    StyleConfig cfg={.valid=1};
+    for(int i=8;i<=14;i++){cfg.row[i].delay=(float)((i-7)*100);cfg.row[i].language=1000u+i;}
+    assert(!rr_drift_next_target(-1,1)&&!rr_drift_next_target(0,0)&&!rr_drift_next_target(0,5));
+    assert(rr_drift_next_target(0,1)>rr_drift_next_target(3,1));
+    assert(drift_panel_age(&p,0,60)<0);
+    for(int i=0;i<30;i++)drift_panel_step(&p,&d,3,&cfg,60);
+    assert(p.level==1 && !p.bright && !p.score);
+    drift_panel_step(&p,&d,3,&cfg,60);assert(p.bright);
+    d.state=RR_DRIFT_STARTING;d.chain=75;
+    drift_panel_step(&p,&d,3,&cfg,60);assert(!p.score && !p.comment);
+    d.state=RR_DRIFT_ACTIVE;d.chain=100;
+    drift_panel_step(&p,&d,3,&cfg,60);assert(p.score==100 && !p.comment);
+    d.chain=350;d.speed_multiplier=2;
+    drift_panel_step(&p,&d,3,&cfg,60);
+    assert(p.score==350 && p.comment==1008 && drift_panel_age(&p,p.gain_at,60)==0);
+    drift_panel_step(&p,&d,3,&cfg,60);assert(p.comment==1009 && drift_panel_age(&p,p.gain_at,60)>0);
+    drift_panel_step(&p,&d,3,&cfg,60);assert(p.comment==1010);
+    rr_drift_bank(&d);drift_panel_step(&p,&d,3,&cfg,60);
+    assert(p.comment==1010 && p.score==350 && drift_panel_age(&p,p.bank_at,60)==0);
+    d.state=RR_DRIFT_IDLE;d.chain=0;
+    for(int i=0;i<119;i++)drift_panel_step(&p,&d,3,&cfg,60);
+    assert(!p.score && p.comment==1010);
+    drift_panel_step(&p,&d,3,&cfg,60);assert(!p.comment);
+    d.state=RR_DRIFT_ACTIVE;d.chain=125;
+    drift_panel_step(&p,&d,3,&cfg,60);assert(p.comment==1008);
+    rr_drift_cancel(&d);d.chain=150;
+    drift_panel_step(&p,&d,3,&cfg,60);
+    assert(!p.comment && p.cancelled_at && p.score==125 && p.level==1);
+    d.state=RR_DRIFT_IDLE;d.chain=0;
+    for(int i=0;i<60;i++)drift_panel_step(&p,&d,3,&cfg,60);
+    assert(p.score==125 && p.cancelled_at);
+    drift_panel_step(&p,&d,3,&cfg,60);assert(!p.score && !p.cancelled_at);
+    d.state=RR_DRIFT_ACTIVE;d.chain=222;d.speed_multiplier=5;
+    drift_panel_step(&p,&d,3,NULL,60);assert(!p.bright && !p.comment && p.score==222);
+    rr_drift_cancel(&d);drift_panel_step(&p,&d,3,NULL,60);
+    d.state=RR_DRIFT_ACTIVE;d.chain=80;drift_panel_step(&p,&d,3,NULL,60);
+    assert(p.score==80 && !p.cancelled_at);
+}
+int main(void) { drift_panel_lifetimes();powerslide();nearmiss();timing();gaps();fields();packages();package_rejections();map_inverse();m9();puts("hud_race_test: PASS"); }

@@ -1,6 +1,7 @@
 /* Exercise the class source used by drift against the retail-stock vectors. */
 #include "drive_stage1.h"
 #include "car_rating.h"
+#include "rival_reference.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,12 @@ int main(int argc,char **argv) {
     unsigned char *data=malloc((size_t)size);
     if(!data || fread(data,1,(size_t)size,f)!=(size_t)size){free(data);fclose(f);return 1;}
     fclose(f);
+    if(rival_reference_speed(NULL,size,"CIVIC") ||
+       rival_reference_speed(data,0,"CIVIC") || rival_reference_speed(data,size,NULL) ||
+       rival_reference_speed(data,size,"") || rival_reference_speed(data,size,"NOT_A_CAR")) {
+        fprintf(stderr,"unexpected sound reference speed for missing car data\n");
+        free(data);return 1;
+    }
     f=fopen("docs/cleanroom-driving-physics/test-vectors/s1_perf_class.csv","r");
     if(!f){free(data);return 1;}
     char line[512],name[128],source[64];int flag,expected,total=0,failures=0;float expected_score;
@@ -32,6 +39,9 @@ int main(int argc,char **argv) {
         }
         float score=crat_shift_score(&drive,resistance.drag);
         float speed=crat_top_speed(&drive,resistance.drag,resistance.limit_mph);
+        if(rival_reference_speed(data,size,name)!=speed) {
+            fprintf(stderr,"inconsistent sound reference speed for %s\n",name);failures++;
+        }
         if(!isfinite(speed) || speed<5 || speed>200) {
             fprintf(stderr,"drift reference speed: %s invalid %.4f m/s\n",name,speed);failures++;
         } else {min_speed=fminf(min_speed,speed);max_speed=fmaxf(max_speed,speed);}

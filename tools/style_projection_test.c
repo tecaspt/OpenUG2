@@ -112,7 +112,24 @@ static void head_start(void) {
     assert(!style_head_start(1,4,1,1,3) && !style_head_start(1,4,1.5,1,3));
     assert(!style_head_start(1,1,1.2,1,3) && !style_head_start(1,4,1.2,2,3));
 }
+static void drift_place(void) {
+    WRace race={.kind=N2_RACE_DRIFT};
+    float pos[3]={0};
+    AiCar cars[2]={0};
+    AiRace rivals[2]={0};
+    race.drift.bank=100;race.drift.chain=500;
+    rivals[0].progress.drift.bank=200;
+    rivals[1].progress.drift.chain=1000;
+    assert(race_live_place(NULL,&race,pos,cars,rivals,2,-1)==2);
+    assert(race_live_place(NULL,&race,pos,cars,rivals,2,0)==1);
+    assert(race_live_place(NULL,&race,pos,cars,rivals,2,1)==3);
+    race.drift.initialized=1;race.drift.state=RR_DRIFT_ACTIVE;
+    rr_drift_bank(&race.drift);
+    assert(race_live_place(NULL,&race,pos,cars,rivals,2,-1)==1);
+    assert(race_live_place(NULL,&race,pos,cars,rivals,2,0)==2);
+}
 int main(void) {
+    drift_place();
     scenario(0,0);scenario(1,0);scenario(0,1);head_start();
     puts("style projection integration: PASS");return 0;
 }

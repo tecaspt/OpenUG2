@@ -16,7 +16,7 @@ static inline void race_intro_motion_hold(RaceIntroMotion *m) {
 }
 
 /* The path moves the car without driving its gearbox. Project adjacent
-   samples onto its forward axis for the wheel speed.
+   samples onto its forward axis for the wheel-speed rule at 0x5ab88a.
    Intro tracks have no front brake multiplier cue, so it stays at one. */
 static inline void race_intro_motion_step(RaceIntroMotion *m,int tick,const float pos[3],
     float heading,float dt,const float radius[4],float rear_share,float burnout_rps) {
@@ -43,7 +43,7 @@ static inline void race_intro_motion_step(RaceIntroMotion *m,int tick,const floa
                 float speed=v/radius[k]+extra[k/2];
                 float delta=speed*dt;
                 if(isfinite(delta)) {
-                    /* Contact speed minus tyre surface speed.
+                    /* Contact speed minus tyre surface speed (0x5ab6c7).
                        Rolling cancels out, leaving only the scripted slip. */
                     m->slip[k]=-extra[k/2]*radius[k];
                     m->delta[k]=delta;

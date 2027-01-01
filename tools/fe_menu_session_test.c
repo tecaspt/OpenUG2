@@ -64,7 +64,58 @@ static void test_track_and_dialog_sound(FeMenu *m) {
     m->open = 0;
 }
 
+static int refuse_purchase(void *user,int group,unsigned slot,uint32_t key) {
+    (void)user;(void)group;(void)slot;(void)key;
+    assert(0 && "navigation cannot buy a wheel");
+    return ST_E_ARG;
+}
+
+static void test_size_arrows(void) {
+    static CareerData data;
+    CareerState state;
+    cr_new(&state,&data,"CIVIC");
+    data.nstock_paint=1;data.stock_paint[0].car=cd_hash("CIVIC");data.stock_paint[0].outer_radius=24;
+    data.nulk=1;data.ulk[0]=(CdUnlock){.id=13,.l={{.type=CD_ULK_START,.b=400}}};
+    data.nvisual_part=2;
+    for(int i=0;i<2;i++)
+        data.visual_part[i]=(CdVisualPart){.key=cd_hash(i?"BBS_STYLE01_17_24":"BBS_STYLE01_16_24"),
+            .name="CH",.group=cd_hash("BBS"),.slot=28,.level=1,.order=(uint16_t)i,
+            .inner_radius=16+i,.outer_radius=24,.model_a={1,0}};
+    GarageCatalog *catalog=calloc(1,sizeof *catalog);
+    FeMenu *m=calloc(1,sizeof *m);
+    assert(catalog && m);
+    strcpy(catalog->car,"CIVIC");
+    FeGarage *g=m->garage=feg_create("");
+    m->screen=FEM_SCR_GARAGE;
+    assert(g && feg_use_catalog(g,catalog,&state.config[0]) && feg_shop(g,CD_SHOP_BODY,1u<<GARAGE_RIM));
+    feg_visual_shop(g,&state,&data,CR_VIS_BODY,refuse_purchase,NULL);
+    feg_input(g,FES_IN_RIGHT);
+    assert(feg_input(g,FES_IN_ACCEPT)==1 && feg_page(g)==FEG_BRANDS);
+    /* From the fitted Stock entry, move back to BBS. */
+    for(int i=0;i<CR_RIM_BRANDS && feg_page(g)==FEG_BRANDS;i++) {
+        feg_input(g,FES_IN_LEFT);
+        feg_input(g,FES_IN_ACCEPT);
+    }
+    assert(feg_page(g)==FEG_RIMS);
+    assert(choice_hit(m,51,408,0)==FES_IN_LEFT);
+    assert(feg_input(g,FES_IN_ACCEPT)==0 && feg_side_list(g));
+    GarageRequest r;
+    const int y[]={408,171};
+    for(int i=0;i<2;i++) {
+        int in=choice_hit(m,51,y[i],1);
+        assert(in==(i?5:6) && choice_hit(m,51,y[i],0)==in);
+        feg_input(g,in);feg_advance(g,1);
+        assert(feg_take(g,&r) && r.action==GAR_PREVIEW);
+        const CdVisualPart *part=cr_rim_part(&data,"CIVIC",&r.config);
+        assert(part && part->inner_radius==17-i);
+        feg_ack(g,r.serial,1,NULL);
+    }
+    assert(!feg_input(g,FES_IN_BACK) && choice_hit(m,51,171,0)==FES_IN_LEFT);
+    feg_destroy(g);free(m);free(catalog);
+}
+
 int main(void) {
+    test_size_arrows();
     (void)mkdir("build/scratch", 0700);
     char session_root[] = "build/scratch/menu-session-XXXXXX";
     assert(mkdtemp(session_root));
@@ -83,6 +134,14 @@ int main(void) {
     assert(!setenv("XDG_DATA_HOME", data_root, 1));
     FeMenu *m = fem_create("/missing", NULL, 0);
     assert(m && m->profile);
+    /* Career inherits the Main car. Quick Race Car Select and career
+       shops can use that room while showing their own car or preview. */
+    assert(fem_uses_main_preview(FEM_SCR_MAIN));
+    assert(fem_uses_main_preview(FEM_SCR_CAREER));
+    assert(fem_uses_main_preview(FEM_SCR_QR_TRACK));
+    assert(!fem_uses_main_preview(FEM_SCR_QR_CAR));
+    assert(!fem_uses_main_preview(FEM_SCR_CAREER_VINYL));
+    assert(!fem_uses_main_preview(FEM_SCR_NONE));
     test_lot_sound(m);
     test_track_and_dialog_sound(m);
     m->profile->valid = 0;

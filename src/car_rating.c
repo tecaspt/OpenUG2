@@ -500,9 +500,22 @@ float crat_shift_score(const DrvCar *car,float drag) {
     return shift_score(&p);
 }
 
+static int opponent_scale(float low,float high,float score,float *out) {
+    if(!out || !isfinite(low) || !isfinite(high) || high<=low || !isfinite(score))return 0;
+    float normalized=(float)(((double)score-low)/(high-low));
+    if(!isfinite(normalized))return 0;
+    *out=normalized;
+    return 1;
+}
+
+int crat_normalize_opponent_score(const unsigned char *buf,size_t len,float score,float *out) {
+    size_t off,n;
+    if(!buf || !find_chunk(buf,0,len,0x34A32u,&off,&n) || n<120)return 0;
+    return opponent_scale(rf(buf+off,40),rf(buf+off,44),score,out);
+}
+
 int crat_stock_opponent_score(const CratData *d,const char *name,float *out) {
-    if(!d || !name || !out || !isfinite(d->range[10]) || !isfinite(d->range[11]) ||
-       d->range[11]<=d->range[10])return 0;
+    if(!d || !name || !out)return 0;
     for(int i=0;i<d->n;i++) {
         const unsigned char *at=d->rec+(size_t)i*REC;
         if(strncmp((const char *)at,name,32))continue;
@@ -511,11 +524,7 @@ int crat_stock_opponent_score(const CratData *d,const char *name,float *out) {
         float torque[9]; Phys p;
         for(int j=0;j<9;j++)torque[j]=(float)((double)rf(at,0x310+4*j)+rf(at,0x334+4*j));
         phys(at,torque,&p);
-        float score=shift_score(&p);
-        float normalized=(float)(((double)score-d->range[10])/(d->range[11]-d->range[10]));
-        if(!isfinite(normalized))return 0;
-        *out=normalized;
-        return 1;
+        return opponent_scale(d->range[10],d->range[11],shift_score(&p),out);
     }
     return 0;
 }

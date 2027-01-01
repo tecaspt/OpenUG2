@@ -108,6 +108,14 @@ double ha_retail_drag_nos_crop(double level,int reserve,int texture_height,int s
  return empty+fmin(level,1)*(full-empty);
 }
 
+double ha_retail_drag_heat_crop(double heat,int texture_height,int split){
+ int empty_inset=split?25:105,full_inset=split?25:5;
+ if(!isfinite(heat)||texture_height<=empty_inset+full_inset)return 1;
+ double empty=1-(double)empty_inset/texture_height;
+ double full=(double)full_inset/texture_height;
+ return empty+fmin(1,fmax(0,heat))*(full-empty);
+}
+
 int ha_retail_shift_visible(double rpm,double threshold){
  return isfinite(rpm)&&isfinite(threshold)&&threshold>0&&rpm>threshold;
 }

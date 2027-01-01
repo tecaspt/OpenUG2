@@ -35,7 +35,7 @@ int main(void){
     /* F5 */
     static const double seq[16]={-0.263158,-0.252431,-0.022270,0.063194,0.045558,-0.039748,-0.145150,-0.219868,
         -0.230283,-0.178328,-0.103374,-0.059603,-0.077991,-0.139454,-0.186809,-0.175153};
-    for(int k=0;k<16;k++){ char w[16]; snprintf(w,sizeof w,"F5 tick %d",k+1); tick(&t,5000,0,0); NEAR(w,t.boost,seq[k]); }
+    for(int k=0;k<16;k++){ char w[24]; snprintf(w,sizeof w,"F5 tick %d",k+1); tick(&t,5000,0,0); NEAR(w,t.boost,seq[k]); }
     EQ("F5 exit state",t.state,0);
     tick(&t,5000,0,0); NEAR("F5 tick17",t.boost,-0.1315789);
     /* HUD angles */

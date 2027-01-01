@@ -17,9 +17,11 @@ int main(void) {
     assert(rr_drag_grade(7000,7000,400,6,7)==RR_SHIFT_NONE);
     assert(rr_drag_grade_label(RR_SHIFT_PERFECT)==0x0598b065u);
     assert(rr_drag_failure(1,0,0)==RR_FAIL_ENGINE);
-    assert(rr_drag_failure(0,8,0)==RR_FAIL_NONE);
-    assert(rr_drag_failure(0,8.01f,0)==RR_FAIL_CRASH);
-    assert(rr_drag_failure(0,0,.01f)==RR_FAIL_CRASH);
+    assert(rr_drag_failure(0,9,.01f)==RR_FAIL_NONE);
+    assert(rr_drag_failure(0,nextafterf(30,0),nextafterf(30,0))==RR_FAIL_NONE);
+    assert(rr_drag_failure(0,30,0)==RR_FAIL_CRASH);
+    assert(rr_drag_failure(0,0,30)==RR_FAIL_CRASH);
+    assert(rr_drag_failure(1,40,40)==RR_FAIL_ENGINE);
     float heat=0;for(int k=0;k<60;k++)heat=rr_drag_heat(heat,7501,7500,1/60.f);
     assert(fabsf(heat-.45f)<1e-4f);assert(fabsf(rr_drag_heat(heat,7500,7500,1)-.35f)<1e-4f);
     for(int k=0;k<101;k++)heat=rr_drag_heat(heat,7501,7500,1/60.f);

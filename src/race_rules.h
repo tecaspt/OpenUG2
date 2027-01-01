@@ -17,8 +17,8 @@ extern "C" {
 #define RR_DRAG_WEAK_LOSS .75f
 #define RR_DRAG_BLOWN_HEAT 1.2f
 #define RR_SHIFT_FEEDBACK_SECONDS 1.0f
-#define RR_DRAG_WALL_FAILURE_IMPULSE 8.0f
-#define RR_DRAG_VEHICLE_FAILURE_IMPULSE 0.0f
+/* 0x59fb70–0x59fc61 compares one contact, in tonne metres per second. */
+#define RR_DRAG_FAILURE_IMPULSE 30.0f
 enum { RR_FAIL_NONE, RR_FAIL_ENGINE, RR_FAIL_CRASH, RR_FAIL_KNOCKOUT, RR_FAIL_INVALID_RULES,
        RR_FAIL_DNF };   /* left the race before finishing: the race pause's Return to Explore Mode,
                           or a scripted drive a test shortcut shortens (task AX) */
@@ -50,8 +50,8 @@ static inline float rr_drag_heat_power(float heat) {
     return heat>RR_DRAG_WEAK_HEAT?1-RR_DRAG_WEAK_LOSS*(fminf(heat,1)-RR_DRAG_WEAK_HEAT)/(1-RR_DRAG_WEAK_HEAT):1;
 }
 static inline int rr_drag_failure_value(int blown,float wall,float vehicle) {
-    return blown?RR_FAIL_ENGINE:wall>RR_DRAG_WALL_FAILURE_IMPULSE ||
-        vehicle>RR_DRAG_VEHICLE_FAILURE_IMPULSE?RR_FAIL_CRASH:RR_FAIL_NONE;
+    return blown?RR_FAIL_ENGINE:wall>=RR_DRAG_FAILURE_IMPULSE ||
+        vehicle>=RR_DRAG_FAILURE_IMPULSE?RR_FAIL_CRASH:RR_FAIL_NONE;
 }
 int rr_drag_failure(int blown,float wall,float vehicle);
 int rr_drag_grade(float rpm,float shift_rpm,float window_rpm,int from_gear,int to_gear);
@@ -126,11 +126,15 @@ static inline int rr_drift_class_from_performance(float performance) {
     if(performance>273)return 2;
     return 3;
 }
+/* The multiplier controller and the next-target display share the same tiers. */
+static inline int rr_drift_next_target(int car_class,int level) {
+    static const int points[4][4]={{350,1400,4200,11200},{300,1200,3600,9600},
+        {250,1000,3000,8000},{200,800,2400,6400}};
+    return car_class>=0 && car_class<4 && level>=1 && level<5 ? points[car_class][level-1] : 0;
+}
 /* 0x56cb50: points thresholds and speed hysteresis. The caller supplies the
  * class and uses the resulting level for this update's points input. */
 static inline int rr_drift_multiplier_step(RrDrift *d,int car_class,float speed,float dt) {
-    static const int points[4][4]={{350,1400,4200,11200},{300,1200,3600,9600},
-        {250,1000,3000,8000},{200,800,2400,6400}};
     static const float speed_limit[6]={0,0,8.333333969116211f,11.111111640930176f,
         13.88888931274414f,16.666667938232422f};
     const float margin=1.388888955116272f;
@@ -149,7 +153,7 @@ static inline int rr_drift_multiplier_step(RrDrift *d,int car_class,float speed,
         }
     } else if(!(level<4 && speed<speed_limit[level+1]-margin) &&
               d->state==RR_DRIFT_ACTIVE && level<5 &&
-              d->chain>points[car_class][level-1])level++;
+              d->chain>rr_drift_next_target(car_class,level))level++;
     d->speed_multiplier=level;
     return level;
 }

@@ -160,10 +160,16 @@ void chyron_update(MusicChyron *c,int song,unsigned serial,int frontend,float se
         if(!c->loaded[mode] || !reset_scene(c,mode))c->state=0;
         else if(c->state>=2)animate(c,c->state==3);
     }
-    /* 0x4ac880/0x4db9c0: the pending delay is consumed by the first show;
-     * 0x4db9c0 starts the selected exit script after 7.2 seconds. */
-    if(c->state==1){c->elapsed+=seconds;if(!c->delay_pending || c->elapsed>=4.0f){c->delay_pending=0;c->elapsed=0;c->state=2;animate(c,0);}}
-    else if(c->state==2){c->elapsed+=seconds;if(c->elapsed>=7.2f){c->state=3;c->elapsed=0;animate(c,1);}}
+    /* 0x4db9c0 consumes the first delay. 0x4cb1d0 starts the exit
+     * script and closes on a later update using the same show clock. */
+    if(c->state)c->elapsed+=seconds;
+    if(c->state==1 && (!c->delay_pending || c->elapsed>4.0f)) {
+        c->delay_pending=0;c->elapsed=0;c->state=2;animate(c,0);
+    } else if(c->state==2 && c->elapsed>7.2f) {
+        c->state=3;animate(c,1);
+    } else if(c->state==3 && c->elapsed>8.2f) {
+        c->state=0;
+    }
     if(c->state>=2)ug_scene_update(&c->scene[c->mode],seconds*1000);
 }
 void chyron_draw(MusicChyron *c,UgCtx *ctx,UgCanvas *cv){if(c->state>=2)ug_scene_draw(&c->scene[c->mode],ctx,cv);}

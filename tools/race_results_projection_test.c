@@ -125,10 +125,37 @@ static void modes(const char *root) {
     }
     free(global);
 }
+static void drag_station(const char *root) {
+    const char *regions[]={"L4RA","L4RB","L4RC","L4RD","L4RE","L4RF","L4RG"};
+    for(int reverse=0;reverse<2;reverse++) {
+        RaceResultsProjection p={0};int found=0;
+        for(unsigned i=0;i<sizeof regions/sizeof regions[0] && !found;i++)
+            found=race_results_projection_init(&p,root,regions[i],4212,reverse,1,1,1);
+        assert(found);
+        int segment=p.route->order[0].segment;
+        const RrDriftTrackerSegment *seg=&p.route->segments[segment];
+        for(int pass=0;pass<2;pass++) {
+            float xy[RR_MAX_CARS][2]={{0}},derivative[2];
+            rr_drift_route_eval(seg->controls,seg->count,1.f+pass*.25f,xy[0],derivative);
+            RaceResultsProjection before=p;float station=-1;
+            assert(race_results_station_at(&p,0,xy[0],&station));
+            assert(!memcmp(&p,&before,sizeof p));
+            assert(race_results_projection_step(&p,(const float (*)[2])xy));
+            assert(isfinite(station) && fabsf(station-p.tracker[0].route_position)<1e-5f);
+        }
+        float xy[2]={NAN,0},station=123;
+        assert(!race_results_station_at(&p,0,xy,&station) && station==123);
+        xy[0]=0;assert(!race_results_station_at(&p,-1,xy,&station));
+        assert(!race_results_station_at(&p,1,xy,&station));
+        assert(!race_results_station_at(&p,0,xy,NULL));
+        race_results_projection_free(&p);
+        assert(!race_results_station_at(&p,0,xy,&station) && station==123);
+    }
+}
 int main(int argc,char **argv) {
     assert(argc==3);
     if(argv[2][0])drag_log(argv[1],argv[2]);
     else puts("SKIP drag trace: RACE_RESULTS_LOG is unset");
-    circuit(argv[1]);modes(argv[1]);
+    circuit(argv[1]);modes(argv[1]);drag_station(argv[1]);
     puts("race results projection: PASS");return 0;
 }

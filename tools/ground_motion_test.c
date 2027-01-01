@@ -516,7 +516,32 @@ static void downhill_bump_velocity(void) {
     }
 }
 
+/* Support outputs are the force per quarter mass from the last solver step. */
+static void ride_support_outputs(void) {
+    PhysRideSupport support={0};
+    for(int k=0;k<4;k++) {
+        support.ax[k]=k<2?1:-1; support.ay[k]=(k&1)?-1:1;
+        support.valid[k]=1;
+    }
+    PhysRideState ride; phys_ride_init(&ride,&support);
+    for(int k=0;k<4;k++) assert(ride.support_accel[k]==0);
+    phys_ride_step(&ride,&support,1.f/60);
+    assert(ride.contact_mask==15);
+    for(int k=0;k<4;k++) assert(fabsf(ride.support_accel[k]-PHYS_RIDE_G)<1e-5f);
+    support.valid[1]=0; support.valid[3]=0;
+    phys_ride_step(&ride,&support,1.f/60);
+    assert(ride.contact_mask==5 && ride.support_accel[0]>0 && ride.support_accel[2]>0);
+    assert(ride.support_accel[1]==0 && ride.support_accel[3]==0);
+    for(int k=0;k<4;k++) support.valid[k]=0;
+    phys_ride_step(&ride,&support,1.f/60);
+    assert(!ride.contact_mask);
+    for(int k=0;k<4;k++) assert(ride.support_accel[k]==0);
+    phys_ride_init(&ride,&support);
+    for(int k=0;k<4;k++) assert(ride.support_accel[k]==0);
+}
+
 int main(void) {
+    ride_support_outputs();
     downhill_bump_velocity();
     vertical_support_test();
     buried_foundation_test();

@@ -385,6 +385,57 @@ static void test_save3(void)
     CHECK(cr_parse(&t,out,n)==ST_E_CORRUPT);
 }
 
+static uint32_t rim_rd32(const uint8_t *p) { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
+static void test_rim_history(void)
+{
+    static CareerState s,t,before;static uint8_t bytes[17408],out[17408],block[16384];
+    const unsigned index=(15*16+2)*3; /* NFSU, style 3, first size */
+    StContainerView v;cr_new(&s,&cd,"GOLF");
+    size_t n=cr_serialize(&s,bytes,sizeof bytes);CHECK(n && st_container_parse(bytes,n,&v)==ST_OK);
+    size_t at=0;while(at+8<=v.size_b && rim_rd32(v.b+at)!=0x5250)at+=8+rim_rd32(v.b+at+4);
+    CHECK(at==v.size_b); /* empty legacy state has no extension */
+    s.nowned=2;strcpy(s.owned[1],"CIVIC");s.rim_outer[1]=23;
+    strcpy(s.config[1].rim_brand,"NFSU");s.config[1].rim_style=3;s.config[1].rim_id=index+1;
+    s.rim_bought[1][index/8]|=(uint8_t)(1u<<(index%8));
+    n=cr_serialize(&s,bytes,sizeof bytes);CHECK(n && cr_parse(&t,bytes,n)==ST_OK);
+    CHECK(t.rim_outer[0]==0 && t.rim_outer[1]==23 && t.config[1].rim_id==index+1 && t.config[1].rim_style==3 && !memcmp(t.rim_bought,s.rim_bought,sizeof s.rim_bought));
+    CHECK(st_container_parse(bytes,n,&v)==ST_OK);memcpy(block,v.b,v.size_b);
+    at=0;while(at+8<=v.size_b && rim_rd32(block+at)!=0x5250)at+=8+rim_rd32(block+at+4);
+    CHECK(at+8+4+2*148<=v.size_b && rim_rd32(block+at+4)==4+2*148);
+    if(at+8+4+2*148>v.size_b)return;
+    size_t payload=at+8,row=payload+4+148;before=t;
+    const size_t offsets[]={at+2,at+4,payload,payload+1,payload+2,payload+3,row,row+1,row+2,row+4+index/8};
+    const uint8_t values[]={1,0,2,3,1,1,22,1,0,0};
+    for(unsigned i=0;i<sizeof offsets/sizeof *offsets;i++) {
+        uint8_t old=block[offsets[i]];block[offsets[i]]=values[i];
+        size_t m=st_container_build(out,sizeof out,v.a,v.size_a,block,v.size_b);
+        int status = offsets[i] == payload ? ST_E_INCOMPATIBLE : ST_E_CORRUPT;
+        CHECK(m && cr_parse(&t,out,m)==status && !memcmp(&t,&before,sizeof t));block[offsets[i]]=old;
+    }
+    block[row]=34;block[row+2]=(uint8_t)(index+2);block[row+3]=(uint8_t)((index+2)>>8);
+    n=st_container_build(out,sizeof out,v.a,v.size_a,block,v.size_b);
+    CHECK(n && cr_parse(&t,out,n)==ST_E_CORRUPT && !memcmp(&t,&before,sizeof t));
+    memcpy(block,v.b,v.size_b);
+    memcpy(block+v.size_b,block+at,8+4+2*148);
+    n=st_container_build(out,sizeof out,v.a,v.size_a,block,v.size_b+8+4+2*148);
+    CHECK(n && cr_parse(&t,out,n)==ST_E_CORRUPT && !memcmp(&t,&before,sizeof t));
+    size_t config=0;while(config+8<=v.size_b && rim_rd32(block+config)!=6)config+=8+rim_rd32(block+config+4);
+    CHECK(config+8+2*88<=v.size_b);
+    if(config+8+2*88<=v.size_b) {
+        CHECK(rim_rd32(block+config+8+88+84)==1); /* old readers' NFSU fallback */
+        block[config+8+88+84]=2;
+        n=st_container_build(out,sizeof out,v.a,v.size_a,block,v.size_b);
+        CHECK(n && cr_parse(&t,out,n)==ST_OK && !t.config[1].rim_id && t.config[1].rim_style==2 &&
+              !memcmp(t.rim_bought,s.rim_bought,sizeof s.rim_bought));
+        block[config+8+88+84]=1;
+        memcpy(block+config+8+88+60,"BBS\0",4);
+        n=st_container_build(out,sizeof out,v.a,v.size_a,block,v.size_b);
+        CHECK(n && cr_parse(&t,out,n)==ST_OK && !t.config[1].rim_id && t.rim_outer[1]==23 &&
+              (t.rim_bought[1][index/8]&(1u<<(index%8))));
+    }
+    strcpy(s.config[1].rim_brand,"BBS");CHECK(!cr_serialize(&s,out,sizeof out));
+}
+
 static CrResult res(uint32_t h, int place, int failed, int aborted)
 {
     CrResult r; memset(&r, 0, sizeof r);
@@ -423,6 +474,9 @@ static int state_eq(const CareerState *a, const CareerState *b)
     for (i = 0; i < a->nowned; i++) {
         if (strcmp(a->owned[i], b->owned[i]) || memcmp(&a->config[i], &b->config[i], sizeof a->config[i]) ||
             memcmp(a->perf[i], b->perf[i], sizeof a->perf[i]) || memcmp(a->paint[i], b->paint[i], sizeof a->paint[i]) ||
+            memcmp(a->body_bought[i], b->body_bought[i], sizeof a->body_bought[i]) ||
+            a->rim_outer[i] != b->rim_outer[i] ||
+            memcmp(a->rim_bought[i], b->rim_bought[i], sizeof a->rim_bought[i]) ||
             memcmp(a->vinyl[i], b->vinyl[i], sizeof a->vinyl[i]) ||
             memcmp(a->extra_visual[i], b->extra_visual[i], sizeof a->extra_visual[i])) return 0;
     }
@@ -1149,7 +1203,11 @@ static void test_covers(void)
         d.shop[0].type = CD_SHOP_BODY;
         CHECK(cr_covers_sync(&shop_state, &d) == 0);
         GarageConfig config = { .car.hood_style = 1 };
-        CHECK(cr_shop_install(&shop_state, &d, 0, &config) == ST_OK);
+        CHECK(cr_body_cost(&shop_state, &d, &config) == CR_PERF_E_LOCKED);
+        d.nulk = 1;
+        d.ulk[0] = (CdUnlock){.id = 11, .l = {{.type = CD_ULK_START, .b = 120}}};
+        shop_state.bank = 120;
+        CHECK(cr_shop_install(&shop_state, &d, 0, &config) == ST_OK && shop_state.bank == 0);
         CHECK(!cr_dvd_won(&shop_state, 0));
         CHECK(take_cover(&shop_state, &d, CR_AWARD_DVD, 0));
         config.car.hood_style = 0;
@@ -1656,7 +1714,502 @@ static void test_visual_slot_install(void)
     CHECK(cr_visual_points(&t, &cd) == 70 && t.extra_visual[1][155] == 1);
 }
 
+/* The carbon entry and regular Hoods list both edit the same fitted part. */
+static void test_split_hood_shop(void)
+{
+    static CareerData d;
+    CareerState s;
+    CrVisualOffer offers[CR_VIS_MAX_OFFERS];
+    d.nshop = 2;
+    d.shop[0] = (CdShop){.type = CD_SHOP_BODY, .open_stage = 1};
+    d.shop[1] = (CdShop){.type = CD_SHOP_SPECIALTY, .open_stage = 1};
+    d.nulk = 2;
+    d.ulk[0] = (CdUnlock){.id = 11, .l = {{.type = CD_ULK_START, .b = 100}}};
+    d.ulk[1] = (CdUnlock){.id = 34, .l = {{.type = CD_ULK_NEVER, .b = 170}}};
+    cr_new(&s, &d, "GOLF");
+    s.bank = 500;
+    CHECK(!cr_visual_offers(&s, &d, CR_VIS_SPECIALTY, 9, offers));
+    CHECK(cr_visual_menu_locked(&s, &d, CR_VIS_SPECIALTY, 9));
+    uint32_t key = cd_hash("GOLF_STYLE01_HOOD");
+    d.nvisual_part = 1;
+    d.visual_part[0] = (CdVisualPart){.slot = 9, .key = key, .level = 1, .variant = 5};
+    CHECK(cr_visual_offers(&s, &d, CR_VIS_SPECIALTY, 9, offers) == 1 &&
+          offers[0].part == d.visual_part && !offers[0].open);
+    CHECK(cr_visual_menu_locked(&s, &d, CR_VIS_SPECIALTY, 9));
+    CHECK(cr_visual_buy(&s, &d, 1, CR_VIS_SPECIALTY, 9, key) == CR_PERF_E_LOCKED);
+    d.ulk[1].l[0].type = CD_ULK_START;
+    CHECK(!cr_visual_menu_locked(&s, &d, CR_VIS_SPECIALTY, 9));
+    CHECK(cr_visual_buy(&s, &d, 0, CR_VIS_CARBON, 9, key) == CR_PERF_E_ARG);
+    /* Neither form of an ordinary body request can bypass the Specialty price. */
+    GarageConfig cfg = s.config[0];
+    cfg.car.parts[N2_PART_HOOD] = 102;
+    CHECK(cr_body_cost(&s, &d, &cfg) == CR_PERF_E_LOCKED);
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_HOOD) != ST_OK);
+    cfg.car.parts[N2_PART_HOOD] = 0;
+    cfg.car.hood_style = 1;
+    CHECK(cr_shop_install(&s, &d, 0, &cfg) != ST_OK && s.bank == 500);
+    CHECK(cr_visual_buy(&s, &d, 1, CR_VIS_SPECIALTY, 9, key) == CR_PERF_OK && s.bank == 330);
+    CHECK(cr_visual_buy(&s, &d, 1, CR_VIS_SPECIALTY, 9, 0) == CR_PERF_E_ARG);
+    CHECK(cr_visual_buy(&s, &d, 0, CR_VIS_CARBON, 9, 0) == CR_PERF_E_ARG);
+    CHECK(s.extra_visual[0][9] == key && s.bank == 330);
+    /* Older saves may contain the same part in the ordinary slot. */
+    s.extra_visual[0][9] = 0;
+    s.config[0] = cfg;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && s.bank == 330);
+}
+
+static void test_covered_hood(void)
+{
+    static CareerData d;
+    d.nshop = 1;
+    d.shop[0] = (CdShop){.type = CD_SHOP_BODY, .open_stage = 1};
+    d.nulk = 1;
+    d.ulk[0] = (CdUnlock){.id = 11, .l = {{.type = CD_ULK_START, .b = 250}}};
+    uint32_t carbon = cd_hash("GOLF_STYLE02_HOOD_CF"), normal = cd_hash("GOLF_STYLE01_HOOD");
+    d.nvisual_part = 2;
+    d.visual_part[normal > carbon] = (CdVisualPart){.slot = 9, .key = normal, .level = 1};
+    d.visual_part[carbon > normal] = (CdVisualPart){.slot = 9, .key = carbon, .level = 1, .carbon = 1};
+    for (int i = 0; i < 2; ++i) {
+        CareerState s;
+        cr_new(&s, &d, "GOLF");
+        s.bank = 500;
+        int value = i ? 102 : 0;
+        s.config[0].car.parts[N2_PART_HOOD] = value;
+        CHECK(cr_install_visual_part(&s, &d, 9, carbon) == ST_OK);
+        CrVisualOffer offer;
+        cr_body_offer(&s, &d, N2_PART_HOOD, value, NULL, &offer);
+        CHECK(!offer.installed && offer.open && offer.price == 0);
+        GarageRequest req = {.action = GAR_PREVIEW, .slot = N2_PART_HOOD, .config = s.config[0]};
+        GarageConfig look;
+        cr_visual_request_config(&s, &d, &req, &look);
+        CHECK(look.car.parts[N2_PART_HOOD] == value && !look.car.showroom_carbon);
+        cr_visual_preview_config(&s, &d, CR_VIS_LEGACY + N2_PART_HOOD, 0, &look.car);
+        CHECK(look.car.parts[N2_PART_HOOD] == value && !look.car.showroom_carbon);
+        req.action = GAR_RESTORE;
+        cr_visual_request_config(&s, &d, &req, &look);
+        CHECK(look.car.parts[N2_PART_HOOD] == 103 && (look.car.showroom_carbon & (1u << N2_PART_HOOD)));
+        CHECK(cr_shop_install_part(&s, &d, 0, &req.config, N2_PART_FRONT) == ST_OK);
+        CHECK(s.extra_visual[0][9] == carbon && s.bank == 500);
+        CHECK(cr_shop_install_part(&s, &d, 0, &req.config, N2_PART_HOOD) == ST_OK);
+        CHECK(!s.extra_visual[0][9] && s.bank == 500 && s.config[0].car.parts[N2_PART_HOOD] == value);
+        cr_body_offer(&s, &d, N2_PART_HOOD, value, NULL, &offer);
+        CHECK(offer.installed);
+    }
+    CareerState legacy;
+    cr_new(&legacy, &d, "GOLF");
+    GarageConfig *base = &legacy.config[0];
+    CrVisualOffer offer;
+    base->car.body_kit = 1;
+    CHECK(cr_body_model_value(&legacy, &d, N2_PART_HOOD) == 1); /* No corresponding KIT01_HOOD. */
+    base->car.hood_style = 1;
+    CHECK(cr_body_model_value(&legacy, &d, N2_PART_HOOD) == 102);
+    cr_body_offer(&legacy, &d, N2_PART_HOOD, 102, NULL, &offer);
+    CHECK(offer.installed);
+    cr_body_offer(&legacy, &d, N2_PART_HOOD, 1, NULL, &offer);
+    CHECK(!offer.installed && offer.open && !offer.price);
+    GarageConfig stock = *base;
+    stock.car.parts[N2_PART_HOOD] = 1;
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &stock, N2_PART_HOOD) == ST_OK);
+    CHECK(cr_body_model_value(&legacy, &d, N2_PART_HOOD) == 1 && base->car.hood_style == 1 && base->car.body_kit == 1);
+}
+
+/* Hand-build checksum-valid records to exercise the parser independently of the writer. */
+static void test_body_history_format(void)
+{
+    static CareerState s, t, before;
+    static uint8_t bytes[17408], block[1024];
+    uint8_t head[8];
+    StContainerView v;
+    cr_new(&s, &cd, "GOLF");
+    size_t n = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(n && st_container_parse(bytes, n, &v) == ST_OK);
+    if (!n || v.size_a != 8) return;
+    memcpy(head, v.a, sizeof head);
+    const int row = 12 + CR_BODY_BOUGHT_BYTES, garage = 44;
+    for (int k = 0; k < 10; k++) {
+        memset(block, 0, sizeof block);
+        block[0] = 0x50; block[1] = 0x42; block[4] = row - 8;
+        block[8] = 1; block[9] = 1; block[12] = 2;
+        uint8_t *g = block + row;
+        g[0] = 5; g[4] = 36; g[8] = 1;
+        memcpy(g + 12, "GOLF", 4);
+        int size = row + garage, status = ST_E_CORRUPT;
+        switch (k) {
+        case 0: status = ST_OK; break; /* Ownership can follow the extension. */
+        case 1: block[8] = 2; status = ST_E_INCOMPATIBLE; break;
+        case 2: block[9] = 0; break;
+        case 3: block[9] = 2; break;
+        case 4: block[10] = 1; break;
+        case 5: memcpy(block + size, block, row); size += row; break;
+        case 6: memcpy(block + size, g, garage); size += garage; break;
+        case 7: size -= garage; break;
+        case 8: block[4]--; memmove(g - 1, g, garage); size--; break;
+        case 9:
+            memmove(g + CR_BODY_BOUGHT_BYTES, g, garage);
+            memset(g, 0, CR_BODY_BOUGHT_BYTES);
+            size += CR_BODY_BOUGHT_BYTES; block[9] = 2;
+            block[4] = (uint8_t)(2 * CR_BODY_BOUGHT_BYTES + 4);
+            block[5] = (uint8_t)((2 * CR_BODY_BOUGHT_BYTES + 4) >> 8);
+            break; /* Two complete rows but only one owned car. */
+        }
+        n = st_container_build(bytes, sizeof bytes, head, sizeof head, block, (uint32_t)size);
+        memset(&before, 0x5a, sizeof before); memcpy(&t, &before, sizeof t);
+        CHECK(n && cr_parse(&t, bytes, n) == status);
+        if (status == ST_OK) CHECK(t.body_bought[0][0] == 2 && !t.nextra);
+        else CHECK(!memcmp(&t, &before, sizeof t));
+    }
+
+    /* A schema-12 opaque tag 19 remains opaque and the newer extension survives. */
+    s.extra[0] = 19; s.nextra = 8; s.body_bought[0][0] = 2;
+    n = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(n && cr_parse(&t, bytes, n) == ST_OK && t.nextra == 8 &&
+          !memcmp(s.extra, t.extra, 8) && t.body_bought[0][0] == 2);
+
+    /* All optional sections, all five rows and a full unknown-tag buffer must fit. */
+    cr_new(&s, &cd, "GOLF");
+    s.nowned = CR_MAX_OWNED;
+    for (int i = 1; i < CR_MAX_OWNED; i++) snprintf(s.owned[i], sizeof s.owned[i], "EXTRA_%d", i);
+    s.nrec = CD_MAX_RACES; s.nsms = CD_MAX_SMS;
+    s.races_ready = s.shops_ready = 1; s.nactive = CR_ACTIVE_MAX; s.nshop_seen = CD_MAX_SHOPS;
+    for (int i = 0; i < CD_MAX_RACES; ++i) s.rec[i].hash = i + 1;
+    for (int i = 0; i < CD_MAX_SMS; ++i) s.sms[i].hash = i + 1;
+    for (int i = 0; i < CR_ACTIVE_MAX; ++i) s.active_race[i] = i + 1;
+    for (int i = 0; i < CD_MAX_SHOPS; ++i) s.shop_seen[i] = i + 1;
+    s.vinyl[0][0].design = 1; s.extra_visual[0][9] = 1; s.decal_layout[0][0] = 1;
+    s.stage_wins[0] = 1; s.outrun_wins[0] = 1; s.unique_done[0] = 1;
+    s.tuning[0][0][0] = 120; s.perf_bought[0][0] = 1;
+    memset(s.body_bought, 0xff, sizeof s.body_bought);
+    for(int i=0;i<CR_MAX_OWNED;i++) {
+        unsigned index=(15*16+2)*3;
+        s.rim_outer[i]=23;strcpy(s.config[i].rim_brand,"NFSU");s.config[i].rim_style=3;s.config[i].rim_id=index+1;
+        memset(s.rim_bought[i],0xff,sizeof s.rim_bought[i]);
+    }
+    s.nextra = sizeof s.extra; s.extra[0] = 0x88;
+    s.extra[4] = (uint8_t)(s.nextra - 8); s.extra[5] = (uint8_t)((s.nextra - 8) >> 8);
+    n = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(n && !cr_serialize(&s, bytes, n - 1));
+    CHECK(n && cr_parse(&t, bytes, n) == ST_OK && state_eq(&s, &t));
+}
+
+static void test_body_purchase_history(void)
+{
+    static CareerData d;
+    static CareerState s, loaded, legacy;
+    static uint8_t bytes[16384];
+    const char *names[] = {"GOLF_KIT01_FRONT_BUMPER", "GOLF_KIT02_FRONT_BUMPER",
+                           "SPOILER_STYLE03_HATCH", "GOLF_STYLE01_HOOD", "GOLF_STYLE01_HOOD_CF"};
+
+    memset(&d, 0, sizeof d);
+    d.nshop = 1;
+    d.shop[0] = (CdShop){.type = CD_SHOP_BODY, .open_stage = 1};
+    d.nulk = 4;
+    d.ulk[0] = (CdUnlock){.id = 18, .l = {{.type = CD_ULK_START, .b = 100}, {.type = CD_ULK_NEVER, .b = 200}}};
+    d.ulk[1] = (CdUnlock){.id = 12, .l = {{.type = CD_ULK_START, .b = 150}}};
+    d.ulk[2] = (CdUnlock){.id = 11, .l = {{.type = CD_ULK_START, .b = 120}}};
+    d.ulk[3] = (CdUnlock){.id = 75, .l = {{.type = CD_ULK_START, .b = 180}}};
+    d.nvisual_part = 5;
+    for (int i = 0; i < 5; i++)
+        d.visual_part[i] = (CdVisualPart){.key = cd_hash(names[i]), .level = 1};
+    d.visual_part[1].level = 2;
+    d.visual_part[4].slot = 9;
+    d.visual_part[4].carbon = 1;
+    qsort(d.visual_part, 5, sizeof d.visual_part[0], visual_key_order);
+
+    cr_new(&s, &d, "GOLF");
+    s.bank = 99;
+    GarageConfig cfg = s.config[0];
+    CrVisualOffer offer;
+    cfg.car.parts[N2_PART_FRONT] = 2;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_FRONT) != ST_OK && s.bank == 99);
+    CHECK(cr_body_offer(&s, &d, N2_PART_FRONT, 2, NULL, &offer) && offer.open && offer.price == 100 && !offer.installed);
+    s.bank = 1000;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && s.bank == 900);
+    CHECK(cr_body_offer(&s, &d, N2_PART_FRONT, 2, NULL, &offer) && offer.installed);
+    cfg.car.parts[N2_PART_FRONT] = 0;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && s.bank == 900);
+    size_t n = cr_serialize(&s, bytes, sizeof bytes);
+    CHECK(n && cr_parse(&loaded, bytes, n) == ST_OK);
+    CHECK(cr_body_offer(&loaded, &d, N2_PART_FRONT, 2, NULL, &offer) && offer.open && !offer.installed && !offer.price);
+    CHECK(cr_body_offer(&loaded, &d, N2_PART_FRONT, 3, NULL, &offer) && !offer.open && offer.price == 200);
+    cfg = loaded.config[0];
+    cfg.car.parts[N2_PART_FRONT] = 3;
+    CHECK(cr_shop_install_part(&loaded, &d, 0, &cfg, N2_PART_FRONT) != ST_OK);
+    cfg.car.parts[N2_PART_FRONT] = 2;
+    CHECK(cr_shop_install_part(&loaded, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && loaded.bank == 900);
+
+    /* A second copy of the same car has its own body purchase history. */
+    legacy = loaded;
+    legacy.nowned = 2;
+    strcpy(legacy.owned[1], "GOLF");
+    legacy.active = 1;
+    cfg = legacy.config[1];
+    cfg.car.body_kit = 1;
+    for (int i = 0; i < N2_PART_COUNT; i++) CHECK(cfg.car.parts[i] == 0);
+    CHECK(cr_body_cost(&legacy, &d, &cfg) == 100);
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &cfg, GARAGE_KIT) == ST_OK && legacy.bank == 800);
+    CHECK(cr_body_cost(&legacy, &d, &cfg) == 0);
+    cfg.car.body_kit = 2;
+    CHECK(cr_body_cost(&legacy, &d, &cfg) == CR_PERF_E_LOCKED &&
+          cr_shop_install_part(&legacy, &d, 0, &cfg, GARAGE_KIT) != ST_OK && legacy.bank == 800);
+    cfg = legacy.config[1];
+    cfg.car.parts[N2_PART_FRONT] = 1;
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && legacy.bank == 800);
+    n = cr_serialize(&legacy, bytes, sizeof bytes);
+    CHECK(n && cr_parse(&s, bytes, n) == ST_OK);
+    cfg = s.config[1];
+    cfg.car.parts[N2_PART_FRONT] = 2;
+    CHECK(cr_body_cost(&s, &d, &cfg) == 0 &&
+          cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && s.bank == 800);
+    cfg = s.config[1];
+    cfg.car.hood_style = 1;
+    CHECK(cfg.car.parts[N2_PART_HOOD] == 0 && cr_body_cost(&s, &d, &cfg) == 120);
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_HOOD) == ST_OK && s.bank == 680);
+    CHECK(s.config[0].car.parts[N2_PART_FRONT] == 2 && s.config[0].car.hood_style == 0 &&
+          s.config[0].car.parts[N2_PART_HOOD] == 0);
+
+    CHECK(cr_body_offer(&loaded, &d, N2_PART_SPOILER, 2003, NULL, &offer) && offer.price == 150 && !offer.installed);
+    cfg = loaded.config[0];
+    cfg.car.parts[N2_PART_SPOILER] = 2003;
+    CHECK(cr_shop_install_part(&loaded, &d, 0, &cfg, N2_PART_SPOILER) == ST_OK && loaded.bank == 750);
+    cfg.car.parts[N2_PART_SPOILER] = 0;
+    CHECK(cr_shop_install_part(&loaded, &d, 0, &cfg, N2_PART_SPOILER) == ST_OK);
+    CHECK(cr_body_offer(&loaded, &d, N2_PART_SPOILER, 2003, NULL, &offer) && !offer.price && !offer.installed);
+    loaded.nowned = 2;
+    strcpy(loaded.owned[1], "CIVIC");
+    strcpy(loaded.car, "CIVIC");
+    loaded.active = 1;
+    CHECK(cr_body_offer(&loaded, &d, N2_PART_SPOILER, 2003, NULL, &offer) && offer.price == 150 && !offer.installed);
+
+    /* A fitted part in an older state is retained before its first replacement. */
+    cr_new(&legacy, &d, "GOLF");
+    legacy.bank = 500;
+    legacy.config[0].car.parts[N2_PART_FRONT] = 2;
+    n = cr_serialize(&legacy, bytes, sizeof bytes);
+    CHECK(n && cr_parse(&legacy, bytes, n) == ST_OK);
+    cfg = legacy.config[0];
+    cfg.car.parts[N2_PART_FRONT] = 0;
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &cfg, N2_PART_FRONT) == ST_OK);
+    CHECK(cr_body_offer(&legacy, &d, N2_PART_FRONT, 2, NULL, &offer) && offer.open && !offer.installed && !offer.price);
+    cfg.car.parts[N2_PART_FRONT] = 2;
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && legacy.bank == 500);
+
+    cr_new(&legacy, &d, "GOLF");
+    legacy.config[0].car.body_kit = 1;
+    CHECK(cr_body_model_value(&legacy, &d, N2_PART_FRONT) == 2);
+    CHECK(cr_body_offer(&legacy, &d, N2_PART_FRONT, 2, NULL, &offer) && offer.installed);
+    cr_body_offer(&legacy, &d, N2_PART_FRONT, 1, NULL, &offer);
+    CHECK(!offer.installed && offer.open && !offer.price);
+    cfg = legacy.config[0];
+    cfg.car.parts[N2_PART_FRONT] = 1;
+    CHECK(cr_shop_install_part(&legacy, &d, 0, &cfg, N2_PART_FRONT) == ST_OK && legacy.config[0].car.body_kit == 1);
+    CHECK(cr_body_offer(&legacy, &d, N2_PART_FRONT, 2, NULL, &offer) && !offer.installed && !offer.price);
+
+    cr_new(&s, &d, "GOLF");
+    s.bank = 1000;
+    cfg = s.config[0];
+    cfg.car.parts[N2_PART_HOOD] = 102;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_HOOD) == ST_OK && s.bank == 880);
+    uint32_t carbon = cd_hash("GOLF_STYLE01_HOOD_CF");
+    CHECK(cr_visual_buy(&s, &d, 0, CR_VIS_CARBON, 9, carbon) == CR_PERF_OK && s.bank == 700);
+    CHECK(cr_visual_buy(&s, &d, 0, CR_VIS_CARBON, 9, carbon) == CR_PERF_E_OWNED && s.bank == 700);
+    cfg = s.config[0];
+    cfg.car.parts[N2_PART_HOOD] = 1;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_HOOD) == ST_OK && s.bank == 700);
+    CHECK(cr_body_offer(&s, &d, N2_PART_HOOD, 102, NULL, &offer) && offer.open && !offer.installed && !offer.price);
+    cfg.car.parts[N2_PART_HOOD] = 102;
+    CHECK(cr_shop_install_part(&s, &d, 0, &cfg, N2_PART_HOOD) == ST_OK && s.bank == 700);
+    CHECK(cr_visual_buy(&s, &d, 0, CR_VIS_CARBON, 9, carbon) == CR_PERF_OK && s.bank == 700);
+
+    /* Either legacy representation of the same split hood is already installed. */
+    uint32_t split = cd_hash("GOLF_STYLE01_HOOD");
+    for (int i = 0; i < d.nvisual_part; i++) {
+        if (d.visual_part[i].key == split) {
+            d.visual_part[i].slot = 9;
+            d.visual_part[i].variant = 5;
+        }
+    }
+    d.nshop = 2;
+    d.shop[1] = (CdShop){.type = CD_SHOP_SPECIALTY, .open_stage = 1};
+    d.nulk = 5;
+    d.ulk[4] = (CdUnlock){.id = 34, .l = {{.type = CD_ULK_START, .b = 175}}};
+    cr_new(&s, &d, "GOLF");
+    s.bank = 500;
+    s.config[0].car.parts[N2_PART_HOOD] = 102;
+    CHECK(cr_visual_buy(&s, &d, 1, CR_VIS_SPECIALTY, 9, split) == CR_PERF_E_OWNED && s.bank == 500);
+    s.config[0].car.parts[N2_PART_HOOD] = 0;
+    s.extra_visual[0][9] = split;
+    CHECK(cr_body_offer(&s, &d, N2_PART_HOOD, 102, NULL, &offer) && offer.installed && !offer.price);
+}
+
 /* Body shop prices and gates come from the parts table, matched by model name. */
+static void test_spinner_checkout(void)
+{
+    static CareerData d;static CareerState s,before,loaded;static GarageRims rows;static uint8_t bytes[17408];
+    CrRimBrands brands;CrVisualOffer offer;CdRimIdentity a,b,regular;
+    memset(&d,0,sizeof d);cr_new(&s,&d,"CIVIC");s.bank=1000;
+    d.nstock_paint=1;d.stock_paint[0].car=cd_hash("CIVIC");d.stock_paint[0].outer_radius=24;
+    d.nshop=2;d.shop[0]=(CdShop){.type=CD_SHOP_BODY};d.shop[1]=(CdShop){.type=CD_SHOP_SPECIALTY};
+    d.nulk=2;d.ulk[0]=(CdUnlock){.id=13,.l={{.type=CD_ULK_START,.b=100}}};
+    d.ulk[1]=(CdUnlock){.id=33,.l={{.type=CD_ULK_START,.b=200}}};
+    CHECK(cd_rim_for_index(24,960,&a) && cd_rim_for_index(24,961,&b) && cd_rim_for_index(24,144,&regular));
+    CdRimIdentity ids[]={a,b,regular};
+    for(int i=0;i<3;i++) {
+        CdVisualPart *p=&d.visual_part[d.nvisual_part++];
+        *p=(CdVisualPart){.key=ids[i].key,.group=cd_hash(ids[i].brand),.slot=28,.level=1,
+            .inner_radius=ids[i].inner,.outer_radius=24,.order=(uint16_t)i,.model_a={1,2},
+            .texture=3,.spinner_texture=4,.spinner=i<2};
+    }
+    /* A slot-29 placeholder and incomplete spinner rows must not enter the list. */
+    d.visual_part[d.nvisual_part++]=(CdVisualPart){.key=1,.slot=29,.level=1,.spinner=1};
+    CdRimIdentity invalid;CHECK(cd_rim_for_index(24,962,&invalid));
+    d.visual_part[d.nvisual_part++]=(CdVisualPart){.key=invalid.key,.group=cd_hash("SPINNER"),.slot=28,.level=1,
+        .inner_radius=invalid.inner,.outer_radius=24,.model_a={1,0},.texture=3,.spinner_texture=4,.spinner=1};
+    for(int i=0;i<4;i++) {
+        CdRimIdentity x;CHECK(cd_rim_for_index(24,963+i,&x));
+        CdVisualPart *p=&d.visual_part[d.nvisual_part++];
+        *p=(CdVisualPart){.key=x.key,.group=cd_hash(i==3?"BBS":"SPINNER"),.slot=28,.level=1,
+            .inner_radius=x.inner,.outer_radius=i==2?23:24,.model_a={1,2},.texture=i==0?0:3,
+            .spinner_texture=i==1?0:4,.spinner=1};
+    }
+    qsort(d.visual_part,d.nvisual_part,sizeof d.visual_part[0],visual_key_order);
+    CHECK(cr_spinner_catalogue(&s,&d,&rows,&brands) && rows.count==2);
+    CHECK(cr_spinner_offer(&s,&d,961,&offer) && offer.open && offer.price==200 && !offer.installed);
+    CHECK(!cr_spinner_offer(&s,&d,963,&offer) && !cr_spinner_offer(&s,&d,0,&offer));
+    GarageConfig rim={.rim_brand="BBS",.rim_style=1,.rim_id=145};
+    CHECK(cr_shop_install_part(&s,&d,0,&rim,GARAGE_RIM)==ST_OK && s.bank==900);
+    s.paint[0][1]=123;s.extra_visual[0][74]=456;
+    GarageConfig spin={.rim_brand="SPINNER",.rim_style=1,.rim_id=961};
+    before=s;CHECK(cr_shop_install_part(&s,&d,0,&spin,GARAGE_RIM)!=ST_OK && !memcmp(&s,&before,sizeof s));
+    s.bank=199;before=s;CHECK(cr_shop_install_part(&s,&d,1,&spin,GARAGE_RIM)!=ST_OK && !memcmp(&s,&before,sizeof s));
+    s.bank=900;CHECK(cr_shop_install_part(&s,&d,1,&spin,GARAGE_RIM)==ST_OK && s.bank==700);
+    CHECK(s.config[0].rim_id==961 && s.extra_visual[0][31]==a.key && s.paint[0][1]==123 && s.extra_visual[0][74]==456);
+    CHECK(cr_rim_offer(&s,&d,145,&offer) && !offer.installed && !offer.price);
+    before=s;CHECK(cr_shop_install_part(&s,&d,1,&rim,GARAGE_RIM)!=ST_OK && !memcmp(&s,&before,sizeof s));
+    GarageConfig stock={.rim_brand="NFSU",.rim_style=1};
+    CHECK(cr_shop_install_part(&s,&d,1,&stock,GARAGE_RIM)!=ST_OK && !memcmp(&s,&before,sizeof s));
+    spin.rim_id=962;CHECK(cr_shop_install_part(&s,&d,1,&spin,GARAGE_RIM)==ST_OK && s.bank==500 && s.extra_visual[0][31]==b.key);
+    size_t n=cr_serialize(&s,bytes,sizeof bytes);CHECK(n && cr_parse(&loaded,bytes,n)==ST_OK);
+    /* A reader with an exact spinner fit can lose the legacy overlay. */
+    before=loaded;before.extra_visual[0][31]=0;
+    CHECK(cr_spinner_offer(&before,&d,962,&offer) && offer.installed && !offer.price);
+    CHECK(cr_visual_preview_part(&before,&d,31,CD_VISUAL_SLOTS,0)==offer.part);
+    CHECK(!cr_visual_preview_part(&before,&d,31,CR_VIS_LEGACY+GARAGE_RIM,0));
+    CHECK(!cr_visual_preview_part(&before,&d,31,31,0));
+    CHECK(cr_visual_points(&before,&d)==cr_visual_points(&loaded,&d));
+    before.extra_visual[0][31]=a.key;
+    CHECK(cr_spinner_offer(&before,&d,962,&offer) && !offer.installed && !offer.price);
+    CHECK(cr_spinner_offer(&before,&d,961,&offer) && offer.installed);
+    CHECK(cr_visual_preview_part(&before,&d,31,CD_VISUAL_SLOTS,0)==offer.part);
+    spin.rim_id=961;CHECK(cr_spinner_offer(&loaded,&d,961,&offer) && !offer.installed && !offer.price);
+    CHECK(cr_shop_install_part(&loaded,&d,1,&spin,GARAGE_RIM)==ST_OK && loaded.bank==500 && loaded.extra_visual[0][31]==a.key);
+    CHECK(cr_shop_install_part(&loaded,&d,0,&rim,GARAGE_RIM)==ST_OK && !loaded.extra_visual[0][31] && loaded.bank==500);
+    loaded.config[0].rim_id=0;loaded.extra_visual[0][31]=a.key;
+    CHECK(cr_spinner_offer(&loaded,&d,961,&offer) && !offer.price);
+}
+
+static void test_rim_checkout(void)
+{
+    static CareerData d;
+    static CareerState s, before, loaded;
+    static GarageRims rows;
+    CrRimBrands brands;
+    CrVisualOffer offer;
+    static uint8_t bytes[17408];
+    cr_new(&s, &d, "CIVIC");
+    d.nstock_paint = 1;
+    d.stock_paint[0].car = cd_hash("CIVIC");
+    d.stock_paint[0].outer_radius = 24;
+    d.nshop = 1; d.shop[0].type = CD_SHOP_BODY;
+    d.nulk = 1; d.ulk[0].id = 13;
+    d.ulk[0].l[0] = (CdUnlockLvl){.type = CD_ULK_START, .b = 250};
+    d.visual_points[13][0] = 45;
+    /* BBS one, the same style for a smaller car, ordinary NFSU one,
+     * a unique, a Spinner, a non-menu brand and a row without a model. */
+    static const int ids[] = {144,145,146,144,720,732,960,48,147};
+    static const int order[] = {9,1,6,7,8,2,3,4,5};
+    for (unsigned j = 0; j < sizeof ids / sizeof *ids; ++j) {
+        CdRimIdentity rim;
+        int outer = j == 3 ? 23 : 24;
+        CHECK(cd_rim_for_index(outer, ids[j], &rim));
+        CdVisualPart *p = &d.visual_part[d.nvisual_part++];
+        *p = (CdVisualPart){.key = rim.key, .group = cd_hash(rim.brand), .slot = 28, .level = j == 5 ? 4 : 1,
+            .inner_radius = rim.inner, .outer_radius = outer, .order = order[j], .spinner = j == 6, .model_a = {j == 8 ? 0u : 7u}};
+        snprintf(p->name, sizeof p->name, "%s%d", rim.brand, rim.style);
+    }
+    qsort(d.visual_part, d.nvisual_part, sizeof d.visual_part[0], visual_key_order);
+    CHECK(cr_rim_catalogue(&s, &d, &rows, &brands));
+    CHECK(brands.count == 16 && !strcmp(brands.name[2],"BBS") && !strcmp(brands.name[15],"STOCK"));
+    CHECK(brands.start[0] == 0 && brands.start[2] == 0 && brands.start[3] == 3 && brands.start[15] == 4);
+    CHECK(rows.count == 5 && rows.options[0].rim_id == 146 && rows.options[1].rim_id == 147 &&
+          rows.options[2].rim_id == 145 && rows.options[3].rim_id == 721 && !rows.options[4].rim_id);
+    CHECK(cr_rim_offer(&s, &d, 0, &offer) && offer.open && offer.installed && !offer.price);
+    CHECK(!cr_rim_offer(&s, &d, 961, &offer) && !cr_rim_offer(&s, &d, 49, &offer));
+    CHECK(!cr_rim_offer(&s, &d, 148, &offer) && !cr_rim_offer(&s, &d, CD_RIM_COUNT+1, &offer));
+    CHECK(cr_rim_offer(&s, &d, 733, &offer) && !offer.open);
+    CdRimIdentity spin;
+    CHECK(cd_rim_for_index(24, 960, &spin));
+    s.extra_visual[0][31] = spin.key;
+    s.paint[0][1] = 123;
+    s.extra_visual[0][74] = 456;
+    CHECK(cr_visual_preview_part(&s, &d, 31, CD_VISUAL_SLOTS, 0) != NULL);
+    CHECK(!cr_visual_preview_part(&s, &d, 31, CR_VIS_LEGACY + GARAGE_RIM, 0));
+    CHECK(cr_rim_offer(&s, &d, 0, &offer) && !offer.installed);
+    GarageConfig factory = {.rim_brand="NFSU", .rim_style=1};
+    CHECK(cr_shop_install_part(&s, &d, 0, &factory, N2_PART_HOOD) == ST_OK && s.extra_visual[0][31] == spin.key);
+    CHECK(cr_shop_install_part(&s, &d, 0, &factory, GARAGE_RIM) == ST_OK && !s.extra_visual[0][31]);
+    CHECK(s.paint[0][1] == 123 && s.extra_visual[0][74] == 456);
+    s.extra_visual[0][31] = spin.key;
+    GarageConfig fit = {.rim_brand="BBS", .rim_style=1, .rim_id=145};
+    s.bank = 249;
+    before = s;
+    CHECK(cr_body_cost(&s, &d, &fit) == CR_PERF_E_FUNDS);
+    CHECK(cr_shop_install_part(&s, &d, 0, &fit, GARAGE_RIM) != ST_OK && !memcmp(&s,&before,sizeof s));
+    s.bank = 1000; before = s;
+    CHECK(cr_shop_install_part(&s, &d, 0, &fit, N2_PART_HOOD) != ST_OK && !memcmp(&s,&before,sizeof s));
+    CHECK(cr_shop_install_part(&s, &d, 0, &fit, GARAGE_RIM) == ST_OK && s.bank == 750);
+    CHECK(cr_rim_offer(&s, &d, 145, &offer) && offer.installed && !offer.price);
+    CHECK(!s.extra_visual[0][31] && s.paint[0][1] == 123 && s.extra_visual[0][74] == 456);
+    CHECK(cr_rim_price(&d, offer.part) == 250 && !cr_rim_price(&d, NULL));
+    CHECK(cr_rim_part(&d, "CIVIC", &fit) == offer.part && !cr_rim_part(&d, "GOLF", &fit));
+    CHECK(cr_rim_offer(&s, &d, 146, &offer) && !offer.installed && offer.price == 250);
+    fit.rim_id = 146;
+    CHECK(cr_shop_install_part(&s, &d, 0, &fit, GARAGE_RIM) == ST_OK && s.bank == 500);
+    fit.rim_id = 145;
+    CHECK(cr_body_cost(&s, &d, &fit) == 0 && cr_shop_install(&s, &d, 0, &fit) == ST_OK && s.bank == 500);
+    GarageConfig stock = {.rim_brand="NFSU", .rim_style=1};
+    CHECK(cr_rim_offer(&s, &d, 0, &offer) && !offer.installed && !offer.price);
+    CHECK(cr_shop_install(&s, &d, 0, &stock) == ST_OK && s.bank == 500);
+    int baseline = cr_visual_points(&s, &d);
+    stock.rim_id = 721;
+    CHECK(cr_shop_install(&s, &d, 0, &stock) == ST_OK && s.bank == 250);
+    CHECK(cr_visual_points(&s, &d) == baseline + 45);
+    d.visual_points[33][0] = 90;
+    s.extra_visual[0][31] = spin.key;
+    CHECK(cr_visual_points(&s, &d) == baseline + 90);
+    CHECK(cr_rim_offer(&s, &d, 721, &offer) && !offer.installed && !offer.price);
+    CHECK(cr_shop_install_part(&s, &d, 0, &stock, GARAGE_RIM) == ST_OK && s.bank == 250);
+    CHECK(cr_visual_points(&s, &d) == baseline + 45 && !s.extra_visual[0][31]);
+    CHECK(cr_rim_offer(&s, &d, 721, &offer) && offer.installed && !offer.price);
+    CHECK(cr_rim_offer(&s, &d, 0, &offer) && !offer.installed);
+    size_t n = cr_serialize(&s,bytes,sizeof bytes);
+    CHECK(n && cr_parse(&loaded,bytes,n) == ST_OK && loaded.config[0].rim_id == 721);
+    CHECK(loaded.paint[0][1] == 123 && loaded.extra_visual[0][74] == 456);
+    CHECK(cr_rim_offer(&loaded, &d, 146, &offer) && !offer.installed && !offer.price);
+    CHECK(cr_rim_offer(&loaded, &d, 147, &offer) && !offer.installed && offer.price == 250);
+    before = s;
+    fit.rim_style = 2;
+    CHECK(cr_shop_install(&s, &d, 0, &fit) != ST_OK && !memcmp(&s,&before,sizeof s));
+    fit.rim_id = 0;
+    CHECK(cr_shop_install(&s, &d, 0, &fit) != ST_OK && !memcmp(&s,&before,sizeof s));
+    fit.rim_style = 1;
+    s.config[0] = fit; /* old style-only fit carries no size */
+    memset(s.rim_bought,0,sizeof s.rim_bought);
+    s.rim_outer[0] = 0;
+    CHECK(cr_body_cost(&s, &d, &fit) == 0);
+    CHECK(cr_rim_offer(&s, &d, 145, &offer) && !offer.installed && offer.price == 250);
+    CHECK(cr_rim_offer(&s, &d, 146, &offer) && !offer.installed && offer.price == 250);
+}
+
 static void test_body_offers(void)
 {
     static const char *const name[] = {"GOLF_KIT09_FRONT_BUMPER", "GOLF_STYLE01_HEADLIGHT",
@@ -1823,10 +2376,14 @@ static void test_retail_visual_shop(const CareerData *cd)
     cr_visual_config(&s,cd,&look);
     CHECK(look.car.widebody == 5 && cr_visual_points(&s,cd) == 1000);
 
-    CHECK(cr_visual_offers(&s,cd,CR_VIS_SPECIALTY,9,offers) == 6 &&
-          offers[1].price == 1700 && !offers[1].part->carbon);
-    CHECK(cr_visual_offers(&s,cd,CR_VIS_CARBON,9,offers) > 20 &&
-          offers[1].part->carbon);
+    int hoods = cr_visual_offers(&s,cd,CR_VIS_SPECIALTY,9,offers);
+    CHECK(hoods == 5 && offers[0].part && offers[0].price == 1700);
+    for (int i = 0; i < hoods; i++)
+        CHECK(offers[i].part && !offers[i].part->carbon && offers[i].part->variant == 5);
+    hoods = cr_visual_offers(&s,cd,CR_VIS_CARBON,9,offers);
+    CHECK(hoods > 20);
+    for (int i = 0; i < hoods; i++)
+        CHECK(offers[i].part && offers[i].part->carbon && offers[i].part->variant != 5);
     CHECK(cr_visual_offers(&s,cd,CR_VIS_AUDIO,34,offers) == 4);
     CHECK(!strcmp(offers[1].part->name,"STANDARD LAYOUT") && offers[1].price == 150);
     CHECK(offers[2].price == 300 && offers[3].price == 1000);
@@ -2446,12 +3003,19 @@ int main(void)
     test_visual_preview_lookup();
     test_visual_slot_install();
     test_visual_shop();
+    test_body_history_format();
+    test_body_purchase_history();
     test_body_offers();
+    test_rim_checkout();
+    test_covered_hood();
+    test_split_hood_shop();
     test_sponsors();
     test_shop_height();
     test_lot();
     test_save2();
     test_save3();
+    test_rim_history();
+    test_spinner_checkout();
     build_lot_data();
     cr_new(&s, &cd, "STARTER1");
     cd.shop[3].type = CD_SHOP_BODY;

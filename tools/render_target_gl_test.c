@@ -8,7 +8,7 @@
 /* The resized multisample probe reads up to 320x180 pixels. */
 static unsigned char reference[256*128*4], pixels[320*180*4];
 static RhiShader shader;
-static RhiPipeline pipeline;
+static RhiPipeline pipeline,opaque;
 static RhiBuffer vertices;
 static void setup(void) {
     static const float v[]={-1,-1, 3,-1, -1,3};
@@ -21,8 +21,39 @@ static void setup(void) {
     bd.usage=RHI_BUFFER_VERTEX; bd.update=RHI_UPDATE_STATIC; bd.size=sizeof(v); bd.data=v; vertices=rhi_buffer_create(&bd); assert(vertices.id);
     rhi_pipeline_desc_init(&pd); pd.shader=shader; pd.vertex.attrib_count=1; pd.vertex.attribs[0].format=RHI_VERTEX_FLOAT2; pd.vertex.stride[0]=2*sizeof(float); pd.depth_test=0; pd.depth_write=0; pd.color_write=15;
     pipeline=rhi_pipeline_create(&pd); assert(pipeline.id);
+    pd.depth_test=pd.depth_write=1;
+    opaque=rhi_pipeline_create(&pd); assert(opaque.id);
 }
 static void gradient(void) { float clear[]={0,0,0,1}; assert(rhi_cmd_clear_main(clear,1)==RHI_OK); rhi_cmd_bind_pipeline(pipeline); rhi_cmd_bind_vertex_buffer(0,vertices,0); rhi_cmd_draw(3,0); }
+
+/* Present the world, then draw an opaque, depth-tested room above it.
+ * Reading back every frame would serialize the two clears on tiled GPUs. */
+static void opaque_after_present(RenderTarget *rt) {
+    const float black[4]={0,0,0,1};
+    unsigned char pixel[4];
+    rt->samples = rhi_caps()->max_samples >= 4 ? 4 : 2;
+    rhi_set_samples(rt->samples);
+    for (int i=0;i<8;i++) {
+        assert(rhi_frame_begin(NULL)==RHI_OK);
+        assert(render_target_begin(rt,320,180,1.f));
+        assert(rhi_cmd_clear_main(black,1)==RHI_OK);
+        render_target_present(rt);
+        assert(rhi_cmd_clear_main(black,1)==RHI_OK);
+        rhi_cmd_bind_pipeline(opaque);
+        rhi_cmd_bind_vertex_buffer(0,vertices,0);
+        rhi_cmd_draw(3,0);
+        if (i==7) {
+            assert(rhi_read_pixels(160,90,1,1,RHI_READ_RGBA8,pixel,0)==RHI_OK);
+            assert(pixel[0]>=126 && pixel[0]<=130);
+            assert(pixel[1]>=126 && pixel[1]<=130);
+            assert(pixel[2]>=62 && pixel[2]<=65);
+        }
+        assert(rhi_frame_end()==RHI_OK);
+    }
+    assert(glGetError()==GL_NO_ERROR);
+    rt->samples=0;
+    rhi_set_samples(1);
+}
 
 static void check_depth_of_field(RenderTarget *rt, float scale, int fault) {
     DepthOfField dof={0};
@@ -294,6 +325,7 @@ int main(void) {
     multisample(win,&rt);
     main_multisample(&rt);
     transitions(&rt);
+    if (rhi_caps()->max_samples>=2) opaque_after_present(&rt);
     render_target_destroy(&rt); rhi_buffer_destroy(vertices); rhi_shader_destroy(shader); i=glGetError(); assert(i==GL_NO_ERROR);
     rhi_device_destroy(); SDL_DestroyWindow(win); SDL_Quit(); puts("render_target GPU: OK"); return 0;
 }

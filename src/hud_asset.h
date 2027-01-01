@@ -62,6 +62,7 @@ double ha_retail_tach_angle(double rpm,double maximum,int scale);
 double ha_retail_boost_angle(double v,int drag);
 double ha_retail_nos_mask_angle(double level);
 double ha_retail_drag_nos_crop(double level,int reserve,int texture_height,int split);
+double ha_retail_drag_heat_crop(double heat,int texture_height,int split);
 int ha_retail_shift_visible(double rpm,double threshold);
 void ha_retail_gear(int gear,int locked,int drag,const unsigned char orange[3],
                     const unsigned char authored[4],char text[32],unsigned char rgba[4]);

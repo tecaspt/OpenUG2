@@ -79,6 +79,14 @@ typedef struct {
     int shift_quality; /* RR_SHIFT_* */
     float boost_strength,boost_seconds; /* extra engine torque after a good shift, from the moment the gear is in */
 } PhysManual;
+/* Drag staging displays the live neutral RPM. The manual gearbox takes
+ * over in first at GO with heat disabled throughout the countdown. */
+static inline PhysManual phys_drag_grid(float rpm) {
+    PhysManual state={0};
+    state.gear=1;
+    state.rpm=rpm;
+    return state;
+}
 /* 1, or more for half a second after a good or perfect upward shift; multiplies engine torque. */
 float phys_shift_boost(const PhysManual *state);
 /* Manual drag drivetrain, using the active car's decoded gearbox and curve.
@@ -127,6 +135,15 @@ PhysVehicle phys_vehicle_from_source(const N2PhysicsAttr *a,int power_level,
 /* Keyboard/gamepad steering response: fast enough to catch a corner, gradual
  * enough that one A/D frame cannot command instant full lock. */
 float phys_steer_response(float current, float target);
+/* A positive room is the distance from the capture band to a lane
+ * boundary. A lone lane has no adjacent selection to protect. */
+typedef struct {
+    float tangent[2],room;
+    float offset_error; /* metres right of the selected centre */
+} PhysDragLane;
+float phys_drag_steer(const float pos[3],const float vel[2],float heading,
+                      float current,const float target[2],const PhysDragLane *lane,
+                      const PhysSurface *surface,const PhysVehicle *vehicle);
 
 /* ---- sprung ride / four-wheel contact (M130) --------------------------------
  * The player used to be pinned to one centre triangle: carpos[2] = gz every
@@ -199,6 +216,7 @@ typedef struct {
     float impact;                /* |vz| at the frame contact was regained, m/s */
     float lift;                  /* penetration guard applied this frame, m     */
     float wall_normal[2];        /* last wall impulse's outward XY normal, or 0 */
+    float support_accel[4];      /* last support force per quarter mass, m/s²; FL FR RL RR */
 } PhysRideState;
 
 /* One frame of support, gathered by the caller from the world. ax/ay are the
@@ -318,6 +336,12 @@ typedef struct {
     float incoming_mps, tangent_mps; /* velocity before contact response */
     int first_prop_hit;   /* prop hook accepted its first knockdown */
 } PhysWallContact;
+/* Called for each committed contact, even after the optional log fills.
+ * XY position and velocity describe the body before this response. */
+typedef struct {
+    void (*contact)(void *user,const PhysWallContact *c,const float pos[2],const float vel[2]);
+    void *user;
+} PhysWallObserver;
 
 /* Minimum vertical span, measured. Census over the shipped collision meshes
  * (--face-census): near-vertical faces under 0.20 m are 2.03% of L4RA's 255678
@@ -356,6 +380,9 @@ int collide_walls(float *pos, float *vel, const float obst[][4],
 int collide_body_walls(float *pos,float *vel,float heading,const float bb[6],
         const float obst[][4],const float obz[][2],int nobst,float z0,float z1,
         const N2Scene *scene,const int *src,PhysWallContact *log,int maxlog);
+int collide_body_walls_observed(float *pos,float *vel,float heading,const float bb[6],
+        const float obst[][4],const float obz[][2],int nobst,float z0,float z1,
+        const N2Scene *scene,const int *src,PhysWallContact *log,int maxlog,const PhysWallObserver *observer);
 /* Read-only planning: interactive panels are approachable, solid walls remain. */
 int collide_body_walls_preview(float *pos,float *vel,float heading,const float bb[6],
         const float obst[][4],const float obz[][2],int nobst,float z0,float z1,

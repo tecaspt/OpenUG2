@@ -10,6 +10,7 @@
 #include "fe_lot.h"
 #include "fe_rating_bars.h"
 #include "fe_menu.h"
+#include "gui_view.h"
 #include "fe_screen.h"
 #include "resource.h"
 #include "ugui/ugui_bundle.h"
@@ -27,6 +28,11 @@ static FemRequest step(FeMenu *m, int frames) {
     FemRequest r; memset(&r, 0, sizeof r);
     for (int k = 0; k < frames; k++) { FemRequest q = fem_update(m, 1.0f / 30); if (q.kind) r = q; }
     return r;
+}
+typedef struct { int count, event[16]; } LotSounds;
+static void lot_sound(void *user, int event) {
+    LotSounds *s = user;
+    if (s->count < 16) s->event[s->count++] = event;
 }
 static void key(FeMenu *m, SDL_Keycode k) {
     SDL_Event e; memset(&e, 0, sizeof e);
@@ -452,6 +458,51 @@ static void synthetic_checks(void) {
     FeMenu *m = fem_create("/nonexistent-openug2-data", NULL, 0);
     CK(m != NULL, "menu");
     if (!m) return;
+    /* Distinct keydowns can arrive in one SDL poll before the next update. */
+    fem_open_lot(m, cars, 4, 1, 0);
+    LotSounds sounds={0};
+    gv_set_nav_hook(lot_sound,&sounds);
+    key(m,SDLK_LEFT);
+    CK(!sounds.count,"pressing the first endpoint is silent");
+    key(m,SDLK_RIGHT);key(m,SDLK_RIGHT);
+    CK(sounds.count==2 && sounds.event[0]==GV_NAV_RIGHT && sounds.event[1]==GV_NAV_RIGHT,
+       "each real move sounds immediately before the model is ready");
+    FemRequest queued=step(m,20);
+    CK(queued.kind==FEM_REQ_NONE && !strcmp(fem_preview_car(m),"COROLLA"),
+       "two queued Right keys advance two cars in order");
+    key(m,SDLK_RIGHT);key(m,SDLK_RIGHT);step(m,20);
+    CK(!strcmp(fem_preview_car(m),"240SX"),"queued Right keys clamp at last car");
+    key(m,SDLK_LEFT);key(m,SDLK_LEFT);step(m,20);
+    CK(!strcmp(fem_preview_car(m),"FOCUS"),"two queued Left keys move back twice");
+    key(m,SDLK_LEFT);key(m,SDLK_LEFT);step(m,20);
+    CK(!strcmp(fem_preview_car(m),"PEUGOT"),"queued Left keys clamp at first car");
+    CK(sounds.count==6 && sounds.event[2]==GV_NAV_RIGHT && sounds.event[3]==GV_NAV_LEFT &&
+       sounds.event[4]==GV_NAV_LEFT && sounds.event[5]==GV_NAV_LEFT,
+       "both endpoints are silent and preview updates request no extra sounds");
+    SDL_Event browse_pad={0};
+    browse_pad.type=SDL_CONTROLLERBUTTONDOWN;
+    browse_pad.cbutton.button=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;
+    fem_event(m,&browse_pad,NULL);fem_event(m,&browse_pad,NULL);
+    step(m,20);
+    CK(sounds.count==8 && sounds.event[6]==GV_NAV_RIGHT && sounds.event[7]==GV_NAV_RIGHT &&
+       !strcmp(fem_preview_car(m),"COROLLA"),"controller steps share the ordered browse path");
+    gv_set_nav_hook(NULL,NULL);
+
+    fem_open_lot(m, cars, 4, 1, 0);
+    key(m,SDLK_UP);key(m,SDLK_RIGHT);key(m,SDLK_RETURN);key(m,SDLK_RIGHT);key(m,SDLK_DOWN);
+    queued=step(m,2);
+    CK(queued.kind==FEM_REQ_NONE && fem_lot_confirming(m),
+       "queued Right then Accept asks about the new selection");
+    key(m,SDLK_LEFT);step(m,2);key(m,SDLK_RETURN);
+    int purchases=0;char purchased[32]={0};
+    for(int tick=0;tick<30;tick++) {
+        FemRequest q=fem_update(m,1.0f/30);
+        if(q.kind==FEM_REQ_LOT_BUY) { purchases++;snprintf(purchased,sizeof purchased,"%s",q.car); }
+        else CK(q.kind==FEM_REQ_NONE,"confirmation emits no unrelated request");
+    }
+    CK(purchases==1 && !strcmp(purchased,"FOCUS"),
+       "one confirmation buys the newly selected car exactly once");
+
     fem_open_lot(m, cars, 4, 1, 0);
     CK(fem_is_open(m) && fem_screen(m) == FEM_SCR_CAREER_LOT && !fem_visual_available(m), "lot opens (logic only)");
     key(m, SDLK_RIGHT); step(m, 15);

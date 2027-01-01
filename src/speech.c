@@ -70,7 +70,7 @@ static int pt_read(const unsigned char *d, size_t len, size_t p, uint32_t *codec
         }
         if (tag == 0x85) *frames = v;
         else if (tag == 0xa0) *codec = v;
-        else if (tag == 0x82) *stereo = v == 2;
+        else if (tag == 0x82) *stereo = v == 2 ? 1 : v == 1 ? 0 : -1;
         else if (tag == 0x84) *rate = v;
     }
     return 0;
@@ -243,6 +243,52 @@ static int selector_offset_checked(const struct CueSelector *selector, unsigned 
     return found_event ? found_tuple : -1;
 }
 
+/* SoundFX_Select uses the final directory row, two bit numbers and
+ * 256-byte units. Check the whole event, including unrelated selectors.
+ * Bound the read by the next stream, even if it has a different selector. */
+static int soundfx_offset(const unsigned char *idx, size_t size, uint32_t bank_size,
+                          unsigned first, unsigned second, unsigned expected,
+                          unsigned take, uint32_t *offset, uint32_t *end)
+{
+    if (!idx || !offset || !end || take >= expected || size < 0x58 || le32(idx) != 1) return 0;
+    uint32_t count = le32(idx + 4);
+    if (!count || count > (size - 0x58) / 16) return 0;
+    size_t table_end = 0x58 + (size_t)count * 16;
+    int found = 0;
+    unsigned matches = 0;
+    uint32_t start = 0, limit = bank_size;
+    for (uint32_t i = 1; i <= count; i++) {
+        const unsigned char *row = idx + 0x50 + (size_t)i * 16;
+        size_t pos = le32(row), len = le32(row - 4);
+        uint32_t base = le32(row + 4);
+        if (pos < table_end || pos > size || len > size - pos || len < 12) return 0;
+        const unsigned char *r = idx + pos;
+        if ((r[0] | r[1] << 8) != 0x400e) continue;
+        unsigned n = r[5];
+        if (found++ || r[2] != 0xff || r[3] != 0xff || r[4] != 2 || n > (len - 12) / 4) return 0;
+        uint32_t previous = 0;
+        for (unsigned j = 0; j < n; j++) {
+            const unsigned char *e = r + 12 + j * 4;
+            uint32_t relative = (uint32_t)(e[0] << 8 | e[1]) * 256u;
+            if (base >= bank_size || relative >= bank_size - base || (j && relative <= previous) ||
+                e[2] >= 32 || e[3] >= 32) return 0;
+            previous = relative;
+            if (matches > take && limit == bank_size) limit = base + relative;
+            if (e[2] == first && e[3] == second && matches++ == take) start = base + relative;
+        }
+    }
+    if (matches != expected) return 0;
+    *offset = start;
+    *end = limit;
+    return 1;
+}
+
+static int blown_offset(const unsigned char *idx, size_t size, uint32_t bank_size,
+                        unsigned take, uint32_t *offset, uint32_t *end)
+{
+    return soundfx_offset(idx, size, bank_size, 3, 4, 4, take, offset, end);
+}
+
 static int selector_offset(const struct CueSelector *selector, unsigned unit,
                            const unsigned char *idx, size_t size, uint32_t *offset)
 {
@@ -290,7 +336,7 @@ int speech_intro_offset(unsigned scene, unsigned camera, int race_mode_three,
     return selector_offset(&selector, 2048u, idx, size, offset);
 }
 
-static uint32_t decode_nis(const unsigned char *d, size_t len, uint32_t *rate, int16_t **out)
+static uint32_t decode_nis(const unsigned char *d, size_t len, int want_stereo, uint32_t *rate, int16_t **out)
 {
     enum { MAX_PACKET_FRAMES = 2156 };
     int16_t left[MAX_PACKET_FRAMES], right[MAX_PACKET_FRAMES];
@@ -301,12 +347,12 @@ static uint32_t decode_nis(const unsigned char *d, size_t len, uint32_t *rate, i
     if (len < 12 || memcmp(d, "SCHl", 4) || memcmp(d + 8, "PT\0\0", 4)) return 0;
     pos = le32(d + 4);
     if (pos < 12 || pos > len ||
-        !pt_read(d, pos, 8, &codec, &declared, &stereo, rate) || codec || !stereo ||
+        !pt_read(d, pos, 8, &codec, &declared, &stereo, rate) || codec || stereo != want_stereo ||
         *rate != 32000 || !declared || declared > SPEECH_MAX_SAMPLES ||
-        declared > len * (uint64_t)28 / 30 ||
+        declared > len * (uint64_t)28 / (stereo ? 30u : 15u) ||
         (uint64_t)declared * 2 * sizeof(int16_t) > SIZE_MAX) return 0;
 
-    int16_t *pcm = malloc((size_t)declared * 2 * sizeof *pcm);
+    int16_t *pcm = malloc((size_t)declared * (stereo ? 2 : 1) * sizeof *pcm);
     if (!pcm) return 0;
     while (len - pos >= EACS_HDR) {
         const unsigned char *packet = d + pos;
@@ -317,12 +363,18 @@ static uint32_t decode_nis(const unsigned char *d, size_t len, uint32_t *rate, i
             return produced;
         }
         if (memcmp(packet, "SCDl", 4) == 0) {
-            if (size < 20) break;
+            if (size < (stereo ? 20u : 16u)) break;
             uint32_t frames = le32(packet + 8);
+            if (le32(packet + 12) || !frames || frames > MAX_PACKET_FRAMES || frames > declared - produced) break;
+            if (!stereo) {
+                if (!sfx_xa_decode(&channels[0], packet + 16, size - 16, pcm + produced, frames)) break;
+                produced += frames;
+                pos += size;
+                continue;
+            }
             uint32_t split = le32(packet + 16);
             uint32_t body_len = size - 20;
-            if (le32(packet + 12) || split > body_len || frames > MAX_PACKET_FRAMES ||
-                frames > declared - produced ||
+            if (split > body_len ||
                 !sfx_xa_decode(&channels[0], packet + 20, split, left, frames) ||
                 !sfx_xa_decode(&channels[1], packet + 20 + split, body_len - split, right, frames))
                 break;
@@ -411,7 +463,7 @@ void speech_load_cues(const char *root, Speech *clips[SPEECH_CUE_COUNT])
         if (memcmp(data, "SCHl", 4) != 0) continue;
         uint32_t rate = DEF_RATE;
         int16_t *pcm = NULL;
-        uint32_t frames = nis ? decode_nis(data, len, &rate, &pcm) :
+        uint32_t frames = nis ? decode_nis(data, len, 1, &rate, &pcm) :
                                 decode_stream(data, len, 0, &rate, &pcm);
         clips[cue] = nis ? speech_from_stereo(pcm, frames, rate, CUE_OUTPUT_RATE) :
                            speech_from_pcm(pcm, frames, rate, CUE_OUTPUT_RATE);
@@ -685,18 +737,20 @@ static unsigned char *read_range(FILE *f, uint32_t off, size_t size)
     return p;
 }
 
-/* This runs at race start on the game thread, and sdat.viv is about 260 MB, so only the BIG4 directory
+enum NisClip { NIS_SCENE, NIS_FAILURE, NIS_THUNDER };
+
+/* This runs on the game thread. The archive is about 260 MB, so only the BIG4 directory
  * (bigf.h), the stream index and the one selected stream are read. */
-Speech *speech_load_nis_checked(const char *root, uint16_t event, const unsigned char bits[3],
-                                unsigned unit, int *status)
+static Speech *load_nis_clip(const char *root, const struct CueSelector *tuple, unsigned unit,
+                             int *status, enum NisClip kind, unsigned take)
 {
     enum { MAX_STREAM = 4 << 20, MAX_DIRECTORY = 1 << 20 };
     char path[1024];
     unsigned char head[16], *dir = NULL, *index = NULL, *stream = NULL;
-    uint32_t idx_off = 0, idx_size = 0, big_off = 0, big_size = 0, offset = 0;
+    uint32_t idx_off = 0, idx_size = 0, big_off = 0, big_size = 0, offset = 0, stream_end = UINT32_MAX;
     Speech *clip = NULL;
     if (status) *status = SPEECH_NIS_ERROR;
-    if (!root || !bits || !unit || snprintf(path, sizeof path, "%s/SDATA/sdat.viv", root) >= (int)sizeof path) return NULL;
+    if (!root || snprintf(path, sizeof path, "%s/SDATA/sdat.viv", root) >= (int)sizeof path) return NULL;
     FILE *f = n2_data_fopen(path, "rb");
     if (!f) return NULL;
     long file_size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
@@ -721,23 +775,51 @@ Speech *speech_load_nis_checked(const char *root, uint16_t event, const unsigned
     if (!remaining && idx_size && idx_size <= MAX_DIRECTORY && big_size && idx_off >= dir_size && big_off >= dir_size &&
         (uint64_t)idx_off + idx_size <= (uint64_t)file_size && (uint64_t)big_off + big_size <= (uint64_t)file_size)
         index = read_range(f, idx_off, idx_size);
-    struct CueSelector selector = {1, event, {bits[0], bits[1], bits[2]}};
-    int selected = index ? (status ? selector_offset_checked(&selector, unit, index, idx_size, &offset)
-                                   : selector_offset(&selector, unit, index, idx_size, &offset)) : -1;
+    int selected = -1;
+    if (index) {
+        if (kind == NIS_FAILURE) selected = blown_offset(index, idx_size, big_size, take, &offset, &stream_end);
+        else if (kind == NIS_THUNDER)
+            selected = soundfx_offset(index, idx_size, big_size, 2, 0, SPEECH_THUNDER_TAKES, take, &offset, &stream_end);
+        else if (status) selected = selector_offset_checked(tuple, unit, index, idx_size, &offset);
+        else selected = selector_offset(tuple, unit, index, idx_size, &offset);
+    }
     if (selected == 0 && status) *status = SPEECH_NIS_UNMAPPED;
     if (selected == 1 && offset < big_size && (uint64_t)big_off + offset <= UINT32_MAX) {
         size_t size = big_size - offset < MAX_STREAM ? big_size - offset : MAX_STREAM;
+        if (stream_end - offset < size) size = stream_end - offset;
         if ((stream = read_range(f, big_off + offset, size))) {
             uint32_t rate = DEF_RATE;
             int16_t *pcm = NULL;
-            uint32_t frames = decode_nis(stream, size, &rate, &pcm);
-            clip = speech_from_stereo(pcm, frames, rate, CUE_OUTPUT_RATE);
+            int stereo = kind != NIS_FAILURE;
+            uint32_t frames = decode_nis(stream, size, stereo, &rate, &pcm);
+            clip = stereo ? speech_from_stereo(pcm, frames, rate, CUE_OUTPUT_RATE)
+                          : speech_from_pcm(pcm, frames, rate, CUE_OUTPUT_RATE);
             if (clip && status) *status = SPEECH_NIS_LOADED;
         }
     }
     free(stream); free(index); free(dir);
     fclose(f);
     return clip;
+}
+
+Speech *speech_load_nis_checked(const char *root, uint16_t event, const unsigned char bits[3],
+                                unsigned unit, int *status)
+{
+    if (status) *status = SPEECH_NIS_ERROR;
+    if (!bits || !unit) return NULL;
+    const struct CueSelector tuple = {1, event, {bits[0], bits[1], bits[2]}};
+    return load_nis_clip(root, &tuple, unit, status, NIS_SCENE, 0);
+}
+
+Speech *speech_load_blown_engine(const char *root, unsigned take)
+{
+    return take < 4 ? load_nis_clip(root, NULL, 0, NULL, NIS_FAILURE, take) : NULL;
+}
+
+Speech *speech_load_thunder(const char *root, unsigned variant, unsigned take)
+{
+    if (variant != 0 || take >= SPEECH_THUNDER_TAKES) return NULL;
+    return load_nis_clip(root, NULL, 0, NULL, NIS_THUNDER, take);
 }
 
 Speech *speech_load_nis(const char *root, uint16_t event, const unsigned char bits[3], unsigned unit)

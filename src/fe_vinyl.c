@@ -22,7 +22,6 @@ enum {
     KEY_TOTAL          = 0x420aa71au,   /* "Total Cost:" */
     KEY_INSTALLED      = 0xed56be1fu,   /* "Installed" */
     KEY_FULL_WORN      = 0x80c151d5u,   /* the same question for a design on all four layers (0x563100) */
-    KEY_FULL_APPLY     = 0xec8616fdu,   /* "Unique vinyls require all four vinyl layers ..." (0x559240) */
     KEY_NO_FUNDS       = 0xd1ac60beu,   /* "You do not have enough bank to purchase this item." */
     KEY_LOCKED         = 0xc9f7f7e5u,   /* "LOCKED" */
     KEY_ALREADY        = 0xda15d7e5u    /* "The part you are trying to apply is already installed!" */
@@ -171,10 +170,9 @@ void fvt_open(FeVinyl *v, const FeVinylShop *shop) {
 uint32_t fvt_question(const FeVinyl *v) {
     if (!v->confirm || v->msg != FVT_MSG_CONFIRM) return 0;
     if (v->page == FVT_PAGE_LAYER) return v->shop.full_worn ? KEY_FULL_WORN : KEY_CHANGE_OR_REMOVE;
-    const FeVinylDesign *d = fvt_selected(v);
-    int any = 0;
-    for (int i = 0; i < CR_VINYL_LAYERS; i++) any |= v->shop.worn[i][0] != 0;
-    return d && d->full && any ? KEY_FULL_APPLY : KEY_ADD_TO_SETUP;
+    /* 0x5592dd checks a pending shopping list. Here each purchase settles
+       immediately, so even a worn design leaves that list empty. */
+    return KEY_ADD_TO_SETUP;
 }
 uint32_t fvt_notice(const FeVinyl *v) {
     const FeVinylDesign *d = fvt_selected(v);
@@ -191,14 +189,13 @@ static void set_layer(FeVinyl *v, int layer) {
 }
 
 void fvt_decline(FeVinyl *v) {
-    const FeVinylDesign *d = fvt_selected(v);
     memset(&v->req, 0, sizeof v->req);
     v->confirm = 0; v->msg = FVT_MSG_NONE;
-    if (v->page == FVT_PAGE_COLOR && d && !d->colors) v->page = FVT_PAGE_DESIGN;   /* no colours to go back to */
 }
 
 void fvt_change(FeVinyl *v) {
-    v->confirm = 0; v->msg = FVT_MSG_NONE;
+    fvt_decline(v);
+    if (!v->ncat) return;
     v->page = FVT_PAGE_DESIGN; v->sel = v->first = 0;
     for (int i = 0; i < v->shop.ndesign; i++)
         if (!strcmp(v->shop.design[i].token, v->shop.current))
@@ -235,9 +232,9 @@ void fvt_preview(const FeVinyl *v, char *token, int cap, uint32_t colour[CR_VINY
     const FeVinylDesign *d = fvt_selected(v);
     for (int c = 0; c < CR_VINYL_COLORS; c++) {
         int i = v->colour_sel[c];
-        if (i >= 0 && i < v->shop.ncolor && (!d || c < d->colors))
+        if (!d) colour[c] = v->shop.current_colour[c];
+        else if (i >= 0 && i < v->shop.ncolor && c < d->colors)
             colour[c] = v->shop.color[i].paint.key;
-        else if (!d) colour[c] = v->shop.current_colour[c];
     }
 }
 
@@ -290,24 +287,10 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         if (v->confirm) {
             /* Back on the remove question means "change it", so it walks into the list. */
             if (v->page == FVT_PAGE_LAYER && v->shop.current[0]) {
-                v->confirm = 0; v->msg = FVT_MSG_NONE;
-                v->page = FVT_PAGE_DESIGN; v->sel = v->first = 0;
-                /* "Change it" re-opens the list on the tab that holds what the layer wears, so
-                 * the shopper lands on the vinyl they are looking at, not on an empty category.
-                 * With nothing to match (or no category for it) the first tab is used. */
-                v->cat_sel = 0;
-                for (int i = 0; i < v->shop.ndesign; i++) {
-                    if (strcmp(v->shop.design[i].token, v->shop.current)) continue;
-                    for (int c = 0; c < v->ncat; c++)
-                        if (v->cats[c] == v->shop.design[i].category) { v->cat_sel = c; break; }
-                    break;
-                }
-                design_rows(v);
-                v->cat_sel = v->nrows ? v->cat_sel : 0;
-                design_rows(v); colour_defaults(v);
+                fvt_change(v);
                 return FVT_EV_PAGE;
             }
-            v->confirm = 0; v->msg = FVT_MSG_NONE; return FVT_EV_PAGE;
+            fvt_decline(v); return FVT_EV_PAGE;
         }
         if (v->page == FVT_PAGE_LAYER) return FVT_EV_LEAVE;
         v->page--;
@@ -320,6 +303,8 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         v->msg = FVT_MSG_NONE;
         return FVT_EV_PAGE;
     }
+    /* Without a dialog the design list still accepts navigation. */
+    if (v->page == FVT_PAGE_DESIGN && v->confirm && in && in != FES_IN_ACCEPT) fvt_decline(v);
     /* The designs: Left and Right change the group, Up and Down the design, as on the parts page. */
     if (v->page == FVT_PAGE_DESIGN && (in == FES_IN_LEFT || in == FES_IN_RIGHT)) {
         if (in == FES_IN_LEFT ? v->cat_sel <= 0 : v->cat_sel >= v->ncat - 1) return FVT_EV_NONE;
@@ -372,7 +357,7 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
     }
     if (in != FES_IN_ACCEPT) return FVT_EV_NONE;
     if (v->page == FVT_PAGE_LAYER) {
-        if (!v->ncat) { v->msg = FVT_MSG_LOCKED; return FVT_EV_NONE; }
+        if (!v->ncat && !v->shop.current[0]) { v->msg = FVT_MSG_LOCKED; return FVT_EV_NONE; }
         if (v->shop.current[0]) {
             /* The layer already wears a design, so Accept asks the retail question ("change
              * or remove"); a second Accept takes the vinyl off, which costs nothing. */
@@ -395,12 +380,14 @@ FvtEvent fvt_input(FeVinyl *v, int in) {
         if (!d->open) { v->msg = FVT_MSG_LOCKED; v->confirm = 0; return FVT_EV_NONE; }
         if (d->refusal) { v->msg = FVT_MSG_REFUSED; v->confirm = 0; return FVT_EV_NONE; }
         if (!d->owned && d->price > v->shop.bank) { v->msg = FVT_MSG_NO_FUNDS; v->confirm = 0; return FVT_EV_NONE; }
-        v->page = FVT_PAGE_COLOR; v->confirm = 0; v->channel = 0;
-        colour_defaults(v);
-        if (!d->colors) { arm(v); v->confirm = 1; v->msg = FVT_MSG_CONFIRM; }   /* nothing to pick: straight to the question */
-        return FVT_EV_PAGE;
+        if (d->colors) {
+            v->page = FVT_PAGE_COLOR; v->confirm = 0; v->channel = 0;
+            colour_defaults(v);
+            return FVT_EV_PAGE;
+        }
     }
-    /* Colour page: the first Accept puts the design on the invoice, the second pays for it. */
+    /* Designs with no colours ask here while the browser is still bound.
+       The first Accept asks for confirmation, the second pays. */
     const FeVinylDesign *d = fvt_selected(v);
     if (!d) return FVT_EV_NONE;
     for (int c = 0; c < CR_VINYL_COLORS; c++) {
@@ -503,8 +490,9 @@ static int design_sync(FeVinyl *v, GvScreen *s, float ms) {
     gc_set_entries(&v->carousel, visible, NULL);
     gc_snap_to(&v->carousel, v->cat_sel - first);
     gc_update(&v->carousel, ms / 1000);
+    uint32_t question = v->asked ? 0 : fvt_question(v);
     snprintf(v->caption, sizeof v->caption, "%s", v->msg == FVT_MSG_SAVE ? "Could not save vinyl purchase"
-             : gv_text(s->assets, KEY_APPLY_VINYL, "Apply Vinyl"));
+             : gv_text(s->assets, question ? question : KEY_APPLY_VINYL, "Apply Vinyl"));
     gv_carousel_apply(&v->view, &v->carousel, v->entry, visible, v->caption, 0, 0);
     snprintf(v->label, sizeof v->label, "%s", d ? d->name_key ? gv_text(s->assets, d->name_key, d->name) : d->name : "");
     snprintf(v->total, sizeof v->total, "$%d", pending_price(v));

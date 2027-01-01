@@ -4,6 +4,7 @@
 #include "ugui/ugui_codec.h"
 #include <stdlib.h>
 #include <string.h>
+#include "race_clock.h"
 #include <stdio.h>
 #include <limits.h>
 #include <math.h>
@@ -74,6 +75,13 @@ void hud_race_clock_step(HudRaceClock *c,int event,int phase,double dt) {
         *c=(HudRaceClock){.active=1,.event=event};
     if(phase==1&&isfinite(dt)&&dt>0&&dt<=1)c->elapsed+=dt;
     c->phase=phase;
+}
+/* Solo Drift shows the current lap. Keep the event clock for the leaderboard. */
+void hud_race_clock_lap(HudRaceClock *c,int lap) {
+    if(!c||!c->active||c->phase!=1)return;
+    if(lap<1)lap=1;
+    if(c->lap && lap>c->lap)c->lap_start=c->elapsed;
+    c->lap=lap;
 }
 int hud_race_count(const HudState *s,float *phase) {
     double at;int count;
@@ -157,15 +165,26 @@ int hud_race_gap(const HudRaceGaps *g,int car,double *seconds) {
     }
     return 1;
 }
+/* Puts `me` first; applying it twice gives the car back. */
+static int notice_order(int car,int me) { return car==0?me:car==me?0:car; }
+void hud_race_notice_gaps(HudRaceGaps gaps[RN_PLAYERS],const RnInput *in,double seconds) {
+    for(int p=0;p<in->players&&p<RN_PLAYERS;p++) {
+        int me=in->local[p].car;
+        if(me<0||me>=in->cars||in->cars>6)continue;
+        HudState s={.leaderboard_count=in->cars,.leaderboard_event=in->event,
+                    .race_phase=HUD_RACE_RUNNING,.elapsed_seconds=seconds};
+        for(int k=0;k<in->cars;k++)s.leaderboard_progress[k]=(float)in->progress[notice_order(k,me)];
+        hud_race_gaps_step(&gaps[p],&s);
+    }
+}
+int hud_race_notice_gap(void *gaps,int player,int me,int other,double *seconds) {
+    return hud_race_gap((const HudRaceGaps *)gaps+player,notice_order(other,me),seconds);
+}
+int hud_race_clock_format(double seconds,char out[64]) {
+    return seconds>=0 && race_clock_text(seconds,0,out);
+}
 int hud_race_gap_format(double seconds,char out[64]) {
-    out[0]=0;
-    if(!isfinite(seconds)||fabs(seconds)>=360000)return 0;
-    unsigned cs=(unsigned)floor(fabs(seconds)*4000+.5)/40;
-    char sign=seconds<0?'-':'+';
-    if(cs<6000)snprintf(out,64,"%c%u.%02u",sign,cs/100,cs%100);
-    else if(cs<360000)snprintf(out,64,"%c%u:%02u.%02u",sign,cs/6000,cs/100%60,cs%100);
-    else snprintf(out,64,"%c%u:%02u:%02u.%02u",sign,cs/360000,cs/6000%60,cs/100%60,cs%100);
-    return 1;
+    return race_clock_text(seconds,1,out);
 }
 /* Terminal places and disqualifications sort independently of route-gap samples. */
 void hud_race_leaderboard_order(const HudState *s,int order[6]) {
@@ -187,9 +206,9 @@ void hud_race_leaderboard_order(const HudState *s,int order[6]) {
     }
 }
 void hud_race_leaderboard_text(const HudRaceGaps *g,const HudState *s,int car,char out[64]) {
-    if(s->leaderboard_downhill && !hud_race_leaderboard_names(s->elapsed_seconds)) {
+    if((s->leaderboard_downhill || (s->leaderboard_drift && s->drift_panel)) && !hud_race_leaderboard_names(s->elapsed_seconds)) {
         float score=s->leaderboard_sort_value[car];
-        snprintf(out,64,"%d",(int)fminf(RR_SCORE_LIMIT,fmaxf(0,score)));
+        ha_cash(1,1,0,(int64_t)fminf(RR_SCORE_LIMIT,fmaxf(0,score)),',',out);
     } else if(!car||(!s->network_outrun&&s->leaderboard_drift)||hud_race_leaderboard_names(s->elapsed_seconds)) {
         const char *name=s->leaderboard_name[car];
         snprintf(out,64,"%s",name&&name[0]?name:"--");
@@ -219,6 +238,14 @@ int hud_race_track_time(const HudTrackTime *profile,double progress,double *seco
     if(!isfinite(t))return 0;
     *seconds=t;return 1;
 }
+static int hud_drift_score(float value,int positive,char out[64]) {
+    if(!isfinite(value) || value<0 || (positive && value<=0))return 0;
+    return ha_cash(1,1,0,(int64_t)fminf(value,1e9f),',',out);
+}
+static int hud_drift_multiplier(float value) {
+    if(!isfinite(value))return 0;
+    return value<1 ? 1 : value>=5 ? 5 : (int)floorf(value);
+}
 int hud_race_text(const HudState *s,int field,char out[64]) {
     out[0]=0;if(!s||!s->racing)return 0;
     if(s->network_outrun) {
@@ -229,6 +256,41 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         case HR_TIME_LABEL:if(s->outrun_clock)snprintf(out,64,"%s",s->outrun_time_label?s->outrun_time_label:"");return out[0]!=0;
         case HR_TIME:return s->outrun_clock && hud_race_time(s->outrun_remaining_seconds,out);
         default:break;
+        }
+    }
+    if(s->drift_panel && s->race_kind==N2_RACE_DRIFT) {
+        if(field==HR_TIME_LABEL||field==HR_TIME) {
+            if(!s->have_race_time)return 0;
+            if(field==HR_TIME_LABEL)snprintf(out,64,"Time:");
+            else if(s->race_phase==HUD_RACE_COUNTDOWN)snprintf(out,64,"--:--.--");
+            else return s->lap_seconds>=0 && race_clock_text(s->lap_seconds,0,out);
+            return 1;
+        }
+        if(!s->circuit && (field==HR_LAP_LABEL || field==HR_LAP || field==HR_LAPS)) {
+            if(s->hide_laps || field==HR_LAP || !isfinite(s->sprint_progress))return 0;
+            if(field==HR_LAP_LABEL)snprintf(out,64,"Completed");
+            else snprintf(out,64,"%3d%%",(int)(fminf(1,fmaxf(0,s->sprint_progress))*100));
+            return 1;
+        }
+        if(field==HR_DRIFT_CHAIN || field==HR_DRIFT_TOTAL || field==HR_DRIFT_MULTIPLIER ||
+           (field>=HR_DRIFT_TITLE && field<=HR_DRIFT_COMMENT)) {
+            if(s->hide_score)return 0;
+            int m=hud_drift_multiplier(s->drift_multiplier);
+            switch(field) {
+            case HR_DRIFT_CHAIN:return hud_drift_score(s->drift_chain,1,out);
+            case HR_DRIFT_TOTAL:return hud_drift_score(s->drift_score,0,out);
+            case HR_DRIFT_TITLE:if(isfinite(s->drift_chain)&&s->drift_chain>0)snprintf(out,64,"DRIFT");break;
+            case HR_DRIFT_BEST:return hud_drift_score(s->drift_best,0,out);
+            case HR_DRIFT_BEST_LABEL:snprintf(out,64,"Best:");break;
+            case HR_DRIFT_MULTIPLIER:if(m)snprintf(out,64,"X%d",m);break;
+            case HR_DRIFT_NEXT:
+                if(m==5)snprintf(out,64,"----");
+                else if(m && s->drift_next>0)ha_cash(1,1,0,s->drift_next,',',out);
+                break;
+            case HR_DRIFT_GAIN:if(m==5)snprintf(out,64,"MAX");else if(m)snprintf(out,64,"Gain %dX with:",m+1);break;
+            default:break;
+            }
+            return out[0]!=0;
         }
     }
     int position=s->position>0&&s->cars>=s->position;
@@ -250,19 +312,22 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         break;
     case HR_LAPS:if(s->circuit&&s->laps>0&&s->race_kind!=N2_RACE_DRAG)snprintf(out,64,"/%d",s->laps);break;
     case HR_TIME_LABEL:if(s->have_race_time&&s->race_kind!=N2_RACE_DRIFT)snprintf(out,64,"Time:");break;
-    case HR_TIME:if(s->have_race_time&&s->race_kind!=N2_RACE_DRIFT)hud_race_time(s->elapsed_seconds,out);break;
+    case HR_TIME:
+        if(s->have_race_time&&s->race_kind!=N2_RACE_DRIFT)
+            hud_race_clock_format(!s->lap_clock||s->race_phase!=HUD_RACE_RUNNING?s->elapsed_seconds:
+                          s->notices.hold?s->notices.lap_seconds:s->notices.clock,out);
+        break;
     case HR_BANNER:
         /* M11: a split-screen half ends before the other, so the host may name that
            half's end-of-race text; 1P never sets it and the chain below is unchanged. */
         if(s->race_over_text && s->race_over_text[0])snprintf(out,64,"%s",s->race_over_text);
         else if(s->notice && s->notice[0])snprintf(out,64,"%s",s->notice);
         else if(s->race_phase==HUD_RACE_FINISHED) {
-            if(position && s->position==1 && s->have_race_time && s->race_kind!=N2_RACE_DRIFT) {
-                char time[64];
-                if(hud_race_time(s->elapsed_seconds,time))
-                    snprintf(out,64,"Winner!\nYour time: %.40s",time[0]=='0'?time+1:time);
-                else snprintf(out,64,"Winner!");
-            } else snprintf(out,64,"%s",position&&s->position==1?"WINNER":"FINISHED");
+            char time[64];
+            /* Every place gets its time; a car alone gets only the time (0x4c8081). */
+            if(position && s->have_race_time && s->race_kind!=N2_RACE_DRIFT && hud_race_clock_format(s->elapsed_seconds,time))
+                snprintf(out,64,"%sYour time: %.36s",s->cars==1?"":s->position==1?"Winner!\n":"FINISHED\n",time);
+            else snprintf(out,64,"%s",position&&s->position==1?"WINNER":"FINISHED");
         }
         else if(s->race_phase==HUD_RACE_FAILED)snprintf(out,64,"%s",s->engine_failed?"ENGINE BLOWN":"RACE OVER");
         break;
@@ -285,6 +350,18 @@ int hud_race_text(const HudState *s,int field,char out[64]) {
         break;
     }
     return out[0]!=0;
+}
+uint32_t hud_drift_field_key(int field) {
+    switch(field) {
+    case HR_DRIFT_CHAIN:return 0x39972fa3u;
+    case HR_DRIFT_TITLE:return 0x39dc75dbu;
+    case HR_DRIFT_BEST:return 0x6fd8b266u;
+    case HR_DRIFT_BEST_LABEL:return 0x06e9a0feu;
+    case HR_DRIFT_NEXT:return 0x6a4beef0u;
+    case HR_DRIFT_GAIN:return 0x9a2d54c6u;
+    case HR_DRIFT_COMMENT:return 0xd555b3abu;
+    default:return 0;
+    }
 }
 uint32_t hud_race_field_key(int kind,int field) {
     /* Opaque object-name identifiers read from the supplied HUD packages. */

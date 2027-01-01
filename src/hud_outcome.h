@@ -27,6 +27,7 @@ static inline const char *hud_outcome_key(const HudState *s) {
     }
     if (mode != 2) return NULL;
     if (s->position < 1 || s->cars < 1 || s->position > s->cars) return "FINISHED";
+    if (s->cars == 1 && s->have_race_time && s->race_kind != N2_RACE_DRIFT) return NULL;   /* the time alone */
     if (s->position == s->cars && s->cars > 2) return "HUD_FINISH_LAST";
     static const char *const place[] = {
         "HUD_FINISH_WIN", "HUD_FINISH_SECOND", "HUD_FINISH_THIRD",

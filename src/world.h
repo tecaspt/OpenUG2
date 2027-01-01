@@ -16,6 +16,7 @@
 #include "world_instance.h"
 #include "ug2_track_collision.h"
 #include "career_roads.h"
+#include "style_shortcuts.h"
 
 #define WORLD_MAXREG 16
 #define WORLD_MAXDIST 24
@@ -108,6 +109,7 @@ typedef struct {
 typedef struct {
     WDistrict dist[WORLD_MAXDIST]; int ndist;
     CareerRoads career_roads;
+    StyleShortcuts shortcuts;
     int *navcomp;
     float *nav; int nnav;
     int *navedge; int nnavedge;
@@ -241,6 +243,10 @@ int world_race_progress_update(WRace *race,int circuit,float x,float y);
 float world_race_progress_value(const WRace *race,float x,float y);
 
 void world_race_stop(World *w);
+
+/* A 1023-byte track root, slash, 63-byte region, suffix and terminator. */
+enum { WORLD_BUN_PATH = 1024 + 63 + 5 };
+int world_companion_path(char *path, size_t cap, const char *root, const char *region);
 
 /* Load trackname ("ALL" = every STREAM*.BUN under troot, else one region)
  * into w->scene. Builds per-mesh bounds and the ground grid. Returns the
@@ -439,6 +445,8 @@ int world_wall_push(const N2Scene *s, float *pos, float r, WRailHit *hit);
  * contacted face and clips the face to the body's actual height. */
 int world_body_wall_push(const N2Scene *s,float *pos,float vel[2],float heading,
                          const float bb[6],float z0,float z1,WRailHit *hit);
+int world_body_wall_push_observed(const N2Scene *s,float *pos,float vel[2],float heading,
+                         const float bb[6],float z0,float z1,WRailHit *hit,const PhysWallObserver *observer);
 /* Sweep ordinary player/AI movement through both wall sets in short steps.
    dz is predicted airborne travel this tick; Z integration remains the ride
    solver's job. Returns building contacts, with terrain contacts separately. */
@@ -446,6 +454,10 @@ int world_body_walls_move(const N2Scene *s,const float old[3],float pos[3],
         float vel[2],float heading,const float bb[6],float z0,float z1,float dz,
         const float obst[][4],const float obz[][2],int nobst,const int *src,
         PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count);
+int world_body_walls_move_observed(const N2Scene *s,const float old[3],float pos[3],
+        float vel[2],float heading,const float bb[6],float z0,float z1,float dz,
+        const float obst[][4],const float obz[][2],int nobst,const int *src,
+        PhysWallContact *contacts,int max_contacts,WRailHit *rail,int *rail_count,const PhysWallObserver *observer);
 /* Sound observations for physical objects and continuing wall slides. This
    never moves a body or knocks down scenery. Includes thin linked objects
    intentionally excluded from the port's solid-wall response. */

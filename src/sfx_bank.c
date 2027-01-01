@@ -35,6 +35,8 @@
 #define TAG_CODEC     0x83
 #define TAG_RATE      0x84
 #define TAG_FRAMES    0x85
+#define TAG_LOOP_START 0x86
+#define TAG_LOOP_END   0x87
 #define TAG_DATA_OFF  0x88
 
 #define DEF_RATE      22050u
@@ -134,6 +136,7 @@ static int pt_read(const unsigned char *bank, size_t len, size_t p, SfxSample *s
     s->codec = 0;
     s->data_off = 0;
     s->decodable = 0;
+    s->loop_start = s->loop_end = s->loop_tags = 0;
 
     while (q + 2 <= len && q + PT_HDR < p + PT_MAX_SPAN && ntlv < PT_MAX_TLVS) {
         unsigned tag = bank[q++];
@@ -153,10 +156,16 @@ static int pt_read(const unsigned char *bank, size_t len, size_t p, SfxSample *s
             case 0x0e:         s->sample_volume = v; break;
             case TAG_RATE:     s->rate     = v; break;
             case TAG_FRAMES:   s->frames   = v; have_frames = 1; break;
+            case TAG_LOOP_START:
+                if (s->loop_tags & 1) s->loop_tags |= 4;
+                s->loop_start = v; s->loop_tags |= 1; break;
+            case TAG_LOOP_END:
+                if (s->loop_tags & 2) s->loop_tags |= 4;
+                s->loop_end = v; s->loop_tags |= 2; break;
             case TAG_CHAN:     s->channels = v; break;
             case TAG_CODEC:    s->codec    = v; break;
             case TAG_DATA_OFF: s->data_off = v; have_off = 1; break;
-            default: break;                            /* 0x13/0x1a/0x80/0x86/0x87/0x8a: unused here */
+            default: break;                            /* 0x13/0x1a/0x80/0x8a: unused here */
         }
     }
     return 0;                                          /* unterminated, or too long */

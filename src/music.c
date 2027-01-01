@@ -3,6 +3,7 @@
 #define MINIMP3_NO_SIMD
 #include "../third_party/minimp3/minimp3.h"
 #include "music.h"
+#include "music_index.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -111,6 +112,30 @@ int music_ea_frame(const uint8_t *buf, size_t len, size_t *bitpos, uint8_t *fram
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint32_t le32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 
+/* Publish the index as a unit. A partial set of song references cannot
+ * identify which remaining sections are safe to use as city ambience. */
+static void read_stream_index(MusicFile *m, const uint8_t *d)
+{
+    MusicIndex index;
+    if (!music_index_open(&index, d, m->mpf_size, m->nstreams)) return;
+    const uint8_t *sections = d + index.sections_at;
+    for (int i = 0; i < m->nstreams; i++) {
+        const uint8_t *p = sections + 8 * i;
+        if ((uint64_t)le32(p) * 128 != m->stream_off[i] || le32(p + 4) > UINT32_MAX / 32) return;
+    }
+    int songs[MUSIC_MAX_STREAMS], count = 0;
+    for (unsigned i = 0; i < index.nodes; i++) {
+        const uint8_t *node = music_index_node(&index, i);
+        if (memcmp(node + 2, "\x20\x00\x00\x10\x10\x04", 6)) continue;
+        int section = (int)music_index_u16(node) - 1;
+        if (section < 0 || section >= m->nstreams || count >= MUSIC_MAX_STREAMS) return;
+        songs[count++] = section;
+    }
+    m->nsongs = count;
+    memcpy(m->song_stream, songs, (size_t)count * sizeof songs[0]);
+    for (int i = 0; i < m->nstreams; i++) m->stream_len[i] = le32(sections + 8 * i + 4) * 32;
+}
+
 int music_open(MusicFile *m, const char *dataroot)
 {
     char path[1024];
@@ -132,44 +157,28 @@ int music_open(MusicFile *m, const char *dataroot)
     if (!m->mus_size) { snprintf(m->error, sizeof m->error, "no pfdata/MusicSFx.mus"); music_close(m); return 0; }
     /* Streams are SCHl..SCEl runs separated by zero padding: walk blocks, skip padding in 4-byte steps. */
     uint32_t p = 0;
-    while (p + 8 <= m->mus_size && m->nstreams < MUSIC_MAX_STREAMS) {
+    while (m->mus_size - p >= 8 && m->nstreams < MUSIC_MAX_STREAMS) {
         uint8_t b[8];
         if (fseek(m->f, (long)(m->mus_off + p), SEEK_SET) || fread(b, 1, 8, m->f) != 8) break;
         if (!memcmp(b, "SC", 2)) {
             uint32_t sz = le32(b + 4);
-            if (sz < 8) break;
+            if (sz < 8 || sz > m->mus_size - p) break;
             if (!memcmp(b, "SCHl", 4)) m->stream_off[m->nstreams++] = p;
             p += sz;
         } else p += 4;
     }
-    /* MPF ("xDFP" v4): u16 node offsets (x4 bytes) from 0x20, then the nodes; the section table
-     * (u32 offset/128, u32 length/32 per section) ends the file. The first 27 nodes of kind
-     * 20 00 00 10 10 04 carry the 1-based section of each song in song-table order (docs/parity/MUSIC.md). */
+    if (!m->nstreams) {
+        snprintf(m->error, sizeof m->error, "no complete SCHl header");
+        music_close(m);
+        return 0;
+    }
     if (m->mpf_size >= 0x24 && m->mpf_size <= 65536) {
         uint8_t *d = malloc(m->mpf_size);
-        if (d && !fseek(m->f, (long)m->mpf_off, SEEK_SET) && fread(d, 1, m->mpf_size, m->f) == m->mpf_size &&
-            !memcmp(d, "xDFP", 4)) {
-            unsigned first = d[0x20] | d[0x21] << 8, nnodes = (first * 4 - 0x20) / 2;
-            unsigned table = 0;
-            for (unsigned i = 0; i < nnodes; i++) {
-                unsigned a = (d[0x20 + 2 * i] | d[0x21 + 2 * i] << 8) * 4u;
-                if (a + 20 > m->mpf_size) break;
-                if (a + 20 > table) table = a + 20;
-                if (!memcmp(d + a + 2, "\x20\x00\x00\x10\x10\x04", 6) && m->nsongs < MUSIC_MAX_STREAMS) {
-                    int sec = (d[a] | d[a + 1] << 8) - 1;
-                    m->song_stream[m->nsongs++] = sec >= 0 && sec < m->nstreams ? sec : -1;
-                }
-            }
-            /* The section table is the file's last 8 * nstreams bytes; check it against the SCHl walk. */
-            (void)table;
-            table = m->mpf_size - 8u * (unsigned)m->nstreams;
-            for (int i = 0; i < m->nstreams; i++)
-                if (le32(d + table + 8 * i) * 128u == m->stream_off[i])
-                    m->stream_len[i] = le32(d + table + 8 * i + 4) * 32u;
-        }
+        if (d && !fseek(m->f, (long)m->mpf_off, SEEK_SET) && fread(d, 1, m->mpf_size, m->f) == m->mpf_size)
+            read_stream_index(m, d);
         free(d);
     }
-    return m->nstreams > 0;
+    return 1;
 }
 
 int music_song_stream(const MusicFile *m, int song)

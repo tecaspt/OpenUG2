@@ -10,6 +10,51 @@ static CtGround query(void*u,const float q[3],int i){(void)u;(void)q;(void)i;CtG
 static CtCar contact_car(void){LatCar l=lateral_car();CtCar c={.mass=1.2f,.dimensions={4,1.8f,1.3f},.yaw_scale=1.2f,.aero_preload=.4f,.bonus={.4f,.2f}};memcpy(c.mount,l.mount,sizeof c.mount);for(int i=0;i<4;i++)c.radius[i]=.32f;for(int i=0;i<2;i++)c.axle[i]=(CtAxle){.stiffness=18,.progression=2,.d_positive=1,.d_nonpositive=1.5f,.antiroll=4,.upper=.2f,.lower=-.2f,.reference=.13f};return c;}
 static void contact_init(Trace*t,float v){ground_found=1;ground_z=0;surface_id=1;normal[0]=normal[1]=0;normal[2]=1;lateral_init(t,v);CtCar c=contact_car();assert(!stage5_drive_contacts(&t->drive,&c,query,NULL));t->drive.disable_stabilize=1;}
 static void tick5(Trace*t,float pedal,float steer,int hb,const PhysRideState*r){stage1_drive_step(&t->drive,t->p,t->v,&t->h,&t->s,pedal,steer,hb,NULL,NULL,r);t->tick++;assert(isfinite(t->h)&&isfinite(t->s)&&isfinite(stage1_drive_rpm(&t->drive)));for(int i=0;i<4;i++)assert(isfinite(t->drive.contacts.wheel[i].load)&&t->drive.contacts.wheel[i].load>=0);}
+typedef struct PairQuery {
+ Stage1Drive *drive;
+ int surface[4], initial_queries;
+ float height;
+} PairQuery;
+
+static CtGround pair_query(void *user,const float point[3],int wheel)
+{
+ PairQuery *q=user;(void)point;
+ int initial=!q->drive->prepared;
+ if(initial) {
+  q->initial_queries++;
+  assert(q->drive->contacts.paired_surface[0]==CT_SURFACE_ID_INVALID);
+  assert(q->drive->contacts.paired_surface[1]==CT_SURFACE_ID_INVALID);
+ }
+ return (CtGround){.found=1,.height=q->height,.surface=initial?8:q->surface[wheel],.normal={0,0,1}};
+}
+
+static void paired_surfaces5(void)
+{
+ Trace t;contact_init(&t,0);
+ PairQuery q={.drive=&t.drive,.surface={2,3,3,2}};
+ t.drive.contact_query=pair_query;t.drive.contact_user=&q;
+ PhysRideState ride={.contact_mask=15};
+ assert(t.drive.contacts.paired_surface[0]==CT_SURFACE_ID_INVALID &&
+        t.drive.contacts.paired_surface[1]==CT_SURFACE_ID_INVALID);
+ t.drive.start_hold=1;tick5(&t,0,0,0,&ride);
+ assert(q.initial_queries>=4 && t.drive.contacts.zero_sweeps>0);
+ assert(t.drive.contacts.paired_surface[0]==CT_SURFACE_ID_INVALID &&
+        t.drive.contacts.paired_surface[1]==CT_SURFACE_ID_INVALID);
+ t.drive.start_hold=0;tick5(&t,0,0,0,&ride);
+ assert(t.drive.contacts.paired_surface[0]==2 && t.drive.contacts.paired_surface[1]==3);
+ q.surface[0]=4;q.surface[3]=4;q.surface[1]=5;q.surface[2]=6;
+ tick5(&t,0,0,0,&ride);
+ assert(t.drive.contacts.paired_surface[0]==4 && t.drive.contacts.paired_surface[1]==3);
+ /* A polygon five metres below the wheels gives a material but no spring load. */
+ q.height=-5;q.surface[0]=7;q.surface[3]=7;q.surface[1]=5;q.surface[2]=5;
+ tick5(&t,0,0,0,&ride);
+ assert(!t.drive.contacts.exported_mask);
+ assert(t.drive.contacts.paired_surface[0]==7 && t.drive.contacts.paired_surface[1]==5);
+ stage1_drive_reset(&t.drive,t.v,t.h);
+ assert(t.drive.contacts.paired_surface[0]==CT_SURFACE_ID_INVALID &&
+        t.drive.contacts.paired_surface[1]==CT_SURFACE_ID_INVALID);
+}
+
 static void reconfigure_nitrous5(void){
  Trace t;contact_init(&t,0);BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
  assert(!stage5_drive_body(&t.drive,&body,1,0,0));
@@ -49,7 +94,56 @@ static void parser5(void){
 static float first_velocity;static int observations,zero_sweep_gear;static Stage1Drive*observed;
 static CtGround observed_query(void*u,const float q[3],int w){if(observations==4)zero_sweep_gear=observed->drivetrain.gear;if(observations++==0)first_velocity=observed->body.velocity[0];return query(u,q,w);}
 static void accounting(const Trace*t){const Stage1Drive*s=&t->drive;float sum[3]={0,0,-s->body.mass*9.8f},m[3]={0};for(int k=0;k<3;k++){sum[k]+=s->aero.drag[k]+s->aero.front[k]+s->aero.rear[k];/* aero moment checked separately by fresh isolated preparation below */for(int i=0;i<4;i++)sum[k]+=s->contact_force[i][k];assert(fabsf(sum[k]-s->body.force[k])<3e-5f);}ResBody b={.mass=s->body.mass};memcpy(b.velocity,s->body.velocity,sizeof b.velocity);res_prepare_aero(&b,&s->resistance_car,&s->resistance_input,&s->contact_pose.axes,NULL);for(int k=0;k<3;k++){m[k]=b.moment[k];for(int i=0;i<4;i++)m[k]+=s->contact_moment[i][k];assert(fabsf(m[k]-s->body.moment[k])<3e-5f);}}
+typedef struct {float expected;int count,different;} ForwardWatch;
+static void forward_observe(void*u,const Stage1Drive*s,float h,int prepared){
+ ForwardWatch*w=u;(void)h;if(!prepared)return;
+ assert(fabsf(s->drivetrain.env.signed_forward-w->expected)<1e-5f);
+ if(fabsf((float)res_dot(s->contact_pose.velocity,s->contact_pose.axes.forward)-w->expected)>.1f)w->different++;
+ w->count++;
+}
+static void forward_snapshot5(void){
+ Trace t;PhysRideState ride={.contact_mask=15};BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
+ contact_init(&t,10);assert(!stage5_drive_body(&t.drive,&body,1,0,1));
+ tick5(&t,0,0,0,&ride);assert(t.drive.prepared&&t.drive.contacts.exported_forward>1);
+ ForwardWatch watch={0};t.drive.body_observe=forward_observe;t.drive.body_observe_user=&watch;
+ for(int frame=0;frame<2;frame++){
+  watch.expected=t.drive.contacts.exported_forward;watch.count=watch.different=0;
+  float v=frame?4:25;
+  t.drive.body.velocity[0]=v;t.drive.body.momentum[0]=t.drive.body.mass*v;
+  tick5(&t,0,0,0,&ride);
+  assert(watch.count>1&&watch.different==watch.count);
+ }
+}
+static void stability5(void){
+ PhysRideState ride={.contact_mask=15};
+ BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3,.limit={8,13}};
+ DriftDriveData drift=drift_fixture();
+ for(int off=0;off<=1;off++)for(int mode=0;mode<=1;mode++){
+  Trace t;contact_init(&t,12);
+  assert(t.drive.drivetrain.tune.is_player && t.drive.drivetrain.tune.stability_off==1);
+  assert(!stage5_drive_body(&t.drive,&body,1,0,1));
+  if(mode)stage1_drive_drift(&t.drive,&drift,NULL);
+  t.drive.drivetrain.tune.stability_off=off;
+  stage1_drive_reset(&t.drive,t.v,0);
+  assert(t.drive.drivetrain.tune.stability_off==off);
+  tick5(&t,0,0,1,&ride);
+  assert(t.drive.body_mode.torque_limit==body.limit[off]);
+  assert(t.drive.drivetrain.handbrake==1);
+  assert(t.drive.drivetrain.brakes.handbrake[0]==0);
+  assert(t.drive.drivetrain.brakes.handbrake[2]==10*brakes.handbrake*(off?1.f:1.5f));
+  assert(t.drive.contacts.grip_front==(mode||off?1.f:.85f));
+  assert(t.drive.contacts.grip_rear==t.drive.contacts.grip_front);
+  /* Changing the setting on an attached vehicle takes effect on the next step. */
+  t.drive.drivetrain.tune.stability_off=!off;
+  tick5(&t,0,0,1,&ride);
+  assert(t.drive.body_mode.torque_limit==body.limit[!off]);
+  assert(t.drive.drivetrain.brakes.handbrake[2]==10*brakes.handbrake*(off?1.5f:1.f));
+  assert(t.drive.contacts.grip_front==(mode||!off?1.f:.85f));
+  assert(t.drive.drivetrain.tune.is_player);
+ }
+}
 static void integration5(void){
+ stability5();
  Trace a,b;PhysRideState ride={.contact_mask=15};contact_init(&a,12);b=a;
  for(int i=0;i<20;i++){tick5(&a,0,0,0,&ride);tick5(&b,0,.1f,1,&ride);}printf("Stage5 moving hb: coast %.5f hb %.5f blend %.5f\n",a.s*60,b.s*60,b.drive.contacts.blend);assert(b.s<a.s&&b.s>0&&b.drive.contacts.blend==.5f&&b.drive.drivetrain.brakes.handbrake[2]>0);assert(b.drive.drivetrain.brakes.handbrake[0]==0);float before=b.drive.contacts.blend;for(int i=0;i<30;i++)tick5(&b,.3f,0,0,&ride);assert(b.drive.contacts.blend>before&&b.drive.drivetrain.brakes.handbrake[2]==0);accounting(&b);assert(b.drive.contacts.blend_refreshes==50&&b.drive.contacts.frame_refreshes==51&&b.drive.contacts.post_sweeps==201);
  contact_init(&a,12);b=a;for(int i=0;i<30;i++){tick5(&a,-1,.15f,0,&ride);tick5(&b,0,.15f,0,&ride);}assert(a.s<b.s&&a.h>0);accounting(&a);
@@ -176,11 +270,13 @@ static void reconfigure5(void){
  assert(!stage5_drive_body(&t.drive,&body,1,0,1));
  t.drive.nos_capacity=t.drive.drivetrain.car.nos_capacity=4;t.drive.nos_remaining=2;t.drive.body_surface[0]=.4f;t.drive.contact_event=7;t.drive.damage_mask=3;
  DrvCar c=car(1.8f);c.nos_capacity=3;LatCar l=lateral_car();CtCar ct=contact_car();ct.mass=c.mass;
+ t.drive.drivetrain.tune.stability_off=0;
  Stage1Drive before=t.drive;BrkCar invalid=brakes;invalid.service=-1;
  assert(stage1_drive_reconfigure(&t.drive,&c,&resistance,&invalid,&l,&ct,&body,t.v,t.h)<0);
  assert(!memcmp(&t.drive,&before,sizeof before));
  assert(!stage1_drive_reconfigure(&t.drive,&c,&resistance,&brakes,&l,&ct,&body,t.v,t.h));
  assert(t.drive.drivetrain.car.mass==1.8f&&t.drive.contacts.car.mass==1.8f&&t.drive.dynamic_body);
+ assert(t.drive.drivetrain.tune.stability_off==0 && t.drive.drivetrain.tune.is_player);
  assert(t.drive.contact_query==query&&t.drive.contact_event==7&&t.drive.body_surface[0]==.4f);
  assert(t.drive.damage_mask==3&&t.drive.nos_remaining==2&&fabsf(t.drive.exported_forward-10)<1e-5f);
 }
@@ -242,9 +338,73 @@ static void automatic_trace5(void){
   hash=(hash^(unsigned)t.drive.drivetrain.gear)*16777619u;
   hash=(hash^(unsigned)t.drive.drivetrain.target_gear)*16777619u;
  }
- assert(hash==0x4a06bb44u);
+ assert(hash==0x206f7d98u);
 }
+typedef struct {float before_first,after_first,after_later,last;int before,after;} PeakWatch;
+static void peak_watch(void *user,const Stage1Drive *s,float h,int prepared){
+ PeakWatch *w=user;(void)h;
+ float expected=prepared?(w->after?w->after_later:w->after_first):(w->before?w->last:w->before_first);
+ for(int i=0;i<4;i++)assert(fabsf(s->drivetrain.env.wheel[i].peak_scale-(i<2?1:expected))<1e-6f);
+ if(prepared){w->last=expected;w->after++;}else w->before++;
+}
+static void drift_peak_delay5(void){
+ Trace t;PhysRideState ride={.contact_mask=15};DriftDriveData data=drift_fixture();
+ BodyCar body={.inertia={.5f,1.5f,2},.yaw_scale=3};
+ data.rear.value[0]=data.rear.value[1]=.75f;
+ contact_init(&t,20);assert(!stage5_drive_body(&t.drive,&body,1,0,0));
+ stage1_drive_drift(&t.drive,&data,NULL);
+ PeakWatch watch={.before_first=1,.after_first=.75f,.after_later=.75f};
+ t.drive.body_observe=peak_watch;t.drive.body_observe_user=&watch;
+ tick5(&t,0,0,0,&ride);assert(watch.before>1 && watch.before==watch.after);
+ data.rear.value[0]=data.rear.value[1]=.6f;
+ watch=(PeakWatch){.before_first=.75f,.after_first=.75f,.after_later=.6f};
+ tick5(&t,0,0,0,&ride);assert(watch.after>1 && watch.before==watch.after);
+ stage1_drive_reset(&t.drive,t.v,t.h);assert(t.drive.drift_data==&data);
+ watch=(PeakWatch){.before_first=1,.after_first=.6f,.after_later=.6f};
+ tick5(&t,0,0,0,&ride);assert(watch.after>1 && watch.before==watch.after);
+ /* Separate the previous export from this frame's straight, moving car.
+  * Even below 1 m/s, the exported diagonal makes a 45 degree slide. */
+ for(int i=0;i<3;i++)data.blend[i]=0;
+ data.rear.value[0]=.25f;data.rear.value[1]=1.25f;
+ CtState *c=&t.drive.contacts;
+ c->exported_heading[0]=1;c->exported_heading[1]=0;
+ c->exported_velocity[0]=.5f;c->exported_velocity[1]=-.5f;c->exported_forward=.5f;
+ const float diagonal=.25f+.7853981634f;
+ watch=(PeakWatch){.before_first=.6f,.after_first=.6f,.after_later=diagonal};
+ tick5(&t,0,0,0,&ride);assert(watch.after>1 && watch.before==watch.after);
+ c->exported_heading[0]=1;c->exported_heading[1]=0;
+ c->exported_velocity[0]=10;c->exported_velocity[1]=0;c->exported_forward=10;
+ watch=(PeakWatch){.before_first=diagonal,.after_first=diagonal,.after_later=.25f};
+ tick5(&t,0,0,0,&ride);assert(watch.after>1 && watch.before==watch.after);
+ stage1_drive_drift(&t.drive,NULL,NULL);assert(!t.drive.drift_data);
+ watch=(PeakWatch){.before_first=1,.after_first=1,.after_later=1};
+ tick5(&t,0,0,0,&ride);assert(watch.after>1 && watch.before==watch.after);
+}
+/* The wheel solver keeps full throttle and rear handbrake together.
+ * The service brake also has an independent channel while moving. */
+static void drift_pedals5(void) {
+ const PhysRideState ride={.contact_mask=15};
+ DriftDriveData drift=drift_fixture();
+ const float pedals[]={0, nextafterf(.5f,0), .5f, 1, -1};
+ for(int mode=0;mode<2;mode++)for(int i=0;i<5;i++){
+  Trace t;contact_init(&t,20);
+  if(mode)stage1_drive_drift(&t.drive,&drift,NULL);
+  tick5(&t,pedals[i],.2f,1,&ride);
+  const Drivetrain *d=&t.drive.drivetrain;
+  assert(d->handbrake==1 && d->brake==(pedals[i]<0));
+  assert(d->throttle==(pedals[i]>=.5f?pedals[i]:0));
+  for(int k=0;k<4;k++){
+   assert((d->brakes.handbrake[k]>0)==(k>=2));
+   assert((d->brakes.frame.service[k]>0)==(pedals[i]<0));
+  }
+  tick5(&t,1,.2f,0,&ride);
+  assert(d->throttle==1 && !d->handbrake && !d->brake);
+  for(int k=0;k<4;k++)assert(!d->brakes.handbrake[k] && !d->brakes.frame.service[k]);
+ }
+}
+
 static void drift5(void) {
+ drift_pedals5();
  Trace ordinary,drift;PhysRideState ride={.contact_mask=15};DriftDriveData data=drift_fixture();
  contact_init(&ordinary,20);ordinary.v[1]=10/60.0f;
  ordinary.drive.contacts.car.bonus[0]=ordinary.drive.contacts.car.bonus[1]=0;
@@ -270,6 +430,29 @@ static void drift5(void) {
  assert(!memcmp(&bumped.steering,&clean.steering,sizeof clean.steering));
  for(int i=0;i<3;i++){drift.drive.drift_difficulty=i;assert(stage1_drift_yaw(&drift.drive,.5f,.25f)==-.0625f*(i+1));}
  assert(stage1_drift_yaw(&drift.drive,-.5f,.25f)==0);
+ /* The final yaw knot differs for the local car and its opponent. */
+ {
+  DriftDriveData curves=data;Stage1Drive yaw=drift.drive;
+  curves.yaw_curve[0][6][1]=0;curves.yaw_curve[1][6][1]=2;
+  yaw.drift_data=&curves;yaw.drift_difficulty=0;yaw.resistance_input.contacts=2;
+  float x0=curves.yaw_curve[0][5][0],x1=curves.yaw_curve[0][6][0];
+  float mid=(x0+x1)*.5f,early=(curves.yaw_curve[0][4][0]+x0)*.5f;
+  int layout=drv_drive_class(yaw.drivetrain.car.rear_share);
+  float scale=curves.yaw[layout][0]*.25f;
+  for(int player=0;player<=1;player++){
+   yaw.drivetrain.tune.is_player=player;
+   float end=player?0:2,prior=curves.yaw_curve[0][5][1];
+   float shared=(curves.yaw_curve[0][4][1]+prior)*.5f;
+   assert(fabsf(stage1_drift_yaw(&yaw,early,.25f)-shared*scale)<1e-6f);
+   assert(fabsf(stage1_drift_yaw(&yaw,mid,.25f)-(prior+end)*.5f*scale)<1e-6f);
+   assert(fabsf(stage1_drift_yaw(&yaw,x1,.25f)-end*scale)<1e-6f);
+   assert(fabsf(stage1_drift_yaw(&yaw,x1+1,.25f)-end*scale)<1e-6f);
+   assert(fabsf(stage1_drift_yaw(&yaw,-mid,-.25f)+(prior+end)*.5f*scale)<1e-6f);
+   assert(stage1_drift_yaw(&yaw,mid,-.25f)==0);
+   yaw.resistance_input.contacts=1;assert(stage1_drift_yaw(&yaw,mid,.25f)==0);
+   yaw.resistance_input.contacts=2;
+  }
+ }
  /* Actual manual gearbox state advances on the drift contact path. */
  contact_init(&drift,20);stage1_drive_drift(&drift.drive,&data,NULL);
  stage1_drive_controls(&drift.drive,1,0,0);
@@ -278,6 +461,30 @@ static void drift5(void) {
  stage1_drive_controls(&drift.drive,1,1,0);
  for(int i=0;i<240;i++)tick5(&drift,.6f,0,0,&ride);
  assert(drift.drive.drivetrain.gear==3);
+ /* Drift: a full handbrake opens the clutch, the pedal stays down and the engine revs
+  * freely. Releasing it closes the clutch. A lighter pull and other races do not. */
+ {
+  Drivetrain*d=&drift.drive.drivetrain;
+  assert(d->mode==DRV_CLUTCH_LOCKED&&!d->clutch_hold);
+  float revs=d->omega_e;
+  for(int i=0;i<12;i++){tick5(&drift,1,0,1,&ride);assert(d->mode==DRV_CLUTCH_OPEN&&d->throttle==1&&d->throttle_mult==1&&d->gear==3);}
+  assert(d->omega_e>revs);
+  for(int i=0;i<60;i++)tick5(&drift,1,0,0,&ride);
+  assert(d->mode==DRV_CLUTCH_LOCKED&&!d->clutch_hold);
+  /* The built-in Drift values are complete and favour rear grip only with rear drive. */
+  DriftDriveData own;drift_drive_builtin(&own);assert(own.loaded&&DRV_CLASS_C==2);
+  for(int k=0;k<3;k++)for(int i=2;i<11;i++)if(i!=6)assert(own.profile[k][i]>0&&own.profile[k][i]==own.profile[k][i+11]);
+  assert(own.profile[DRV_CLASS_C][8]>own.profile[DRV_CLASS_C][7]&&own.profile[DRV_CLASS_A][8]<own.profile[DRV_CLASS_A][7]);
+  /* The performance class survives a reset and rejects values outside 0..3. */
+  assert(d->perf_class==-1);stage1_drive_class(&drift.drive,2);stage1_drive_class(&drift.drive,7);
+  stage1_drive_reset(&drift.drive,drift.v,drift.h);assert(d->perf_class==2&&d->tune.perf_class==2);
+  stage1_drive_controls(&drift.drive,1,0,0);
+  Trace road;contact_init(&road,20);stage1_drive_controls(&road.drive,1,0,0);
+  for(int i=0;i<240;i++)tick5(&road,.6f,0,0,&ride);
+  int before=road.drive.drivetrain.mode;
+  for(int i=0;i<12;i++)tick5(&road,1,0,1,&ride);
+  assert(before==DRV_CLUTCH_LOCKED&&road.drive.drivetrain.mode==before&&!road.drive.drivetrain.clutch_hold);
+ }
  /* Reconfiguration builds from ordinary data, then applies the mode once. */
  DrvCar c=car(1.2f);CtCar ct=contact_car();LatCar lat=lateral_car();BodyCar body={.inertia={1,2,3},.yaw_scale=1};
  assert(!stage1_drive_reconfigure(&drift.drive,&c,&resistance,&brakes,&lat,&ct,&body,drift.v,drift.h));
@@ -296,6 +503,6 @@ static void drift5(void) {
  assert(drift.drive.drivetrain.env.wheel[2].peak_scale==.75f&&drift.drive.drivetrain.env.wheel[0].peak_scale==1);
  assert(drift.drive.contacts.wheel[0].surface==3);
 }
-int main(void){automatic_trace5();manual5();direction_handoff5();start_hold5();components_extra();parser5();integration5();clock5();reconfigure_nitrous5();reconfigure5();drift5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
+int main(void){paired_surfaces5();automatic_trace5();manual5();direction_handoff5();start_hold5();components_extra();parser5();forward_snapshot5();integration5();clock5();reconfigure_nitrous5();reconfigure5();drift_peak_delay5();drift5();puts("Stage5 adapter: contact lifecycle, force accounting, handbrake/recovery, host pose, surfaces, reset/collision/clock passed");return 0;}
 
 #endif

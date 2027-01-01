@@ -45,6 +45,39 @@ static inline float trs_curve(const TrsCurve *c, float x) {
     int i = (int)x, next = i + 1 < c->count ? i + 1 : c->count - 1;
     return c->value[i] + (c->value[next] - c->value[i]) * (x - (float)i);
 }
+
+/* Callers validate the reference list once, then bind each expected slot. */
+static inline int trs_bank_curve(const unsigned char *d, size_t n, size_t refs, unsigned index,
+                                  size_t slot, int low, int high, TrsCurve *curve) {
+    if (slot>n || n-slot<4 || refs>n || n-refs<8 || index>(n-refs-8)/4 ||
+        ops_u32(d+refs+4+4*index)!=slot) return 0;
+    size_t at=ops_u32(d+slot);
+    if (at>=n || (d[at]!=1 && d[at]!=2 && d[at]!=4) || !trs_curve_parse(d,n,at,curve)) return 0;
+    for (int j=0;j<curve->count;j++)
+        if (curve->value[j]<low || curve->value[j]>high) return 0;
+    return 1;
+}
+
+/* The bank's binary trigger curve is interpolated, then rounded to an integer.
+ * Keep just the first audible input. Require one rising edge and no falling edge. */
+static inline int trs_bank_gate_end(const TrsCurve *curve, int endpoint) {
+    if (!curve || endpoint<=0 || endpoint>32768 || curve->count<2 || curve->count>TRS_CURVE_MAX ||
+        curve->lo!=0 || curve->hi!=endpoint || !(curve->scale>0) || !(curve->scale*endpoint<curve->count) ||
+        curve->value[0] || curve->value[curve->count-1]!=1) return 0;
+    for (int j=1;j<curve->count;j++)
+        if (curve->value[j]<curve->value[j-1]) return 0;
+    if (trs_curve(curve,(float)endpoint)<.5f) return 0;
+    int begin=0, end=endpoint;
+    while (begin+1<end) {
+        int mid=(begin+end)/2;
+        if (trs_curve(curve,(float)mid)>=.5f) end=mid;
+        else begin=mid;
+    }
+    return end;
+}
+
+static inline int trs_bank_gate(const TrsCurve *curve) { return trs_bank_gate_end(curve,32767); }
+
 /* The word at +0x34 leads to the module's list of data references: speed to pitch, recording to pitch,
  * trigger, speed to loudness, player. +0x18 is the sample bank. */
 static inline int trs_parse(const unsigned char *d, size_t n, TrsBank *out) {
@@ -96,18 +129,36 @@ static inline float trs_rate(const TrsBank *b, int recording, float mps, float o
     return fmaxf(0, sum / 4096);
 }
 
-/* 0x463e30: a car beyond the range gives its engine back, a car within it takes a free one.
- * voice[v] = car index or -1; metres[k] < 0 = car k is absent. Sets fresh[v] for a new engine. */
+/* 0x463e30 visits each registered car in order. A newcomer cannot take
+ * a later car's slot until that car is actually visited and released.
+ * voice[v] is the car index or -1. fresh[v] identifies a new allocation. */
+static inline void trs_assign_begin(int voice[TRS_VOICES], int fresh[TRS_VOICES], int n) {
+    if (n<0) n=0;
+    for (int v=0;v<TRS_VOICES;v++) {
+        fresh[v]=0;
+        if (voice[v]>=n) voice[v]=-1;
+    }
+}
+
+static inline int trs_assign_visit(int voice[TRS_VOICES], int fresh[TRS_VOICES], int k, float metres) {
+    if (k<0) return -1;
+    int current=-1, free_slot=-1;
+    for (int v=0;v<TRS_VOICES;v++) {
+        if (voice[v]==k) current=v;
+        else if (voice[v]<0 && free_slot<0) free_slot=v;
+    }
+    if (!isfinite(metres) || metres<0 || metres>=TRS_RANGE_M) {
+        if (current>=0) { voice[current]=-1; fresh[current]=0; }
+        return -1;
+    }
+    if (current>=0) return current;
+    if (free_slot<0) return -1;
+    voice[free_slot]=k; fresh[free_slot]=1; return free_slot;
+}
+
 static inline void trs_assign(int voice[TRS_VOICES], int fresh[TRS_VOICES], const float *metres, int n) {
-    for (int v = 0; v < TRS_VOICES; v++) {
-        fresh[v] = 0;
-        if (voice[v] >= n || (voice[v] >= 0 && !(metres[voice[v]] >= 0 && metres[voice[v]] < TRS_RANGE_M))) voice[v] = -1;
-    }
-    for (int k = 0; k < n; k++) {
-        int slot = -1, has = 0;
-        if (!(metres[k] >= 0 && metres[k] < TRS_RANGE_M)) continue;
-        for (int v = TRS_VOICES - 1; v >= 0; v--) { has |= voice[v] == k; if (voice[v] < 0) slot = v; }
-        if (!has && slot >= 0) { voice[slot] = k; fresh[slot] = 1; }
-    }
+    if (!metres || n<0) n=0;
+    trs_assign_begin(voice,fresh,n);
+    for (int k=0;k<n;k++) (void)trs_assign_visit(voice,fresh,k,metres[k]);
 }
 #endif

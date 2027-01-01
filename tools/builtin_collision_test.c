@@ -119,6 +119,7 @@ int main(int argc,char **argv) {
     assert(!strcmp(sfg_rules_name(g),"built-in"));
     assert(sfg_material_count(g)==6 && (sfg_groups(g)&SFG_HAS_SCRAPE));
     assert(g->have_events && g->have_impact);
+    assert(g->have_pass_events && g->pass_event[0].valid && g->pass_event[STITCH_PASS_COUNT-1].valid);
     previous_selector_regression(g);
     /* Its published rules and object hashes do not depend on a readable PE. */
     assert(sfg_material_index(g,hash_name("TRAFFIC_CONE"))==1);

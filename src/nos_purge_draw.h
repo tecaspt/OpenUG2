@@ -59,6 +59,9 @@ static inline void nos_purge_load(NosPurgeDraw *d, const char *dataroot, uint32_
     printf("nitrous purge: part %08x, %d emitters, texture %s\n", key, d->purge.nemitter, d->texture.id ? "ok" : "missing");
 }
 
+/* A network car keeps its first part until the race resets it: each new part reads the disc, and the key comes from the peer. */
+static inline uint32_t nos_purge_peer_key(const NosPurgeDraw *d, uint32_t sent) { return d->key ? d->key : sent; }
+
 /* ticks: simulation ticks of this frame, each one call of the effect while `purging`. wheel: the left front wheel's
  * centre in the body's axes, radius its size. Returns the draws. */
 static inline int nos_purge_frame(NosPurgeDraw *d, const RProg *rp, const char *dataroot, uint32_t key,

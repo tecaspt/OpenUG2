@@ -161,14 +161,16 @@ static int resident_vista_batches(WorldResidentResources *resources,
     for (int i = 0; i < neighborhood->vista.count; i++) {
         N2Scene one = { &neighborhood->vista.meshes[i], 1, 1 };
         RhiTexture texture = {0};
+        unsigned char mode = N2_DRAW_OPAQUE;
         for (int j = 0; j < resources->texture_count; j++)
             if (resources->texture_keys[j] == one.meshes[0].texkey) {
                 texture = resources->textures[j];
+                mode = (unsigned char)n2_world_draw_mode(one.meshes, resources->texture_modes[j]);
                 break;
             }
         N2Batch *part = NULL;
         int count = upload_cat_batches(&one, one.meshes[0].cat,
-                                       &texture, &part, NULL);
+                                       &texture, &part, &mode);
         if (count < 0) return 0;
         if (!count) { free(part); continue; }
         int total = resources->vista_count + count;

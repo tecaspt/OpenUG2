@@ -173,7 +173,7 @@ int  ch_lot_buy_for_load(CareerHost *ch, const char *car, char models[][64],
 int  ch_crib_done(CareerHost *ch, GfLaunch *out);
 /* Renderer-acknowledged career installation; rolls state back if the save fails. */
 int ch_visual_buy(CareerHost *,int group,unsigned slot,uint32_t key);
-int ch_shop_install(CareerHost *,const char *car,const GarageConfig *);
+int ch_shop_install(CareerHost *,const char *car,const GarageRequest *);
 /* Roam delivery/discovery and transactional read + save. */
 int ch_sponsor_choose(CareerHost *, int sponsor);
 int ch_award_confirm(CareerHost *, CrAwardFlow *, int choice);

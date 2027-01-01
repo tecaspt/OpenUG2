@@ -242,14 +242,43 @@ static int fit_config(int shop)
     return 1;
 }
 
+/* The best open flame design on a free layer, in the first open vinyl colour. */
+static int buy_vinyl(void)
+{
+    static CareerState t, best;
+    int shop = -1, have = cr_visual_points(&st, &cd), top = have;
+    uint32_t key = 0, colour[CR_VINYL_COLORS];
+    int32_t paid;
+    for (int i = 0; i < cd.nshop && shop < 0; i++) if (cr_vinyl_shop_open(&st, &cd, i)) shop = i;
+    for (int i = 0; i < cd.npaint && !key; i++) if (cd.paint[i].group == CD_PAINT_VINYL && cr_paint_open(&st, &cd, i)) key = cd.paint[i].key;
+    if (shop < 0 || !key) return 0;
+    for (int layer = 0; layer < CR_VINYL_LAYERS; layer++) {
+        if (st.vinyl[st.active][layer].design) continue;
+        for (int n = 1; n < 100; n++) {
+            char design[16];
+            snprintf(design, sizeof design, "FLAME_%03d", n);
+            const CdVisualPart *part = cr_vinyl_part(&cd, design, NULL);
+            if (!part) continue;
+            for (int i = 0; i < CR_VINYL_COLORS; i++) colour[i] = i < part->colours ? key : 0;
+            t = st;
+            if (cr_vinyl_buy(&t, &cd, shop, layer, NULL, design, colour, &paid) != CR_PERF_OK) continue;
+            if (cr_visual_points(&t, &cd) > top) { top = cr_visual_points(&t, &cd); best = t; }
+        }
+        break;
+    }
+    if (top == have) return 0;
+    st = best;
+    return 1;
+}
+
 /* Buy visual parts in the open shops until the car has `stars` stars. */
-static int raise_stars(int stars)
+static int raise_parts(int stars)
 {
     static CrVisualOffer offer[CR_VIS_MAX_OFFERS];
     static const int roots[] = {CR_VIS_BODY, CR_VIS_SPECIALTY, CR_VIS_DECALS};
     static const int types[] = {CD_SHOP_BODY, CD_SHOP_SPECIALTY, CD_SHOP_PAINT};
     for (int guard = 0; guard < 400 && cr_star_rating(&st, &cd) < stars; guard++) {
-        int have = cr_visual_points(&st, &cd), best = 0, bshop = -1, bgroup = 0, bslot = 0;
+        int have = cr_visual_points(&st, &cd), best = 0, bshop = -1, bgroup = 0, bslot = 0, bpaint = -1;
         uint32_t bkey = 0;
         for (int k = 0; k < 3; k++) {
             int shop = -1, group[64], ng = 0;
@@ -274,15 +303,55 @@ static int raise_stars(int stars)
                 }
             }
         }
+        /* Paint counts towards the rating and has its own purchase. */
+        for (int i = 0; bshop < 0 && i < cd.nshop; i++) {
+            if (cd.shop[i].type != CD_SHOP_PAINT || !cr_shop_open(&st, &cd, i)) continue;
+            for (int j = 0; j < cd.npaint; j++) {
+                static CareerState t;
+                int32_t paid;
+                if (!cr_paint_open(&st, &cd, j) || cr_paint_price(&cd, j) > st.bank) continue;
+                t = st;
+                if (cr_paint_buy(&t, &cd, i, j, &paid) != CR_PERF_OK) continue;
+                int gain = cr_visual_points(&t, &cd) - have;
+                if (gain > best) { best = gain; bpaint = j; bgroup = i; }
+            }
+            break;
+        }
+        if (bpaint >= 0) {
+            int32_t paid;
+            if (cr_paint_buy(&st, &cd, bgroup, bpaint, &paid) != CR_PERF_OK) break;
+            continue;
+        }
         if (bshop < 0) {
             int body = -1;
             for (int i = 0; i < cd.nshop && body < 0; i++) if (cd.shop[i].type == CD_SHOP_BODY && cr_shop_open(&st, &cd, i)) body = i;
-            if (body < 0 || !fit_config(body)) break;
+            if ((body < 0 || !fit_config(body)) && !buy_vinyl()) break;
             continue;
         }
         if (cr_visual_buy(&st, &cd, bshop, bgroup, (unsigned)bslot, bkey) != CR_PERF_OK) break;
     }
     return cr_star_rating(&st, &cd) >= stars;
+}
+
+/* Another trunk layout can cost points at first and then hold more parts. Try each open one, as a player would. */
+static int raise_stars(int stars)
+{
+    static CrVisualOffer offer[CR_VIS_MAX_OFFERS];
+    static CareerState start, best;
+    if (raise_parts(stars)) return 1;
+    int shop = -1, top = cr_visual_points(&st, &cd);
+    for (int i = 0; i < cd.nshop && shop < 0; i++) if (cd.shop[i].type == CD_SHOP_SPECIALTY && cr_shop_open(&st, &cd, i)) shop = i;
+    start = best = st;
+    int no = shop < 0 ? 0 : cr_visual_offers(&start, &cd, CR_VIS_AUDIO, 34, offer);
+    for (int j = 1; j < no; j++) {
+        if (!offer[j].open || offer[j].installed) continue;
+        st = start;
+        if (cr_visual_buy(&st, &cd, shop, CR_VIS_AUDIO, 34, offer[j].part->key) != CR_PERF_OK) continue;
+        if (raise_parts(stars)) return 1;
+        if (cr_visual_points(&st, &cd) > top) { top = cr_visual_points(&st, &cd); best = st; }
+    }
+    st = best;
+    return 0;
 }
 
 /* Accept every invitation the player can answer now, by driving to it as the game does. */

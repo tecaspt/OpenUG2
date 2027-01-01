@@ -156,11 +156,15 @@ static int race_intro_load_selected(RaceIntro *ri, const char *dataroot) {
             nis_scene_chars_free(chars);
         }
     }
-    if (ok)
-        while (ri->npath < ri->cars && ri->npath < RACE_INTRO_CARS &&
+    /* 0x43acf0 binds by grid slot. Scenes 22, 24 and 26 declare two cars
+     * but also supply complete paths for the second row. */
+    if (ok && (ri->cars < 1 || ri->cars > RACE_INTRO_CARS)) ok = 0;
+    if (ok) {
+        while (ri->npath < RACE_INTRO_CARS &&
                nis_car_path_load(&ri->path[ri->npath], scene, (size_t)scene_len, ri->npath+1))
             ri->npath++;
-    if (ok && (ri->cars < 1 || ri->cars > RACE_INTRO_CARS || ri->npath != ri->cars)) ok = 0;
+        if (ri->npath < ri->cars) ok = 0;
+    }
     free(scene); free(camera); free(events);
     ri->ready = ok;
     return ok;

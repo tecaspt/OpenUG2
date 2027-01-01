@@ -11,6 +11,7 @@ static void wr(uint8_t *p,uint32_t v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]=
 static void test_store(void) {
  GarageConfig a={0},b={0},out;strcpy(a.rim_brand,"BETA");a.rim_style=3;a.car.body_kit=2;b.car.parts[1]=22;
  uint8_t *one=NULL,*two=NULL;size_t n=0,m=0;
+ a.rim_id=1;assert(garage_store_put(NULL,0,"CAR_A",&a,&one,&n)!=ST_OK && !one);a.rim_id=0;
  assert(garage_store_put(NULL,0,"CAR_A",&a,&one,&n)==ST_OK);
  assert(garage_store_put(one,n,"CAR_B",&b,&two,&m)==ST_OK);
  memset(&out,0x5a,sizeof out);GarageConfig unchanged=out;
@@ -83,8 +84,8 @@ int main(void){
  GarageConfig c={0};Garage g;GarageRequest r;garage_init(&g,&cat,&c);
  assert(!garage_begin(&g,-1));assert(garage_begin(&g,GARAGE_KIT));assert(!garage_select(&g,2));
  assert(garage_select(&g,1));garage_update(&g,.29f);assert(!garage_take(&g,&r));garage_update(&g,.02f);assert(garage_take(&g,&r));
- assert(r.config.car.body_kit==2&&!g.applied.car.body_kit);garage_ack(&g,r.serial+1,1,NULL);assert(g.inflight);
- garage_finish(&g,0);garage_ack(&g,r.serial,1,NULL);assert(garage_take(&g,&r)&&r.action==GAR_RESTORE&&!r.config.car.body_kit);
+ assert(r.slot==GARAGE_KIT&&r.config.car.body_kit==2&&!g.applied.car.body_kit);garage_ack(&g,r.serial+1,1,NULL);assert(g.inflight);
+ garage_finish(&g,0);garage_ack(&g,r.serial,1,NULL);assert(garage_take(&g,&r)&&r.action==GAR_RESTORE&&r.slot==GARAGE_KIT&&!r.config.car.body_kit);
  garage_ack(&g,r.serial,1,NULL);assert(!g.editing&&!g.applied.car.body_kit);
  assert(garage_begin(&g,GARAGE_KIT));assert(garage_select(&g,1));garage_finish(&g,1);assert(garage_take(&g,&r));garage_ack(&g,r.serial,0,"failure");assert(g.editing&&!g.applied.car.body_kit);
  assert(garage_select(&g,1));garage_finish(&g,1);assert(garage_take(&g,&r));garage_ack(&g,r.serial,1,NULL);assert(!g.editing&&g.applied.car.body_kit==2);
@@ -95,16 +96,16 @@ int main(void){
  assert(garage_begin(&g,GARAGE_KIT));assert(garage_select(&g,1));garage_update(&g,1);assert(garage_take(&g,&r));
  assert(garage_select(&g,0));garage_ack(&g,r.serial,1,NULL);garage_update(&g,1);assert(garage_take(&g,&r)&&!r.config.car.body_kit);
  garage_ack(&g,r.serial,1,NULL);garage_finish(&g,0);assert(garage_take(&g,&r));garage_ack(&g,r.serial,1,NULL);
- GarageRims rims={0};rims.count=2;strcpy(rims.options[0].brand,"ALPHA");rims.options[0].style=1;
- strcpy(rims.options[1].brand,"BETA");rims.options[1].style=2;
+ GarageRims rims={0};rims.count=2;strcpy(rims.options[0].brand,"ALPHA");rims.options[0].style=1;rims.options[0].rim_id=7;
+ strcpy(rims.options[1].brand,"BETA");rims.options[1].style=2;rims.options[1].rim_id=8;
  assert(garage_begin_rims(&g,&rims));assert(!garage_select_rim(&g,2));assert(garage_select_rim(&g,0));
  garage_update(&g,.29f);assert(!garage_take(&g,&r));garage_update(&g,.02f);assert(garage_take(&g,&r));
- assert(!strcmp(r.config.rim_brand,"ALPHA")&&r.config.rim_style==1);garage_ack(&g,r.serial,1,NULL);
- assert(garage_select_rim(&g,1));garage_finish(&g,0);assert(garage_take(&g,&r)&&r.action==GAR_RESTORE&&!r.config.rim_brand[0]);
+ assert(r.slot==GARAGE_RIM&&!strcmp(r.config.rim_brand,"ALPHA")&&r.config.rim_style==1&&r.config.rim_id==7);garage_ack(&g,r.serial,1,NULL);
+ assert(garage_select_rim(&g,1));garage_finish(&g,0);assert(garage_take(&g,&r)&&r.action==GAR_RESTORE&&r.slot==GARAGE_RIM&&!r.config.rim_brand[0]&&!r.config.rim_id);
  garage_ack(&g,r.serial,1,NULL);assert(!g.editing&&!g.applied.rim_brand[0]);
  assert(garage_begin_rims(&g,&rims));assert(garage_select_rim(&g,1));garage_finish(&g,1);assert(garage_take(&g,&r));
  garage_ack(&g,r.serial,0,"rim failure");assert(g.editing&&!g.applied.rim_brand[0]);
  assert(garage_select_rim(&g,1));garage_finish(&g,1);assert(garage_take(&g,&r));garage_ack(&g,r.serial,1,NULL);
- assert(!g.editing&&!strcmp(g.applied.rim_brand,"BETA")&&g.applied.rim_style==2);
+ assert(!g.editing&&!strcmp(g.applied.rim_brand,"BETA")&&g.applied.rim_style==2&&g.applied.rim_id==8);
  puts("garage_test: PASS (selection/debounce/ack/stale serial/restore/keep/failure)");return 0;
 }

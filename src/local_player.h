@@ -7,6 +7,8 @@
 #ifndef OPENUG2_LOCAL_PLAYER_H
 #define OPENUG2_LOCAL_PLAYER_H
 
+#include "lamp_flare_math.h"
+
 typedef struct LocalPlayer {
     int on;                    /* asked for */
     int ready;                 /* drive holds a car */
@@ -19,7 +21,7 @@ typedef struct LocalPlayer {
     PhysSurface surface;
     float throttle, steer;
     int handbrake, nitrous;
-    TyreNoise tyre_noise; float tyre_vel[2], skid;
+    TyreNoise tyre_noise; float skid;
     float exhaust_burst;       /* latest drivetrain flame event awaiting the world pass */
     int burning;               /* the bottle is open */
     int finish_tick, place;    /* set when this player reaches the finish */
@@ -41,6 +43,9 @@ static int lp_load(LocalPlayer *p, const unsigned char *data, long len, const St
         stage4_drive_lateral(&p->drive, &lateral, 1/lat_inertia(engine.mass, lateral.dimensions), 0) ||
         stage5_drive_contacts(&p->drive, &contacts, stage5_world_query, &p->ground) ||
         stage5_drive_body(&p->drive, &body, 1, 0, 0)) return 0;
+    long row = n2_global_car_record(data, len, p->car);
+    int forced = row >= 0 && row <= len - 0x890 && n2_u32(data + row + 0x844) != 0;
+    stage1_drive_class(&p->drive, drv_perf_class_resolve(forced, crat_shift_score(&engine, resistance.drag)));
     p->surface = PHYS_SURF_ROAD;
     p->ready = 1;
     return 1;
@@ -53,7 +58,7 @@ static void lp_place(LocalPlayer *p, AiCar *car, int slot)
     p->burning = 0; p->exhaust_burst = 0;
     p->style_wall_impulse=0;
     p->tyre_noise = (TyreNoise){0};
-    p->tyre_vel[0] = p->tyre_vel[1] = p->skid = 0;
+    p->skid = 0;
     car->vel[0] = car->vel[1] = car->spd = 0;
     p->ground.ride = &car->ride; p->ground.ride_ready = &car->ride_ready;
     stage1_drive_reset(&p->drive, car->vel, car->head);
@@ -125,7 +130,7 @@ static void lp_step(LocalPlayer *p, AiCar *car, const AiTrafficWorld *world, int
     }
     if (p->drive.dynamic_initialized) { stage5_export_ride(&p->drive, car->pos, &car->ride); car->ride_ready = 1; }
     car->steer = steer;
-    car->braking = throttle < 0 || p->handbrake;
+    car->braking = lamp_player_braking(p->drive.drivetrain.brake, held);
     memcpy(car->wheel_steer, p->drive.wheel_angle, sizeof car->wheel_steer);
 }
 

@@ -1,4 +1,5 @@
 #include "race_ending.h"
+#include "race_rules.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -85,6 +86,23 @@ static void missing_assets(const char *root, RaceEndingEligibility *a) {
     CHECK(rmdir(fixture)==0);
 }
 int main(int argc, char **argv) {
+    CHECK(!race_ending_marker_only(RR_DOWNHILL_FIRST-1));
+    for(int id=RR_DOWNHILL_FIRST;id<RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES;id++)
+        CHECK(race_ending_marker_only(id));
+    CHECK(!race_ending_marker_only(RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES));
+    CHECK(!race_ending_marker_only(4011)); /* circuit */
+    CHECK(!race_ending_marker_only(4312)); /* circuit Drift */
+    NisAnchor line={{7,-4,88},4.71238898f};
+    float pos[3]={0},direction=1;
+    CHECK(race_ending_stop_pose(&line,2,pos,&direction));
+    CHECK(pos[0]==7 && pos[1]==-4 && pos[2]==2 && fabsf(direction)<1e-5f);
+    line.yaw=0;
+    CHECK(race_ending_stop_pose(&line,2,pos,&direction));
+    CHECK(fabsf(direction-1.570796327f)<1e-5f);
+    CHECK(!race_ending_stop_pose(NULL,2,pos,&direction));
+    CHECK(!race_ending_stop_pose(&line,NAN,pos,&direction));
+    line.yaw=NAN;
+    CHECK(!race_ending_stop_pose(&line,2,pos,&direction));
     CHECK(race_ending_fov_bau(1.570796327f,640,480)==16384);
     CHECK(race_ending_fov_bau(1.570796327f,1280,720)==16384);
     CHECK(!race_ending_fov_bau(1e-6f,640,480));
@@ -96,6 +114,7 @@ int main(int argc, char **argv) {
     put32(data,0x37070); put32(data+4,sizeof data-8); put32(p+4,4); put32(p+0x14,1);
     for (int i=0;i<4;i++) { char name[32]; snprintf(name,sizeof name,"EndingNis%02d",i+1); put32(p+0x25c+i*8,hash(name)); p[0x25c+i*8+4]=(unsigned char)i; p[0x25c+i*8+5]=(unsigned char)(i&1?0x40:0xc0); p[0x25c+i*8+6]=1; p[0x25c+i*8+7]=2; }
     p[0x37c]=42; p[0x37c+10]=0x0f;
+    CHECK(race_ending_candidates(&e,data,sizeof data,RR_DOWNHILL_FIRST)==4); /* raw lookup remains available */
     CHECK(race_ending_candidates(&e,data,sizeof data,42)==4);
     RaceEndingEligibility a={.local_player=1,.rear_share=0.8f,.available_bytes=1600000};
     CHECK(race_ending_select(&e,&a,0)==2);
@@ -132,6 +151,9 @@ int main(int argc, char **argv) {
     put32(p+4,RACE_ENDING_ROWS+1); CHECK(!race_ending_candidates(&e,data,sizeof data,42));
     put32(p+4,4); put32(p+0x14,4097); CHECK(!race_ending_candidates(&e,data,sizeof data,42));
     memset(&e,0,sizeof e);
+    e.active=1;e.playing=1;e.nrow=1;
+    CHECK(!race_ending_load(&e,"/nonexistent",RR_DOWNHILL_FIRST,&a,0));
+    CHECK(!e.active && !e.playing && !e.nrow);
     CHECK(!race_ending_load(&e,"/nonexistent",42,&a,0));
     CHECK(!race_ending_start(&e,&a,0,&anchor));
     race_ending_free(&e); CHECK(render_live==0);
@@ -144,6 +166,14 @@ int main(int argc, char **argv) {
         NisAnchor marker;
         CHECK(race_ending_anchor(tracks,"STREAML4RA",4011,0,0,&marker));
         CHECK(marker.pos[0]<-892.2f && marker.pos[0]>-892.5f);
+        for(int id=RR_DOWNHILL_FIRST;id<RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES;id++) {
+            NisAnchor hill={0};
+            CHECK(race_ending_anchor(tracks,"STREAML4RA",id,0,1,&hill));
+            CHECK(race_ending_stop_pose(&hill,-1,pos,&direction));
+            CHECK(pos[0]==hill.pos[0] && pos[1]==hill.pos[1] && pos[2]==-1);
+            CHECK(fabsf(sinf(direction)-cosf(hill.yaw))<1e-5f);
+            CHECK(fabsf(cosf(direction)+sinf(hill.yaw))<1e-5f);
+        }
         NisAnchor forward={0},backward={0};
         CHECK(race_ending_anchor(tracks,"STREAML4RA",4101,0,1,&forward));
         CHECK(race_ending_anchor(tracks,"STREAML4RA",4101,1,1,&backward));
@@ -151,6 +181,13 @@ int main(int argc, char **argv) {
         CHECK(!race_ending_anchor(tracks,"STREAML4RA",1,0,0,&marker));
         a.local_player=1; a.rear_share=1; a.available_bytes=1600000;
         missing_assets(argv[1],&a);
+        /* A loaded ordinary ending is released before a downhill is rejected. */
+        CHECK(race_ending_load(&e,argv[1],4011,&a,0));
+        CHECK(render_live==1);
+        for(int id=RR_DOWNHILL_FIRST;id<RR_DOWNHILL_FIRST+RR_DOWNHILL_COURSES;id++) {
+            CHECK(!race_ending_load(&e,argv[1],id,&a,0));
+            CHECK(!e.nrow && !e.active && render_live==0);
+        }
         uint32_t ending03_samples=0;
         for (unsigned seed=0;seed<4;seed++) {
             int loaded=race_ending_load(&e,argv[1],4011,&a,seed);

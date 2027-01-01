@@ -4,7 +4,7 @@
 #include "gui_view.h"
 typedef struct FeGarage FeGarage;
 enum { FEG_HUB,FEG_SLOTS,FEG_PARTS,FEG_BRANDS,FEG_RIMS,FEG_EMPTY,FEG_VIS_MENU,FEG_VIS_PARTS };
-typedef int (*FegSaveFn)(void *,const char *car,const GarageConfig *);
+typedef int (*FegSaveFn)(void *,const char *car,const GarageRequest *);
 /* type -1 restores Quick Race; other values use career shop categories. */
 int feg_shop(FeGarage *,int type,uint32_t slots);
 typedef int (*FegVisualBuyFn)(void *,int group,unsigned slot,uint32_t key);
@@ -29,11 +29,14 @@ int feg_advance(FeGarage *,float seconds);
 int feg_sync(FeGarage *,GvScreen *,float ms);
 int feg_visual_preview(const FeGarage *,unsigned *slot,uint32_t *key);
 int feg_take(FeGarage *,GarageRequest *);
-void feg_ack(FeGarage *,uint32_t serial,int success,const char *error);
+/* Returns true when the matching request was applied, including any Keep save. */
+int feg_ack(FeGarage *,uint32_t serial,int success,const char *error);
 const char *feg_status(const FeGarage *);
 int feg_panel_slot(const FeGarage *);
 /* The career's one-page browser: Left and Right change the kind of part, Up and Down the part. */
 int feg_browser(const FeGarage *);
+/* Route touches to the vertical list only while it is active. */
+int feg_side_list(const FeGarage *);
 int feg_locked(const FeGarage *);   /* the last Accept met a locked part */
 /* Visual rating in stars, as fitted and with the part on show. 0 on pages without the rating bar. */
 int feg_rating(const FeGarage *,float *fitted,float *shown);

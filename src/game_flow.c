@@ -87,8 +87,10 @@ GfCommand gf_step(GameFlow *g, const GfHost *h, float dt) {
             g->state = GF_CLOSE;
             if (h->race_active) return cmd_of(GF_CMD_STOP_RACE);
             continue;
-        case GF_ARM: {
+        case GF_ARM:
+        case GF_RESTART: {
             GfCommand c = cmd_of(GF_CMD_ARM_EVENT);
+            c.restart = g->state == GF_RESTART;
             c.event_id = g->launch.event_id;
             c.laps = g->launch.laps;
             c.difficulty = g->launch.difficulty;
@@ -161,7 +163,7 @@ int gf_pause_action(GameFlow *g, FeAction a) {
         if (g->last.free_run) return 0;
         g->drive_ready = 0;
         g->launch = g->last;
-        g->state = GF_ARM;
+        g->state = GF_RESTART;
         g->timer = 0.0f;
         g->frames = 0;
         return 1;

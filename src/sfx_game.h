@@ -1,9 +1,9 @@
 /* sfx_game.h -- in-game sound effects from the retail .abk banks (OpenUG2 M8, game wiring).
  *
- * Owns the banks, the decoded clips and one sfx_play mixer. The whole thing runs on the audio thread:
+ * Owns the banks, the decoded clips and the player and rival mixers. The audio thread renders them:
  * the host's audio callback fills an SfgInput from the values the game thread already publishes
  * (collision latch, skid, road level, gear) and calls sfg_render once per callback. No locks, no SDL,
- * no allocation after sfg_create. Continuous surface and nitrous players use authored bank links;
+ * no allocation during playback. Continuous surface and nitrous players use authored bank links;
  * legacy skid, road fallback and shift up/down sample roles remain inferred.
  * Pure C99. */
 #ifndef OPENUG2_SFX_GAME_H
@@ -14,6 +14,49 @@
 #include "tyre_sound.h"
 
 typedef struct SfxGame SfxGame;
+#define SFG_RIVALS 8   /* OPS_VOICES */
+
+/* Publish one complete set of listener controls under the device lock.
+ * Inactive frames freeze the players. A new drive clears them. */
+struct WindMix;
+void sfg_wind_update(SfxGame *g, int active, float mps, int view, int zone, int reset);
+void sfg_wind_render(SfxGame *g, const struct WindMix *map, int boosted, float *out, int frames, int channels, float gain);
+
+struct RainMix;
+void sfg_rain_update(SfxGame *g,const struct RainMix *map,int boosted,float master,float effects,
+                     float engine,float intensity,float dt);
+void sfg_rain_pause(SfxGame *g);
+void sfg_rain_render(SfxGame *g,float *out,int frames,int channels,float gain);
+
+/* A null status parks playback; reset clears all current voices. */
+void sfg_hydraulic_update(SfxGame *g,const int status[4],unsigned force,int level,int reset);
+void sfg_hydraulic_render(SfxGame *g,float *out,int frames,int channels,float gain);
+
+struct HornMix;
+struct PassMix;
+struct TrafficSoundFrame;
+/* The game thread publishes controls under the device lock. The frame's
+ * car array is borrowed for this call only. A null frame parks playback. */
+void sfg_traffic_update(SfxGame *g,const struct TrafficSoundFrame *frame,const struct HornMix *horn,
+                        const struct PassMix *passing,float dt,int reset);
+void sfg_traffic_render(SfxGame *g,float *out,int frames,int channels,float gain);
+
+/* Update once per game sound frame under the device lock. Torque and demand are
+ * sound inputs in 0..100. Each destination gain already includes distance. */
+typedef struct SfgRivalInput {
+    int enabled, bank, rpm, shifting;
+    float torque, demand, dt, gain[3];
+} SfgRivalInput;
+void sfg_rival_update(SfxGame *g, int k, const SfgRivalInput *in);
+typedef struct SfgRivalTyreInput {
+    int bank, loose;
+    float spin, limit, side, speed, gain[3];
+} SfgRivalTyreInput;
+void sfg_rival_tyre_update(SfxGame *g, int k, const SfgRivalTyreInput *in);
+void sfg_rivals_reset(SfxGame *g);
+/* Adds continuous sounds and centered releases to separate mono buffers.
+ * Returns zero when neither buffer was touched. */
+int sfg_rival_render(SfxGame *g, int k, int16_t *pan, int16_t *center, int n);
 
 typedef struct SfgInput {
     float hit;      /* new collision this callback, game units 0..~0.45 (0 = none) */
@@ -30,13 +73,14 @@ typedef struct SfgInput {
     float master;   /* overall effects gain 0..1 */
     int road_surface_valid, road_surface[2]; /* left/right contact surface */
     int nitrous_active, nitrous_variant;
+    struct { int active, variant; float gain; } rival_nos[SFG_RIVALS];   /* gain: distance alone */
     int turbo_present, turbo_bank;
     float turbo_pressure, turbo_rpm, turbo_load, turbo_gain;
     int   gear;     /* current gear (>0 forward); a change between two forward gears plays a shift */
     int shift_bank; /* shift_sound_select(car, transmission); zero keeps MED_Base */
 } SfgInput;
 
-/* Original collision event data, exposed for diagnostics and focused checks. */
+/* Installed collision and passing events share this layer format. */
 #define SFG_EVENT_LAYERS 15
 typedef struct SfgLayer {
     uint8_t sample, bank;
@@ -79,7 +123,9 @@ SfxGame *sfg_create(const char *dataroot, uint32_t out_rate);
 SfxGame *sfg_create_builtin(const char *dataroot, uint32_t out_rate);
 void sfg_destroy(SfxGame *g);
 /* Which groups loaded (bit per SFG_HAS_*), for the host's log and fallbacks. */
-enum { SFG_HAS_IMPACT = 1, SFG_HAS_SKID = 2, SFG_HAS_ROAD = 4, SFG_HAS_SHIFT = 8, SFG_HAS_SCRAPE = 16 };
+enum { SFG_HAS_IMPACT = 1, SFG_HAS_SKID = 2, SFG_HAS_ROAD = 4, SFG_HAS_SHIFT = 8,
+       SFG_HAS_SCRAPE = 16, SFG_HAS_WIND = 32, SFG_HAS_HORN = 64, SFG_HAS_PASS = 128,
+       SFG_HAS_HYDRAULIC = 256, SFG_HAS_RAIN = 512 };
 unsigned sfg_groups(const SfxGame *g);
 /* Whether this bank is fully loaded and usable, for procedural fallback. */
 int sfg_turbo_available(const SfxGame *g, int bank);

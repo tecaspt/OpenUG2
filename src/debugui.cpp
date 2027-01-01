@@ -563,13 +563,15 @@ extern "C" void dbgui_frame(void) {
                                                  : "(daylight, lenses off)");
         }
         if (ImGui::CollapsingHeader("Rain & wet roads", ImGuiTreeNodeFlags_DefaultOpen)) {
-            if(ImGui::Button("Dry")){g_dbg.rain_intensity=0;g_dbg.road_wetness=0;}
+            bool automatic=!g_dbg.rain_manual;
+            if(ImGui::Checkbox("Use track weather",&automatic))g_dbg.rain_manual=!automatic;
+            if(ImGui::Button("Dry")){g_dbg.rain_manual=1;g_dbg.rain_intensity=0;g_dbg.road_wetness=0;}
             ImGui::SameLine();
-            if(ImGui::Button("After rain")){g_dbg.rain_intensity=0;g_dbg.road_wetness=0.85f;}
+            if(ImGui::Button("After rain")){g_dbg.rain_manual=1;g_dbg.rain_intensity=0;g_dbg.road_wetness=0.85f;}
             ImGui::SameLine();
-            if(ImGui::Button("Rain")){g_dbg.rain_intensity=0.7f;g_dbg.road_wetness=1;}
-            ImGui::TextDisabled("Screen droplets; no world-space rain particles.");
-            ImGui::SliderFloat("Rain intensity", &g_dbg.rain_intensity, 0, 1);
+            if(ImGui::Button("Rain")){g_dbg.rain_manual=1;g_dbg.rain_intensity=0.7f;g_dbg.road_wetness=1;}
+            ImGui::TextDisabled("Rain needs Particle System. Rain Splatter adds screen droplets.");
+            if(ImGui::SliderFloat("Rain intensity", &g_dbg.rain_intensity, 0, 1))g_dbg.rain_manual=1;
             ImGui::SliderFloat("Road wetness", &g_dbg.road_wetness, 0, 1);
             ImGui::Combo("Weather detail", &g_dbg.weather_quality, "Low\0Medium\0High\0");
             bool reflections=g_dbg.road_reflections!=0;
@@ -579,7 +581,7 @@ extern "C" void dbgui_frame(void) {
             if(ImGui::IsItemHovered())ImGui::SetTooltip("Reflects objects visible on screen. Low detail keeps surface highlights only.");
             if(g_dbg.road_reflection_draws<0)ImGui::TextDisabled("Scene reflections unavailable; using surface highlights.");
             else ImGui::TextDisabled("Visible-scene reflections: %d road draws (Medium/High)",g_dbg.road_reflection_draws);
-            ImGui::TextWrapped("Visual preview: wetness stays at the selected value; driving grip is unchanged.");
+            ImGui::TextWrapped("Road wetness stays at the selected value. Driving grip is unchanged.");
         }
         if (ImGui::CollapsingHeader("Headlights", ImGuiTreeNodeFlags_DefaultOpen)) {
             ImGui::Combo("Beam preview", &g_dbg.headlight_mode, "Low beam\0High beam\0Off\0");

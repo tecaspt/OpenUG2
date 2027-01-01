@@ -348,6 +348,8 @@ static void test_car_switch_archive(const char *root) {
             float ride=candidate.profile.ride;
             float player=-bottom+body_ride_height(ride,floor,0)-ride+floor;
             float ai=ai_body_ride(&candidate.profile,floor,&candidate.wheel,1)+floor;
+            float drag=legacy_body_ride(body_ride_height(ride,floor,g_dbg.body_drop),&candidate.wheel,1)+floor;
+            assert(fabsf(drag-ai)<1e-6f);
             printf("CAR SWITCH %s body bottom: AI %.3f player %.3f\n",cars[i],ai,player);
             assert(fabsf(ai-player)<.06f);
         }
@@ -432,6 +434,26 @@ static void test_source_wheel_visual_fit(void) {
         assert(fabsf(sqrtf(brake[i][0]*brake[i][0]+brake[i][1]*brake[i][1])-1)<1e-6f);
     }
     assert(profile.wheel_r==.4f&&profile.wheel_w==.2f&&ride.compression[0]==.02f);
+    {
+        RaceIntroMotion motion={.phase={.2f,-.3f,.6f,-.8f},.delta={.1f,.2f,-.4f,.6f}};
+        float animated[4][16],animated_brake[4][16],reference[4][16],reference_brake[4][16];
+        const float alphas[]={0,.25f,1};
+        for(int a=0;a<3;a++) {
+            float alpha=alphas[a];
+            ai_wheel_matrices_motion(&wheel,1,.3f,.2f,&ride,&motion,alpha,animated,animated_brake);
+            for(int k=0;k<4;k++) {
+                float offset=motion.phase[k]-(1-alpha)*motion.delta[k];
+                ai_wheel_matrices(&wheel,1,.3f+offset,.2f,&ride,reference,reference_brake);
+                for(int j=0;j<16;j++) {
+                    assert(fabsf(animated[k][j]-reference[k][j])<1e-6f);
+                    assert(fabsf(animated_brake[k][j]-brake[k][j])<1e-6f);
+                }
+            }
+        }
+        ai_wheel_matrices_motion(&wheel,1,.3f,.2f,&ride,NULL,.25f,animated,animated_brake);
+        assert(!memcmp(animated,actual,sizeof actual));
+        assert(!memcmp(animated_brake,brake,sizeof brake));
+    }
     /* With recorded faces the wheel hangs inward from them, wider with a wide kit, and the brake follows
        the wheel's marker with its outer side out. Neither side is mirrored. */
     {
@@ -455,7 +477,26 @@ static void test_source_wheel_visual_fit(void) {
     ai_wheel_matrices(&wheel,1,0,0,NULL,actual,brake);
     for(int i=0;i<4;i++)
         assert(fabsf(profile.ride+actual[i][14]-ai_body_ride(&profile,-.1f,&wheel,1)-.15f)<1e-6f);
+    float base=body_ride_height(profile.ride,-.1f,0);
+    assert(fabsf(legacy_body_ride(base,&wheel,1)-ai_body_ride(&profile,-.1f,&wheel,1))<1e-6f);
+    assert(legacy_body_ride(base,&wheel,0)==base);
+    const struct { int active,kind,stage1,mount; } cases[]={
+        {1,N2_RACE_DRAG,0,1}, {1,N2_RACE_DRIFT,0,1},
+        {1,N2_RACE_DRIFT,1,0}, {1,N2_RACE_DRAG,1,0},
+        {0,N2_RACE_DRAG,0,0}, {0,N2_RACE_DRIFT,0,0},
+        {1,N2_RACE_CIRCUIT,0,0}, {1,N2_RACE_CIRCUIT,1,0}
+    };
+    for(size_t i=0;i<sizeof cases/sizeof cases[0];i++) {
+        int mount=legacy_player_body_mount(cases[i].active,cases[i].kind,cases[i].stage1);
+        assert(mount==cases[i].mount);
+        float expected=cases[i].mount?base+wheel.ride_y-wheel.hub_body_z:base;
+        assert(fabsf(legacy_body_ride(base,&wheel,mount)-expected)<1e-6f);
+    }
     wheel=wheel_config_for("FITCAR",&profile,NULL,0,&source);assert(!source);
+    for(size_t i=0;i<sizeof cases/sizeof cases[0];i++)
+        assert(legacy_body_ride(base,&wheel,legacy_player_body_mount(cases[i].active,cases[i].kind,cases[i].stage1))==base);
+    assert(legacy_body_ride(base,&wheel,1)==base);
+    assert(legacy_body_ride(base,&wheel,0)==base);
     assert(ai_body_ride(&profile,-.1f,&wheel,1)==body_ride_height(.4f,-.1f,0));
     ai_wheel_matrices(&wheel,1,0,0,NULL,actual,brake);assert(actual[0][0]==1&&actual[0][5]==1&&actual[0][10]==1);
     assert(g_dbg.body_drop==0);
@@ -464,6 +505,203 @@ static void test_source_wheel_visual_fit(void) {
     assert(g_shake_vmax==CAM_SHAKE_DEFAULT_MPS);
     puts("stock wheel fit: authored mesh scale, unchanged hubs/brakes/physics, missing-source fallback PASS");
 }
+/* Exercise exact catalogue models using real archives and simulated GPU handles. */
+static uint64_t rim_geometry_hash(const N2Scene *scene) {
+    uint64_t h=UINT64_C(14695981039346656037);
+    for(int i=0;i<scene->count;i++) {
+        const N2Mesh *m=&scene->meshes[i];
+        const unsigned char *p=(const unsigned char *)m->verts;
+        for(size_t j=0;j<(size_t)m->nverts*5*sizeof(float);j++) h=(h^p[j])*UINT64_C(1099511628211);
+        h=(h^(unsigned)m->nverts)*UINT64_C(1099511628211);
+    }
+    return h;
+}
+static void test_rim_sizes(const char *root) {
+    char path[1024]; long glen=0,tlen=0;
+    car_archive_path(path,sizeof path,root,"WHEELS","GEOMETRY_BBS.BIN");
+    unsigned char *geometry=n2_read_file(path,&glen); assert(geometry && glen>0);
+    car_archive_path(path,sizeof path,root,"WHEELS","TEXTURES.BIN");
+    unsigned char *texture=n2_read_file(path,&tlen); assert(texture && tlen>0);
+    uint32_t keys[512]; int nk=n2_car_tex_keys(texture,tlen,keys,512); assert(nk>0);
+    CareerData *cd=calloc(1,sizeof *cd); assert(cd && cd_load(cd,root));
+    assert(cd_rim_outer(cd,"CIVIC")==24);
+    uint32_t models[3];
+    for(int i=0;i<3;i++) {
+        char name[64]; snprintf(name,sizeof name,"BBS_STYLE01_%d_24",16+i);
+        const CdVisualPart *part=cd_visual_part(cd,cd_hash(name));
+        CdRimIdentity identity;
+        assert(part && cd_rim_identity(part,&identity));
+        assert(!strcmp(identity.brand,"BBS") && identity.style==1 && identity.inner==16+i);
+        assert(part->slot==28 && part->group==cd_hash("BBS") && part->outer_radius==24 &&
+               part->inner_radius==16+i && part->model_a[0]);
+        models[i]=part->model_a[0];
+        for(int j=0;j<i;j++) assert(models[j]!=models[i]);
+    }
+    N2Scene scene={0}; GpuMesh *gm=NULL; int n=0,mode=-1; RhiTexture tex={0};
+    uint64_t fitted[3]; test_real_assets=1; test_stage=0;
+    for(int i=0;i<3;i++) {
+        assert(load_rim_style(geometry,glen,keys,nk,1,models[i],&scene,&gm,&n,
+                              texture,tlen,&tex,&mode,.35f));
+        assert(scene.count>0 && n==scene.count && gm && tex.id);
+        assert(live_buffers==n*3 && live_textures==1);
+        fitted[i]=rim_geometry_hash(&scene);
+        for(int j=0;j<i;j++) assert(fitted[i]!=fitted[j]);
+    }
+    N2Scene before=scene; GpuMesh *old_gm=gm; RhiTexture old_tex=tex;
+    int old_n=n,old_mode=mode,old_buffers=live_buffers; uint64_t old_hash=rim_geometry_hash(&scene);
+    /* Zero cannot request an exact model, so choose a key absent from the archive. */
+    uint32_t missing=1;
+    for(;;missing++) {
+        N2Scene probe={0};
+        ShowroomObject object={.key=missing,.walk={.scene=&probe,.exact_object=1,.keys=keys,.nkeys=nk}};
+        int walked=asset_chunks_walk(geometry,0,glen,showroom_load_object,&object);
+        int found=probe.count; n2_free_scene(&probe); assert(walked);
+        if(!found) break;
+        assert(missing!=UINT32_MAX);
+    }
+    for(int failure=0;failure<4;failure++) {
+        test_stage=failure==2?8:failure==3?10:0;
+        assert(!load_rim_style(geometry,glen,keys,nk,1,failure==0?missing:models[0],
+                               &scene,&gm,&n,failure==1?NULL:texture,failure==1?0:tlen,
+                               &tex,&mode,.35f));
+        assert(!memcmp(&scene,&before,sizeof scene) && rim_geometry_hash(&scene)==old_hash);
+        assert(gm==old_gm && n==old_n && tex.id==old_tex.id && mode==old_mode);
+        assert(handles[tex.id] && live_buffers==old_buffers && live_textures==1);
+    }
+    test_stage=0; test_real_assets=0;
+    test_free_scene_gpu(gm,n); n2_free_scene(&scene); test_destroy_texture(tex);
+    assert(!live_buffers && !live_textures);
+    free(cd); free(geometry); free(texture);
+    puts("RIM SIZES PASS: BBS CH 16/17/18 exact models, fitted geometry and rollback");
+}
+/* Keep the actual loaded carrier and face alive throughout garage previews. */
+static void test_spinner_preview_restore(const char *root,const CareerData *cd,
+                                         const unsigned char *geometry,long glen,
+                                         const unsigned char *texture,long tlen) {
+    const CdVisualPart *parts[2]={0}; CdRimIdentity identity[2]={0};
+    for(int i=0;i<cd->nvisual_part && !parts[1];i++) {
+        const CdVisualPart *p=cd->visual_part+i; CdRimIdentity a;
+        if(!p->spinner || !cd_rim_identity(p,&a))continue;
+        for(int j=i+1;j<cd->nvisual_part;j++) {
+            const CdVisualPart *q=cd->visual_part+j; CdRimIdentity b;
+            if(!q->spinner || !cd_rim_identity(q,&b))continue;
+            if(q->outer_radius==p->outer_radius && b.style==a.style &&
+               !strcmp(b.brand,a.brand) && b.inner!=a.inner) {
+                parts[0]=p; parts[1]=q; identity[0]=a; identity[1]=b; break;
+            }
+        }
+    }
+    assert(parts[0] && parts[1]);
+    GarageConfig fit[2]={0};
+    for(int i=0;i<2;i++) { fit[i].rim_style=identity[i].style; fit[i].rim_id=identity[i].index+1; }
+    assert(fit[0].rim_id!=fit[1].rim_id);
+    RimSet live={0},candidate={0}; RimPreview edit={0};
+    for(int cycle=0;cycle<3;cycle++) {
+        int which=cycle==0?0:1;
+        RimSet *set=cycle==0?&live:&candidate;
+        set->brand=1; set->style=fit[which].rim_style; set->id=fit[which].rim_id;
+        set->data=malloc(1); assert(set->data); set->len=1;
+        set->scene.count=set->scene.cap=1;
+        set->scene.meshes=calloc(1,sizeof *set->scene.meshes); assert(set->scene.meshes);
+        set->count=1; set->gpu=test_upload_scene(&set->scene); assert(set->gpu);
+        set->texture=(RhiTexture){new_handle(2)};
+        assert(spinner_load(&set->spinner,parts[which],root,texture,tlen,.35f,geometry,glen));
+        assert(set->spinner.spin_first>0 && set->spinner.spin_first<set->spinner.scene.count);
+        assert(set->spinner.gpu && handles[set->spinner.texture[0].id] && handles[set->spinner.texture[1].id]);
+        if(cycle==0)continue;
+        if(cycle==1) {
+            RimSet original=live;
+            rim_preview_apply(&live,&edit,&candidate,1);
+            assert(edit.valid && edit.fitted.data==original.data && edit.fitted.gpu==original.gpu);
+            assert(edit.fitted.spinner.gpu==original.spinner.gpu);
+            /* Failed save/Back must restore the parked set without loading anything. */
+            test_stage=10; GLuint next=next_handle;
+            RimSet empty={0}; RimSet *source=rim_preview_source(&edit,1,&fit[0],&empty);
+            assert(source==&edit.fitted && next_handle==next);
+            rim_preview_apply(&live,&edit,source,0);
+            assert(!edit.valid && live.data==original.data && live.gpu==original.gpu);
+            assert(live.texture.id==original.texture.id && live.spinner.gpu==original.spinner.gpu);
+            assert(live.spinner.texture[0].id==original.spinner.texture[0].id &&
+                   live.spinner.texture[1].id==original.spinner.texture[1].id && next_handle==next);
+            assert(handles[live.texture.id] && handles[live.spinner.texture[0].id] && handles[live.spinner.texture[1].id]);
+            test_stage=0;
+        } else {
+            rim_preview_apply(&live,&edit,&candidate,1);
+            assert(edit.valid);
+            /* A successive preview replaces only the candidate, retaining A. */
+            RimSet replacement={0};
+            RimSet *source=rim_preview_source(&edit,1,&fit[1],&replacement);
+            assert(source==&replacement);
+            replacement.data=malloc(1); assert(replacement.data); replacement.len=1;
+            assert(spinner_load(&replacement.spinner,parts[1],root,texture,tlen,.35f,geometry,glen));
+            rim_preview_apply(&live,&edit,&replacement,1);
+            assert(edit.valid && live.spinner.key==parts[1]->key);
+            rim_preview_end(&edit); /* successful Keep releases the parked original */
+            assert(!edit.valid && live.spinner.gpu);
+        }
+    }
+    rim_set_clear(&live); rim_preview_end(&edit);
+    assert(!live_buffers && !live_textures);
+}
+
+/* Both pieces of a spinner must be usable before the car can wear it. */
+static void test_spinner_sizes(const char *root) {
+    char path[1024]; long glen=0,tlen=0;
+    car_archive_path(path,sizeof path,root,"WHEELS","GEOMETRY_SPINNER.BIN");
+    unsigned char *geometry=n2_read_file(path,&glen);assert(geometry && glen>0);
+    car_archive_path(path,sizeof path,root,"WHEELS","TEXTURES.BIN");
+    unsigned char *texture=n2_read_file(path,&tlen);assert(texture && tlen>0);
+    CareerData *cd=calloc(1,sizeof *cd);assert(cd && cd_load(cd,root));
+    SpinnerWheel wheel={0};
+    CdVisualPart first={0};
+    test_real_assets=1;test_stage=0;
+    int rows=0,faces=0;
+    for(int i=0;i<cd->nvisual_part;i++) {
+        const CdVisualPart *part=&cd->visual_part[i];
+        if(part->slot!=28 || !part->spinner)continue;
+        if(!rows)first=*part;
+        assert(spinner_update(&wheel,part,root,texture,tlen,.35f,geometry,glen));
+        assert(wheel.key==part->key && wheel.spin_first>0 && wheel.spin_first<wheel.scene.count);
+        assert(wheel.gpu && handles[wheel.texture[0].id] && handles[wheel.texture[1].id]);
+        assert(live_textures==2 && live_buffers==3*wheel.scene.count);
+        float box[6];n2_mesh_bbox(wheel.scene.meshes,box);
+        assert(fabsf(.25f*(box[1]-box[0]+box[5]-box[4])-.35f)<1e-5f);
+        assert(wheel.scene.meshes->wheel_face>0 && isfinite(wheel.scene.meshes->wheel_brake));
+        for(int j=0;j<wheel.scene.count;j++) {
+            const N2Mesh *m=&wheel.scene.meshes[j];
+            assert(m->texkey==(j<wheel.spin_first ? cd_hash_continue(part->texture,"_WHEEL") :
+                                                   part->spinner_texture));
+            assert(m->nverts>0 && m->nidx>0);
+            for(int v=0;v<m->nverts;v++)for(int k=0;k<3;k++)assert(isfinite(m->verts[v*5+k]));
+        }
+        GpuMesh *same=wheel.gpu;
+        assert(spinner_update(&wheel,part,root,texture,tlen,.35f,NULL,0) && wheel.gpu==same);
+        rows++;faces+=wheel.scene.count-wheel.spin_first;
+    }
+    assert(rows>1 && wheel.key!=first.key);
+    GpuMesh *prior=wheel.gpu;
+    uint32_t key=wheel.key;
+    int prior_buffers=live_buffers;
+    /* A rejected model, texture or partial upload cannot disturb a fitted pair. */
+    for(int fail=0;fail<5;fail++) {
+        CdVisualPart bad=first;
+        if(fail==0)bad.model_a[1]=1;
+        if(fail==1)bad.spinner_texture=1;
+        float radius=.35f+.01f*fail;
+        test_stage=fail==2?7:fail==3?8:fail==4?10:0;
+        assert(!spinner_update(&wheel,&bad,root,texture,tlen,radius,geometry,glen));
+        assert(wheel.gpu==prior && wheel.key==key && wheel.radius==.35f);
+        assert(live_textures==2 && live_buffers==prior_buffers);
+    }
+    test_stage=0;
+    assert(spinner_update(&wheel,&first,root,texture,tlen,.35f,NULL,0));
+    spinner_clear(&wheel);
+    assert(!live_textures && !live_buffers);
+    test_spinner_preview_restore(root,cd,geometry,glen,texture,tlen);
+    test_real_assets=0;free(cd);free(geometry);free(texture);
+    printf("SPINNER SIZES PASS: %d pairs, %d face slices and five rollback cases\n",rows,faces);
+}
+
 int main(int argc,char **argv) {
     /* A rejected decode must preserve all three selectors without a reload. */
     CarSkinBinding original_skin=car_skin_current();
@@ -492,26 +730,26 @@ int main(int argc,char **argv) {
     const unsigned char archive[] = {0};
     N2Scene scene = {0}; GpuMesh *gm = NULL;
     int n = 0, mode = -1; RhiTexture tex = {0};
-    assert(load_rim_style(archive, 1, NULL, 0, 1, &scene, &gm, &n,
+    assert(load_rim_style(archive, 1, NULL, 0, 1, 0, &scene, &gm, &n,
                           archive, 1, &tex, &mode, .35f));
     for (int round = 0; round < 20; round++) {
         N2Scene before = scene; GpuMesh *old_gm = gm; RhiTexture old_tex = tex;
         int old_mode = mode;
         float vertices[20]; memcpy(vertices, scene.meshes[0].verts, sizeof vertices);
         for (test_stage = 1; test_stage <= 10; test_stage++) {
-            assert(!load_rim_style(archive, 1, NULL, 0, 2, &scene, &gm, &n,
+            assert(!load_rim_style(archive, 1, NULL, 0, 2, 0, &scene, &gm, &n,
                                    archive, 1, &tex, &mode, .35f));
             assert(!memcmp(&scene, &before, sizeof scene));
             assert(!memcmp(vertices, scene.meshes[0].verts, sizeof vertices));
             assert(gm == old_gm && tex.id == old_tex.id && mode == old_mode && n == 2);
             assert(live_buffers == 6 && live_textures == 1);
         }
-        assert(!load_rim_style(NULL, 0, NULL, 0, 2, &scene, &gm, &n,
+        assert(!load_rim_style(NULL, 0, NULL, 0, 2, 0, &scene, &gm, &n,
                                archive, 1, &tex, &mode, .35f));
-        assert(!load_rim_style(archive, 1, NULL, 0, 2, &scene, &gm, &n,
+        assert(!load_rim_style(archive, 1, NULL, 0, 2, 0, &scene, &gm, &n,
                                NULL, 0, &tex, &mode, .35f));
         test_stage = 0;
-        assert(load_rim_style(archive, 1, NULL, 0, round % 2 + 1, &scene, &gm, &n,
+        assert(load_rim_style(archive, 1, NULL, 0, round % 2 + 1, 0, &scene, &gm, &n,
                               archive, 1, &tex, &mode, .35f));
         assert(tex.id != old_tex.id && handles[old_tex.id] == 0);
         assert(live_buffers == 6 && live_textures == 1);
@@ -548,7 +786,11 @@ int main(int argc,char **argv) {
     }
     puts("body_kit_reload_test: PASS (rollback at 10 boundaries; 20 repeated preparations; cached textures retained)");
     test_vinyl_selection();
-    if(argc>2 && !strcmp(argv[2],"--vinyls")) {
+    if(argc>2 && !strcmp(argv[2],"--rim-sizes")) {
+        test_rim_sizes(argv[1]);
+    } else if(argc>2 && !strcmp(argv[2],"--spinner-sizes")) {
+        test_spinner_sizes(argv[1]);
+    } else if(argc>2 && !strcmp(argv[2],"--vinyls")) {
         test_vinyl_archives(argv[1]);
     } else if(argc>2 && !strcmp(argv[2],"--car-switches")) {
         test_car_switch_archive(argv[1]);

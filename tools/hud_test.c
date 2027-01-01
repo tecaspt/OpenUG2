@@ -96,6 +96,18 @@ static void test_retail_gauges(void) {
     assert(ha_retail_drag_nos_crop(2,1,256,0)==-9.0/256);
     assert(ha_retail_drag_nos_crop(.5,0,256,1)==.5);
     assert(ha_retail_drag_nos_crop(2,1,256,1)==.25);
+    assert(ha_retail_drag_heat_crop(0,256,0)==151.0/256);
+    assert(ha_retail_drag_heat_crop(.5,256,0)==78.0/256);
+    assert(ha_retail_drag_heat_crop(1,256,0)==5.0/256);
+    assert(ha_retail_drag_heat_crop(-1,256,0)==151.0/256);
+    assert(ha_retail_drag_heat_crop(2,256,0)==5.0/256);
+    assert(ha_retail_drag_heat_crop(0,256,1)==231.0/256);
+    assert(ha_retail_drag_heat_crop(.5,256,1)==128.0/256);
+    assert(ha_retail_drag_heat_crop(1,256,1)==25.0/256);
+    assert(ha_retail_drag_heat_crop(.5,110,0)==1 && ha_retail_drag_heat_crop(.5,50,1)==1);
+    assert(ha_retail_drag_heat_crop(.5,0,0)==1 && ha_retail_drag_heat_crop(.5,-1,1)==1);
+    assert(ha_retail_drag_heat_crop(NAN,256,0)==1 && ha_retail_drag_heat_crop(INFINITY,256,1)==1);
+    assert(ha_retail_drag_heat_crop(-INFINITY,256,0)==1);
     puts("  retail gauges and shift boundaries                     PASS");
 }
 

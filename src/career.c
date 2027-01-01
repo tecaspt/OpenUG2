@@ -8,9 +8,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CR_BUF_MAX 16384u
+#define CR_BUF_MAX (17u * 1024u)
+#define CR_TLV_RIM_BOUGHT 0x5250u
+#define CR_RIM_ROW (4u + CR_RIM_BOUGHT_BYTES)
+#define CR_TLV_BODY_BOUGHT 0x4250u  /* Optional extension, independent of the legacy schema number. */
 /* Maximum known TLV payloads plus the unknown-TLV buffer. */
-#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 8u + 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * CR_MAX_OWNED + 8u + 12u * CR_MAX_OWNED + 4096u)
+#define CR_B_MAX   (8u + 16u + 8u + 4u * CD_MAX_STAGES + 12u + 8u * CD_MAX_SMS + 8u + 48u * CR_MAX_OWNED + 8u + 88u * CR_MAX_OWNED + 8u + 24u + 8u + 4u * CD_MAX_RACES * 2u + 8u + 32u + 8u + 16u + 8u + 4u + 32u * CR_MAX_OWNED + 8u + 64u * CR_MAX_OWNED + 8u + 4u * CD_VISUAL_SLOTS * CR_MAX_OWNED + 8u + CD_MAX_STAGES + 8u + 4u * CD_UNIQUE_OPPORTUNITIES + 2u * CR_MAX_OWNED + 8u + 205u * CR_MAX_OWNED + 8u + 6u * CD_MAX_STAGES + 8u + 8u + 4u * CR_ACTIVE_MAX + 8u + 4u * CD_MAX_SHOPS + 8u + 4u * (CR_DECAL_ZONES + CR_DECAL_SLOTS) * CR_MAX_OWNED + 8u + 12u * CR_MAX_OWNED + 12u + CR_BODY_BOUGHT_BYTES * CR_MAX_OWNED + 12u + CR_RIM_ROW * CR_MAX_OWNED + 4096u)
+typedef char CrFitsContainer[(ST_CONTAINER_HEADER + 8u + CR_B_MAX <= CR_BUF_MAX) ? 1 : -1];
 
 /* ---- lookups (static; no dependency on career_data.c) ---- */
 static int find_race(const CareerData *cd, uint32_t hash)
@@ -981,6 +985,73 @@ static const CdVisualPart *body_part(const CareerData *cd, const char *car, int 
     return cd_visual_part(cd, cd_hash(name));
 }
 static int unlock_ok(const CareerState *s, const CareerData *cd, uint32_t id, int lvl, int pass_stage);
+/* Career purchases belong to a car, independently of its fitted parts (0x521be0).
+ * Version 1 uses the two-digit number in the model name. Keep the groups in save
+ * order. A model and its carbon version, or different libraries, can share a number. */
+enum {
+    BP_FRONT, BP_REAR, BP_SKIRT, BP_HOOD, BP_HEADLIGHT, BP_TAILLIGHT, BP_CARBON_HOOD,
+    BP_SPOILER, BP_SPOILER_HATCH, BP_SPOILER_SUV, BP_EXHAUST, BP_ROOF, BP_DUAL, BP_OFFSET, BP_COUNT
+};
+typedef char CrBodyGroupsFit[(BP_COUNT * 100 == 8 * CR_BODY_BOUGHT_BYTES) ? 1 : -1];
+static int body_bit(int slot, int value)
+{
+    if (value >= 2 && value <= 100) {
+        if (slot == N2_PART_FRONT) return BP_FRONT * 100 + value - 1;
+        if (slot == N2_PART_REAR) return BP_REAR * 100 + value - 1;
+        if (slot == N2_PART_SKIRT) return BP_SKIRT * 100 + value - 1;
+    } else if (value >= 102 && value <= 200) {
+        if (slot == N2_PART_HOOD) return BP_HOOD * 100 + value - 101;
+        if (slot == N2_PART_HEADLIGHT) return BP_HEADLIGHT * 100 + value - 101;
+        if (slot == N2_PART_TAILLIGHT) return BP_TAILLIGHT * 100 + value - 101;
+    } else if (value >= 1000 && value <= 5299) {
+        int library = value / 1000, model = value % 1000;
+        if (slot == N2_PART_SPOILER && library <= 3 && model < 100)
+            return (BP_SPOILER + library - 1) * 100 + model;
+        if (slot == N2_PART_EXHAUST && library == 4 && model < 100) return BP_EXHAUST * 100 + model;
+        if (slot == N2_PART_SCOOP && library == 5) return BP_ROOF * 100 + model;
+    }
+    return -1;
+}
+
+static int body_paid(const CareerState *s, int bit)
+{
+    return bit >= 0 && (s->body_bought[s->active][bit / 8] & (1u << (bit % 8)));
+}
+static void remember_body(CareerState *s, int bit)
+{
+    if (bit >= 0) s->body_bought[s->active][bit / 8] |= (uint8_t)(1u << (bit % 8));
+}
+
+static int visual_hood_style(const char *car, const CdVisualPart *part);
+static int hood_bit(const CareerState *s, const CdVisualPart *part)
+{
+    if (!part || !part->level || part->level > 3) return -1;
+    int style = visual_hood_style(s->owned[s->active], part);
+    return style ? (part->carbon ? BP_CARBON_HOOD : BP_HOOD) * 100 + style : -1;
+}
+
+static void remember_model(CareerState *s, const CareerData *cd, int slot, int value)
+{
+    int bit = body_bit(slot, value), category = 0;
+    if (bit < 0 || body_paid(s, bit)) return;
+    const CdVisualPart *row = body_part(cd, s->owned[s->active], slot, value, NULL, &category);
+    if (row && row->level && row->level <= 3) remember_body(s, bit);
+}
+
+static int body_config_value(const CareerState *s, const CareerData *cd, const GarageConfig *now, int slot)
+{
+    if (!now || !cd || slot < 0 || slot >= N2_PART_COUNT) return 0;
+    if (now->car.parts[slot] || slot > N2_PART_HOOD) return now->car.parts[slot];
+    if (slot == N2_PART_HOOD && now->car.hood_style > 0 && now->car.hood_style < 100)
+        return 101 + now->car.hood_style;
+    if (now->car.body_kit <= 0 || now->car.body_kit > 99) return 1;
+    int category = 0, kit = now->car.body_kit + 1;
+    return body_part(cd, s->owned[s->active], slot, kit, NULL, &category) ? kit : 1;
+}
+int cr_body_model_value(const CareerState *s, const CareerData *cd, int slot)
+{
+    return body_config_value(s, cd, cr_car_config(s), slot);
+}
 int cr_body_offer(const CareerState *s, const CareerData *cd, int slot, int value,
                   const char *brand, CrVisualOffer *out)
 {
@@ -992,38 +1063,252 @@ int cr_body_offer(const CareerState *s, const CareerData *cd, int slot, int valu
     if (slot == GARAGE_RIM)
         out->installed = !strcmp(now->rim_brand[0] ? now->rim_brand : "NFSU", brand && brand[0] ? brand : "NFSU") &&
                          (now->rim_brand[0] ? now->rim_style : 1) == value;
+    else if (slot >= N2_PART_FRONT && slot <= N2_PART_HOOD && value > 0)
+        out->installed = cr_body_model_value(s, cd, slot) == value;
     else if (slot >= 0 && slot < N2_PART_COUNT)
         out->installed = now->car.parts[slot] == value || (now->car.parts[slot] < 2 && value < 2);
+    /* A split hood in an older save may have been fitted from either menu. */
+    if (slot == N2_PART_HOOD && row && row->key == s->extra_visual[s->active][9]) {
+        out->installed = 1;
+        return 1;
+    }
+    /* Carbon and split hoods take the same fitted slot as the ordinary hood (0x566da5).
+     * The covered row is already owned, but can still be selected to remove the override. */
+    if (slot == N2_PART_HOOD && out->installed && s->extra_visual[s->active][9]) {
+        out->installed = 0;
+        return row != NULL;
+    }
     if (!row) return 0;
     /* 0x514280-0x5142dd price and 0x5153a2 gate, as for the other visual parts. */
     if (row->level > 3) out->open = out->installed;
-    else {
+    else if (row->level) {
         int u = cd_find_ulk(cd, (uint32_t)category);
         out->open = unlock_ok(s, cd, (uint32_t)category, row->level, 0);
         int16_t price = u < 0 ? 0 : (int16_t)cd->ulk[u].l[row->level - 1].b;
-        if (price > 0) out->price = price;
+        if (price > 0 && !body_paid(s, body_bit(slot, value))) out->price = price;
     }
     return 1;
 }
 /* Cost of the slots that differ from the installed car, or a CR_PERF_E_* code. */
+/* 0x546520 builds these two menus. The three SUV rows have the SUV flag
+ * at +0x88a and are the only cars with a 32 or 34 inch outer diameter. */
+static const char *const car_rim_brands[] = {
+    "5ZIGEN", "AVUS", "BBS", "ENKEI", "GIANELLE", "KONIG", "LEXANI", "LOWENHART",
+    "MOMO", "OZ", "NFSU", "RACINGHART", "ROTA", "VOLK", "WORK", "STOCK"
+};
+static const char *const suv_rim_brands[] = {
+    "DONZ", "FOXX", "GIANELLE", "GIOVANNA", "KAIZER", "OZ", "NFSU", "DAVIN", "WELDWHEEL", "STOCK"
+};
+static int rim_brands(int outer, const char *const **names)
+{
+    if (outer == 32 || outer == 34) {
+        *names = suv_rim_brands;
+        return (int)(sizeof suv_rim_brands / sizeof *suv_rim_brands);
+    }
+    if (outer < 23 || outer > 26) return 0;
+    *names = car_rim_brands;
+    return (int)(sizeof car_rim_brands / sizeof *car_rim_brands);
+}
+static int rim_brand_index(int outer, const char *brand)
+{
+    const char *const *names = NULL;
+    int count = rim_brands(outer, &names);
+    for (int i = 0; i + 1 < count; ++i)
+        if (!strcmp(brand, names[i])) return i;
+    return -1;
+}
+
+static int rim_stock(const GarageConfig *c)
+{
+    return !c->rim_id && (!c->rim_brand[0] || (!strcmp(c->rim_brand, "NFSU") && c->rim_style == 1));
+}
+static int same_rims(const GarageConfig *a, const GarageConfig *b)
+{
+    return (rim_stock(a) && rim_stock(b)) || (a->rim_id == b->rim_id &&
+        a->rim_style == b->rim_style && !strcmp(a->rim_brand, b->rim_brand));
+}
+
+/* A saved index on its own is insufficient. Verify the actual model, its
+ * dimensions and brand before passing a key to the renderer or checkout. */
+static const CdVisualPart *rim_lookup(const CareerData *cd, int outer, unsigned id, CdRimIdentity *rim)
+{
+    if (!id || id > CD_RIM_COUNT || !cd_rim_for_index(outer, (int)id - 1, rim)) return NULL;
+    const CdVisualPart *part = cd_visual_part(cd, rim->key);
+    if (!part || part->slot != 28 || !part->model_a[0] || !part->level || part->level > 4 ||
+        part->group != cd_hash(rim->brand) || part->inner_radius != rim->inner ||
+        part->outer_radius != outer) return NULL;
+    return part;
+}
+
+const CdVisualPart *cr_rim_part(const CareerData *cd, const char *car, const GarageConfig *c)
+{
+    if (!c || !c->rim_id || !memchr(c->rim_brand, 0, sizeof c->rim_brand)) return NULL;
+    CdRimIdentity rim;
+    const CdVisualPart *part = rim_lookup(cd, cd_rim_outer(cd, car), c->rim_id, &rim);
+    return part && !strcmp(rim.brand, c->rim_brand) && rim.style == c->rim_style ? part : NULL;
+}
+
+int cr_rim_price(const CareerData *cd, const CdVisualPart *part)
+{
+    if (!cd || !part || part->slot != 28 || !part->level || part->level > 3) return 0;
+    int u = cd_find_ulk(cd, part->spinner ? 33 : 13);
+    int16_t price = u < 0 ? 0 : (int16_t)cd->ulk[u].l[part->level - 1].b;
+    return price > 0 ? price : 0;
+}
+
+static int rim_eligible(const CareerState *s, const CareerData *cd, int outer,
+                        const CdVisualPart *part, int index, CrVisualOffer *out)
+{
+    int car = s->active;
+    if (s->rim_outer[car] && s->rim_outer[car] != outer) return 0;
+    int paid = !!(s->rim_bought[car][index / 8] & (1u << (index % 8)));
+    uint32_t spinner = s->extra_visual[car][31];
+    *out = (CrVisualOffer){.part = part, .installed = spinner ? part->spinner && spinner == part->key :
+                           s->config[car].rim_id == index + 1};
+    /* 0x51553d checks the exact row before the stage gate. A grade-four
+     * award is never unlocked by a stage alone (0x515360). */
+    if (paid || out->installed) out->open = 1;
+    else if (part->level && part->level <= 3) {
+        out->open = unlock_ok(s, cd, part->spinner ? 33 : 13, part->level, 0);
+        out->price = cr_rim_price(cd, part);
+    }
+    return 1;
+}
+
+int cr_rim_offer(const CareerState *s, const CareerData *cd, unsigned id, CrVisualOffer *out)
+{
+    if (!s || !cd || !out || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    *out = (CrVisualOffer){0};
+    int outer = cd_rim_outer(cd, s->owned[s->active]);
+    if (!id) {
+        out->installed = !s->extra_visual[s->active][31] && rim_stock(&s->config[s->active]);
+        out->open = 1;
+        return 1;
+    }
+    CdRimIdentity rim;
+    const CdVisualPart *part = rim_lookup(cd, outer, id, &rim);
+    if (!part || part->spinner || rim_brand_index(outer, rim.brand) < 0) return 0;
+    return rim_eligible(s, cd, outer, part, rim.index, out);
+}
+
+/* The dedicated Specialties browser uses the same slot-29 ownership map
+ * as regular rims. Both the carrier and the rotating model must exist. */
+int cr_spinner_offer(const CareerState *s, const CareerData *cd, unsigned id, CrVisualOffer *out)
+{
+    if (!s || !cd || !out || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    *out = (CrVisualOffer){0};
+    int outer = cd_rim_outer(cd, s->owned[s->active]);
+    CdRimIdentity rim;
+    const CdVisualPart *part = rim_lookup(cd, outer, id, &rim);
+    if (!part || !part->spinner || strcmp(rim.brand, "SPINNER") || !part->model_a[1] ||
+        !part->texture || !part->spinner_texture) return 0;
+    return rim_eligible(s, cd, outer, part, rim.index, out);
+}
+
+int cr_spinner_catalogue(const CareerState *s, const CareerData *cd, GarageRims *r, CrRimBrands *brands)
+{
+    if (!s || !cd || !r || !brands || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
+        !cd_rim_outer(cd, s->owned[s->active])) return 0;
+    CrVisualOffer offers[CR_VIS_MAX_OFFERS];
+    int n = cr_visual_offers(s, cd, CR_VIS_SPECIALTY, 31, offers);
+    if (!n || n > GARAGE_MAX_RIMS) return 0;
+    *brands = (CrRimBrands){.count = 1, .name = {"SPINNER"}};
+    for (int i = 0; i < n; ++i) {
+        CdRimIdentity rim;
+        if (!cd_rim_identity(offers[i].part, &rim)) return 0;
+        r->options[i] = (GarageRimOption){.brand = "SPINNER", .style = rim.style, .rim_id = rim.index+1};
+    }
+    r->count = n;
+    return 1;
+}
+
+int cr_rim_catalogue(const CareerState *s, const CareerData *cd, GarageRims *r, CrRimBrands *brands)
+{
+    if (!s || !cd || !r || !brands || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    int outer = cd_rim_outer(cd, s->owned[s->active]);
+    const char *const *names = NULL;
+    int n = rim_brands(outer, &names);
+    if (!n || n > CR_RIM_BRANDS) return 0;
+    /* The data reader sorts by key. Restore the authored order within each
+     * brand (0x55f3ad), including separate sizes with the same display name. */
+    struct Entry { uint16_t order, id; uint8_t brand, style; } rows[GARAGE_MAX_RIMS];
+    int count = 0;
+    for (int j = 0; j < cd->nvisual_part; ++j) {
+        const CdVisualPart *part = &cd->visual_part[j];
+        CdRimIdentity rim;
+        if (part->slot != 28 || part->spinner || part->outer_radius != outer || !part->model_a[0] ||
+            !cd_rim_identity(part, &rim)) continue;
+        int b = rim_brand_index(outer, rim.brand);
+        CrVisualOffer offer;
+        if (b < 0 || !rim_eligible(s, cd, outer, part, rim.index, &offer) || !offer.open) continue;
+        if (cd_visual_part(cd, part->key) != part || count >= GARAGE_MAX_RIMS - 1) return 0;
+        int at = count++;
+        while (at && (rows[at - 1].brand > b ||
+                      (rows[at - 1].brand == b && rows[at - 1].order > part->order))) {
+            rows[at] = rows[at - 1];
+            --at;
+        }
+        rows[at] = (struct Entry){part->order, (uint16_t)(rim.index + 1), (uint8_t)b, (uint8_t)rim.style};
+    }
+    brands->count = n;
+    int pos = 0;
+    for (int b = 0; b < n; ++b) {
+        brands->name[b] = names[b];
+        brands->start[b] = pos;
+        while (pos < count && rows[pos].brand == b) {
+            GarageRimOption *p = &r->options[pos];
+            *p = (GarageRimOption){.style = rows[pos].style, .rim_id = rows[pos].id};
+            snprintf(p->brand, sizeof p->brand, "%s", names[b]);
+            ++pos;
+        }
+    }
+    /* Stock keeps the existing host sentinel. The real NFSU style 1 wheels
+     * always have a nonzero id, including when their name matches the sentinel. */
+    r->options[pos] = (GarageRimOption){.brand = "NFSU", .style = 1};
+    r->count = pos + 1;
+    return 1;
+}
+
+static int config_valid(const GarageConfig *c);
 int cr_body_cost(const CareerState *s, const CareerData *cd, const GarageConfig *c)
 {
+    const GarageConfig *old = cr_car_config(s);
+    if (!old || !cd || !config_valid(c)) return CR_PERF_E_ARG;
     int cost = 0;
     CrVisualOffer offer;
-    for (int i = 0; i < N2_PART_COUNT; i++)
-        if (cr_body_offer(s, cd, i, c->car.parts[i], NULL, &offer) && !offer.installed) {
-            if (!offer.open) return CR_PERF_E_LOCKED;
-            cost += offer.price;
-        }
-    if (cr_body_offer(s, cd, GARAGE_RIM, c->rim_style, c->rim_brand, &offer) && !offer.installed) {
+    for (int i = 0; i < N2_PART_COUNT; i++) {
+        /* Changing a kit or a legacy hood style can replace a part with no explicit override. */
+        int value = body_config_value(s, cd, c, i);
+        if (value == cr_body_model_value(s, cd, i) || !cr_body_offer(s, cd, i, value, NULL, &offer)) continue;
+        /* Leave a split hood fitted in an older save alone. Only Specialty can install one. */
+        if (i == N2_PART_HOOD && offer.part->variant == 5) return CR_PERF_E_LOCKED;
+        if (offer.installed) continue;
         if (!offer.open) return CR_PERF_E_LOCKED;
         cost += offer.price;
+    }
+    if (!same_rims(old, c)) {
+        const char *car = s->owned[s->active];
+        if (c->rim_id) {
+            const CdVisualPart *p = cr_rim_part(cd, car, c);
+            if (!p || !(p->spinner ? cr_spinner_offer(s, cd, c->rim_id, &offer) :
+                                    cr_rim_offer(s, cd, c->rim_id, &offer))) return CR_PERF_E_ARG;
+            if (!offer.open) return CR_PERF_E_LOCKED;
+            cost += offer.price;
+        } else if (!rim_stock(c)) {
+            /* With the car data available, a new purchase must specify a size.
+             * An unchanged legacy fit is still valid for unrelated work. */
+            if (cd_rim_outer(cd, car)) return CR_PERF_E_ARG;
+            if (cr_body_offer(s, cd, GARAGE_RIM, c->rim_style, c->rim_brand, &offer) && !offer.installed) {
+                if (!offer.open) return CR_PERF_E_LOCKED;
+                cost += offer.price;
+            }
+        }
     }
     return cost > s->bank ? CR_PERF_E_FUNDS : cost;
 }
 const GarageConfig *cr_car_config(const CareerState *s)
 {
-    return s && s->nowned && s->active < s->nowned ? &s->config[s->active] : NULL;
+    return s && s->active < s->nowned && s->active < CR_MAX_OWNED ? &s->config[s->active] : NULL;
 }
 static int config_valid(const GarageConfig *c)
 {
@@ -1032,7 +1317,7 @@ static int config_valid(const GarageConfig *c)
         c->car.spoiler_style < 0 || c->car.spoiler_style > 999 ||
         c->car.wheel_style_id < 0 || c->car.wheel_style_id > 999 ||
         !memchr(c->rim_brand, 0, sizeof c->rim_brand) || c->rim_style < 0 || c->rim_style > 999) return 0;
-    if (!c->rim_brand[0] && c->rim_style) return 0;
+    if ((!c->rim_brand[0] && (c->rim_style || c->rim_id)) || c->rim_id > CD_RIM_COUNT) return 0;
     for (const char *p = c->rim_brand; *p; p++)
         if (!((*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
     for (int i = 0; i < N2_PART_COUNT; i++) if (c->car.parts[i] < 0 || c->car.parts[i] > 5999) return 0;
@@ -1041,22 +1326,49 @@ static int config_valid(const GarageConfig *c)
 static void clear_hood_decals(CareerState *s);
 int cr_shop_install(CareerState *s, const CareerData *cd, int shop, const GarageConfig *c)
 {
+    return cr_shop_install_part(s, cd, shop, c, -1);
+}
+int cr_shop_install_part(CareerState *s, const CareerData *cd, int shop, const GarageConfig *c, int slot)
+{
     const GarageConfig *old = cr_car_config(s);
     if (!old || !config_valid(c) || !cr_shop_open(s, cd, shop)) return ST_E_ARG;
     int type = cd->shop[shop].type;
+    int rims_changed = !same_rims(old, c);
+    const CdVisualPart *wheel = (rims_changed || slot == GARAGE_RIM) && c->rim_id ?
+                                cr_rim_part(cd, s->owned[s->active], c) : NULL;
+    int spinner = wheel && wheel->spinner;
+    if (spinner && (type != CD_SHOP_SPECIALTY || slot != GARAGE_RIM)) return ST_E_ARG;
+    if (slot >= 0 && !spinner && !cr_shop_slot(type, slot)) return ST_E_ARG;
     if (!cr_shop_slot(type, GARAGE_KIT) && old->car.body_kit != c->car.body_kit) return ST_E_ARG;
     if (!cr_shop_slot(type, N2_PART_HOOD) && old->car.hood_style != c->car.hood_style) return ST_E_ARG;
     if (!cr_shop_slot(type, N2_PART_SPOILER) && old->car.spoiler_style != c->car.spoiler_style) return ST_E_ARG;
-    if (!cr_shop_slot(type, GARAGE_RIM) && (old->car.wheel_style_id != c->car.wheel_style_id ||
-        strcmp(old->rim_brand[0]?old->rim_brand:"NFSU", c->rim_brand[0]?c->rim_brand:"NFSU") ||
-        (old->rim_brand[0]?old->rim_style:1) != (c->rim_brand[0]?c->rim_style:1))) return ST_E_ARG;
+    if (!cr_shop_slot(type, GARAGE_RIM) &&
+        (old->car.wheel_style_id != c->car.wheel_style_id || (rims_changed && !spinner)))
+        return ST_E_ARG;
+    if (rims_changed && slot >= 0 && slot != GARAGE_RIM) return ST_E_ARG;
     for (int i = 0; i < N2_PART_COUNT; i++)
-        if (!cr_shop_slot(type, i) && old->car.parts[i] != c->car.parts[i]) return ST_E_ARG;
+        if ((spinner || !cr_shop_slot(type, i)) && old->car.parts[i] != c->car.parts[i]) return ST_E_ARG;
     int cost = cr_body_cost(s, cd, c);
     if (cost < 0) return ST_E_ARG;
     s->bank -= cost;
+    /* Both shops write the same axle pair (0x55c25e). Keep paint and history. */
+    if (rims_changed || slot == GARAGE_RIM) s->extra_visual[s->active][31] = spinner ? wheel->key : 0;
+    if (rims_changed && c->rim_id) {
+        int index = c->rim_id - 1;
+        s->rim_outer[s->active] = (uint8_t)cd_rim_outer(cd, s->owned[s->active]);
+        s->rim_bought[s->active][index / 8] |= (uint8_t)(1u << (index % 8));
+    }
+    /* On the first change in an old save we still know the parts it came in wearing. */
+    for (int i = 0; i < N2_PART_COUNT; i++) {
+        int before = cr_body_model_value(s, cd, i), after = body_config_value(s, cd, c, i);
+        if (before == after) continue;
+        remember_model(s, cd, i, before);
+        remember_model(s, cd, i, after);
+    }
     if (old->car.parts[N2_PART_HOOD] != c->car.parts[N2_PART_HOOD] ||
-        old->car.hood_style != c->car.hood_style) {
+        old->car.hood_style != c->car.hood_style ||
+        (slot == N2_PART_HOOD && s->extra_visual[s->active][9])) {
+        remember_body(s, hood_bit(s, cd_extra_visual_part(cd, 9, s->extra_visual[s->active][9])));
         s->extra_visual[s->active][9] = 0;
         clear_hood_decals(s);
     }
@@ -1151,6 +1463,9 @@ int cr_lot_buy(CareerState *s, const CareerData *cd, const char *const *inst, in
     memset(&s->config[new_slot], 0, sizeof s->config[new_slot]);
     memset(s->perf[new_slot], 0, sizeof s->perf[new_slot]);
     memset(s->perf_bought[new_slot], 0, sizeof s->perf_bought[new_slot]);
+    memset(s->body_bought[new_slot], 0, sizeof s->body_bought[new_slot]);
+    s->rim_outer[new_slot] = 0;
+    memset(s->rim_bought[new_slot], 0, sizeof s->rim_bought[new_slot]);
     memset(s->paint[new_slot], 0, sizeof s->paint[new_slot]);
     memset(s->vinyl[new_slot], 0, sizeof s->vinyl[new_slot]);
     memset(s->extra_visual[new_slot], 0, sizeof s->extra_visual[new_slot]);
@@ -1554,6 +1869,30 @@ int cr_vinyl_buy(CareerState *s, const CareerData *cd, int shop, int layer, cons
 
 static uint8_t *tlv(uint8_t *p, unsigned tag, uint32_t len) { p16(p, tag); p16(p + 2, 0); p32(p + 4, len); return p + 8; }
 
+/* Wheel ownership belongs to the exact size on one car. An older writer can
+ * keep this extension verbatim while changing the brand/style in tag 6. */
+static int rim_history_valid(const CareerState *s, int car, CdRimIdentity *fitted)
+{
+    const GarageConfig *c = &s->config[car];
+    const uint8_t *paid = s->rim_bought[car];
+    int outer = s->rim_outer[car];
+    int any = 0;
+    *fitted = (CdRimIdentity){0};
+    for (int i = 0; i < CR_RIM_BOUGHT_BYTES; ++i) any |= paid[i];
+    if (!outer) return !any && !c->rim_id;
+    if (!any || !((outer >= 23 && outer <= 26) || outer == 32 || outer == 34)) return 0;
+    if (outer == 34) {
+        /* Only the first position of a size group exists for a 26-inch wheel. */
+        for (int i = 0; i < CD_RIM_COUNT; ++i)
+            if (i % 3 && (paid[i / 8] & (1u << (i % 8)))) return 0;
+    }
+    if (c->rim_id) {
+        int index = c->rim_id - 1;
+        if (!cd_rim_for_index(outer, index, fitted) || !(paid[index / 8] & (1u << (index % 8)))) return 0;
+    }
+    return 1;
+}
+
 size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
 {
     uint8_t a[8], b[CR_B_MAX], *p = b;
@@ -1570,6 +1909,7 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
         uint32_t len = g32(s->extra + pos + 4);
         if (len > s->nextra - pos - 8) return 0;
         if (g16(s->extra + pos) == 19) old_tag19 = 1;
+        if (g16(s->extra + pos) == CR_TLV_BODY_BOUGHT || g16(s->extra + pos) == CR_TLV_RIM_BOUGHT) return 0;
         pos += 8u + len;
     }
     if (old_tag19 && have_decals) return 0;
@@ -1604,7 +1944,10 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
         p32(p + 8, c->car.spoiler_style); p32(p + 12, c->car.wheel_style_id);
         for (int j = 0; j < N2_PART_COUNT; j++) p32(p + 16 + 4*j, c->car.parts[j]);
         memset(p + 60, 0, 24); memcpy(p + 60, c->rim_brand, strlen(c->rim_brand));
-        p32(p + 84, c->rim_style);
+        /* Older readers recognize only two NFSU styles. Give them the same
+         * fallback they would save, keeping the real size in the extension. */
+        int alias = c->rim_id && !strcmp(c->rim_brand, "NFSU") && c->rim_style > 2;
+        p32(p + 84, alias ? 1 : c->rim_style);
     }
     p = tlv(p, 7, 48u * s->nowned);
     for (i = 0; i < s->nowned; i++, p += 48) {
@@ -1714,7 +2057,37 @@ size_t cr_serialize(const CareerState *s, uint8_t *out, size_t cap)
         p = tlv(p, 20, 12u * s->nowned);
         for (i = 0; i < s->nowned; i++) for (int j = 0; j < 3; j++, p += 4) p32(p, s->perf_bought[i][j]);
     }
+    /* The garage only appends cars. Omit trailing empty rows to keep older readers' opaque
+     * storage free. Record even the currently fitted purchase, which an older build can replace. */
+    unsigned rows = s->nowned;
+    const uint8_t empty[CR_BODY_BOUGHT_BYTES] = {0};
+    while (rows && !memcmp(s->body_bought[rows - 1], empty, sizeof empty)) --rows;
+    if (rows) {
+        unsigned bytes = rows * CR_BODY_BOUGHT_BYTES;
+        p = tlv(p, CR_TLV_BODY_BOUGHT, 4u + bytes);
+        p[0] = 1; p[1] = (uint8_t)rows; p[2] = p[3] = 0;
+        memcpy(p + 4, s->body_bought, bytes);
+        p += 4u + bytes;
+    }
     if (s->outrun_result_seen > 1) return 0;
+    unsigned rim_rows = 0;
+    for (i = 0; i < s->nowned; ++i) {
+        CdRimIdentity fit;
+        const GarageConfig *c = &s->config[i];
+        if (!rim_history_valid(s, i, &fit) ||
+            (c->rim_id && (strcmp(c->rim_brand, fit.brand) || c->rim_style != fit.style))) return 0;
+        if (s->rim_outer[i]) rim_rows = (unsigned)i + 1;
+    }
+    if (rim_rows) {
+        p = tlv(p, CR_TLV_RIM_BOUGHT, 4u + rim_rows * CR_RIM_ROW);
+        p[0] = 1; p[1] = (uint8_t)rim_rows; p[2] = p[3] = 0;
+        p += 4;
+        for (unsigned j = 0; j < rim_rows; ++j, p += CR_RIM_ROW) {
+            p[0] = s->rim_outer[j]; p[1] = 0;
+            p16(p + 2, s->config[j].rim_id);
+            memcpy(p + 4, s->rim_bought[j], CR_RIM_BOUGHT_BYTES);
+        }
+    }
     /* The unknown-TLV buffer is the only path whose length is not derived from a count that is
      * itself bounded above (nrec, nowned, nsms all are). nextra can only be non-zero in a state
      * that was cr_parse()d from a file a newer writer produced, but the bound is still checked
@@ -1736,6 +2109,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     size_t pos = 0;
     int have_sponsor = 0, have_sms = 0, have_owned = 0, config_count = -1, perf_count = -1, vinyl_count = -1;
     int visual_count = -1, have_outrun = 0, tuning_count = -1, decal_count = -1, bought_count = -1;
+    int body_rows = 0, rim_rows = 0;
     int rc = st_container_parse(buf, len, &v);
     if (rc != ST_OK) return ST_E_CORRUPT;
     if (v.size_a < 8 || g32(v.a) != CR_MAGIC) return ST_E_CORRUPT;
@@ -1786,7 +2160,7 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                 if (n ? d[1] >= n : d[1] != 0) return ST_E_CORRUPT;
                 t.nowned = (uint8_t)n; t.active = d[1]; t.region = d[2];
                 for (i = 0; i < n; i++) { memcpy(t.owned[i], d + 4 + 32 * i, 31); t.owned[i][31] = 0; }
-                have_owned = 1;
+                ++have_owned;
             }
             break;
         case 6:
@@ -1799,8 +2173,9 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                 c->car.spoiler_style = (int32_t)g32(q + 8); c->car.wheel_style_id = (int32_t)g32(q + 12);
                 for (int j = 0; j < N2_PART_COUNT; j++) c->car.parts[j] = (int32_t)g32(q + 16 + 4*j);
                 memcpy(c->rim_brand, q + 60, 24); c->rim_style = (int32_t)g32(q + 84);
-                /* Older saves could hold a unique rim that no wheel archive has. */
-                if (!strncmp(c->rim_brand, "NFSU", sizeof c->rim_brand) && c->rim_style > 2) c->rim_style = 1;
+                /* Preserve the legacy normalization of out-of-range NFSU styles.
+                 * Resolve ordinary style numbers after both tags have loaded. */
+                if (!strncmp(c->rim_brand, "NFSU", sizeof c->rim_brand) && c->rim_style > 999) c->rim_style = 999;
                 if (!config_valid(c)) return ST_E_CORRUPT;
             }
             break;
@@ -1920,6 +2295,28 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
                 for (int j = 0; j < CR_DECAL_SLOTS; j++, d += 4) t.decal_colour[i][j] = g32(d);
             }
             break;
+        case CR_TLV_RIM_BOUGHT:
+            if (rim_rows || l < 4 || g16(v.b + pos + 2)) return ST_E_CORRUPT;
+            if (d[0] != 1) return ST_E_INCOMPATIBLE;
+            if (!d[1] || d[1] > CR_MAX_OWNED || d[2] || d[3] ||
+                l != 4u + d[1] * CR_RIM_ROW) return ST_E_CORRUPT;
+            rim_rows = d[1];
+            for (int i = 0; i < rim_rows; ++i) {
+                const uint8_t *row = d + 4 + i * CR_RIM_ROW;
+                if (row[1]) return ST_E_CORRUPT;
+                t.rim_outer[i] = row[0];
+                t.config[i].rim_id = g16(row + 2);
+                memcpy(t.rim_bought[i], row + 4, CR_RIM_BOUGHT_BYTES);
+            }
+            break;
+        case CR_TLV_BODY_BOUGHT:
+            if (body_rows || l < 4) return ST_E_CORRUPT;
+            if (d[0] != 1) return ST_E_INCOMPATIBLE;
+            if (!d[1] || d[1] > CR_MAX_OWNED || d[2] || d[3] ||
+                l != 4u + d[1] * CR_BODY_BOUGHT_BYTES) return ST_E_CORRUPT;
+            body_rows = d[1];
+            memcpy(t.body_bought, d + 4, l - 4u);
+            break;
         case 20:
             if (bought_count >= 0 || !l || l % 12u || l / 12u > CR_MAX_OWNED) return ST_E_CORRUPT;
             bought_count = (int)(l / 12u);
@@ -1948,6 +2345,21 @@ int cr_parse(CareerState *dst, const uint8_t *buf, size_t len)
     if (visual_count >= 0 && visual_count != t.nowned) return ST_E_CORRUPT;
     if (decal_count >= 0 && decal_count != t.nowned) return ST_E_CORRUPT;
     if (bought_count >= 0 && bought_count != t.nowned) return ST_E_CORRUPT;
+    if (body_rows && (have_owned != 1 || body_rows > t.nowned)) return ST_E_CORRUPT;
+    if (rim_rows && (have_owned != 1 || rim_rows > t.nowned || config_count < 0)) return ST_E_CORRUPT;
+    for (int i = 0; i < t.nowned; ++i) {
+        CdRimIdentity fit;
+        if (!rim_history_valid(&t, i, &fit)) return ST_E_CORRUPT;
+        GarageConfig *c = &t.config[i];
+        if (c->rim_id) {
+            int alias = !strcmp(fit.brand, "NFSU") && fit.style > 2 && c->rim_style == 1;
+            if (strcmp(c->rim_brand, fit.brand) || (c->rim_style != fit.style && !alias)) c->rim_id = 0;
+            else c->rim_style = fit.style;
+        }
+        /* Legacy geometry only resolved two NFSU styles. Retain the old fallback
+         * until an exact, purchased library row identifies another object. */
+        if (!c->rim_id && !strcmp(c->rim_brand, "NFSU") && c->rim_style > 2) c->rim_style = 1;
+    }
     *dst = t;
     return ST_OK;
 }
@@ -2204,18 +2616,23 @@ uint32_t cr_vinyl_refusal(const CareerState *s, const CareerData *cd, const char
     return part->variant == 20 ? 0x3706f93du : c.wide ? 0xd8b8402au : 0xeb587f14u;
 }
 
-/* 0x566776-0x566b44 */
+/* The category is known before a particular part is selected (0x566776-0x566b44). */
+uint32_t cr_hood_warning(const CareerState *s, const CareerData *cd, int carbon)
+{
+    if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
+    int decals = hood_decals(s);
+    if (carbon && carbon_drops(s, cd, (CarbonParts){ .hood = 1 }))
+        return decals ? 0x9796dfb4u : 0xb3bbb11du;
+    return decals ? 0x903854f0u : 0;
+}
+
 uint32_t cr_visual_warning(const CareerState *s, const CareerData *cd, unsigned slot, uint32_t key)
 {
     if (!s || !cd || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return 0;
     const CdVisualPart *part = extra_visual_part(cd, s->owned[s->active], slot, key);
-    CarbonParts c = carbon_parts(s, cd);
-    if (slot == 9) {
-        c = (CarbonParts){ .hood = part && part->carbon };
-        if (carbon_drops(s, cd, c)) return hood_decals(s) ? 0x9796dfb4u : 0xb3bbb11du;
-        return hood_decals(s) ? 0x903854f0u : 0;
-    }
+    if (slot == 9) return cr_hood_warning(s, cd, part && part->carbon);
     if (!part || !part->level) return 0;
+    CarbonParts c = carbon_parts(s, cd);
     c.hood = 0;
     if (slot == 93) { c.kit = 1; return carbon_drops(s, cd, c) ? (uint32_t)CR_WARN_CARBON_KIT : 0; }
     if (slot == CD_VISUAL_WIDEBODY && c.kit) { c.wide = 1; return carbon_drops(s, cd, c) ? 0x82dfd62au : 0; }
@@ -2301,7 +2718,18 @@ const CdVisualPart *cr_visual_preview_part(const CareerState *s, const CareerDat
 {
     if (!s || !cd || slot >= CD_VISUAL_SLOTS || s->active >= s->nowned ||
         s->active >= CR_MAX_OWNED) return NULL;
+    if (slot == 9 && preview_slot == CR_VIS_LEGACY + N2_PART_HOOD) return NULL;
+    if (slot == 31 && preview_slot == CR_VIS_LEGACY + GARAGE_RIM) return NULL;
     uint32_t key = slot == preview_slot ? preview_key : s->extra_visual[s->active][slot];
+    /* The exact paid fit can survive a writer that omitted the duplicate
+     * overlay. Explicit previews and a later overlay still take priority. */
+    if (slot == 31 && preview_slot != 31 && !key) {
+        const GarageConfig *fit = &s->config[s->active];
+        if (fit->rim_id && !strncmp(fit->rim_brand, "SPINNER", sizeof fit->rim_brand)) {
+            const CdVisualPart *rim = cr_rim_part(cd, s->owned[s->active], fit);
+            if (rim && rim->spinner) return rim;
+        }
+    }
     return extra_visual_part(cd, s->owned[s->active], slot, key);
 }
 
@@ -2335,6 +2763,8 @@ void cr_visual_preview_config(const CareerState *s, const CareerData *cd,
     if (wide || preview_slot == 6) cfg->widebody = wide ? wide->variant + 1 : base->widebody;
 
     const CdVisualPart *hood = cr_visual_preview_part(s, cd, 9, preview_slot, preview_key);
+    if (preview_slot == 9 || preview_slot == CR_VIS_LEGACY + N2_PART_HOOD)
+        cfg->showroom_carbon &= ~(1u << N2_PART_HOOD);
     int hood_current = cfg->parts[N2_PART_HOOD] == base->parts[N2_PART_HOOD] &&
                        cfg->hood_style == base->hood_style;
     int style = hood ? visual_hood_style(s->owned[s->active], hood) : 0;
@@ -2367,7 +2797,7 @@ void cr_visual_preview_config(const CareerState *s, const CareerData *cd,
     }
 }
 
-void cr_visual_config(const CareerState *s, const CareerData *cd, GarageConfig *config)
+static void visual_config(const CareerState *s, const CareerData *cd, GarageConfig *config, int use_hood)
 {
     if (!s || !cd || !config || s->active >= s->nowned || s->active >= CR_MAX_OWNED) return;
     const CdVisualPart *wide = visual_widebody(cd, s->owned[s->active],
@@ -2377,7 +2807,7 @@ void cr_visual_config(const CareerState *s, const CareerData *cd, GarageConfig *
     if (audio && config->car.parts[N2_PART_AUDIO] == s->config[s->active].car.parts[N2_PART_AUDIO])
         config->car.parts[N2_PART_AUDIO] = audio->level + 1;
     const CdVisualPart *hood = cd_extra_visual_part(cd, 9, s->extra_visual[s->active][9]);
-    if (hood && config->car.parts[N2_PART_HOOD] == s->config[s->active].car.parts[N2_PART_HOOD] &&
+    if (use_hood && hood && config->car.parts[N2_PART_HOOD] == s->config[s->active].car.parts[N2_PART_HOOD] &&
         config->car.hood_style == s->config[s->active].car.hood_style) {
         int style = visual_hood_style(s->owned[s->active], hood);
         if (style) config->car.parts[N2_PART_HOOD] = style + 101;
@@ -2389,6 +2819,19 @@ void cr_visual_config(const CareerState *s, const CareerData *cd, GarageConfig *
         if (model) config->car.parts[N2_PART_SPOILER] = model;
         if (model && spoiler->carbon) config->car.showroom_carbon |= 1u << N2_PART_SPOILER;
     }
+}
+
+void cr_visual_config(const CareerState *s, const CareerData *cd, GarageConfig *config)
+{
+    visual_config(s, cd, config, 1);
+}
+
+/* A restore must show the saved hood, including after a failed keep. */
+void cr_visual_request_config(const CareerState *s, const CareerData *cd, const GarageRequest *request,
+                              GarageConfig *out)
+{
+    *out = request->config;
+    visual_config(s, cd, out, request->slot != N2_PART_HOOD || request->action == GAR_RESTORE);
 }
 
 #define VM(id, label, icon, text) {id, label##u, icon##u, text}
@@ -2529,7 +2972,7 @@ static int visual_shop_part(const CareerState *s, const CdVisualPart *part, int 
     if (!cd_extra_visual_category(slot, part) || (slot == 31 && !part->spinner)) return 0;
     if ((slot == 32 || slot == 9) && !!part->carbon != (group == CR_VIS_CARBON)) return 0;
     if (!part->level && slot < 164) return 0;
-    if (slot == 9 && !part->carbon && part->variant != 5) return 0;
+    if (slot == 9 && (part->variant == 5) != (group == CR_VIS_SPECIALTY)) return 0;
     if (slot == 9) return visual_hood_style(s->owned[s->active], part) != 0;
     if (slot == 6 && (part->variant < 1 || part->variant > 4)) return 0;
     if (slot == 6 || slot == 34) {
@@ -2584,6 +3027,13 @@ static CrVisualOffer visual_offer(const CareerState *s, const CareerData *cd,
             if (price > 0) offer.price = price;
         }
     }
+    if (slot == 9) {
+        int bit = hood_bit(s, part);
+        if (bit >= 0 && bit == body_bit(N2_PART_HOOD, cr_body_model_value(s, cd, N2_PART_HOOD))) {
+            offer.installed = !s->extra_visual[s->active][9] || offer.installed;
+            offer.price = 0;
+        } else if (body_paid(s, bit)) offer.price = 0;
+    }
     if (slot >= 35 && slot <= 46)
         offer.open &= cr_audio_mount_available(s,cd,slot);
     if (slot == 74)
@@ -2604,16 +3054,27 @@ int cr_visual_offers(const CareerState *s, const CareerData *cd, int group, unsi
 {
     if (!s || !cd || !out || s->active >= s->nowned || s->active >= CR_MAX_OWNED ||
         !cd_extra_visual_category(slot, NULL)) return 0;
-    int n = 1;
+    /* Ordinary Hoods supplies Stock. Carbon and Split Hoods list only matching models. */
+    /* 0x560da2 filters compatible spinners before grouping styles. There
+     * is no Stock spinner. Going back to regular rims uses the Body Shop. */
+    int outer = slot == 31 ? cd_rim_outer(cd, s->owned[s->active]) : 0;
+    const int first = slot == 9 || outer ? 0 : 1;
+    int n = first;
     const CdVisualPart *installed_mirror = slot == 32 ?
         cd_mirror_part(cd, s->owned[s->active], s->extra_visual[s->active][slot]) : NULL;
     uint32_t mirror_family = slot == 32 ? cd_mirror_family(cd,s->owned[s->active]) : 0;
-    out[0] = visual_offer(s, cd, slot, NULL);
+    if (first) out[0] = visual_offer(s, cd, slot, NULL);
     for (int i = 0; i < cd->nvisual_part && n < CR_VIS_MAX_OFFERS; i++) {
         const CdVisualPart *part = &cd->visual_part[i];
         if (!visual_shop_part(s, part, group, slot)) continue;
         if (mirror_family && part->family != mirror_family) continue;
-        int other = 1;
+        if (outer) {
+            CdRimIdentity rim;
+            if (part->outer_radius == outer && cd_rim_identity(part, &rim) &&
+                cr_spinner_offer(s, cd, rim.index+1, &out[n]) && out[n].part == part && out[n].open) ++n;
+            continue;
+        }
+        int other = first;
         for (; other < n; other++) {
             const CdVisualPart *p = out[other].part;
             if (p->key == part->key || ((slot == 31 || slot == 32 || (slot >= 97 && slot <= 152)) &&
@@ -2625,7 +3086,7 @@ int cr_visual_offers(const CareerState *s, const CareerData *cd, int group, unsi
         out[other] = visual_offer(s, cd, slot, part);
         if (part == installed_mirror) out[other].installed = 1;
     }
-    qsort(out + 1, (size_t)(n - 1), sizeof *out, visual_offer_order);
+    qsort(out + first, (size_t)(n - first), sizeof *out, visual_offer_order);
     return n;
 }
 
@@ -2637,8 +3098,10 @@ int cr_visual_menu_locked(const CareerState *s, const CareerData *cd, int group,
     if (!counted || group == CR_VIS_CARBON) return 0;
     CrVisualOffer offers[CR_VIS_MAX_OFFERS];
     int n = cr_visual_offers(s, cd, group, slot, offers);
-    for (int i = 1; i < n; i++) if (offers[i].open) return 0;
-    return n > 0;
+    int no_stock = slot == 9 || (slot == 31 && s && cd && s->active < s->nowned && s->active < CR_MAX_OWNED &&
+                                 cd_rim_outer(cd, s->owned[s->active]));
+    for (int i = no_stock ? 0 : 1; i < n; i++) if (offers[i].open) return 0;
+    return no_stock || n > 0;
 }
 
 int cr_visual_buy(CareerState *s, const CareerData *cd, int shop, int group, unsigned slot, uint32_t key)
@@ -2653,9 +3116,23 @@ int cr_visual_buy(CareerState *s, const CareerData *cd, int shop, int group, uns
     for (int i = 0; i < n; i++) if (rows[i].id == (int)slot) allowed = 1;
     int in_shop = group == root || visual_shop_contains(root, group) ||
                   (type == CD_SHOP_PAINT && group == CR_VIS_COLOURS);
-    if (!allowed || !in_shop) return CR_PERF_E_ARG;
+    if (!allowed || !in_shop || (slot == 9 && !key)) return CR_PERF_E_ARG;
     const CdVisualPart *part = extra_visual_part(cd, s->owned[s->active], slot, key);
     if (key && (!part || !visual_shop_part(s, part, group, slot))) return CR_PERF_E_ARG;
+    if (slot == 31 && cd_rim_outer(cd, s->owned[s->active])) {
+        CdRimIdentity rim;
+        CrVisualOffer row;
+        if (!cd_rim_identity(part, &rim) || !cr_spinner_offer(s, cd, rim.index+1, &row) || row.part != part)
+            return CR_PERF_E_ARG;
+        if (row.installed) return CR_PERF_E_OWNED;
+        if (!row.open) return CR_PERF_E_LOCKED;
+        if (row.price > s->bank) return CR_PERF_E_FUNDS;
+        GarageConfig fit = s->config[s->active];
+        snprintf(fit.rim_brand, sizeof fit.rim_brand, "%s", rim.brand);
+        fit.rim_style = rim.style;
+        fit.rim_id = rim.index + 1;
+        return cr_shop_install_part(s, cd, shop, &fit, GARAGE_RIM) == ST_OK ? CR_PERF_OK : CR_PERF_E_ARG;
+    }
     CrVisualOffer offer = visual_offer(s, cd, slot, part);
     if (offer.installed || (slot == 32 && part &&
         part == cd_mirror_part(cd,s->owned[s->active],s->extra_visual[s->active][slot])))
@@ -2667,6 +3144,10 @@ int cr_visual_buy(CareerState *s, const CareerData *cd, int shop, int group, uns
         s->config[s->active].car.parts[N2_PART_AUDIO] = 0;
     }
     s->bank -= offer.price;
+    if (slot == 9) {
+        remember_body(s, hood_bit(s, cd_extra_visual_part(cd, 9, s->extra_visual[s->active][9])));
+        remember_body(s, hood_bit(s, part));
+    }
     cr_install_visual_part(s, cd, slot, key);
     return CR_PERF_OK;
 }
@@ -2726,7 +3207,17 @@ static int visual_geometry_points(const CareerData *cd, const char *car, const G
         points += visual_part_points(cd, part, score_category);
     }
 
-    /* Retail scores the front wheel once. The saved style does not select a size. */
+    /* Slot 29 scores once and 30 is skipped (0x523530). A legacy spinner
+     * is already counted by the host overlay loop, instead of this pair. */
+    const CdVisualPart *spin = cd_extra_visual_part(cd, 31, extra[31]);
+    if (spin && spin->slot == 28 && spin->spinner) return points;
+    if (cfg->rim_id) {
+        const CdVisualPart *rim = cr_rim_part(cd, car, cfg);
+        if (rim)
+            points += visual_part_points(cd, rim, rim->spinner ? 33 : 13);
+        return points;
+    }
+    /* Old saves identify a style but no wheel size. */
     const char *brand = cfg->rim_brand[0] ? cfg->rim_brand : "NFSU";
     int style = cfg->rim_brand[0] ? cfg->rim_style : c->wheel_style_id;
     if (style > 0 && (style != 1 || strcmp(brand, "NFSU"))) {
@@ -2737,8 +3228,7 @@ static int visual_geometry_points(const CareerData *cd, const char *car, const G
             snprintf(name, sizeof name, "%s_STYLE%02d_%s", brand, style, sizes[i]);
             const CdVisualPart *part = cd_visual_part(cd, cd_hash(name));
             if (!part) continue;
-            if (!part->spinner || !extra[31])
-                points += visual_part_points(cd, part, part->spinner ? 33 : 13);
+            points += visual_part_points(cd, part, part->spinner ? 33 : 13);
             break;
         }
     }
@@ -3166,6 +3656,8 @@ int cr_award_confirm(CrAwardFlow *flow, CareerState *s, const CareerData *cd, in
         else if (selected.slot == 29) {
             GarageConfig *cfg = &s->config[s->active];
             const char *brand = "NFSU";
+            s->extra_visual[s->active][31] = 0;
+            cfg->rim_id = 0;
             cfg->rim_style = unique_rim_style(selected.key, &brand);
             snprintf(cfg->rim_brand, sizeof cfg->rim_brand, "%s", brand);
         } else s->extra_visual[s->active][selected.slot] = selected.key;

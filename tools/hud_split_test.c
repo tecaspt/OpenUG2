@@ -144,6 +144,14 @@ static void layouts(Hud *owner, Hud *view) {
     }
 }
 
+static void read_gauges(Hud *h, const HudState *s, unsigned char *pixels) {
+    glViewport(0, 0, 640, 480);
+    glClearColor(0, 0, 0, 1);
+    glClear(GL_COLOR_BUFFER_BIT);
+    hud_draw(h, NULL, NULL, s, 640, 480);
+    glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+}
+
 /* 1P must be untouched: the same handle without hud_set_split loads the 1P packages
  * again, with the needle and the free-roam minimap the 2P layouts do not carry. */
 static void one_player(Hud *h) {
@@ -168,28 +176,69 @@ static void one_player(Hud *h) {
         check(!a.hud2_speed && !a.hud2_gear && !a.hud2_player2 && !a.hud2_ring &&
               !a.hud2_getaway && !a.hud2_map, what);
     }
-    /* Exercise the shipped 1P race renderer with the same authored package in
-     * both frames. A fitted turbo must add pixels; hiding gauges removes them. */
+    /* Share buffers between the two installed-art comparisons. */
+    static unsigned char off[640 * 480 * 4], on[640 * 480 * 4], other[640 * 480 * 4];
     {
-        unsigned char off[640 * 480 * 4], on[640 * 480 * 4], hidden[640 * 480 * 4];
         HudState s = {0};
         s.racing = 1; s.race_kind = N2_RACE_CIRCUIT;
         s.have_rpm = 1; s.rpm_maximum = 9000;
-        glViewport(0, 0, 640, 480);
-        glClearColor(0, 0, 0, 1);
-        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
-        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, off);
+        read_gauges(h, &s, off);
         s.have_turbo = 1;
-        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
-        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, on);
+        read_gauges(h, &s, on);
         check(memcmp(off, on, sizeof off) != 0, "1P fitted turbo draws the boost gauge");
         s.hide_gauge = 1;
-        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
-        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, hidden);
+        read_gauges(h, &s, other);
         s.have_turbo = 0;
-        glClear(GL_COLOR_BUFFER_BIT); hud_draw(h, NULL, NULL, &s, 640, 480);
-        glReadPixels(0, 0, 640, 480, GL_RGBA, GL_UNSIGNED_BYTE, off);
-        check(!memcmp(off, hidden, sizeof off), "hidden gauge suppresses fitted turbo");
+        read_gauges(h, &s, off);
+        check(!memcmp(off, other, sizeof off), "hidden gauge suppresses fitted turbo");
+    }
+    /* The Drag heat fill is a top-level image, separate from the tachometer. */
+    {
+        HudState s = {0};
+        s.racing = 1; s.race_kind = N2_RACE_DRAG; s.gauge_only = 1;
+        s.have_rpm = 1; s.rpm_maximum = 9000;
+        read_gauges(h, &s, off);
+        s.engine_heat = .5f;
+        read_gauges(h, &s, other);
+        s.engine_heat = 1;
+        read_gauges(h, &s, on);
+        size_t partial = 0, full = 0;
+        for (size_t i = 0; i < sizeof off; i += 4) {
+            partial += memcmp(off + i, other + i, 3) != 0;
+            full += memcmp(off + i, on + i, 3) != 0;
+        }
+        check(partial > 0, "1P Drag countdown heat draws pixels");
+        check(full > partial, "1P Drag countdown heat fills progressively");
+        s.hide_gauge = 1;
+        read_gauges(h, &s, on);
+        s.engine_heat = 0;
+        read_gauges(h, &s, off);
+        check(!memcmp(off, on, sizeof off), "1P Drag hidden gauge suppresses heat");
+    }
+    /* The three rank labels share the top-right backing, above the clock.
+     * Compare against the same panel without a valid rank. */
+    {
+        HudState s = {0};
+        s.racing = 1; s.race_kind = N2_RACE_DRAG; s.cars = 4;
+        s.have_race_time = 1;
+        read_gauges(h, &s, off);
+        for (int place = 1; place <= 4; place++) {
+            s.position = place;
+            read_gauges(h, &s, on);
+            int left = 640, right = -1, top = 480, bottom = -1;
+            for (int y = 0; y < 480; y++) for (int x = 0; x < 640; x++) {
+                int i = ((479 - y) * 640 + x) * 4;
+                if (!memcmp(off + i, on + i, 3)) continue;
+                if (x < left) left = x;
+                if (x > right) right = x;
+                if (y < top) top = y;
+                if (y > bottom) bottom = y;
+            }
+            snprintf(what, sizeof what, "1P Drag rank %d fits the corner (%d,%d to %d,%d)",
+                     place, left, top, right, bottom);
+            check(left >= 466 && left < 507 && right > 542 && right < 590 &&
+                  top >= 25 && bottom <= 72, what);
+        }
     }
     HudState free_roam;
     memset(&free_roam, 0, sizeof free_roam);

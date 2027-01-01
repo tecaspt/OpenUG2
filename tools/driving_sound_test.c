@@ -24,7 +24,7 @@ static void check_early_release(void) {
         long long now=energy(out,512);if (last>=0) assert(now<=last);last=now;
     }
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,512);
-    assert(g.nos_on && !g.nos_fading);
+    assert(g.burn[0].on && !g.burn[0].fading);
     in.master=0;for(int i=0;i<3;i++){memset(out,0,sizeof out);sfg_render(&g,&in,out,512);}
     assert(!energy(out,512));
     sfx_player_destroy(g.mix);
@@ -45,24 +45,24 @@ static void check_nitrous_reset(void) {
     int keep=sfx_play(g.mix,&witness,1,1,1);assert(keep);
     SfgInput in={.master=1,.nitrous_active=1};
     for(int i=0;i<8;i++){memset(out,0,sizeof out);sfg_render(&g,&in,out,128);}
-    assert(g.nos_on && sfx_active(g.mix,g.nos_voice[0]) && sfx_active(g.mix,g.nos_voice[1]));
+    assert(g.burn[0].on && sfx_active(g.mix,g.burn[0].voice[0]) && sfx_active(g.mix,g.burn[0].voice[1]));
     int a=sfx_play(g.mix,&g.nos[0].clip[0],1,1,0);
     int b=sfx_play(g.mix,&g.nos[1].clip[1],1,1,0);
     assert(a && b);
     sfg_nitrous_reset(&g);
-    assert(!g.nos_dirty && !g.nos_on && !g.nos_fading);
+    assert(!g.burn[0].dirty && !g.burn[0].on && !g.burn[0].fading);
     assert(!sfx_active(g.mix,a) && !sfx_active(g.mix,b) && sfx_active(g.mix,keep));
     in.nitrous_active=0;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(!g.nos_on && !g.nos_fading && sfx_active(g.mix,keep));
+    assert(!g.burn[0].on && !g.burn[0].fading && sfx_active(g.mix,keep));
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(g.nos_on);
+    assert(g.burn[0].on);
     in.nitrous_active=0;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(!g.nos_on && g.nos_fading); /* a normal release still fades */
+    assert(!g.burn[0].on && g.burn[0].fading); /* a normal release still fades */
     in.nitrous_active=1;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(g.nos_on);
+    assert(g.burn[0].on);
     in.master=0;memset(out,0,sizeof out);sfg_render(&g,&in,out,128);
-    assert(!g.nos_dirty && !g.nos_on && sfx_active(g.mix,keep));
-    assert(!sfx_active(g.mix,g.nos_voice[0]) && !sfx_active(g.mix,g.nos_voice[1]));
+    assert(!g.burn[0].dirty && !g.burn[0].on && sfx_active(g.mix,keep));
+    assert(!sfx_active(g.mix,g.burn[0].voice[0]) && !sfx_active(g.mix,g.burn[0].voice[1]));
     sfx_player_destroy(g.mix);
 }
 static void check_partition(const char *root) {
@@ -114,15 +114,31 @@ int main(int argc,char **argv) {
     assert(g->road_side_index[0]==0 && g->road_side_index[1]==4);
     in.road_surface[0]=99;sfg_render(g,&in,out,1024);assert(g->road_side_index[0]==-1);
     in.road_surface_valid=0;sfg_render(g,&in,out,1024);assert(sfx_active(g->mix,g->vroad) && !sfx_active(g->mix,g->vroad_side[0]));
-    in.nitrous_active=1;sfg_render(g,&in,out,1024);assert(g->nos_on && g->nos_elapsed==1024);
+    in.nitrous_active=1;sfg_render(g,&in,out,1024);assert(g->burn[0].on && g->burn[0].elapsed==1024);
     for (int i=0;i<12;i++) sfg_render(g,&in,out,1024);
-    assert(sfx_active(g->mix,g->nos_voice[0]) && sfx_active(g->mix,g->nos_voice[1]));
-    in.nitrous_active=0;sfg_render(g,&in,out,1024);assert(g->nos_fading && !g->nos_on);
+    assert(sfx_active(g->mix,g->burn[0].voice[0]) && sfx_active(g->mix,g->burn[0].voice[1]));
+    in.nitrous_active=0;sfg_render(g,&in,out,1024);assert(g->burn[0].fading && !g->burn[0].on);
     for (int i=0;i<40;i++) sfg_render(g,&in,out,1024);
-    assert(!g->nos_fading && !sfx_active(g->mix,g->nos_voice[0]) && !sfx_active(g->mix,g->nos_voice[1]));
+    assert(!g->burn[0].fading && !sfx_active(g->mix,g->burn[0].voice[0]) && !sfx_active(g->mix,g->burn[0].voice[1]));
     in.nitrous_variant=1;in.nitrous_active=1;sfg_render(g,&in,out,1024);
-    assert(g->nos_on && g->nos_bank==1);
-    assert(sfg_replay(g,1));assert(!g->nos_on && !sfg_voices(g));assert(sfg_replay(g,0));
-    assert(g->nos_on && g->nos_bank==1);
+    assert(g->burn[0].on && g->burn[0].bank==1);
+    assert(sfg_replay(g,1));assert(!g->burn[0].on && !sfg_voices(g));assert(sfg_replay(g,0));
+    assert(g->burn[0].on && g->burn[0].bank==1);
+    /* opponents: own state each, quieter by their map and by distance, silent out of range */
+    in.nitrous_active=in.nitrous_variant=0;in.road=0;for (int i=0;i<40;i++) sfg_render(g,&in,out,1024);
+    assert(!g->burn[0].on && !g->burn[0].fading && g->rival_nos_bus>0 && g->rival_nos_bus<g->nos_bus);
+    double power[3]={0};
+    for (int turn=0;turn<3;turn++) {
+        sfg_nitrous_reset(g);in.nitrous_active=turn==0;in.rival_nos[1].active=turn>0;in.rival_nos[1].gain=turn==1?1:.25f;
+        for (int i=0;i<40;i++) {
+            memset(out,0,sizeof out);sfg_render(g,&in,out,1024);
+            for (int j=0;j<1024;j++) power[turn]+=(double)out[j]*out[j];
+        }
+        assert(g->burn[0].on==(turn==0) && g->burn[2].on==(turn>0) && !g->burn[1].on);
+    }
+    printf("nitrous power: player %.3g, opponent near %.3g, far %.3g\n",power[0],power[1],power[2]);
+    assert(power[0]>power[1]*1.5 && power[1]>power[2]*4 && power[2]>0);
+    in.rival_nos[1].gain=0;in.rival_nos[0].active=1;in.rival_nos[0].gain=1;in.rival_nos[0].variant=1;
+    sfg_render(g,&in,out,1024);assert(!g->burn[2].on && g->burn[2].fading && g->burn[1].on && g->burn[1].bank==1);
     sfg_destroy(g);check_partition(argv[1]);check_early_release();check_nitrous_reset();puts("driving_sound_test: PASS");return 0;
 }

@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct ReplayHeader { double time; uint32_t state; uint8_t lap; float nitro_glow; } ReplayHeader;
+typedef struct ReplayHeader { double time; uint32_t state; uint8_t lap; float nitro_glow; float spinner_phase[4]; } ReplayHeader;
 static unsigned char *slot(const Replay *r, size_t i) { return r->data + ((r->head + i) % r->capacity) * r->stride; }
 static ReplayHeader header(const Replay *r, size_t i) { ReplayHeader h; memcpy(&h, slot(r, i), sizeof h); return h; }
 #define POSE_BYTES offsetof(ReplayCar, fx)
@@ -35,6 +35,7 @@ int replay_push(Replay *r, const ReplayFrame *f) {
     if (!r->count) r->origin = f->time;
     if (r->count == r->capacity) { r->head = (r->head + 1) % r->capacity; if (r->cursor) r->cursor--; r->count--; }
     memset(&h, 0, sizeof h); h.time = f->time; h.state = f->race_state; h.lap = f->lap_marker; h.nitro_glow = f->nitro_glow;
+    memcpy(h.spinner_phase, f->spinner_phase, sizeof h.spinner_phase);
     memcpy(slot(r, r->count), &h, sizeof h);
     unsigned char *poses = slot(r, r->count) + sizeof h, *fx = poses + r->cars * POSE_BYTES;
     for (unsigned i = 0; i < r->cars; i++) {
@@ -70,6 +71,8 @@ int replay_sample(const Replay *r, float t, ReplayFrame *out) {
     memset(out, 0, sizeof *out); a = header(r, r->cursor); b = header(r, r->cursor + (r->cursor + 1 < r->count));
     out->time = a.time + (b.time - a.time) * t; out->race_state = a.state; out->lap_marker = a.lap;
     out->nitro_glow = a.nitro_glow + (b.nitro_glow - a.nitro_glow) * t;
+    for (int i = 0; i < 4; i++)
+        out->spinner_phase[i] = a.spinner_phase[i] + (b.spinner_phase[i] - a.spinner_phase[i]) * t;
     const unsigned char *poses = slot(r, r->cursor) + sizeof a, *fx = poses + r->cars * POSE_BYTES;
     for (unsigned i = 0; i < r->cars; i++) {
         memcpy(&out->cars[i], poses + i * POSE_BYTES, POSE_BYTES);

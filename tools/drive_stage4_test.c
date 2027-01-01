@@ -24,6 +24,37 @@ static void parser_lateral(void){
  assert(!stage4_car_read(bytes,sizeof bytes-1,"SYNTH",&out));assert(!stage4_car_read(bytes,sizeof bytes,"MISSING",&out));
  float bad=NAN;memcpy(row+0x1e4,&bad,4);assert(!stage4_car_read(bytes,sizeof bytes,"SYNTH",&out));
 }
+/* Vary the previous forward export independently of the current speed.
+ * These factors sample the clamped ramp at 0x59d490 in metres per second. */
+static void rear_force_speed(void){
+ static const struct {float forward, factor;} cases[]={
+  {-30,.85f},{.4f,.85f},{.5f,.85f},{13.41f,.85f},{13.411f,.85000308f},
+  {15,.87666252f},{18,.92699501f},{22.35f,.99997713f},{22.36f,1},{30,1}
+ };
+ DrvCar c=car(1.2f);DrvTune tune;drv_tune_default(&tune);tune.stability_off=1;
+ for(int ax=0;ax<2;ax++){c.mu_peak[ax]=1;c.mu_slide[ax]=1;}
+ for(unsigned k=0;k<sizeof cases/sizeof cases[0];k++){
+  Drivetrain d;assert(!drv_init(&d,&c,&tune));
+  DrvEnv e;drv_env_default(&e);e.planar_tyres=1;
+  e.signed_forward=cases[k].forward;e.body_speed=40;
+  for(int i=0;i<4;i++){
+   e.wheel[i].load=1;e.wheel[i].vx=3;
+   e.wheel[i].mu_slide_surface=2;e.wheel[i].mu_peak_surface=.25f;
+   d.wheel[i].omega=i==3?-1:0; /* Reverse rotation bypasses the ramp. */
+  }
+  d.env=e;
+  for(int i=0;i<4;i++){
+   drv_prepare_tyre(&d,i);
+   float scale=i==2?cases[k].factor:1;
+   float slide=cases[k].forward<.45f?1:2*scale;
+   assert(!d.wheel[i].gripping&&fabsf(d.wheel[i].force+slide)<2e-6f);
+  }
+  drv_couple(&d,&e,NULL,NULL);
+  for(int i=0;i<4;i++)assert(fabsf(d.force_long[i]+.25f*(i==2?cases[k].factor:1))<2e-7f);
+  e.wheel[2].locked=1;
+  drv_couple(&d,&e,NULL,NULL);assert(d.force_long[2]==-.25f);
+ }
+}
 static void coupling_boundaries(void){
  float bf[2]={0,1},v[2]={10,10};assert(lat_body_slip(10,bf,v)==45);
  assert(lat_body_slip(-10,bf,v)==0);v[0]=0;assert(lat_body_slip(10,bf,v)==0);
@@ -103,4 +134,4 @@ static void integration(void){
   assert(a.tick==180&&a.h==reference.h&&!memcmp(&a.drive,&reference.drive,sizeof a.drive));
  }
 }
-int main(void){parser_lateral();coupling_boundaries();integration();puts("Stage4 gameplay adapter tests passed");return 0;}
+int main(void){parser_lateral();coupling_boundaries();rear_force_speed();integration();puts("Stage4 gameplay adapter tests passed");return 0;}

@@ -256,21 +256,23 @@ int render_district_lights(const RProg *r, GpuMesh *quad, RhiTexture texture,
 }
 
 int render_horizon_glow(const RProg *r, const HorizonGlow *glow, int count, const float eye[3], const float look[3],
-                        const float mvp[16], const float projection[16], float aspect) {
+                        const float mvp[16], const float projection[16], int width, int height) {
     enum { SIDE = HORIZON_GRID - 1, QUADS = SIDE * SIDE };
     static RhiTexture white; static float vertex[QUADS*20]; static unsigned char colour[QUADS*16];
     HorizonSpot spot[HORIZON_GLOWS];
-    const float width = HORIZON_LINES * aspect;
-    int spots = horizon_glow_spots(glow, count, eye, look, mvp, width, spot), quads = 0;
+    if (width <= 0 || height <= 0) return 0;
+    int spots = horizon_glow_spots(glow, count, eye, look, mvp, width, height, spot), quads = 0;
     if (!spots) return 0;
     unsigned char at[HORIZON_GRID][HORIZON_GRID][4];
-    for (int j = 0; j < HORIZON_GRID; j++) for (int i = 0; i < HORIZON_GRID; i++) {
-        float up = (float)j / SIDE;
-        horizon_glow_at(spot, spots, width * (float)i / SIDE, HORIZON_LINES * (1 - up), .1f * (float)j, at[j][i]);
+    float z[HORIZON_GRID];
+    for (int j = 0; j < HORIZON_GRID; j++) {
+        /* Convert the original 0.5..15000 m depth to the active projection. */
+        const float away = .5f / (1 - horizon_row_depth(j) * (1 - .5f/15000));
+        z[j] = fminf((projection[14] - projection[10] * away) / away, .99999f);
+        int y = horizon_grid_sample(height, SIDE - j);
+        for (int i = 0; i < HORIZON_GRID; i++)
+            horizon_glow_at(spot, spots, horizon_grid_sample(width, i), y, .1f * j, at[j][i]);
     }
-    /* the depth of a point 937 m away in the original's projection, 0.5 to 15000 m; never behind the far plane */
-    const float away = .5f / (1 - HORIZON_DEPTH * (1 - .5f/15000));
-    float z = fminf((projection[14] - projection[10] * away) / away, .99999f);
     for (int j = 0; j < SIDE; j++) for (int i = 0; i < SIDE; i++) {
         static const int corner[4][2] = {{0,0}, {1,0}, {1,1}, {0,1}};
         int seen = 0;
@@ -278,7 +280,7 @@ int render_horizon_glow(const RProg *r, const HorizonGlow *glow, int count, cons
         if (!seen) continue;
         for (int k = 0; k < 4; k++) {
             int x = i + corner[k][0], y = j + corner[k][1]; float *p = vertex + (quads*4 + k) * 5;
-            p[0] = 2.0f * (float)x / SIDE - 1; p[1] = 2.0f * (float)y / SIDE - 1; p[2] = z; p[3] = p[4] = .5f;
+            p[0] = 2.0f * (float)x / SIDE - 1; p[1] = 2.0f * (float)y / SIDE - 1; p[2] = z[y]; p[3] = p[4] = .5f;
             memcpy(colour + (quads*4 + k) * 4, at[y][x], 4);
         }
         quads++;

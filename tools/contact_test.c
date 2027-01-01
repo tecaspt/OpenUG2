@@ -37,4 +37,54 @@ static void vectors(void){J*root=jload("components.json"),*cases=jget(root,"case
 #undef EX
 #undef VA
  }jfree(root);}
-int main(int argc,char**argv){g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/stage5/test-vectors";vectors();J*r=jload("surfaces.json");assert(r&&r->n==29);for(int k=0;k<29;k++){const CtSurface*s=ct_surface(k);const char*names[]={"peak","slide","spin","body_drag","frequency","amplitude"};float a[]={s->peak,s->slide,s->spin,s->body_drag,s->frequency,s->amplitude};for(int j=0;j<6;j++)eq(r->kid[k],names[j],a[j],n(r->kid[k],names[j]),1);}jfree(r);printf("Stage5: 77 vectors + 29 surfaces, %d checks, %d failures\n",checks,g_fail);return !!g_fail;}
+static void paired_surfaces(void)
+{
+    CtCar car = {.mass = 1};
+    CtState state, other;
+    ct_init(&state, &car);
+    ct_init(&other, &car);
+    assert(state.paired_surface[0] == CT_SURFACE_ID_INVALID);
+    assert(state.paired_surface[1] == CT_SURFACE_ID_INVALID);
+
+    state.exported_surface[0] = 3;
+    state.exported_surface[1] = 4;
+    state.exported_surface[2] = 5;
+    state.exported_surface[3] = 3;
+    ct_update_paired_surfaces(&state);
+    assert(state.paired_surface[0] == 3);
+    assert(state.paired_surface[1] == CT_SURFACE_ID_INVALID);
+    assert(other.paired_surface[0] == CT_SURFACE_ID_INVALID);
+
+    state.exported_surface[2] = 4;
+    ct_update_paired_surfaces(&state);
+    assert(state.paired_surface[0] == 3);
+    assert(state.paired_surface[1] == 4);
+    state.exported_surface[0] = 7;
+    state.exported_surface[1] = 9;
+    state.exported_surface[2] = 8;
+    ct_update_paired_surfaces(&state);
+    assert(state.paired_surface[0] == 3);
+    assert(state.paired_surface[1] == 4);
+
+    state.exported_surface[0] = 0;
+    state.exported_surface[1] = 6;
+    state.exported_surface[2] = 6;
+    state.exported_surface[3] = 0;
+    other.exported_surface[0] = 0;
+    other.exported_surface[1] = 6;
+    other.exported_surface[2] = 6;
+    other.exported_surface[3] = 0;
+    state.exported_mask = 0;
+    other.exported_mask = 0x0f;
+    ct_update_paired_surfaces(&state);
+    ct_update_paired_surfaces(&other);
+    assert(state.paired_surface[0] == 0 && state.paired_surface[1] == 6);
+    assert(other.paired_surface[0] == state.paired_surface[0]);
+    assert(other.paired_surface[1] == state.paired_surface[1]);
+
+    ct_init(&state, &car);
+    assert(state.paired_surface[0] == CT_SURFACE_ID_INVALID);
+    assert(state.paired_surface[1] == CT_SURFACE_ID_INVALID);
+}
+
+int main(int argc,char**argv){paired_surfaces();g_dir=argc>1?argv[1]:"docs/cleanroom-driving-physics/stage5/test-vectors";vectors();J*r=jload("surfaces.json");assert(r&&r->n==29);for(int k=0;k<29;k++){const CtSurface*s=ct_surface(k);const char*names[]={"peak","slide","spin","body_drag","frequency","amplitude"};float a[]={s->peak,s->slide,s->spin,s->body_drag,s->frequency,s->amplitude};for(int j=0;j<6;j++)eq(r->kid[k],names[j],a[j],n(r->kid[k],names[j]),1);}jfree(r);printf("Stage5: 77 vectors + 29 surfaces, %d checks, %d failures\n",checks,g_fail);return !!g_fail;}

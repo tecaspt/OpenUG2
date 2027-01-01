@@ -221,9 +221,17 @@ int main(int argc,char **argv) {
         field.standing[i].status=PR_STAND_FINISHED;
     }
     pr_open(p,&field);
-    assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"0:58.00"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"58.00"));
     assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"1:20.00"));
     assert(!strcmp(pr_bound_text(p,0xa3ea9c39u),"2:00.00"));
+    /* 4.5 s of finish times, 1.75 s of gaps, then finish times again. */
+    pr_update(p,4.4f);assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"58.00"));
+    pr_update(p,.2f);pr_update(p,.02f);
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c37u),"--:--.--"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"+22.0"));
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c39u),"+1:02.00"));
+    pr_update(p,1.8f);pr_update(p,.02f);
+    assert(!strcmp(pr_bound_text(p,0xa3ea9c38u),"1:20.00"));checks+=5;
     assert(!strcmp(pr_bound_text(p,0xa3ea9c3au),"Blown Engine"));checks+=4;
     for(int f=0;f<60;f++) {
         assert(pr_update(p,1.0f/30)==0);

@@ -25,5 +25,26 @@ int main(void) {
  /* Cadence check: a camera using alpha sees the body at the same sample time.
   * At 4 subframes per tick the former current-state body had 1.5m peak lead. */
  for(int k=0;k<4;k++){float t=k*.25f;DrivePresentation q=drive_presentation_mix(&a,&b,t);assert(fabsf(q.origin[0]-(9+2*t))<1e-6f);}
+ /* The frame-entry mount includes COM and the current hydraulic offset. */
+ Stage1Drive raised={0};raised.dynamic_initialized=1;raised.motion.axes=res_basis_level(0);
+ raised.contacts.car.centre[2]=.25f;
+ for(int i=0;i<4;i++) {
+  raised.contacts.car.mount[i][2]=.75f;
+  raised.contacts.mount[i][2]=.5f;
+  raised.contacts.wheel[i].travel=.1f;
+ }
+ DrivePresentation fallback=drive_presentation_capture(&raised);
+ assert(fallback.hub[0][2]==.75f+.1f);
+ raised.contacts.mount[0][2]=.3f;
+ assert(drive_presentation_capture(&raised).hub[0][2]==fallback.hub[0][2]);
+ raised.contacts.frame_refreshes=1;
+ DrivePresentation shifted=drive_presentation_capture(&raised);
+ assert(fabsf(shifted.hub[0][2]-(.75f+.1f-.2f))<1e-6f);
+ assert(!memcmp(&shifted.hub[1][2],&fallback.hub[1][2],sizeof(float)));
+ /* The display reads the frame-entry mount, not subsequent extension changes. */
+ raised.hydraulics.extension[0]=.4f;
+ raised.contacts.wheel[0].travel=.15f;
+ DrivePresentation next=drive_presentation_capture(&raised);
+ assert(fabsf(next.hub[0][2]-(.75f+.15f-.2f))<1e-6f);
  puts("drive presentation: common sample time, independent hub/spin, exact endpoints and immutable physics passed");
 }

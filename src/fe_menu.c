@@ -129,7 +129,7 @@ struct FeMenu {
     const CareerState *track_live;
     const char *track_live_profile;
     FeGarage *garage;
-    int (*career_parts_save)(void *,const char *,const GarageConfig *);
+    int (*career_parts_save)(void *,const char *,const GarageRequest *);
     void *career_save_user;
     int qr_customize_pending, qr_garage;
     FeLan lan; LanGame lan_wanted; int lan_step;   /* network pages; lan_step: 1 = creating, 2 = joining lan_wanted, 3 = editing the room event */
@@ -690,7 +690,17 @@ static void menu_input(FeMenu *m,int in) {
         else if (!was_exiting && in == FES_IN_BACK && m->fes.exiting)
             gv_nav_notify(GV_NAV_BACK);
     }
-    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_LOT || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE || m->screen==FEM_SCR_AWARD || m->screen==FEM_SCR_DYNO)m->pending_input=in;
+    else if(m->screen==FEM_SCR_CAREER_LOT) {
+        /* Apply each browse event in order. Only the model preview waits for
+         * 0.3 s (0x4affa0). Leave modal creation and exit to fem_update. */
+        if(m->locked || m->lot.purchase.open || m->pending_input)return;
+        if(in==FES_IN_LEFT || in==FES_IN_RIGHT) {
+            int before=m->lot.sel;
+            fel_input(&m->lot,in);
+            if(m->lot.sel!=before)gv_nav_notify(in==FES_IN_LEFT?GV_NAV_LEFT:GV_NAV_RIGHT);
+        } else if(in==FES_IN_ACCEPT || in==FES_IN_BACK)m->pending_input=in;
+    }
+    else if(m->screen==FEM_SCR_GARAGE || m->screen==FEM_SCR_CAREER_PAINT || m->screen==FEM_SCR_CAREER_PERF || m->screen==FEM_SCR_WORLD_MAP || m->screen==FEM_SCR_SMS || m->screen==FEM_SCR_SPONSOR || m->screen==FEM_SCR_CAREER_VINYL || m->screen==FEM_SCR_CAREER_STATUS || m->screen==FEM_SCR_MAGAZINE || m->screen==FEM_SCR_AWARD || m->screen==FEM_SCR_DYNO)m->pending_input=in;
     else if((m->screen>=FEM_SCR_QR_TRACK && m->screen<=FEM_SCR_QR_CAR) || m->screen==FEM_SCR_LAN || m->screen==FEM_SCR_LAN_ROOM)m->pending_input=in;
 }
 
@@ -917,7 +927,8 @@ static void views_update(FeMenu *m, float ms) {
     }
 }
 
-static int save_garage(void *user,const char *car,const GarageConfig *cfg) {
+static int save_garage(void *user,const char *car,const GarageRequest *request) {
+ const GarageConfig *cfg=&request->config;
  FeMenu *m=user;
  if(!m)return ST_E_ARG;
  if(!m->profile||!m->profile->valid) {
@@ -926,7 +937,7 @@ static int save_garage(void *user,const char *car,const GarageConfig *cfg) {
   if(rc==ST_OK){free(m->session_garage);m->session_garage=next;m->session_garage_len=len;}
   return rc;
  }
- if(m->career_garage&&m->career_parts_save)return m->career_parts_save(m->career_save_user,car,cfg);
+ if(m->career_garage&&m->career_parts_save)return m->career_parts_save(m->career_save_user,car,request);
  int rc=fem_persist_profile(m);
  return rc==ST_OK?garage_save(m->profile->root,m->profile->value.name,car,cfg):rc;
 }
@@ -1141,7 +1152,8 @@ static const CrUniqueChoice *award_choice(const FeMenu *m)
     return &m->award_choices[m->award_choice];
 }
 
-/* These screens keep the assembled Main car as well as the room. Car Select supplies its own preview. */
+/* These screens keep the assembled Main car as well as the room
+   (0x630e40 -> 0x620ae0). Car Select supplies its own preview. */
 int fem_uses_main_preview(FemScreen screen) {
     return screen == FEM_SCR_MAIN || screen == FEM_SCR_CAREER ||
            screen == FEM_SCR_QR_MODE || screen == FEM_SCR_QR_TRACK || screen == FEM_SCR_QR_OPTIONS ||
@@ -1287,6 +1299,25 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
             return x < 180 ? FES_IN_LEFT : x > 460 ? FES_IN_RIGHT : FES_IN_ACCEPT;
         return FES_IN_ACCEPT;
     }
+    if(m->screen==FEM_SCR_SPONSOR && m->sponsor.page) {
+        /* The vertical rail lies inside the generic Accept area. Resolve it
+         * first on both press and release so a scroll cannot sign a contract. */
+        if(!m->visual || !m->scr.loaded)return 0;
+        UgScene *scene=&m->scr.scene;
+        int a=ug_scene_find_name(scene,ug_hash_upper("SideScroll_Arrow_1"));
+        int b=ug_scene_find_name(scene,ug_hash_upper("SideScroll_Arrow_2"));
+        if(a>=0 && b>=0) {
+            const UgNode *top=&scene->nodes[a],*bottom=&scene->nodes[b];
+            if(top->wf>bottom->wf){const UgNode *swap=top;top=bottom;bottom=swap;}
+            float dx=x-320,dy=y-240;
+            if(dx>=fminf(top->we,bottom->we)-16 && dx<=fmaxf(top->we,bottom->we)+16 &&
+               dy>=top->wf-16 && dy<=bottom->wf+16) {
+                if(!top->app_hidden && fabsf(dy-top->wf)<=16)return 5;
+                if(!bottom->app_hidden && fabsf(dy-bottom->wf)<=16)return 6;
+                return 0;
+            }
+        }
+    }
     if(m->screen==FEM_SCR_SPONSOR && m->sponsor.page!=1) {
         /* The popup's authored Select lies to the right of the choice-page browse zone. */
         if(m->sponsor.page==0 && x>=380 && x<=465 && y>=285 && y<=320)return FES_IN_BACK;
@@ -1326,7 +1357,7 @@ static int choice_hit(FeMenu *m,float x,float y,int select_row) {
             return x<440?FES_IN_LEFT:FES_IN_RIGHT;
         }
     }
-    if(((m->screen==FEM_SCR_GARAGE && feg_browser(m->garage)) ||
+    if(((m->screen==FEM_SCR_GARAGE && feg_side_list(m->garage)) ||
         (m->screen==FEM_SCR_CAREER_VINYL && m->vinyl.page==FVT_PAGE_DESIGN)) && x>=16 && x<=76 && y>=160 && y<=420)
         return fabsf(y-288)<=16?FES_IN_ACCEPT:y<288?5:6;           /* the side list of the parts page */
     return x<180?FES_IN_LEFT:x>460?FES_IN_RIGHT:FES_IN_ACCEPT;
@@ -2021,6 +2052,14 @@ void fem_event(FeMenu *m, const SDL_Event *e, SDL_Window *win) {
         return;
     }
     if (m->locked) return;
+    if(m->screen==FEM_SCR_CAREER_LOT) {
+        /* A pending purchase question owns the rest of this poll. Unused
+         * vertical directions must not overwrite it or swallow a browse. */
+        if(m->pending_input)return;
+        if(e->type==SDL_KEYDOWN && (e->key.keysym.sym==SDLK_UP || e->key.keysym.sym==SDLK_DOWN))return;
+        if(e->type==SDL_CONTROLLERBUTTONDOWN &&
+           (e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_UP || e->cbutton.button==SDL_CONTROLLER_BUTTON_DPAD_DOWN))return;
+    }
     if(m->screen==FEM_SCR_OPTIONS && !m->visual) {   /* options without art: Back only - the hub state machine needs its package */
         int back=(e->type==SDL_KEYDOWN && e->key.keysym.sym==SDLK_ESCAPE) ||
             (e->type==SDL_CONTROLLERBUTTONDOWN && e->cbutton.button==SDL_CONTROLLER_BUTTON_B);
@@ -3734,7 +3773,7 @@ int fem_visual_preview(const FeMenu *m,unsigned *slot,uint32_t *key) {
            feg_visual_preview(m->garage,slot,key);
 }
 int fem_garage_take(FeMenu *m,GarageRequest *r){return m&&feg_take(m->garage,r);}
-void fem_garage_ack(FeMenu *m,uint32_t serial,int ok,const char *error){if(m)feg_ack(m->garage,serial,ok,error);}
+int fem_garage_ack(FeMenu *m,uint32_t serial,int ok,const char *error){return m ? feg_ack(m->garage,serial,ok,error) : 0;}
 int fem_panel_slot(const FeMenu *m) {
     if(fem_screen(m)==FEM_SCR_CAREER_PAINT)return fpt_view_slot(&m->paint);
     return fem_screen(m)==FEM_SCR_GARAGE?feg_panel_slot(m->garage):-1;
@@ -3827,7 +3866,10 @@ void fem_vinyl_refresh(FeMenu *m,const FeVinylShop *shop,int msg) {
 }
 const char *fem_vinyl_preview(const FeMenu *m) {
     if(!m || !m->open || m->screen!=FEM_SCR_CAREER_VINYL)return NULL;
-    static char token[24];
+    /* The layer list displays the installed car. Only browsing a design
+       overrides its layers. Full artwork names can exceed 23 characters. */
+    if (!fvt_selected(&m->vinyl)) return NULL;
+    static char token[sizeof m->vinyl.req.token];
     uint32_t col[CR_VINYL_COLORS];
     fvt_preview(&m->vinyl, token, (int)sizeof token, col);
     return token[0] ? token : NULL;
@@ -3839,7 +3881,7 @@ void fem_vinyl_preview_colours(const FeMenu *m, uint32_t col[CR_VINYL_COLORS]) {
     /* Reads the live preview, so it is only meaningful before the host settles the screen. */
     if(!m || !m->open || m->screen!=FEM_SCR_CAREER_VINYL || !col)return;
     uint32_t tmp[CR_VINYL_COLORS];
-    char tok[24];
+    char tok[sizeof m->vinyl.req.token];
     fvt_preview(&m->vinyl, tok, (int)sizeof tok, tmp);
     for(int c=0;c<CR_VINYL_COLORS;c++) col[c]=tok[0] ? tmp[c] : 0;
 }
@@ -3931,7 +3973,7 @@ const FeWorldMap *fem_world_map_state(const FeMenu *m) {
 }
 
 void fem_open_career_shop(FeMenu *m,int type,uint32_t slots,
-                         int (*save)(void *,const char *,const GarageConfig *),void *user) {
+                         int (*save)(void *,const char *,const GarageRequest *),void *user) {
     if(!m||feg_busy(m->garage))return;
     if(!feg_shop(m->garage,type,slots))return;
     m->career_parts_save=save;m->career_save_user=user;
